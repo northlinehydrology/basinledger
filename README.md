@@ -65,6 +65,8 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 - MODFLOW 6 recharge from NextGen (CFE's percolation), used as interim recharge in the Plaster Creek example;
 - the ledger and the command line, with `check`: every problem an example's start-up finds, without running a day
   (with a run's start-up hooks);
+- scenarios across a calibration's ensemble, as paired differences: each realization's own warm-up and cases, and
+  each change's spread across the ensemble beside the spread of the flow itself (`ensemble.py`);
 - calibration records per model. An example is a screening run unless every model it runs is calibrated;
 - calibration parameters written into a run's copy of the models' files: SWAT+ through its own `calibration.cal`
   (swatplus-bmi 0.9.0), MODFLOW 6 as multipliers on package values everywhere, by layer or by zone; and PEST++ IES
@@ -324,7 +326,7 @@ volumes the hydrologic models take. See [docs/design.md](docs/design.md#water-us
 | Stream temperature | each reach's heat balance closes; a return mixes at its own temperature |
 | Weather | a series equal to the files' records gives the files' run bit for bit; a run's first days are written into its files, other columns kept; a change reaches SWAT+'s records from the run's first day; a case from a warm-up takes its own weather from the first day that can be set; users read the series; a series that ends early stops the run |
 | Groundwater into the soil | for each rule and cap, what leaves MODFLOW 6's cells is what SWAT+'s layers receive the next day; the whole basin closes; a restart carries what is due; a water table below every profile changes nothing, bit for bit |
-| Restarts and scenarios | saved after a warm-up and carried on, runs match unbroken runs bit for bit; a case with no change matches the baseline |
+| Restarts and scenarios | saved after a warm-up and carried on, runs match unbroken runs bit for bit; a case with no change matches the baseline; across an ensemble, each realization in its own process from its own warm-up, a case with no change a paired change of zero, records read instead of run again |
 | Start-up warnings | soils that start empty, and a warm-up whose soils haven't settled, are warned of, not stopped |
 | Command line, calibration | outputs and status written; statistics on known values; the forward model writes simulated values at observations, flow by day and its log, base flow by month from the ledger and ET by year from SWAT+'s daily files, a month or year scored only whole; balanced weights give each family its share and keep the objective; the median member picked on log scales where log-transformed and run over the whole period; a restart's files and options; values a hair past a bound put on it; an ensemble's pinned parameters and collapsed spreads named, by iteration |
 | Calibration parameters | SWAT+ changes reach the run's `calibration.cal` after the project's own rows, and changes SWAT+ wouldn't make are refused; MODFLOW 6 multipliers everywhere, by layer and by zone, on arrays and list packages (SFR's bed included); a zero change and a multiplier of one give the plain coupled run bit for bit; restarts with parameters match; PEST++ files' template, instructions and control data agree |

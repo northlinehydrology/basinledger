@@ -90,6 +90,7 @@ not the basin.
 | restarts | | | yes (bit for bit) | | | |
 | weather into SWAT+'s records | yes (series, changes, grid to gages) | | yes (Osu_1hru: the files' run from their own records, first days in the run's files, changes read back from the first day, cases from a warm-up) | | | |
 | scenarios from a shared warm-up | | | yes (G5) | | | study |
+| scenarios across an ensemble, paired | yes (the summary; members from an ensemble, put on bounds) | | yes (two realizations in two processes: a case with no change a change of zero, the well's positive, records read back) | | | study |
 | stream temperature | yes (energy closes) | | yes (G4) | energy | | study |
 | whole-basin balance | | | yes (G3) | | | study |
 | NextGen replay | yes | yes | yes | | | Plaster Creek |

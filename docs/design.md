@@ -1141,6 +1141,28 @@ source). All of them start from one warm-up:
 Scenarios then run in parallel, each in its own process. `branch()` (fork) isn't used by the driver yet, because
 libmf6 lives in the driver's process. A branch would need MODFLOW 6 restarted from heads in the child process.
 
+## Scenarios across an ensemble (built Nov 16, 2026)
+
+A calibration by PEST++ IES ends with an ensemble of parameter sets that fit the data about equally well. A study's
+answer (how much a well takes from a reach in summer) is then given across it, as paired differences
+(`ensemble.py`, from a study's uncertainty script): every realization runs its own warm-up with its parameters
+(`scenarios.warm_up(..., parameters=)`), then every case from it, and each case's metrics are taken less the base
+case's of the same realization. Errors the two runs share (the forcing, the structure, most of the parameters'
+error) mostly cancel in the change, so the change is far better constrained than the flow itself: in the study, the
+summer flow spread 2.3 to 5.7 times the well's depletion across the same 24 realizations, while the depletion's 5-95%
+range was 4.0-5.5% of the flow.
+
+- `members_from_ensemble(<case>.<i>.par.csv, parameters.csv)`: each realization as a parameter set;
+- `run_ensemble(cfg, members, cases, warm_days, metrics, folder, workers)`: `cases` maps a name to a `Case` (users
+  or not, and a change to a copy of the config), the base first; `metrics(case, run_folder)` returns a case's
+  numbers from its outputs. Each realization runs in its own process (libmf6 lives in the process that runs it), its
+  record written as it finishes and read instead of run again, its run folders deleted once measured;
+- `paired_summary(records)`: each change's median, 5-95% range, min and max, the share of realizations agreeing with
+  the median's sign, and the base metric's own spread beside it.
+
+What it leaves out: the structure and the forcing, which every realization shares, and an ensemble that converged,
+which understates the spread (`calibration.diagnose` says whether it collapsed).
+
 ## Extending an existing MODFLOW 6 model (decided Nov 14, 2026; first step built)
 
 **Decided (Andrew).** Basin Ledger gets a second way in: take a MODFLOW 6 model someone already has (a consultant's,

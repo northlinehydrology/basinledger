@@ -19,6 +19,9 @@
 - `basinledger diagnose MASTER CASE parameters.csv` (`calibration.diagnose`): each IES iteration's parameters pinned
   at a bound, spreads collapsed against the prior's, and an ensemble collapsed onto one point, with the objective's
   spread; exit code 1 when the last iteration has any.
+- Scenarios across an ensemble as paired differences (`ensemble.py`: `members_from_ensemble`, `run_ensemble`,
+  `paired_summary`): every realization's own warm-up and cases, in its own process, each case less the base case of
+  the same realization. `scenarios.warm_up` and `run_case` take a parameter set.
 
 ## 0.10.0 (2026-11-16)
 

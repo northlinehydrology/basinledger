@@ -28,8 +28,10 @@ SOIL_SETTLED_SHARE = 0.12  # [A] above what weather alone moves a settled year (
 
 
 def warm_up(cfg: C.ExampleConfig, days: int, run: str = "warmup", prepare=None, wrap_surface=None,
-            soil_settled_share: float = SOIL_SETTLED_SHARE) -> Path:
-    """Run ``days`` with no users and save the state; returns the state's folder.
+            soil_settled_share: float = SOIL_SETTLED_SHARE, parameters: list | None = None) -> Path:
+    """Run ``days`` with no users and save the state; returns the state's folder. ``parameters``: a parameter set in
+    place of the example's own values it names (``Basin``), e.g. one realization of a calibration's ensemble
+    (ensemble.py); its cases take the same set.
 
     With SWAT+, the warm-up also reports whether its soils have settled. ``warm_up.json`` in the state's folder holds
     the basin's soil water change over the warm-up's last year (all of it, if shorter) as a share of that time's
@@ -43,7 +45,8 @@ def warm_up(cfg: C.ExampleConfig, days: int, run: str = "warmup", prepare=None, 
         if prepare:
             prepare(model, d)
 
-    b = Basin(cfg, run=run, users=False, days=None, prepare=prep if swat else prepare, wrap_surface=wrap_surface)
+    b = Basin(cfg, run=run, users=False, days=None, prepare=prep if swat else prepare, wrap_surface=wrap_surface,
+              parameters=parameters)
     try:
         b.run(days)
         state = b.folder / "state"
@@ -63,13 +66,16 @@ def warm_up(cfg: C.ExampleConfig, days: int, run: str = "warmup", prepare=None, 
 
 
 def run_case(cfg: C.ExampleConfig, state: Path, name: str, users: bool = True,
-             change: Callable[[C.ExampleConfig], None] | None = None, prepare=None, wrap_surface=None) -> Basin:
+             change: Callable[[C.ExampleConfig], None] | None = None, prepare=None, wrap_surface=None,
+             parameters: list | None = None) -> Basin:
     """One scenario from the saved warm-up: ``change(cfg)`` edits a copy of the config first (users, rules, rates).
-    Returns the finished Basin, with its outputs written; the caller finalizes it."""
+    ``parameters``: the warm-up's set, if it had one. Returns the finished Basin, with its outputs written; the caller
+    finalizes it."""
     c = copy.deepcopy(cfg)
     if change:
         change(c)
-    b = Basin(c, run=name, users=users, restart=state, prepare=prepare, wrap_surface=wrap_surface)
+    b = Basin(c, run=name, users=users, restart=state, prepare=prepare, wrap_surface=wrap_surface,
+              parameters=parameters)
     b.run()
     b.write_outputs()
     return b
