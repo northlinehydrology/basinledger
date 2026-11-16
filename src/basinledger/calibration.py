@@ -20,7 +20,9 @@ Built:
 - PEST++ IES's ensembles read and used: the median-parameter realization (``median_member``) run over the whole
   period and scored by period (``validate_member``), and a stopped run carried on from an iteration (``restart``,
   with a lambda sized to the objective and the wide-prior settings, ``IES_OPTIONS``); values PEST++ writes a hair
-  past a bound put on it (``on_bounds``).
+  past a bound put on it (``on_bounds``);
+- each iteration's ensemble read for the signs of a build or structure error (``diagnose``): parameters pinned at a
+  bound, spreads collapsed against the prior's, an ensemble collapsed onto one point.
 
 Not built yet (docs/design.md, Calibration):
 - water users' parameters (set from the applicant's data in each user's config, not calibrated);
@@ -994,6 +996,95 @@ def validate_member(config: str | Path, parameters: Path, ensemble: Path, observ
            "statistics": statistics_by_period(obs, sim, periods)}
     (folder / "member.json").write_text(json.dumps(res, indent=1))
     return res
+
+
+# ---------- reading the ensemble after each iteration ----------
+
+AT_BOUND = 0.005     # a realization is at a bound within this share of the parameter's range (transformed) [A]
+PINNED_SHARE = 0.5   # a parameter is pinned when this share of the realizations sits at one bound [A]
+COLLAPSED = 0.1      # a spread collapsed: below this share of the prior's (iteration 0's), transformed [A]
+
+
+def diagnose(master: Path, case: str, parameters: list[Parameter], iterations: list[int] | None = None) -> dict:
+    """Each iteration's parameter ensemble read for the signs of a build or structure error, before they are taken
+    for a parameter range to widen (one study's lesson, Nov 2026): parameters pinned at a bound, spreads that
+    collapsed against the prior's, and an ensemble that collapsed onto one point. For each iteration in ``master``
+    (``<case>.<i>.par.csv``; all of them unless ``iterations``), each parameter's median, its shares of realizations
+    at the lower and upper bound (within ``AT_BOUND`` of the range), and its spread (standard deviation, in log10 for
+    log-transformed parameters) over iteration 0's, with the flags ``pinned`` (``PINNED_SHARE`` at one bound) and
+    ``collapsed`` (spread below ``COLLAPSED`` of the prior's). The objective's spread by iteration, where PEST++ wrote
+    it. ``parameters``: the table the calibration was set up with (bounds and transforms)."""
+    master = Path(master)
+    found = sorted(int(p.name.split(".")[-3]) for p in master.glob(f"{case}.*.par.csv")
+                   if p.name.split(".")[-3].isdigit())
+    if not found:
+        raise FileNotFoundError(f"{master}: no {case}.<iteration>.par.csv")
+    its = [i for i in found if iterations is None or i in iterations]
+    table = {p.name.lower(): p for p in parameters}
+
+    def transformed(ens: Ensemble) -> dict[str, np.ndarray]:
+        out = {}
+        for j, c in enumerate(ens.columns):
+            p = table.get(c)
+            if p is None:
+                continue
+            x = ens.values[:, j]
+            out[c] = np.log10(x) if p.transform == "log" else x
+        return out
+
+    prior = transformed(read_ensemble(master / f"{case}.0.par.csv")) if 0 in found else None
+    try:
+        phi = read_phi(master, case)
+    except FileNotFoundError:
+        phi = {}
+    out = {"case": case, "iterations": {}}
+    for i in its:
+        ens = read_ensemble(master / f"{case}.{i}.par.csv")
+        x = transformed(ens)
+        rows, pinned, collapsed = {}, [], []
+        for c, v in x.items():
+            p = table[c]
+            lo, hi = (np.log10(p.lower), np.log10(p.upper)) if p.transform == "log" else (p.lower, p.upper)
+            tol = AT_BOUND * (hi - lo)
+            r = {"median": float(np.median(10 ** v if p.transform == "log" else v)),
+                 "at_lower": float(np.mean(v <= lo + tol)), "at_upper": float(np.mean(v >= hi - tol)),
+                 "spread": float(np.std(v))}
+            if prior is not None and c in prior and np.std(prior[c]) > 0:
+                r["spread_of_prior"] = float(np.std(v) / np.std(prior[c]))
+            r["pinned"] = max(r["at_lower"], r["at_upper"]) >= PINNED_SHARE
+            r["collapsed"] = r.get("spread_of_prior", 1.0) < COLLAPSED
+            rows[c] = r
+            if r["pinned"]:
+                pinned.append(c)
+            if r["collapsed"]:
+                collapsed.append(c)
+        it = {"realizations": len(ens.realizations), "parameters": rows, "pinned": pinned, "collapsed": collapsed,
+              "ensemble_collapsed": bool(rows) and len(collapsed) == len(rows)}
+        if i in phi:
+            v = np.array(list(phi[i].values()))
+            it["phi"] = {"mean": float(v.mean()), "min": float(v.min()), "max": float(v.max()),
+                         "spread_over_mean": float(v.std() / v.mean()) if v.mean() else float("nan")}
+        out["iterations"][i] = it
+    return out
+
+
+def diagnosis_lines(d: dict) -> list[str]:
+    """``diagnose``'s findings in a few lines, an iteration a line, flags named."""
+    lines = []
+    for i, it in d["iterations"].items():
+        s = f"iteration {i}: {it['realizations']} realizations"
+        if "phi" in it:
+            s += f", phi {it['phi']['mean']:.4g} (min {it['phi']['min']:.4g}, max {it['phi']['max']:.4g})"
+        if it["ensemble_collapsed"]:
+            s += "; THE ENSEMBLE COLLAPSED (every spread below {:.0%} of the prior's)".format(COLLAPSED)
+        if it["pinned"]:
+            s += "; pinned at a bound: " + ", ".join(
+                f"{c} ({'lower' if it['parameters'][c]['at_lower'] >= it['parameters'][c]['at_upper'] else 'upper'})"
+                for c in it["pinned"])
+        if it["collapsed"] and not it["ensemble_collapsed"]:
+            s += "; spread collapsed: " + ", ".join(it["collapsed"])
+        lines.append(s)
+    return lines
 
 
 USGS_DAILY = "https://api.waterdata.usgs.gov/ogcapi/v0/collections/daily/items"

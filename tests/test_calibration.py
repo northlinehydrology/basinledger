@@ -598,7 +598,7 @@ def test_read_parameters_puts_a_hair_past_on_the_bound(tmp_path):
 
 def ensemble_csv(path, names, cols, values):
     path.write_text(",".join(["real_name", *cols]) + "\n"
-                    + "".join(",".join([n, *map(repr, v)]) + "\n" for n, v in zip(names, values)))
+                    + "".join(",".join([n, *(repr(float(x)) for x in v)]) + "\n" for n, v in zip(names, values)))
     return path
 
 
@@ -680,3 +680,35 @@ def test_validate_member(tmp_path, swatplus):
     assert set(res["statistics"]["cal"]) == {"head:pw1", "flow:cha01"} and set(res["statistics"]["val"]) == {"head:pw1"}
     assert json.loads((tmp_path / "pick" / "member.json").read_text())["realization"] == "1"
     assert [q.value for q in K.read_parameters(tmp_path / "pick" / "parameters.csv")] == [2.0, 10.0]
+
+
+def test_diagnose_pinned_and_collapsed(tmp_path, capsys):
+    """Iteration 0 spread over the prior; by iteration 2, k sits at its lower bound in most realizations and riv's
+    spread has collapsed; at iteration 3 everything has."""
+    from basinledger.__main__ import main
+    p, _ = pest_case(tmp_path)
+    params = K.read_parameters(p)
+    m = tmp_path / "master"
+    m.mkdir()
+    rng = np.random.default_rng(3)
+    names = [str(i) for i in range(20)]
+    k0, r0 = 10 ** rng.uniform(np.log10(0.5), np.log10(5), 20), 10 ** rng.uniform(-1, 1, 20)
+    ensemble_csv(m / "basin.0.par.csv", names, ["k", "riv"], np.c_[k0, r0])
+    k2 = np.where(np.arange(20) < 14, 0.5, 2.0)
+    ensemble_csv(m / "basin.2.par.csv", names, ["k", "riv"], np.c_[k2, 1.0 + 1e-4 * rng.normal(size=20)])
+    ensemble_csv(m / "basin.3.par.csv", names, ["k", "riv"], np.c_[2.0 + 1e-6 * np.arange(20), np.full(20, 1.0)])
+    (m / "basin.phi.actual.csv").write_text("iteration,total_runs,mean,standard_deviation,min,max," + ",".join(names)
+                                            + "\n" + "".join(f"{i},20,1,1,1,1," + ",".join(["100.0"] * 20) + "\n"
+                                                              for i in (0, 2, 3)))
+    d = K.diagnose(m, "basin", params)
+    it0, it2, it3 = (d["iterations"][i] for i in (0, 2, 3))
+    assert not it0["pinned"] and not it0["collapsed"] and it0["parameters"]["k"]["spread_of_prior"] == 1.0
+    assert it2["pinned"] == ["k"] and it2["parameters"]["k"]["at_lower"] == 0.7 and it2["collapsed"] == ["riv"]
+    assert it3["ensemble_collapsed"] and it3["phi"]["mean"] == 100.0
+    assert d["iterations"][2]["parameters"]["k"]["median"] == pytest.approx(0.5)
+    lines = K.diagnosis_lines(d)
+    assert "pinned at a bound: k (lower)" in lines[1] and "THE ENSEMBLE COLLAPSED" in lines[2]
+    assert main(["diagnose", str(m), "basin", str(p), "--json", str(tmp_path / "d.json")]) == 1
+    assert "iteration 3" in capsys.readouterr().out and (tmp_path / "d.json").exists()
+    with pytest.raises(FileNotFoundError):
+        K.diagnose(tmp_path, "basin", params)

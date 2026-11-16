@@ -16,6 +16,9 @@
   lambda 100 times PEST++'s own, `restart_files` for control files written elsewhere). `write_pest_files` now starts
   with lambda tests on a subset spread over the objective and automatic adaptive localization (`IES_OPTIONS`;
   `options` changes them). `read_parameters` puts a value PEST++ wrote a hair past a bound on it (`on_bounds`).
+- `basinledger diagnose MASTER CASE parameters.csv` (`calibration.diagnose`): each IES iteration's parameters pinned
+  at a bound, spreads collapsed against the prior's, and an ensemble collapsed onto one point, with the objective's
+  spread; exit code 1 when the last iteration has any.
 
 ## 0.10.0 (2026-11-16)
 

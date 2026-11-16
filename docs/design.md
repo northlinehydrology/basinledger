@@ -1063,6 +1063,13 @@ An example's `fetch.py` loads them into its cache, with their source and retriev
   - PEST++ writes a log-transformed parameter at its bound as 10^log10(x), which can land a hair past it (surlag
     0.049999999 against SWAT+'s 0.05). `read_parameters` puts a value within 1e-6 of a bound on it
     (`on_bounds`); further out is refused.
+  - **Reading the ensemble after each iteration** (`diagnose`, `basinledger diagnose MASTER CASE parameters.csv`):
+    each parameter's median, its shares of realizations at each bound and its spread against the prior's (in log10
+    where log-transformed); flagged when half the realizations sit at one bound (pinned) or the spread fell below a
+    tenth of the prior's (collapsed) [A: both thresholds], and the ensemble as collapsed when every spread did. A
+    study's lesson: pinned parameters and a collapsed spread are first a sign of a build or structure error (a basin
+    closed at its divide could only lose water as ET, and its fit pushed four parameters to bounds), and only then of
+    a range to widen. The command exits with 1 when the last iteration has a flag, so it can stop a script.
   - The adjustable parameters are those the feedback touches: streambed conductance, aquifer hydraulic conductivity
     and specific yield near streams, and SWAT+'s percolation and channel parameters.
   - IES gives an ensemble, so results can carry its spread.
