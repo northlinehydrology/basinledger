@@ -7,6 +7,10 @@
   `base_flow_series`) and `et` by calendar year (SWAT+'s ET over its land and lakes, `swatplus_et`; the forward model
   asks SWAT+ for the daily files). A month or year is scored only whole. The gage's side of base flow by month:
   `monthly_base_flow` (Eckhardt's filter with the gage's recession constant, `recession_constant`).
+- Weights balanced by family (`balance_weights`, on an observation table `balanced`, written back by
+  `write_observations`): each family (flow with its log, base flow, heads, ET, or a study's own) makes a set share of
+  the objective at the start, the objective kept; a family can be weighted by a nominal error instead of its starting
+  misfit.
 
 ## 0.10.0 (2026-11-16)
 

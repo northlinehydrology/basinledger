@@ -1008,6 +1008,16 @@ from a study's stage scripts):
 A month or a year is scored only when all its days are in the run. Statistics follow the kind: NSE, KGE and percent
 bias for flow and base flow, NSE on the logs, ET's mean error, percent bias and the years' correlation.
 
+**Weights balanced by family** (built Nov 16, 2026). Left to their counts, the most numerous observations decide the
+fit: a study's 1,462 days of flow outweighed its 24 months of base flow and 151 wells. `balance_weights` scales each
+family's weights (flow with its log, base flow, heads, ET, or families of a study's own) so that it makes a set share
+of the objective at the starting parameters, keeping the objective those families had together and the weights'
+proportions within each family. A family whose starting misfit may be small by chance (ET against a satellite
+estimate) can be weighted by a nominal error instead: its share is then what a miss of that size in every
+observation would weigh (a study: a 10% miss in every year, a tenth of the objective). Unweighted observations stay
+unweighted. `balanced` does it on an observation table from the forward model's values at the start, and
+`write_observations` writes the table back for `write_pest_files`.
+
 An example's `fetch.py` loads them into its cache, with their source and retrieval date:
 
 - **USGS streamflow:** daily values from the National Water Information System. Each gage is matched to its

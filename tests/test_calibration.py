@@ -508,3 +508,67 @@ def test_pilot_points_settings_read(tmp_path):
     (tmp_path / "y.toml").write_text(base + '\n[calibration]\npilot_points = "pp.csv"\n')
     with pytest.raises(ValueError, match="pilot_points is \\{file, range, nugget\\}"):
         C.load(tmp_path / "y.toml")
+
+
+# ---------- weights balanced by family ----------
+
+def test_balance_weights_sets_each_familys_share():
+    rng = np.random.default_rng(1)
+    fam = ["flow"] * 1000 + ["base_flow"] * 24 + ["head"] * 150 + [None] * 5
+    w = np.r_[np.ones(1000), np.full(24, 2.0), np.full(150, 0.5), np.ones(5)]
+    w[:10] = 0.0  # unweighted days stay so
+    r = rng.normal(size=len(fam))
+    out = K.balance_weights(w, r, fam, {"flow": 1 / 3, "base_flow": 1 / 3, "head": 1 / 3})
+    before, after = K.phi_by_family(w, r, fam), K.phi_by_family(out, r, fam)
+    assert sum(after.values()) == pytest.approx(sum(before.values()))     # the objective as it was
+    assert after["flow"] == pytest.approx(after["base_flow"]) == pytest.approx(after["head"])
+    assert (out[:10] == 0).all() and (out[-5:] == 1).all()                 # unweighted, and not in a family
+    # within a family the weights keep their proportions
+    assert out[24 + 1000 - 24] / out[1000 + 1] == pytest.approx(w[24 + 1000 - 24] / w[1000 + 1])
+
+
+def test_balance_weights_with_a_nominal_error_matches_a_studys_rule():
+    """A study's rule (Nov 13, 2026): flow, base flow and heads a third each of their objective at the start, and ET
+    weighted so that a 10% miss in every year would be a tenth of the whole. ET's weights start as 1 / value."""
+    rng = np.random.default_rng(2)
+    n = {"flow": 50, "base_flow": 12, "head": 20, "et": 9}
+    fam = [f for f, k in n.items() for _ in range(k)]
+    val = np.r_[rng.uniform(1, 5, 82), rng.uniform(500, 650, 9)]
+    w = np.r_[rng.uniform(0.5, 2, 82), 1 / val[82:]]
+    r = rng.normal(size=91)
+    out = K.balance_weights(w, r, fam, {"flow": 0.3, "base_flow": 0.3, "head": 0.3, "et": 0.1}, {"et": 0.1}, val)
+    phi = K.phi_by_family(w, r, fam)
+    target = (phi["flow"] + phi["base_flow"] + phi["head"]) / 3
+    for f in ("flow", "base_flow", "head"):   # the study's: each family scaled to the mean
+        idx = [i for i, x in enumerate(fam) if x == f]
+        assert out[idx] == pytest.approx(w[idx] * np.sqrt(target / phi[f]), rel=1e-12)
+    et_w = np.sqrt(0.1 / 0.9 * 3 * target / (9 * 0.1 ** 2)) / val[82:]
+    assert out[82:] == pytest.approx(et_w, rel=1e-12)
+
+
+@pytest.mark.parametrize("shares, nominal, refused", [
+    ({"flow": 0.5, "head": 0.4}, None, "add to 1"),
+    ({"flow": 0.5, "head": 0.5}, {"et": 0.1}, "no share"),
+    ({"flow": 0.5, "et": 0.5}, None, "no weighted observations"),
+    ({"flow": 0.5, "head": 0.5}, {"flow": 0.1, "head": 0.1}, "at least one family"),
+])
+def test_balance_weights_refusals(shares, nominal, refused):
+    with pytest.raises(ValueError, match=refused):
+        K.balance_weights([1, 1, 1], [0.1, 0.2, 0.3], ["flow", "head", "head"], shares, nominal, [1, 2, 3])
+
+
+def test_balance_weights_refuses_an_exact_fit():
+    with pytest.raises(ValueError, match="fits exactly"):
+        K.balance_weights([1, 1], [0.0, 0.2], ["flow", "head"], {"flow": 0.5, "head": 0.5})
+
+
+def test_balanced_observations_and_their_table(tmp_path):
+    obs = [K.Observation("q1", "flow", "c", "2010-01-01", 1.0), K.Observation("l1", "log_flow", "c", "2010-01-01", 0.0),
+           K.Observation("h1", "head", "w", "2010-01-01", 90.0, 2.0), K.Observation("v", "flow", "c", "2010-01-02", 1.0,
+                                                                                    0.0)]
+    out = K.balanced(obs, [1.5, 0.2, 89.0, 7.0], {"flow": 0.5, "head": 0.5})
+    assert out[3].weight == 0.0 and out[0].name == "q1"
+    phi = K.phi_by_family([o.weight for o in out], [0.5, 0.2, -1.0, 6.0], ["flow", "flow", "head", None])
+    assert phi["flow"] == pytest.approx(phi["head"])
+    back = K.read_observations(K.write_observations(tmp_path / "o.csv", out))
+    assert [o.weight for o in back] == [o.weight for o in out]  # at full precision

@@ -14,7 +14,9 @@ Built:
 - the example's own parameter set, applied on every run (``[calibration] parameters``), with the forward model's
   values in place of any it names;
 - PEST++ IES files (``write_pest_files``): the control file, a template for the parameter table and an instruction
-  file for the simulated values; the forward model as the model command (``python -m basinledger forward``).
+  file for the simulated values; the forward model as the model command (``python -m basinledger forward``);
+- weights balanced by family (``balance_weights``, ``balanced``), so each family of observations (flow, base flow,
+  heads, ET) makes a set share of the objective at the start.
 
 Not built yet (docs/design.md, Calibration):
 - water users' parameters (set from the applicant's data in each user's config, not calibrated);
@@ -530,6 +532,92 @@ def statistics(observations: list[Observation], sim: np.ndarray) -> dict[str, di
                   "rmse_over_range": rmse(s, o) / rng if rng > 0 else float("nan")}
         out[f"{kind}:{key[1]}"] = {"n": n, **st}
     return out
+
+
+def balance_weights(weights, residuals, families, shares: dict[str, float], nominal: dict[str, float] | None = None,
+                    values=None) -> np.ndarray:
+    """Weights scaled so each family of observations makes a set share of the objective (phi, the sum of squared
+    weighted residuals) at the starting parameters. Otherwise the family with the most observations decides the fit:
+    1,462 days of flow outweigh 24 months of base flow and 151 wells.
+
+    ``weights``, ``residuals`` (simulated less observed, at the start) and ``families`` (each observation's family, or
+    None to leave it as it is) are one entry per observation; ``shares``: family -> its share of the objective, adding
+    to 1. Observations with no weight keep none.
+
+    ``nominal``: family -> a relative error used in place of the family's residuals at the start, for a family whose
+    starting misfit may be small by chance (ET against a satellite estimate, say: its share is then what a miss of that
+    size in every observation would weigh). Its residuals are ``nominal`` times the observed ``values``.
+
+    The families scaled by their residuals keep the objective they had together: with phi_f each family's at the start
+    and S the sum of their shares, the objective is G = sum(phi_f) / S, and each family is scaled to share_f x G."""
+    w = np.asarray(weights, float).copy()
+    r = np.asarray(residuals, float)
+    fam = np.asarray([f if f is not None else "" for f in families], dtype=object)
+    nominal = nominal or {}
+    if abs(sum(shares.values()) - 1.0) > 1e-9 or min(shares.values()) <= 0:
+        raise ValueError(f"balance_weights: shares are above 0 and add to 1, not {shares}")
+    if set(nominal) - set(shares):
+        raise ValueError(f"balance_weights: nominal families {sorted(set(nominal) - set(shares))} have no share")
+    if nominal and values is None:
+        raise ValueError("balance_weights: a nominal error needs the observed values")
+    v = None if values is None else np.asarray(values, float)
+    phi = {}
+    for f in shares:
+        on = (fam == f) & (w != 0)
+        if not on.any():
+            raise ValueError(f"balance_weights: family {f!r} has no weighted observations")
+        res = nominal[f] * v[on] if f in nominal else r[on]
+        if not np.isfinite(res).all():
+            raise ValueError(f"balance_weights: family {f!r} has residuals that aren't numbers")
+        phi[f] = float(np.sum((w[on] * res) ** 2))
+        if phi[f] == 0:
+            raise ValueError(f"balance_weights: family {f!r} fits exactly at the start; give it a nominal error")
+    fitted = [f for f in shares if f not in nominal]
+    if not fitted:
+        raise ValueError("balance_weights: at least one family is scaled by its residuals")
+    total = sum(phi[f] for f in fitted) / sum(shares[f] for f in fitted)
+    for f in shares:
+        on = fam == f
+        w[on] *= np.sqrt(shares[f] * total / phi[f])
+    return w
+
+
+def phi_by_family(weights, residuals, families) -> dict[str, float]:
+    """The objective's parts (sum of squared weighted residuals) by family."""
+    w, r = np.asarray(weights, float), np.asarray(residuals, float)
+    out: dict[str, float] = {}
+    for f, x in zip(families, (w * r) ** 2):
+        if f is not None:
+            out[f] = out.get(f, 0.0) + float(x)
+    return out
+
+
+def observation_family(o: Observation) -> str:
+    """An observation's family by default: flow and its log together, the others by kind."""
+    return "flow" if o.kind in ("flow", "log_flow") else o.kind
+
+
+def balanced(observations: list[Observation], sim, shares: dict[str, float], nominal: dict[str, float] | None = None,
+             family=observation_family) -> list[Observation]:
+    """The observations with ``balance_weights``' weights, families by ``family`` (default: flow with log flow, then
+    by kind; return None to leave an observation alone), at the simulated values ``sim`` (the forward model's at the
+    starting parameters)."""
+    import dataclasses
+    fam = [family(o) if o.weight else None for o in observations]
+    fam = [f if f in shares else None for f in fam]
+    w = balance_weights([o.weight for o in observations], np.asarray(sim, float) - [o.value for o in observations],
+                        fam, shares, nominal, [o.value for o in observations])
+    return [dataclasses.replace(o, weight=float(x)) for o, x in zip(observations, w)]
+
+
+def write_observations(path: Path, observations: list[Observation]) -> Path:
+    """An observations table (module docstring), weights at full precision."""
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["name", "kind", "object", "date", "value", "weight", "source"])
+        for o in observations:
+            w.writerow([o.name, o.kind, o.object, o.date, repr(o.value), repr(o.weight), o.source])
+    return Path(path)
 
 
 def run_forward_model(config: str | Path, parameters: Path | None, observations: Path, out: Path,
