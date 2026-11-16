@@ -1097,7 +1097,8 @@ Reading them needs the `checks` extra (rasterio, pyproj, shapely). Tested on sma
   - IES gives an ensemble, so results can carry its spread.
 - **Shared machines:** calibration runs are parallel, and are held to the cores that are free.
 
-**The order, for an example with SWAT+ and MODFLOW 6** (Andrew, November 5, 2026; Plaster Creek first):
+**The order, for an example with SWAT+ and MODFLOW 6** (Andrew, November 5, 2026; Plaster Creek first; a guide with
+the reasons and the functions for each step, from a study that ran it: calibration-guide.md):
 
 1. **SWAT+ alone,** against streamflow: land, soil and channel parameters. SWAT+'s own aquifer parameters (alpha_bf,
    delay) are a stand-in that the coupled run replaces.

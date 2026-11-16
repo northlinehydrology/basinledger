@@ -215,7 +215,9 @@ uv run python -m basinledger compare runs/old runs/new               # two runs'
 ```
 
 `forward` is the forward model PEST++ runs. `calibration.write_pest_files(basin.toml, parameters.csv,
-observations.csv, folder)` writes the control file, the template and the instructions that call it.
+observations.csv, folder)` writes the control file, the template and the instructions that call it. How to calibrate
+coupled SWAT+ and MODFLOW 6 in stages (SWAT+ alone, then MODFLOW 6 under SWAT+'s recharge, then both jointly), why,
+and the checks before and after: [docs/calibration-guide.md](docs/calibration-guide.md).
 
 Or from Python:
 

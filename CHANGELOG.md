@@ -28,6 +28,8 @@
   cache and are fetched only when asked.
 - Reproduction between versions, a seventh testing tier: `basinledger compare OLD NEW` (`reproduce.py`) compares two
   runs' `series.csv` and `ledger.csv` column by column, bit for bit, with exit code 1 on any difference.
+- docs/calibration-guide.md: calibrating coupled SWAT+ and MODFLOW 6 in stages (SWAT+ alone, MODFLOW 6 one way under
+  SWAT+'s recharge, then jointly), why, the checks before calibrating and the functions for each step.
 
 ## 0.10.0 (2026-11-16)
 
