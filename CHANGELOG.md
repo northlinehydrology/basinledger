@@ -11,6 +11,11 @@
   `write_observations`): each family (flow with its log, base flow, heads, ET, or a study's own) makes a set share of
   the objective at the start, the objective kept; a family can be weighted by a nominal error instead of its starting
   misfit.
+- PEST++ IES's ensembles: `read_ensemble`, `median_member` (on log10 where log-transformed), `validate_member` (the
+  pick run over the whole period and scored by period, `statistics_by_period`), `restart` (from an iteration, a
+  lambda 100 times PEST++'s own, `restart_files` for control files written elsewhere). `write_pest_files` now starts
+  with lambda tests on a subset spread over the objective and automatic adaptive localization (`IES_OPTIONS`;
+  `options` changes them). `read_parameters` puts a value PEST++ wrote a hair past a bound on it (`on_bounds`).
 
 ## 0.10.0 (2026-11-16)
 

@@ -1044,6 +1044,25 @@ An example's `fetch.py` loads them into its cache, with their source and retriev
     2026). Parameters start at their table values within their bounds, log-transformed where the table says;
     observations keep their weights, grouped by kind and site; `ies_num_reals` sets the ensemble. The files are
     checked against each other in the tests; PEST++ itself isn't run there.
+  - Since Nov 16, 2026 the control file starts with the wide-prior settings a study's joint calibration needed
+    (`IES_OPTIONS`): lambda tests on 12 realizations spread over the ensemble's objective (`ies_subset_how
+    phi_based`), and automatic adaptive localization (`ies_autoadaloc`). With 42 realizations, 26 parameters and 6,841
+    observations, random subsets of 10% judged improving steps bad against the whole ensemble's mean twice, and
+    without localization the ensemble's spurious correlations drove every upgraded realization onto one extreme
+    point. `options` changes or removes them.
+  - **The pick** (`validate_member`): an iteration's median-parameter realization (`median_member`, the
+    realization closest to the ensemble's median parameters, each scaled by its spread, in log10 where
+    log-transformed), run by the forward model over the example's whole period and scored by period
+    (`statistics_by_period`, e.g. calibration and validation years; a calibration may run only its own years). A
+    real member, not the median vector, whose values were never run together.
+  - **Restarts** (`restart`): a stopped run carried on from an iteration's ensembles, no runs repeated unless the
+    model changed since (`rerun`), from a lambda sized to the objective: 100 times PEST++'s own first lambda,
+    10^floor(log10(mean phi / 2n)) [A] (the study's restart from PEST++'s own collapsed; 100 times held), with the
+    wide-prior settings. `restart_files` makes the files for a control file written elsewhere (pyEMU's) and returns
+    the options to set.
+  - PEST++ writes a log-transformed parameter at its bound as 10^log10(x), which can land a hair past it (surlag
+    0.049999999 against SWAT+'s 0.05). `read_parameters` puts a value within 1e-6 of a bound on it
+    (`on_bounds`); further out is refused.
   - The adjustable parameters are those the feedback touches: streambed conductance, aquifer hydraulic conductivity
     and specific yield near streams, and SWAT+'s percolation and channel parameters.
   - IES gives an ensemble, so results can carry its spread.

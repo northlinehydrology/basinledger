@@ -70,7 +70,8 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   (swatplus-bmi 0.9.0), MODFLOW 6 as multipliers on package values everywhere, by layer or by zone; and PEST++ IES
   files with Basin Ledger's forward model as the model command, scoring daily flow and its log, heads, monthly base
   flow (the gage's by Eckhardt's filter against groundwater discharge to the streams) and SWAT+'s annual ET, with
-  weights balanced so each family makes a set share of the objective;
+  weights balanced so each family makes a set share of the objective; PEST++ IES's ensembles read for the pick (the
+  median-parameter member run over the whole period) and for a restart from an iteration;
 
 Examples:
 
@@ -323,7 +324,7 @@ volumes the hydrologic models take. See [docs/design.md](docs/design.md#water-us
 | Groundwater into the soil | for each rule and cap, what leaves MODFLOW 6's cells is what SWAT+'s layers receive the next day; the whole basin closes; a restart carries what is due; a water table below every profile changes nothing, bit for bit |
 | Restarts and scenarios | saved after a warm-up and carried on, runs match unbroken runs bit for bit; a case with no change matches the baseline |
 | Start-up warnings | soils that start empty, and a warm-up whose soils haven't settled, are warned of, not stopped |
-| Command line, calibration | outputs and status written; statistics on known values; the forward model writes simulated values at observations, flow by day and its log, base flow by month from the ledger and ET by year from SWAT+'s daily files, a month or year scored only whole; balanced weights give each family its share and keep the objective |
+| Command line, calibration | outputs and status written; statistics on known values; the forward model writes simulated values at observations, flow by day and its log, base flow by month from the ledger and ET by year from SWAT+'s daily files, a month or year scored only whole; balanced weights give each family its share and keep the objective; the median member picked on log scales where log-transformed and run over the whole period; a restart's files and options; values a hair past a bound put on it |
 | Calibration parameters | SWAT+ changes reach the run's `calibration.cal` after the project's own rows, and changes SWAT+ wouldn't make are refused; MODFLOW 6 multipliers everywhere, by layer and by zone, on arrays and list packages (SFR's bed included); a zero change and a multiplier of one give the plain coupled run bit for bit; restarts with parameters match; PEST++ files' template, instructions and control data agree |
 
 ## Prior work

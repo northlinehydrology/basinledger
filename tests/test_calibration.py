@@ -376,7 +376,13 @@ def test_pest_files(tmp_path):
     cmd = lines[sec["* model command line"] + 1]
     assert cmd.startswith("python -m basinledger forward ") and cmd.endswith("simulated.csv --run-folder runs")
     assert Path(cmd.split()[4]).is_absolute()
-    assert lines[-1] == "++ ies_num_reals(20)" and (d / "observations.csv").exists()
+    assert lines[-4:] == ["++ ies_num_reals(20)", "++ ies_subset_how(phi_based)", "++ ies_subset_size(12)",
+                          "++ ies_autoadaloc(true)"] and (d / "observations.csv").exists()
+    # options beside the wide-prior defaults, None removing one
+    pst = K.write_pest_files(ROOT / "examples" / "synthetic" / "two_way.toml", p, o, tmp_path / "pest2",
+                             python="python", options={"ies_autoadaloc": None, "ies_bad_phi_sigma": 2.0})
+    assert pst.read_text().splitlines()[-3:] == ["++ ies_subset_how(phi_based)", "++ ies_subset_size(12)",
+                                                 "++ ies_bad_phi_sigma(2.0)"]
 
 
 @pytest.mark.parametrize("rows, refused", [
@@ -572,3 +578,105 @@ def test_balanced_observations_and_their_table(tmp_path):
     assert phi["flow"] == pytest.approx(phi["head"])
     back = K.read_observations(K.write_observations(tmp_path / "o.csv", out))
     assert [o.weight for o in back] == [o.weight for o in out]  # at full precision
+
+
+# ---------- PEST++ IES: bounds, ensembles, the pick, restarts ----------
+
+def test_on_bounds():
+    b = {"surlag": (0.05, 12.0), "cn2": (-25.0, 25.0)}
+    assert K.on_bounds({"surlag": 0.049999999, "cn2": 25.0000000001, "x": 3.0}, b) == {"surlag": 0.05, "cn2": 25.0,
+                                                                                      "x": 3.0}
+    with pytest.raises(ValueError, match="outside"):
+        K.on_bounds({"surlag": 0.0499}, b)
+
+
+def test_read_parameters_puts_a_hair_past_on_the_bound(tmp_path):
+    p = tmp_path / "parameters.csv"
+    p.write_text("name,model,target,value,lower,upper,transform\nsurlag,swatplus,surlag:absval,0.049999999,0.05,12,log\n")
+    assert K.read_parameters(p)[0].value == 0.05
+
+
+def ensemble_csv(path, names, cols, values):
+    path.write_text(",".join(["real_name", *cols]) + "\n"
+                    + "".join(",".join([n, *map(repr, v)]) + "\n" for n, v in zip(names, values)))
+    return path
+
+
+def test_median_member(tmp_path):
+    # k spreads over decades: on a linear scale b's k is near the median's, on a log scale it is not, and c's sy is
+    e = K.read_ensemble(ensemble_csv(tmp_path / "e.csv", list("abcde"), ["K", "Sy"],
+                                     [[1.0, 0.2], [2.0, 0.25], [10.0, 0.27], [500.0, 0.2], [1000.0, 0.4]]))
+    assert e.columns == ["k", "sy"] and e.row("c") == {"k": 10.0, "sy": 0.27}
+    assert K.median_member(e) == "b" and K.median_member(e, {"k"}) == "c"
+    e2 = K.read_ensemble(K.write_ensemble(tmp_path / "e2.csv", e))
+    assert e2.realizations == e.realizations and (e2.values == e.values).all()
+    with pytest.raises(ValueError, match="at or below 0"):
+        K.median_member(K.Ensemble(["a"], ["k"], np.array([[0.0]])), {"k"})
+
+
+def test_statistics_by_period():
+    obs = [K.Observation("q1", "flow", "c", "2010-12-31", 1.0), K.Observation("q2", "flow", "c", "2011-01-01", 2.0),
+           K.Observation("b", "base_flow", "c", "2010-12", 1.0), K.Observation("e", "et", "basin", "2011", 1.0)]
+    st = K.statistics_by_period(obs, [1.0, 2.5, 1.0, 1.1], {"cal": ("2010-01-01", "2010-12-31"),
+                                                              "val": ("2011-01-01", "2011-12-30")})
+    assert set(st["cal"]) == {"flow:c", "base_flow:c"} and st["cal"]["flow:c"]["n"] == 1
+    assert set(st["val"]) == {"flow:c"}  # 2011's ET isn't all inside
+
+
+def pest_case(tmp_path):
+    p = tmp_path / "parameters.csv"
+    p.write_text("name,model,target,value,lower,upper,transform\nk,modflow6,npf.k:all,2,0.5,5,log\n"
+                 "riv,modflow6,riv.cond:all,1,0.1,10,log\n")
+    o = tmp_path / "observations.csv"
+    o.write_text("name,kind,object,date,value,weight,source\nh1,head,pw1,2010-02-01,88.5,1,t\n"
+                 "h2,head,pw1,2010-02-02,88.6,0,t\nq1,flow,cha01,2010-02-01,0.002,10,t\n")
+    return p, o
+
+
+def test_restart_from_an_iteration(tmp_path):
+    p, o = pest_case(tmp_path)
+    pst = K.write_pest_files(ROOT / "examples" / "synthetic" / "two_way.toml", p, o, tmp_path / "pest",
+                             python="python", iterations=3)
+    m = tmp_path / "master"
+    m.mkdir()
+    ensemble_csv(m / "basin.2.par.csv", ["0", "1", "base"], ["k", "riv"], [[1.0, 2.0], [3.0, 0.5], [2.0, 1.0]])
+    ensemble_csv(m / "basin.2.obs.csv", ["0", "1", "base"], ["h1", "h2", "q1"], [[88.0, 88.1, 0.001]] * 3)
+    opts = K.restart(pst, m, 2, 4)
+    d = pst.parent
+    lines = pst.read_text().splitlines()
+    assert lines[lines.index("* control data") + 7].split()[0] == "4"
+    pp = [ln for ln in lines if ln.startswith("++")]
+    assert "++ ies_par_en(restart.par.csv)" in pp and "++ ies_restart_obs_en(restart.obs.csv)" in pp
+    assert "++ ies_initial_lambda(-100.0)" in pp and "++ ies_autoadaloc(true)" in pp and "++ ies_no_noise(false)" in pp
+    assert len(pp) == len({x.split("(")[0] for x in pp})  # each option once
+    noise = K.read_ensemble(d / "restart.noise.csv")
+    assert noise.realizations == ["0", "1", "base"] and noise.row("1") == {"h1": 88.5, "h2": 88.6, "q1": 0.002}
+    assert (d / "restart.par.csv").read_text() == (m / "basin.2.par.csv").read_text()
+    assert opts["ies_initial_lambda"] == -100.0
+    # the model changed: the ensemble runs again, and the outputs aren't offered
+    K.restart(pst, m, 2, 2, rerun=True, lambda_factor=10)
+    pp = [ln for ln in pst.read_text().splitlines() if ln.startswith("++")]
+    assert not any("ies_restart_obs_en" in x for x in pp) and not (d / "restart.obs.csv").exists()
+    assert "++ ies_initial_lambda(-10.0)" in pp
+    with pytest.raises(FileNotFoundError, match="iteration 5"):
+        K.restart(pst, m, 5, 2)
+
+
+@pytest.mark.slow
+def test_validate_member(tmp_path, swatplus):
+    """The median member run over the whole period by the forward model, scored by period."""
+    import json
+    import shutil
+    d = tmp_path / "synthetic"
+    shutil.copytree(ROOT / "examples" / "synthetic", d, ignore=shutil.ignore_patterns("__marimo__", "maps"))
+    cfg = d / "two_way.toml"
+    cfg.write_text(cfg.read_text().replace("[run]\n", "[run]\ndays = 40\n"))
+    p, o = pest_case(tmp_path)
+    e = ensemble_csv(tmp_path / "it.par.csv", ["0", "1", "2"], ["k", "riv"],
+                     [[0.5, 0.1], [2.0, 1.000000000001 * 10], [5.0, 10.0]])
+    res = K.validate_member(cfg, p, e, o, tmp_path / "pick", {"cal": ("2010-01-01", "2010-02-01"),
+                                                             "val": ("2010-02-02", "2010-02-09")})
+    assert res["realization"] == "1" and res["parameters"] == {"k": 2.0, "riv": 10.0}  # put on its bound
+    assert set(res["statistics"]["cal"]) == {"head:pw1", "flow:cha01"} and set(res["statistics"]["val"]) == {"head:pw1"}
+    assert json.loads((tmp_path / "pick" / "member.json").read_text())["realization"] == "1"
+    assert [q.value for q in K.read_parameters(tmp_path / "pick" / "parameters.csv")] == [2.0, 10.0]

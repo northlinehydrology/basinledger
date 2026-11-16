@@ -16,7 +16,11 @@ Built:
 - PEST++ IES files (``write_pest_files``): the control file, a template for the parameter table and an instruction
   file for the simulated values; the forward model as the model command (``python -m basinledger forward``);
 - weights balanced by family (``balance_weights``, ``balanced``), so each family of observations (flow, base flow,
-  heads, ET) makes a set share of the objective at the start.
+  heads, ET) makes a set share of the objective at the start;
+- PEST++ IES's ensembles read and used: the median-parameter realization (``median_member``) run over the whole
+  period and scored by period (``validate_member``), and a stopped run carried on from an iteration (``restart``,
+  with a lambda sized to the objective and the wide-prior settings, ``IES_OPTIONS``); values PEST++ writes a hair
+  past a bound put on it (``on_bounds``).
 
 Not built yet (docs/design.md, Calibration):
 - water users' parameters (set from the applicant's data in each user's config, not calibrated);
@@ -142,9 +146,15 @@ class Observation:
 
 
 def read_parameters(path: Path) -> list[Parameter]:
+    """A parameter table. A value a hair past its bound, as PEST++ writes one at a log-transformed bound, is put on
+    the bound (``on_bounds``); one further out is refused."""
+    out = []
     with open(path, newline="") as f:
-        return [Parameter(r["name"], r["model"], r["target"], float(r["value"]), float(r["lower"]),
-                          float(r["upper"]), r.get("transform") or "none") for r in csv.DictReader(f)]
+        for r in csv.DictReader(f):
+            lo, hi = float(r["lower"]), float(r["upper"])
+            v = on_bounds({r["name"]: float(r["value"])}, {r["name"]: (lo, hi)})[r["name"]]
+            out.append(Parameter(r["name"], r["model"], r["target"], v, lo, hi, r.get("transform") or "none"))
+    return out
 
 
 def read_observations(path: Path) -> list[Observation]:
@@ -675,13 +685,15 @@ def _pest_name(kind: str, name: str) -> str:
 
 
 def write_pest_files(config: str | Path, parameters: Path, observations: Path, folder: Path, reals: int = 50,
-                     iterations: int = 3, python: str | None = None) -> Path:
+                     iterations: int = 3, python: str | None = None, options: dict | None = None) -> Path:
     """PEST++ IES files for an example, in ``folder``: ``parameters.csv.tpl`` (the parameter table with each value
     a PEST++ marker), ``simulated.csv.ins`` (where each observation's value is in the forward model's output), a copy
     of the observations, and ``basin.pst``, whose model command runs the forward model in the worker's own folder
     (``python -m basinledger forward``). Parameters start at their values in ``parameters``; observations carry their
     weights, grouped by kind and object. ``reals``: the ensemble's size; ``iterations``: IES's iterations
-    (NOPTMAX). Returns the control file."""
+    (NOPTMAX); ``options``: PEST++ options beside the wide-prior defaults (``IES_OPTIONS``: lambda tests on a
+    subset spread over the objective, automatic adaptive localization), a value of None removing one. Returns the
+    control file."""
     import shutil
     import sys
 
@@ -740,10 +752,248 @@ def write_pest_files(config: str | Path, parameters: Path, observations: Path, f
         "parameters.csv.tpl parameters.csv",
         "simulated.csv.ins simulated.csv",
         f"++ ies_num_reals({reals})",
+        *[f"++ {k}({_pest_value(v)})" for k, v in ({**IES_OPTIONS, **(options or {})}).items() if v is not None],
     ]
     pst = folder / "basin.pst"
     pst.write_text("\n".join(lines) + "\n")
     return pst
+
+
+# ---------- PEST++ IES: ensembles, the median member, restarts ----------
+
+@dataclass
+class Ensemble:
+    """A PEST++ IES parameter or observation ensemble (``<case>.<iteration>.par.csv``, ``.obs.csv``): one row per
+    realization, one column per parameter or observation (PEST++'s lower-case names), values as the model sees them
+    (not log-transformed)."""
+    realizations: list[str]
+    columns: list[str]
+    values: np.ndarray
+
+    def row(self, realization: str) -> dict[str, float]:
+        return dict(zip(self.columns, self.values[self.realizations.index(str(realization))].tolist()))
+
+
+def read_ensemble(path: Path) -> Ensemble:
+    with open(path, newline="") as f:
+        rows = list(csv.reader(f))
+    return Ensemble([r[0] for r in rows[1:]], [c.lower() for c in rows[0][1:]],
+                    np.array([[float(x) for x in r[1:]] for r in rows[1:]], dtype=float).reshape(len(rows) - 1, -1))
+
+
+def write_ensemble(path: Path, ens: Ensemble) -> Path:
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["real_name", *ens.columns])
+        for name, v in zip(ens.realizations, ens.values):
+            w.writerow([name, *(repr(float(x)) for x in v)])
+    return Path(path)
+
+
+def median_member(ens: Ensemble, log: set[str] | frozenset = frozenset()) -> str:
+    """The realization closest to the ensemble's median parameters, each parameter scaled by its spread across the
+    ensemble (log10 for those named in ``log``, as PEST++ sees log-transformed parameters). A real model run, unlike
+    the median vector itself, whose parameters were never run together: the ensemble's central member, used as the
+    calibration's pick."""
+    x = ens.values.copy()
+    for j, c in enumerate(ens.columns):
+        if c in log:
+            if (x[:, j] <= 0).any():
+                raise ValueError(f"median_member: {c} is log-transformed and has values at or below 0")
+            x[:, j] = np.log10(x[:, j])
+    med = np.median(x, axis=0)
+    d = (((x - med) / (x.max(axis=0) - x.min(axis=0) + 1e-12)) ** 2).sum(axis=1)
+    return ens.realizations[int(np.argmin(d))]
+
+
+def on_bounds(values: dict[str, float], bounds: dict[str, tuple[float, float]], rel: float = 1e-6) -> dict[str, float]:
+    """Values a hair outside their bounds put back on them. PEST++ writes a log-transformed parameter at its bound
+    through 10**log10(x), which can land just past it (surlag 0.049999999 against 0.05, SWAT+'s own minimum, which
+    swatplus-bmi rightly refuses). Anything further out than ``rel`` of the bound (or of 1e-12, at a bound of 0) is a
+    real error and raises."""
+    out = dict(values)
+    for name, v in values.items():
+        if name not in bounds:
+            continue
+        lo, hi = bounds[name]
+        for b, past in ((lo, v < lo), (hi, v > hi)):
+            if past:
+                if abs(v - b) > rel * max(abs(b), 1e-12):
+                    raise ValueError(f"parameter {name}: {v} outside [{lo}, {hi}]")
+                out[name] = b
+    return out
+
+
+def read_phi(master: Path, case: str) -> dict[int, dict[str, float]]:
+    """Each iteration's objective by realization, from PEST++ IES's ``<case>.phi.actual.csv`` in ``master``."""
+    with open(Path(master) / f"{case}.phi.actual.csv", newline="") as f:
+        rows = list(csv.DictReader(f))
+    skip = {"iteration", "total_runs", "mean", "standard_deviation", "min", "max"}
+    return {int(r["iteration"]): {k: float(v) for k, v in r.items() if k not in skip and v not in ("", None)}
+            for r in rows}
+
+
+# A restart's starting lambda, as a multiple of PEST++ IES's own, 10^floor(log10(mean phi / (2 n))) over n weighted
+# observations (PEST++ manual, section 9.2.5; a negative ``ies_initial_lambda`` is read as that multiple). In a
+# wide-prior coupled calibration PEST++'s own (10 there) and the tests a decade either side barely damped the
+# ensemble's spurious correlations, and every upgraded realization collapsed onto one extreme point; 100 times it held
+# (one study, Nov 14, 2026: phi 574,000 over 6,841 observations, lambda 1,000) [A].
+RESTART_LAMBDA = 100.0
+
+
+# What a wide-prior coupled calibration starts with (the Nov 14, 2026 lessons, docs/calibration-guide.md): the lambda
+# tests on a subset spread over the ensemble's objective, not drawn at random (random subsets of 10% judged improving
+# steps bad against the whole ensemble's mean), and automatic adaptive localization from the first iteration (with
+# more observations than realizations, the ensemble's spurious correlations otherwise drive the upgrade).
+IES_OPTIONS = {"ies_subset_how": "phi_based", "ies_subset_size": 12, "ies_autoadaloc": True}
+
+
+def restart_files(folder: Path, master: Path, case: str, iteration: int, observed: dict[str, float],
+                  rerun: bool = False) -> dict[str, object]:
+    """Files for PEST++ IES to carry on from ``iteration``'s ensembles in ``master`` (``<case>.<iteration>.par.csv``
+    and ``.obs.csv``), copied into ``folder`` (the template the workers start from); returns the PEST++ options that
+    read them. The observation-plus-noise ensemble is the observed values under each realization's name (``observed``:
+    name -> value), so a run without noise carries on without it. ``rerun``: the model changed since, so PEST++ runs
+    the parameter ensemble again first instead of taking the outputs as they were."""
+    import shutil
+    folder, master = Path(folder), Path(master)
+    par = master / f"{case}.{iteration}.par.csv"
+    if not par.exists():
+        raise FileNotFoundError(f"{par}: no parameter ensemble for iteration {iteration}")
+    shutil.copyfile(par, folder / "restart.par.csv")
+    names = read_ensemble(folder / "restart.par.csv").realizations
+    cols = list(observed)
+    write_ensemble(folder / "restart.noise.csv",
+                   Ensemble(names, cols, np.tile([observed[c] for c in cols], (len(names), 1))))
+    # ies_no_noise off: the given observation ensemble is used as it is (it has no noise)
+    options: dict[str, object] = {"ies_par_en": "restart.par.csv", "ies_obs_en": "restart.noise.csv",
+                                  "ies_no_noise": False}
+    if rerun:
+        (folder / "restart.obs.csv").unlink(missing_ok=True)
+    else:
+        obs = master / f"{case}.{iteration}.obs.csv"
+        if not obs.exists():
+            raise FileNotFoundError(f"{obs}: no output ensemble for iteration {iteration} (rerun=True to run it again)")
+        shutil.copyfile(obs, folder / "restart.obs.csv")
+        options["ies_restart_obs_en"] = "restart.obs.csv"
+    return options
+
+
+def set_pest_options(pst: Path, options: dict[str, object], iterations: int | None = None,
+                     drop: tuple[str, ...] = ()) -> Path:
+    """PEST++ options (``++ name(value)`` lines) set in a control file Basin Ledger wrote (``write_pest_files``),
+    replacing any given before, the ones in ``drop`` removed, and NOPTMAX set to ``iterations`` if given."""
+    pst = Path(pst)
+    lines = pst.read_text().splitlines()
+    names = {k.lower() for k in options} | {k.lower() for k in drop}
+    lines = [ln for ln in lines if not (ln.startswith("++") and ln[2:].strip().split("(")[0].strip().lower() in names)]
+    if iterations is not None:
+        i = lines.index("* control data") + 7
+        f = lines[i].split()
+        lines[i] = " ".join([str(int(iterations)), *f[1:]])
+    lines += [f"++ {k}({_pest_value(v)})" for k, v in options.items()]
+    pst.write_text("\n".join(lines) + "\n")
+    return pst
+
+
+def _pest_value(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return repr(v) if isinstance(v, float) else str(v)
+
+
+def read_pest_observations(pst: Path) -> dict[str, tuple[float, float, str]]:
+    """Each observation in a control file Basin Ledger wrote: name -> (value, weight, group)."""
+    lines = Path(pst).read_text().splitlines()
+    a, b = lines.index("* observation data") + 1, lines.index("* model command line")
+    return {r.split()[0]: (float(r.split()[1]), float(r.split()[2]), r.split()[3]) for r in lines[a:b]}
+
+
+def restart(pst: Path, master: Path, iteration: int, iterations: int, rerun: bool = False,
+            lambda_factor: float = RESTART_LAMBDA, options: dict | None = None) -> dict[str, object]:
+    """Carry a stopped PEST++ IES run (control file ``pst``, written by ``write_pest_files``, its outputs in
+    ``master``) on from ``iteration``'s ensembles for ``iterations`` more, with no runs repeated unless ``rerun``.
+    The restart starts from a lambda sized to the objective, ``lambda_factor`` times PEST++'s own for the restarted
+    ensemble (``RESTART_LAMBDA``), with the wide-prior settings (``IES_OPTIONS``, then ``options``). Returns the
+    options set."""
+    pst = Path(pst)
+    case = pst.stem
+    obs = read_pest_observations(pst)
+    opts = restart_files(pst.parent, master, case, iteration, {k: v[0] for k, v in obs.items()}, rerun)
+    if lambda_factor <= 0:
+        raise ValueError("restart: lambda_factor is above 0")
+    opts |= IES_OPTIONS | {"ies_initial_lambda": -float(lambda_factor)} | dict(options or {})
+    set_pest_options(pst, opts, iterations, drop=("ies_restart_obs_en",) if rerun else ())
+    return opts
+
+
+def write_parameters(path: Path, params: list[Parameter]) -> Path:
+    """A parameter table (module docstring), values at full precision."""
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["name", "model", "target", "value", "lower", "upper", "transform"])
+        for p in params:
+            w.writerow([p.name, p.model, p.target, repr(p.value), repr(p.lower), repr(p.upper), p.transform])
+    return Path(path)
+
+
+def member_parameters(params: list[Parameter], ens: Ensemble, realization: str) -> list[Parameter]:
+    """The table ``params`` with one realization's values (by PEST++'s lower-case names), put on a bound where
+    PEST++ wrote them a hair past it (``on_bounds``)."""
+    row = ens.row(realization)
+    missing = [p.name for p in params if p.name.lower() not in row]
+    if missing:
+        raise KeyError(f"realization {realization}: no values for {missing}")
+    vals = on_bounds({p.name: row[p.name.lower()] for p in params}, {p.name: (p.lower, p.upper) for p in params})
+    return [Parameter(p.name, p.model, p.target, vals[p.name], p.lower, p.upper, p.transform) for p in params]
+
+
+def _in_window(o: Observation, a: str, b: str) -> bool:
+    """Whether all of an observation's days are within [a, b] (ISO dates)."""
+    first = o.date + ("-01-01" if len(o.date) == 4 else "-01" if len(o.date) == 7 else "")
+    last = (o.date + "-12-31" if len(o.date) == 4 else
+            f"{o.date}-{_days_in(o.date):02d}" if len(o.date) == 7 else o.date)
+    return a <= first and last <= b
+
+
+def statistics_by_period(observations: list[Observation], sim, periods: dict[str, tuple[str, str]]) -> dict:
+    """``statistics`` within each period (name -> first and last day, ISO); an observation counts in a period when
+    all its days are in it."""
+    sim = np.asarray(sim, float)
+    out = {}
+    for name, (a, b) in periods.items():
+        idx = [i for i, o in enumerate(observations) if _in_window(o, a, b)]
+        out[name] = statistics([observations[i] for i in idx], sim[idx]) if idx else {}
+    return out
+
+
+def validate_member(config: str | Path, parameters: Path, ensemble: Path, observations: Path, folder: Path,
+                    periods: dict[str, tuple[str, str]], realization: str | None = None) -> dict:
+    """The pick: an iteration's median-parameter realization (``median_member``, on log10 where the table says;
+    or ``realization``) run by the forward model over the whole period of ``config`` (a calibration may have run a
+    shorter one), and scored in each period (``statistics_by_period``; e.g. calibration and validation years) against
+    ``observations``, which may hold the validation's observations at no weight. Writes, in ``folder``, the member's
+    parameter table (``parameters.csv``), its simulated values and ``member.json`` (the realization, its parameters
+    and statistics); returns the last."""
+    import json
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    table = read_parameters(parameters)
+    ens = read_ensemble(ensemble)
+    pick = str(realization) if realization is not None else median_member(
+        ens, {p.name.lower() for p in table if p.transform == "log"})
+    member = member_parameters(table, ens, pick)
+    write_parameters(folder / "parameters.csv", member)
+    run_forward_model(config, folder / "parameters.csv", observations, folder / "simulated.csv", run="validate",
+                      run_folder=folder / "runs")
+    with open(folder / "simulated.csv", newline="") as f:
+        sim = np.array([float(r["simulated"]) for r in csv.DictReader(f)])
+    obs = read_observations(observations)
+    res = {"ensemble": str(ensemble), "realization": pick, "median_member": realization is None,
+           "parameters": {p.name: p.value for p in member}, "periods": {k: list(v) for k, v in periods.items()},
+           "statistics": statistics_by_period(obs, sim, periods)}
+    (folder / "member.json").write_text(json.dumps(res, indent=1))
+    return res
 
 
 USGS_DAILY = "https://api.waterdata.usgs.gov/ogcapi/v0/collections/daily/items"
