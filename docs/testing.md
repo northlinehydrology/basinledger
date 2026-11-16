@@ -29,10 +29,22 @@ across links").
 | 4. Faithfulness and settings | each model unchanged but for the coupling's settings; wrong settings refused; a start that can drift warned of | `tests/` (and swatplus-bmi's own suite) | CI |
 | 5. Real basins | every function on a real coupled model: a scenario matrix from a shared warm-up, each run closing, the effects in the right direction, the numbers recorded | the study's own repository, not here | on demand, after a change to the engine |
 | 6. Regression | tier 5's recorded summary compared with the last accepted one, with tolerances | the study repo | on demand |
+| 7. Reproduction between versions | a run made with one version of the tools (Basin Ledger, swatplus-bmi, SWAT+, MODFLOW 6) made again with another: `series.csv` and `ledger.csv` the same to the bit, or each difference measured (`basinledger compare`) | the study repo, with Basin Ledger's tool | after every upgrade |
 
 Tier 5 lives in the study, not in Basin Ledger, because the models are the study's (Basin Ledger is a tool, not a
 study). Its results are screening runs: the study's calibration stopped short of its targets, so it tests the engine,
 not the basin.
+
+## Tier 7: reproduction between versions
+
+A new version of a tool should change a study's numbers only where it means to. Tier 6 compares summaries within
+tolerances; tier 7 asks more: one short case of the study (a warm-up and a scenario, or a try run of the coupled
+models) is run again with the new versions into its own folder, from the same inputs, and the two runs' `series.csv`
+and `ledger.csv` are compared column by column (`reproduce.compare_outputs`, `basinledger compare OLD NEW`, exit code
+1 on any difference). The driver writes every value with `repr`, so the comparison is of the floats' bits: a sign
+of zero counts. Where a release means to change a result, the check names the columns that moved and by how much,
+and the release notes say why. A study's Nov 15 upgrade (swatplus-bmi 0.10.0 to 0.11.0) was checked this way, its
+base and campus cases the same to the bit. The tool's own test runs the synthetic example twice: bit for bit.
 
 ## Tier 1: what every run checks
 

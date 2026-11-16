@@ -6,6 +6,7 @@
     python -m basinledger check basin.toml [--baseline]
     python -m basinledger forward basin.toml parameters.csv observations.csv simulated.csv [--run-folder DIR]
     python -m basinledger diagnose MASTER CASE parameters.csv [--json OUT]
+    python -m basinledger compare OLD_RUN NEW_RUN [--json OUT]
 
 ``run`` steps the example's models through its period (or ``--days``), checking the ledger every day, and writes
 ledger.csv, series.csv and summary.json to the run's outputs folder. ``--baseline`` runs it without its water users.
@@ -18,7 +19,9 @@ runs (calibration.py): the parameter set applied, the example run, and its value
 ``--run-folder`` puts the run's files there instead of the example's run folder. ``diagnose`` reads each iteration's
 parameter ensemble a PEST++ IES run (control file ``CASE.pst``) wrote in ``MASTER``, against the parameter table it
 was set up with, and names the parameters pinned at a bound and the spreads that collapsed (calibration.diagnose);
-it exits with 1 if the last iteration has any.
+it exits with 1 if the last iteration has any. ``compare`` says whether two runs' ``series.csv`` and ``ledger.csv``
+are the same to the bit (reproduce.py), e.g. a study's run before and after a new version of the tools; it exits with
+1 if they aren't.
 """
 
 from __future__ import annotations
@@ -57,7 +60,15 @@ def main(argv=None) -> int:
     g.add_argument("case")
     g.add_argument("parameters")
     g.add_argument("--json", default=None, help="write the whole diagnosis here")
+    q = sub.add_parser("compare", help="two runs' outputs, bit for bit")
+    q.add_argument("old")
+    q.add_argument("new")
+    q.add_argument("--json", default=None, help="write the comparison here")
     a = ap.parse_args(argv)
+
+    if a.cmd == "compare":
+        from .reproduce import main as compare
+        return compare(a.old, a.new, a.json)
 
     if a.cmd == "diagnose":
         from .calibration import diagnose, diagnosis_lines, read_parameters

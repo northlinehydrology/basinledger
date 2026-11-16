@@ -26,6 +26,8 @@
   SSEBop (`ssebop_basin_mean`, `ssebop_series`, `et_check`), and a boundary's outside heads against USGS's national
   water table, Zell and Sanford 2020 (`water_table_depth`, `boundary_check`), by side of the basin. Downloads go to a
   cache and are fetched only when asked.
+- Reproduction between versions, a seventh testing tier: `basinledger compare OLD NEW` (`reproduce.py`) compares two
+  runs' `series.csv` and `ledger.csv` column by column, bit for bit, with exit code 1 on any difference.
 
 ## 0.10.0 (2026-11-16)
 
