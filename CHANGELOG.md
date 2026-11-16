@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Observations of more kinds, for the forward model, the statistics and the PEST++ files: `log_flow` by day,
+  `base_flow` by month (groundwater discharge to one coupled channel or all of them, from the ledger or the rivers;
+  `base_flow_series`) and `et` by calendar year (SWAT+'s ET over its land and lakes, `swatplus_et`; the forward model
+  asks SWAT+ for the daily files). A month or year is scored only whole. The gage's side of base flow by month:
+  `monthly_base_flow` (Eckhardt's filter with the gage's recession constant, `recession_constant`).
+
 ## 0.10.0 (2026-11-16)
 
 - `pip install basinledger` brings both models on Windows x86-64, Linux x86-64 (glibc 2.34 or later) and macOS 15 or

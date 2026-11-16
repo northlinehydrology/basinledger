@@ -990,7 +990,25 @@ it names.
 - A restart writes the parameters into the new run's files again (MODFLOW 6's; SWAT+'s saved state already has
   them), and matches the unbroken run bit for bit (tested).
 
-**Observations.** An example's `fetch.py` loads them into its cache, with their source and retrieval date:
+**Observations.** `observations.csv` has a kind per row, each scored on its own time step (built Nov 16, 2026,
+from a study's stage scripts):
+
+- `flow` and `log_flow` by day at a channel. The log (floored at 0.001 m3 s-1 [A]) lets low flows count, where a
+  large user shows;
+- `head` by day at a named head output;
+- `base_flow` by month (`YYYY-MM`), the month's mean groundwater discharge to one coupled channel or to `all` of
+  them: in a two-way run each channel's net exchange from the ledger (rivers or SFR, drains and lakes), in a one-way
+  run the river package's discharge (`base_flow_series`). The observed side is the gage's base flow by Eckhardt's
+  filter (BFImax 0.8 [A]) with its own recession constant (`monthly_base_flow`). The filter counts a lake's slow
+  release as base flow, so below lakes the target is high by that share;
+- `et` by calendar year (`YYYY`), SWAT+'s ET over its land and lakes by area (`swatplus_et`; the forward model asks
+  SWAT+ to print `basin_wb` and `reservoir` daily), against an independent estimate such as SSEBop (Checks before
+  calibration).
+
+A month or a year is scored only when all its days are in the run. Statistics follow the kind: NSE, KGE and percent
+bias for flow and base flow, NSE on the logs, ET's mean error, percent bias and the years' correlation.
+
+An example's `fetch.py` loads them into its cache, with their source and retrieval date:
 
 - **USGS streamflow:** daily values from the National Water Information System. Each gage is matched to its
   hydrofabric flowpath or nexus through the hydrofabric's gage crosswalk.

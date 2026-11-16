@@ -72,6 +72,28 @@ def test_forward_model(tmp_path, swatplus):
     assert float(rows2[1]["simulated"]) != float(rows[1]["simulated"])  # K five times the head moves
 
 
+@pytest.mark.slow
+def test_forward_model_base_flow_and_et(tmp_path, swatplus):
+    """The forward model scores a month of base flow from the exchange in the ledger, and a year of SWAT+'s ET from
+    the daily files it asks SWAT+ to print."""
+    import shutil
+    d = tmp_path / "synthetic"
+    shutil.copytree(ROOT / "examples" / "synthetic", d, ignore=shutil.ignore_patterns("__marimo__", "maps"))
+    cfg = d / "two_way.toml"
+    cfg.write_text(cfg.read_text().replace("[run]\n", "[run]\ndays = 365\n"))
+    o = tmp_path / "observations.csv"
+    o.write_text("name,kind,object,date,value,weight,source\nbf,base_flow,all,2010-03,0.001,1,t\n"
+                 "bf1,base_flow,cha01,2010-03,0.001,1,t\net,et,basin,2010,600,1,t\n"
+                 "lq,log_flow,cha01,2010-03-01,-5,1,t\n")
+    K.run_forward_model(cfg, None, o, tmp_path / "sim.csv", run_folder=tmp_path / "runs")
+    sim = {r["name"]: float(r["simulated"]) for r in csv.DictReader(open(tmp_path / "sim.csv"))}
+    run = tmp_path / "runs" / "calibration"
+    dates, et = K.swatplus_et(run / "swatplus")
+    assert len(dates) == 365 and sim["et"] == pytest.approx(sum(et)) and 100 < sim["et"] < 2000
+    assert sim["bf"] == sim["bf1"]  # Osu_1hru has one channel
+    assert np.isfinite(sim["bf"]) and np.isfinite(sim["lq"]) and sim["lq"] >= np.log(K.LOG_FLOW_FLOOR)
+
+
 def test_baseflow_separation():
     # a flow that only recedes is all base flow once the filter settles; a spike adds quick flow only
     q = 10 * 0.95 ** np.arange(200)
@@ -83,6 +105,95 @@ def test_baseflow_separation():
     spike[100] += 50
     bs = K.eckhardt(spike, alpha)
     assert bs[100] < spike[100] / 2 and bs.sum() < spike.sum()
+
+
+def test_observation_kinds_and_their_dates(tmp_path):
+    o = tmp_path / "observations.csv"
+    o.write_text("name,kind,object,date,value,weight,source\n"
+                 "lq1,log_flow,cha01,2010-02-01,-6.2,1,t\nbf1,base_flow,all,2010-02,0.01,1,t\net1,et,basin,2010,600,1,t\n")
+    assert [x.kind for x in K.read_observations(o)] == ["log_flow", "base_flow", "et"]
+    for kind, date in (("base_flow", "2010-02-01"), ("et", "2010-01"), ("flow", "2010"), ("log_flow", "20100201xx")):
+        o.write_text(f"name,kind,object,date,value,weight,source\nx,{kind},a,{date},1,1,t\n")
+        with pytest.raises(ValueError, match="date is"):
+            K.read_observations(o)
+    o.write_text("name,kind,object,date,value,weight,source\nx,stage,a,2010-01-01,1,1,t\n")
+    with pytest.raises(ValueError, match="kind must be one of"):
+        K.read_observations(o)
+
+
+def test_simulated_log_flow_base_flow_and_et():
+    dates = [f"2010-{m:02d}-{d:02d}" for m, n in ((1, 31), (2, 28)) for d in range(1, n + 1)]
+    q = np.linspace(0.0, 2.0, len(dates))
+    series = {"flow:cha01": q.tolist(), "baseflow:all": (q / 2).tolist(), "et:basin": [1.5] * len(dates)}
+    obs = [K.Observation("lq", "log_flow", "cha01", "2010-01-01", 0.0),
+           K.Observation("lq2", "log_flow", "cha01", "2010-02-28", 0.0),
+           K.Observation("bf", "base_flow", "all", "2010-02", 0.0)]
+    sim = K.simulated(series, dates, obs)
+    assert sim[0] == np.log(K.LOG_FLOW_FLOOR) and sim[1] == pytest.approx(np.log(2.0))  # no flow is the floor
+    assert sim[2] == pytest.approx(np.mean(q[31:] / 2))                                # the month's mean
+    # a month or a year is scored only whole
+    with pytest.raises(KeyError, match="0 of 2010-03's 31"):
+        K.simulated(series, dates, [K.Observation("bf", "base_flow", "all", "2010-03", 0.0)])
+    with pytest.raises(KeyError, match="59 of 2010's 365"):
+        K.simulated(series, dates, [K.Observation("e", "et", "basin", "2010", 0.0)])
+    year = [f"2011-{m:02d}-{d:02d}" for m in range(1, 13) for d in range(1, K._days_in(f"2011-{m:02d}") + 1)]
+    assert K.simulated({"et:basin": [2.0] * 365}, year, [K.Observation("e", "et", "basin", "2011", 0.0)])[0] == 730.0
+    with pytest.raises(KeyError, match="swatplus_et"):
+        K.simulated(series, dates, [K.Observation("e", "et", "lakes", "2010", 0.0)])
+
+
+def test_statistics_for_each_kind():
+    obs = [K.Observation(f"b{i}", "base_flow", "all", f"2010-{i:02d}", v) for i, v in enumerate([1.0, 2.0, 3.0], 1)]
+    obs += [K.Observation(f"e{y}", "et", "basin", str(y), v) for y, v in ((2010, 600.0), (2011, 650.0), (2012, 700.0))]
+    obs += [K.Observation("l1", "log_flow", "cha01", "2010-01-01", 0.0), K.Observation("l2", "log_flow", "cha01",
+                                                                                     "2010-01-02", 1.0)]
+    sim = np.array([1.0, 2.0, 3.0, 660.0, 715.0, 770.0, 0.5, 1.5])
+    st = K.statistics(obs, sim)
+    assert st["base_flow:all"]["nse"] == 1.0 and st["base_flow:all"]["n"] == 3
+    assert st["et:basin"]["pbias"] == pytest.approx(10.0) and st["et:basin"]["r"] == pytest.approx(1.0)
+    assert st["log_flow:cha01"]["mean_error"] == pytest.approx(0.5)
+
+
+def test_base_flow_series_from_the_ledger_or_the_rivers():
+    rows = {"exchange:cha01:to_stream": [86400.0, 0.0], "exchange:cha02:to_stream": [43200.0, -86400.0],
+            "exchange:cha01:due": [1.0, 1.0], "transport:cl:stream:cha01:to_stream": [5.0, 5.0]}
+    s = K.base_flow_series(rows)
+    assert s == {"baseflow:cha01": [1.0, 0.0], "baseflow:cha02": [0.5, -1.0], "baseflow:all": [1.5, -1.0]}
+    one_way = K.base_flow_series({}, {"flow:cha01": [3.0], "baseflow:cha01": [0.25], "baseflow:cha02": [0.5]})
+    assert one_way["baseflow:all"] == [0.75]
+    assert K.base_flow_series({}, {"flow:cha01": [3.0]}) == {}
+
+
+def _swat_table(path, title, head, rows):
+    path.write_text(f"{title}\n" + "  ".join(head) + "\n" + "  ".join("mm" for _ in head) + "\n"
+                    + "".join("  ".join(str(x) for x in r) + "\n" for r in rows))
+
+
+def test_swatplus_et_over_land_and_lakes(tmp_path):
+    d = tmp_path
+    (d / "hru.con").write_text("hru.con\nid name gis_id area lat\n1 hru1 1 80 0\n2 hru2 2 10 0\n")
+    _swat_table(d / "basin_wb_day.txt", "basin_wb", ["jday", "mon", "day", "yr", "unit", "et"],
+                [[1, 1, 1, 2010, 1, 2.0], [2, 1, 2, 2010, 1, 1.0]])
+    assert K.swatplus_et(d) == (["2010-01-01", "2010-01-02"], [2.0, 1.0])  # no lakes: the land's ET
+    (d / "reservoir.con").write_text("reservoir.con\nid name gis_id area lat\n1 res1 1 10 0\n")
+    # 10 ha of lake evaporating 500 m3 = 5 mm; the basin's 100 ha: (90 * 2 + 10 * 5) / 100
+    _swat_table(d / "reservoir_day.txt", "reservoir", ["jday", "mon", "day", "yr", "unit", "evap"],
+                [[1, 1, 1, 2010, 1, 500.0], [2, 1, 2, 2010, 1, 0.0]])
+    dates, et = K.swatplus_et(d)
+    assert et == pytest.approx([2.3, 0.9]) and K.swatplus_et(d, lakes=False)[1] == [2.0, 1.0]
+
+
+def test_monthly_base_flow():
+    dates = [f"2010-{m:02d}-{d:02d}" for m, n in ((1, 31), (2, 28)) for d in range(1, n + 1)] + ["2010-03-01"]
+    q = 10 * 0.97 ** np.arange(len(dates))
+    alpha = K.recession_constant(q)
+    bf = K.monthly_base_flow(dates, q)
+    assert list(bf) == ["2010-01", "2010-02"]  # March isn't whole
+    b = K.eckhardt(q, alpha)
+    assert bf["2010-02"] == pytest.approx(b[31:59].mean())
+    assert K.monthly_base_flow(dates, q, alpha=0.5)["2010-01"] != bf["2010-01"]
+    with pytest.raises(ValueError, match="gapless"):
+        K.monthly_base_flow(dates, np.where(np.arange(len(q)) == 3, np.nan, q))
 
 
 # ---------- parameters ----------

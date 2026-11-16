@@ -3,8 +3,10 @@
 Built:
 - the record and its status (no record, or a status other than "calibrated", means a screening run);
 - parameters and observations as tables (CSV);
-- simulated values at observations, from a run's series (channel flow, heads at named cells);
+- simulated values at observations, from a run's series: channel flow and its log by day, heads at named cells,
+  base flow (groundwater discharge to the streams) by month, and SWAT+'s ET by calendar year;
 - statistics: NSE, KGE, percent bias, a low-flow NSE (on log flows), mean error and RMSE;
+- base flow separated from a gage's record (Eckhardt's filter, by month), the observed side of base flow;
 - the forward model: run an example and write simulated values at every observation, for PEST++ to read;
 - applying a parameter set to a run's copy of the models' files before they start (``apply_parameters``): SWAT+
   through its own ``calibration.cal`` (swatplus-bmi 0.9.0, which refuses changes SWAT+ 62.0.1 wouldn't make as
@@ -36,8 +38,16 @@ Tables:
                       ``range``, with ``nugget``), in log10 where the set's parameters are log-transformed, and
                       multiply the array there; a layer without points of the set is unchanged.
     observations.csv  name, kind, object, date, value, weight, source
-                      kind: flow (m3 s-1, object = channel or hydrofabric id) | head (m, object = a named head
-                      output); date ISO; source: e.g. "USGS 04119055 dv"
+                      kind and the date it takes:
+                        flow       m3 s-1, a day (YYYY-MM-DD); object = channel or hydrofabric id
+                        log_flow   ln(m3 s-1), a day; the log of flow at a channel, floored at LOG_FLOW_FLOOR, so
+                                   low flows count
+                        head       m, a day; object = a named head output
+                        base_flow  m3 s-1, a month (YYYY-MM), the month's mean; object = a channel, or ``all``
+                                   (groundwater discharge to every coupled stream; base_flow_series)
+                        et         mm, a calendar year (YYYY), the year's total; object = ``basin`` (SWAT+'s ET over
+                                   its land and lakes; swatplus_et)
+                      source: e.g. "USGS 04119055 dv"
 """
 
 from __future__ import annotations
@@ -112,11 +122,17 @@ class Parameter:
             raise ValueError(f"parameter {self.name}: {self.value} outside [{self.lower}, {self.upper}]")
 
 
+# kind -> (the series it reads, the date's length: a day, a month or a year, and how the days are combined)
+KINDS = {"flow": ("flow", 10, None), "log_flow": ("flow", 10, None), "head": ("head", 10, None),
+         "base_flow": ("baseflow", 7, "mean"), "et": ("et", 4, "sum")}
+LOG_FLOW_FLOOR = 1e-3  # m3 s-1: a day below it counts as it [A]; no flow has no log
+
+
 @dataclass
 class Observation:
     name: str
-    kind: str       # flow | head
-    object: str     # channel (or hydrofabric id) for flow; named head output for head
+    kind: str       # one of KINDS (module docstring)
+    object: str     # channel (or hydrofabric id) for flow; named head output for head; channel or all; basin
     date: str
     value: float
     weight: float = 1.0
@@ -134,9 +150,18 @@ def read_observations(path: Path) -> list[Observation]:
         obs = [Observation(r["name"], r["kind"], r["object"], r["date"], float(r["value"]),
                            float(r.get("weight") or 1.0), r.get("source", "")) for r in csv.DictReader(f)]
     for o in obs:
-        if o.kind not in ("flow", "head"):
-            raise ValueError(f"observation {o.name}: kind must be flow or head")
+        check_observation(o)
     return obs
+
+
+def check_observation(o: Observation):
+    """A known kind, with a date of the length the kind takes (a day, a month or a year)."""
+    if o.kind not in KINDS:
+        raise ValueError(f"observation {o.name}: kind must be one of {', '.join(KINDS)}, not {o.kind!r}")
+    n = KINDS[o.kind][1]
+    form = {10: "YYYY-MM-DD", 7: "YYYY-MM", 4: "YYYY"}[n]
+    if len(o.date) != n or not o.date.replace("-", "").isdigit() or o.date.count("-") != {10: 2, 7: 1, 4: 0}[n]:
+        raise ValueError(f"observation {o.name}: a {o.kind} observation's date is {form}, not {o.date!r}")
 
 
 def merged(base: list[Parameter], over: list[Parameter]) -> list[Parameter]:
@@ -356,18 +381,96 @@ def apply_modflow6(folder: Path, params: list[Parameter], zones: Path | None, gw
 
 
 def simulated(series: dict[str, list[float]], dates: list[str], observations: list[Observation]) -> np.ndarray:
-    """The run's value at each observation: channel flow (``flow:<object>``) or head (``head:<object>``) on its
-    date."""
+    """The run's value at each observation (module docstring): channel flow (``flow:<object>``) or its log, or head
+    (``head:<object>``), on its day; base flow (``baseflow:<object>``, m3 s-1) as the month's mean; ET (``et:<object>``,
+    mm a day) as the year's total. A month or a year is only scored whole: every one of its days must be in the run."""
     index = {d: i for i, d in enumerate(dates)}
+    spans: dict[str, list[int]] = {}
+    for i, d in enumerate(dates):
+        spans.setdefault(d[:7], []).append(i)
+        spans.setdefault(d[:4], []).append(i)
     out = np.empty(len(observations))
     for j, o in enumerate(observations):
-        key = f"{o.kind}:{o.object}"
+        check_observation(o)
+        prefix, _, how = KINDS[o.kind]
+        key = f"{prefix}:{o.object}"
         if key not in series:
-            raise KeyError(f"observation {o.name}: the run has no {key!r} output (add it under [outputs])")
-        if o.date not in index:
-            raise KeyError(f"observation {o.name}: {o.date} is outside the run")
-        out[j] = series[key][index[o.date]]
+            where = {"baseflow": "base_flow_series", "et": "swatplus_et"}.get(prefix, "add it under [outputs]")
+            raise KeyError(f"observation {o.name}: the run has no {key!r} output ({where})")
+        if how is None:
+            if o.date not in index:
+                raise KeyError(f"observation {o.name}: {o.date} is outside the run")
+            v = series[key][index[o.date]]
+            out[j] = float(np.log(max(v, LOG_FLOW_FLOOR))) if o.kind == "log_flow" else v
+            continue
+        idx = spans.get(o.date, [])
+        whole = _days_in(o.date)
+        if len(idx) != whole:
+            raise KeyError(f"observation {o.name}: the run has {len(idx)} of {o.date}'s {whole} days")
+        x = np.asarray(series[key], float)[idx]
+        out[j] = float(x.mean() if how == "mean" else x.sum())
     return out
+
+
+def _days_in(period: str) -> int:
+    import calendar
+    y = int(period[:4])
+    if len(period) == 4:
+        return 366 if calendar.isleap(y) else 365
+    return calendar.monthrange(y, int(period[5:7]))[1]
+
+
+DAY = 86400.0
+
+
+def base_flow_series(ledger_rows: dict[str, list[float]], series: dict[str, list[float]] | None = None
+                     ) -> dict[str, list[float]]:
+    """Each day's groundwater discharge to the streams, m3 s-1, as ``baseflow:<channel>`` and ``baseflow:all``. In a
+    two-way run, each coupled channel's net exchange from the ledger (``exchange:<channel>:to_stream``: its rivers or
+    SFR reaches, drains and lakes, gains less losses); in a one-way run with ``[rivers]``, the driver's own
+    ``baseflow:<channel>`` series (the river package's discharge). Neither: an empty dict."""
+    out = {f"baseflow:{k.split(':')[1]}": [v / DAY for v in vals] for k, vals in ledger_rows.items()
+           if k.startswith("exchange:") and k.endswith(":to_stream") and k.count(":") == 2}
+    if not out and series:
+        out = {k: list(v) for k, v in series.items() if k.startswith("baseflow:") and k != "baseflow:all"}
+    if out:
+        out["baseflow:all"] = np.sum([np.asarray(v, float) for v in out.values()], axis=0).tolist()
+    return out
+
+
+def swatplus_et(folder: str | Path, lakes: bool = True) -> tuple[list[str], list[float]]:
+    """SWAT+'s ET each day over its land and lakes, mm, from a run's ``basin_wb_day.txt`` (mm over the land) and
+    ``reservoir_day.txt`` (each lake's evaporation, m3), weighted by area: the land's from ``hru.con``, the lakes'
+    from ``reservoir.con`` [A: the connection file's area as the lake's surface]. As a satellite estimate sees a basin
+    (SSEBop: independent.py). ``lakes`` False, or a project without reservoirs: the land's ET alone. SWAT+ prints
+    both files daily once ``print.prt`` asks (``temperature.print_daily(folder, ["basin_wb", "reservoir"])``)."""
+    from .balance import _table
+    folder = Path(folder)
+    head, rows = _table(folder / "basin_wb_day.txt")
+    c = {k: head.index(k) for k in ("yr", "mon", "day", "et")}
+    dates = [f"{int(r[c['yr']]):04d}-{int(r[c['mon']]):02d}-{int(r[c['day']]):02d}" for r in rows]
+    land = np.array([float(r[c["et"]]) for r in rows])
+    land_ha = _con_area(folder / "hru.con")
+    lake_ha = _con_area(folder / "reservoir.con") if lakes and (folder / "reservoir.con").exists() else 0.0
+    if not lake_ha:
+        return dates, land.tolist()
+    head, rows = _table(folder / "reservoir_day.txt")
+    c = {k: head.index(k) for k in ("yr", "mon", "day", "evap")}
+    lake_m3 = dict.fromkeys(dates, 0.0)
+    for r in rows:
+        d = f"{int(r[c['yr']]):04d}-{int(r[c['mon']]):02d}-{int(r[c['day']]):02d}"
+        if d not in lake_m3:
+            raise ValueError(f"{folder}: reservoir_day.txt has {d}, which basin_wb_day.txt doesn't")
+        lake_m3[d] += float(r[c["evap"]])
+    lake_mm = np.array([lake_m3[d] for d in dates]) / (lake_ha * 1e4) * 1000.0
+    return dates, ((land * land_ha + lake_mm * lake_ha) / (land_ha + lake_ha)).tolist()
+
+
+def _con_area(path: Path) -> float:
+    """The objects' total area in a SWAT+ connection file (ha)."""
+    lines = Path(path).read_text().splitlines()
+    i = lines[1].split().index("area")
+    return sum(float(ln.split()[i]) for ln in lines[2:] if ln.split())
 
 
 def nse(sim, obs) -> float:
@@ -402,20 +505,30 @@ def rmse(sim, obs) -> float:
 
 
 def statistics(observations: list[Observation], sim: np.ndarray) -> dict[str, dict[str, float]]:
-    """Statistics per site (kind and object): flow gets NSE, log NSE, KGE and percent bias; heads mean error, RMSE
-    and RMSE over the observed range."""
+    """Statistics per site (kind and object): flow gets NSE, log NSE, KGE and percent bias; log flow NSE and mean
+    error (in log units); base flow NSE, KGE and percent bias by month; ET mean error (mm), percent bias and, with three
+    years or more, the correlation of the years; heads mean error, RMSE and RMSE over the observed range."""
     out = {}
     for key in dict.fromkeys((o.kind, o.object) for o in observations):
         idx = [i for i, o in enumerate(observations) if (o.kind, o.object) == key]
         s = sim[idx]
         o = np.array([observations[i].value for i in idx])
-        if key[0] == "flow":
-            out[f"flow:{key[1]}"] = {"n": len(idx), "nse": nse(s, o), "log_nse": log_nse(s, o), "kge": kge(s, o),
-                                     "pbias": pbias(s, o)}
+        kind, n = key[0], len(idx)
+        if kind == "flow":
+            st = {"nse": nse(s, o), "log_nse": log_nse(s, o), "kge": kge(s, o), "pbias": pbias(s, o)}
+        elif kind == "log_flow":
+            st = {"nse": nse(s, o), "mean_error": mean_error(s, o)}
+        elif kind == "base_flow":
+            st = {"nse": nse(s, o), "kge": kge(s, o), "pbias": pbias(s, o)}
+        elif kind == "et":
+            st = {"mean_error": mean_error(s, o), "pbias": pbias(s, o)}
+            if n >= 3:
+                st["r"] = float(np.corrcoef(s, o)[0, 1])
         else:
             rng = float(o.max() - o.min())
-            out[f"head:{key[1]}"] = {"n": len(idx), "mean_error": mean_error(s, o), "rmse": rmse(s, o),
-                                     "rmse_over_range": rmse(s, o) / rng if rng > 0 else float("nan")}
+            st = {"mean_error": mean_error(s, o), "rmse": rmse(s, o),
+                  "rmse_over_range": rmse(s, o) / rng if rng > 0 else float("nan")}
+        out[f"{kind}:{key[1]}"] = {"n": n, **st}
     return out
 
 
@@ -423,21 +536,39 @@ def run_forward_model(config: str | Path, parameters: Path | None, observations:
                       run: str = "calibration", run_folder: str | Path | None = None) -> Path:
     """The forward model PEST++ calls: apply a parameter set (the example's own, with these values in place of any
     it names), run the example, and write the simulated value at every observation (name, simulated) to ``out``.
-    ``run_folder``: where the run's files go, instead of the example's, so parallel workers don't share one."""
+    ``run_folder``: where the run's files go, instead of the example's, so parallel workers don't share one.
+    Base flow comes from the ledger or the rivers (``base_flow_series``); ET from SWAT+'s daily files, which the run
+    is asked to print when an observation needs them (``swatplus_et``)."""
     from . import config as C
     from .driver import Basin
+    from .temperature import print_daily
 
     cfg = C.load(config)
     if run_folder is not None:
         cfg.run_folder = Path(run_folder).resolve()
     obs = read_observations(observations)
     params = read_parameters(parameters) if parameters else []
-    b = Basin(cfg, run=run, parameters=params)
+    kinds = {o.kind for o in obs}
+    if "et" in kinds and cfg.surface != "swatplus":
+        raise ValueError(f"{observations}: ET observations need SWAT+ as the surface model")
+
+    def prepare(model, folder):
+        if model == "swatplus" and "et" in kinds:
+            print_daily(folder, ["basin_wb", "reservoir"])
+
+    b = Basin(cfg, run=run, parameters=params, prepare=prepare)
     try:
         b.run()
-        sim = simulated(b.series, b.dates(), obs)
+        series, dates = dict(b.series), b.dates()
+        if "base_flow" in kinds:
+            series |= base_flow_series(b.ledger.rows, b.series)
     finally:
         b.finalize()
+    if "et" in kinds:
+        et_dates, et = swatplus_et(b.folder / "swatplus")
+        by_date = dict(zip(et_dates, et))
+        series["et:basin"] = [by_date.get(d, float("nan")) for d in dates]
+    sim = simulated(series, dates, obs)
     with open(out, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["name", "simulated"])
@@ -581,6 +712,28 @@ def eckhardt(q: np.ndarray, alpha: float, bfi_max: float = 0.8) -> np.ndarray:
     for i in range(1, len(q)):
         b[i] = min(((1 - bfi_max) * alpha * b[i - 1] + (1 - alpha) * bfi_max * q[i]) / (1 - alpha * bfi_max), q[i])
     return b
+
+
+def recession_constant(q, quantile: float = 0.9, run_days: int = 5) -> float:
+    """A gage's recession constant: the ``quantile`` of its recession ratios (``recession_ratios``)."""
+    return float(np.quantile(recession_ratios(q, run_days), quantile))
+
+
+def monthly_base_flow(dates: list[str], q, alpha: float | None = None, bfi_max: float = 0.8) -> dict[str, float]:
+    """A gage's base flow by month, m3 s-1, the observed side of ``base_flow`` observations: Eckhardt's filter over the
+    daily record (``dates``, gapless, ISO), with the gage's own recession constant unless ``alpha`` is given, as SWAT
+    calibrations have done since Arnold and Allen (1999). Each month whose days are all in the record, as its days'
+    mean. The filter also counts a lake's slow release as base flow, so below lakes the target is high by that share."""
+    q = np.asarray(q, float)
+    if len(dates) != len(q):
+        raise ValueError("monthly_base_flow: a flow for every date")
+    if np.isnan(q).any():
+        raise ValueError("monthly_base_flow: the filter needs a gapless record (fill or cut the gaps first)")
+    b = eckhardt(q, recession_constant(q) if alpha is None else alpha, bfi_max)
+    months: dict[str, list[float]] = {}
+    for d, v in zip(dates, b):
+        months.setdefault(d[:7], []).append(float(v))
+    return {m: float(np.mean(v)) for m, v in months.items() if len(v) == _days_in(m)}
 
 
 def fetch_usgs(*args, **kwargs):
