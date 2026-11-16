@@ -22,6 +22,10 @@
 - Scenarios across an ensemble as paired differences (`ensemble.py`: `members_from_ensemble`, `run_ensemble`,
   `paired_summary`): every realization's own warm-up and cases, in its own process, each case less the base case of
   the same realization. `scenarios.warm_up` and `run_case` take a parameter set.
+- Independent checks before calibration for any U.S. basin (`independent.py`, extra `checks`): annual ET against USGS
+  SSEBop (`ssebop_basin_mean`, `ssebop_series`, `et_check`), and a boundary's outside heads against USGS's national
+  water table, Zell and Sanford 2020 (`water_table_depth`, `boundary_check`), by side of the basin. Downloads go to a
+  cache and are fetched only when asked.
 
 ## 0.10.0 (2026-11-16)
 

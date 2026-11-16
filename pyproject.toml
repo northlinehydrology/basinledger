@@ -36,6 +36,8 @@ users = ["waterledger-models>=3.11", "pyyaml>=6"]
 nextgen = ["netCDF4>=1.6,<1.7.5"]
 # building a link from geometry: SFR reaches from channel lines (coupling/sfr.py, through flopy's GridIntersect)
 gis = ["shapely>=2"]
+# independent checks before calibration (independent.py): SSEBop's ET and USGS's national water table, read from rasters
+checks = ["rasterio>=1.3", "pyproj>=3.6", "shapely>=2"]
 
 [project.urls]
 Homepage = "https://github.com/northlinehydrology/basinledger"

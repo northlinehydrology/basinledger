@@ -1028,6 +1028,28 @@ An example's `fetch.py` loads them into its cache, with their source and retriev
 - **Where a question needs them:** water quality from the Water Quality Portal, and base flow separated from gage
   records.
 
+**Checks before calibration** (built Nov 16, 2026; `independent.py`, for any basin in the conterminous United
+States). A calibration fits what it is given, so a build is checked first against estimates made apart from the
+study's models and data:
+
+- **ET against USGS SSEBop** (Senay and others 2013): annual actual ET from MODIS, about 1 km, over the basin (the
+  mean of the pixels with centers inside and of those it touches, which bound a share-weighted mean), beside SWAT+'s
+  ET over its land and lakes (`calibration.swatplus_et`, `annual`, `et_check`). SSEBop is itself a model, with an
+  error of the order of 10-25% on annual totals in humid regions [A]: a check, or an `et` observation weighted
+  loosely, not the truth. In a study it showed what the gage doesn't see: precipitation less SSEBop's ET left 320 mm
+  a year against the gage's 188, the water a basin closed at its divide had no way to lose.
+- **Boundary heads against USGS's national water table** (Zell and Sanford 2020, doi:10.5066/P91LFFN1): depth to water
+  from a steady-state MODFLOW 6 model of the surficial aquifer, 250 m, averaged onto the model grid
+  (`water_table_depth`). `boundary_check` compares a boundary's outside heads with it on the same cells, and reads
+  whether the water table falls outward from the domain's edge, by side of the basin: falling outward means
+  groundwater leaves on that side by the independent map. Neither is the truth (the national model ties the water
+  table closely to land surface; well records cluster in valleys and many wells are screened deep); the check says
+  where they disagree, for a sensitivity run.
+
+The downloads (SSEBop's yearly files from USGS EROS; the national model's 918 MB depth-to-water archive, found by
+name in its ScienceBase listing) go to a cache folder the caller names, and only when asked (`fetch=True`).
+Reading them needs the `checks` extra (rasterio, pyproj, shapely). Tested on small rasters made in the tests.
+
 **How models are calibrated.**
 
 - **One-way coupling:** each model is calibrated on its own:
