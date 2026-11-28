@@ -2878,7 +2878,8 @@ on a model whose top stays at the land surface, as the `drain` rule's does. Deci
 `[groundwater_to_soil] rule = "water_table"`, `modflow6_top = "land_surface"`.
 - `modflow6_top` is `"profile_bottom"` (the default, the link as built) or `"land_surface"`.
 - Without the setting nothing changes. `drain`, `gwflow` and `water_table` runs are bit for bit, and their
-  `basin.json`, `summary.json` and ledger columns are as before.
+  `basin.json`, `summary.json` and ledger columns are as before. The whole-basin balance gains two report keys,
+  0 without the setting.
 - It is a setting of the water-table link, not a new rule, because everything SWAT+ does is the link's: the flags,
   both hooks, (A), `held_lateral`, the saturation-excess read and the refusals. Only MODFLOW 6's side changes, the
   geometry the `drain` rule already has.
