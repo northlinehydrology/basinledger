@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **Held layers with MODFLOW 6's top at the land surface** (`[groundwater_to_soil] rule = "water_table"`,
+  `modflow6_top = "land_surface"`, opt-in; approved by Andrew Nov 28, 2026, for the Virginia study; docs/design.md,
+  Held layers with MODFLOW 6's top at the land surface).
+  - The `drain` rule's layout: MODFLOW 6's top stays at the land surface, and the drain sits at the share-weighted
+    profile bottom inside layer 1, its water split as `drain` splits it.
+  - SWAT+'s layers below the table are held with the link's flags, hooks and (A), as built, so water that comes up
+    doesn't percolate back down. A full profile spills as saturation excess.
+  - The start-up check of the top against the profile's bottom is made only without the setting. `top_tolerance`
+    and the land surface files are refused with it.
+  - The soil band's pore space is in both models. MODFLOW 6's storage in it under held layers is reported each day
+    as `gw_soil:overlap` (m3), and in `summary.json`'s `water_table` block (mean, max, last) and the balance's
+    `soil_zone_overlap_mean` and `_max`.
+  - The default, `"profile_bottom"`, is the link as built: `drain`, `gwflow` and `water_table` runs are unchanged.
+    A restart carries the setting and refuses another.
+
 ## 0.20.0 (2026-11-28)
 
 - **A water-table link** (`[groundwater_to_soil] rule = "water_table"`; docs/design.md, A water-table link between
