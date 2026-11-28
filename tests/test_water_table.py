@@ -597,6 +597,9 @@ def stages(kind):
         return [TOP - 1.0] * (DAYS + 1)
     if kind == "mid_layer":  # 0.40 m down, inside layer 4 (0.30-0.45 m) below its middle
         return [TOP + PROFILE - 0.40] * (DAYS + 1)
+    if kind == "slow_rise":  # far above the land, to be reached through a weak boundary and the drain
+        return [float(x) for x in np.interp(np.arange(DAYS + 1), [0, 10, 90, 120, DAYS],
+                                            [TOP - 0.5, TOP - 0.5, TOP + 4.0, TOP + 4.0, TOP - 1.0])]
     if kind == "drain_no_hold":  # 0.71 m down, in layer 6 (0.60-0.75 m) below its middle: the drain flows, nothing
         return [TOP + 0.04] * (DAYS + 1)  # held
     if kind == "mid_profile":  # the stage 0.30 m down; the stiff drain holds the head about 0.34 m down: layers 4-6
@@ -632,7 +635,7 @@ def not_ponded():
 
 
 def column_config(kind="cycle", link=True, held_lateral="none", ponded=False, cap="none", land_top=False,
-                  rule="water_table"):
+                  rule="water_table", ghb=None, soil_conductance=None):
     """``land_top``: MODFLOW 6's top at the land surface (the drain rule's layout), with ``modflow6_top =
     "land_surface"`` under ``water_table``; the stages are the same heights against the profile's bottom."""
     from basinledger import config as C
@@ -645,7 +648,9 @@ def column_config(kind="cycle", link=True, held_lateral="none", ponded=False, ca
     cfg.mf6_builder = cfg.mf6_builder.replace("build_small", "build_column")
     from basinledger.coupling import swatplus as S
     first = S._period(cfg.swat_project)[0]  # the run's first day: a restart's model takes the stages up from it
-    cfg.mf6_builder_args = {"top": LAND if land_top else TOP, "stages": stages(kind), "stages_from": first.isoformat()}
+    cfg.mf6_builder_args = {"top": LAND if land_top else TOP, "stages": stages(kind), "stages_from": first.isoformat(),
+                            **({"conductance": ghb} if ghb is not None else {}),  # the boundary's, m2 d-1
+                            **({"soil_conductance": soil_conductance} if soil_conductance is not None else {})}
     cfg.wells, cfg.users = [], []
     cfg.outputs = {"balance": "cha01"}
     gs = ({"rule": "drain", "cap": cap, "package": "soil"} if rule == "drain" else
@@ -1274,3 +1279,34 @@ def test_at_the_land_surface_a_restart_is_bit_for_bit(swatplus):
     np.testing.assert_array_equal(rest["series"]["flow:cha01"], whole["series"]["flow:cha01"])
     np.testing.assert_array_equal(rest["heads"], whole["heads"])
     np.testing.assert_array_equal(rest["flags"], whole["flags"][45:])
+
+
+def quick_flaps(flags: np.ndarray, within: int = 3) -> list[tuple[int, int]]:
+    """(day, layer) for each release followed by a hold of the same layer within ``within`` days: a flap, not a table
+    that rain moves across a threshold and back over days."""
+    out = []
+    for layer in range(flags.shape[1]):
+        x = flags[:, layer] > 0.5
+        for d in np.flatnonzero(x[:-1] & ~x[1:]) + 1:
+            if x[d:d + within + 1].any():
+                out.append((int(d), layer + 1))
+    return out
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("cap", ["none", pytest.param("room", marks=pytest.mark.xfail(
+    strict=True, reason="the drain opened to a newly held layer's room pulls the head below that layer's bottom, "
+                        "which releases it; its water then returns and it is held again (a fix is proposed: the "
+                        "table counting the drain water on its way into the held layers)"))])
+@pytest.mark.parametrize("kind", ["mid_layer", "mid_profile"])
+@pytest.mark.parametrize("ghb", [5e2, 2e3])
+def test_at_the_land_surface_a_head_the_drain_can_move_doesnt_flap(swatplus, kind, ghb, cap):
+    """MODFLOW 6's top at the land surface: the soil band is in both models, so filling a held layer from the drain
+    lowers MODFLOW 6's head by about its room over Sy, here more than the flag's half-layer gap. The column's
+    boundary weak (500 or 2,000 m2 d-1, against the drain's 1e4), so the drain moves the head; the table held in the
+    profile. No layer may be released and held again within three days."""
+    need_water_table()
+    r = column_run(column_config(kind, land_top=True, ghb=ghb, soil_conductance=1e4, cap=cap),
+                   f"water-table-land-flap-{kind}-{int(ghb)}-{cap}")
+    assert r["link_flags"].any(axis=1).sum() > 100  # layers held most of the run
+    assert quick_flaps(r["link_flags"]) == []
