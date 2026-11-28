@@ -170,6 +170,9 @@ class Basin:
             shutil.rmtree(self.folder)
         self.folder.mkdir(parents=True)
         saved = json.loads((Path(restart) / "basin.json").read_text()) if restart else None
+        if saved is not None and (Path(restart) / "gw_soil_pieces.npz").exists():  # drains = "piece"'s totals
+            with np.load(Path(restart) / "gw_soil_pieces.npz") as z:
+                saved["_gw_soil_pieces"] = {k: z[k] for k in z.files}
 
         # the surface model: SWAT+ from a copy of the project with the objects the run needs, or a NextGen run
         ex = cfg.exchange
@@ -314,6 +317,12 @@ class Basin:
                 for model, cells in self._map_cells(cfg).items():
                     for note in EX.add_recharge(ws, model, cfg.recharge_package, cells):
                         warnings.warn(f"{model}: {note}" if several else note, EX.TakeoverNote, stacklevel=2)
+            gs = cfg.groundwater_to_soil
+            if gs and gs.get("drains") == "piece":  # the soil package rewritten, a drain per piece's profile bottom
+                if several:
+                    raise ValueError('[groundwater_to_soil] drains = "piece" with several groundwater models coupled '
+                                     "isn't built")
+                warnings.warn(self._piece_package(cfg, ws), EX.TakeoverNote, stacklevel=2)
             if saved and not cfg.mf6_builder:
                 remaining_simulation(ws, ws, self.day, cfg.mf6_time_units)
             elif not saved:
@@ -647,7 +656,10 @@ class Basin:
             elev = S.hru_elevations(swat_dir)
             land = np.array([elev[h] for h in self.ground_map.objects])
             land_cells = land_rows = None
-            if wt and gs.get("land_surface") and G.is_per_row(gs["land_surface"]):  # each map row's, its order
+            piece = gs.get("drains", "cell") == "piece"
+            if piece:  # each map row's land surface, each piece's drain (checked per row at the package's rewrite)
+                land_rows = G.read_row_land(gs["land_surface"], self.ground_map, self.mf6.node)
+            elif wt and gs.get("land_surface") and G.is_per_row(gs["land_surface"]):  # each map row's, its order
                 land_rows = G.read_row_land(gs["land_surface"], self.ground_map, self.mf6.node)
                 if gs.get("cell_land_surface"):  # the whole cell's, for the check of MODFLOW 6's top
                     land_cells = G.read_land_surface(gs["cell_land_surface"], self.mf6.node,
@@ -665,6 +677,8 @@ class Basin:
                                              n_cells=len(self.mf6.cell_area), land_cells=land_cells,
                                              land_rows=land_rows,
                                              modflow6_top=gs.get("modflow6_top", "profile_bottom"),
+                                             drains=gs.get("drains", "cell"),
+                                             saved_pieces=saved.get("_gw_soil_pieces") if saved else None,
                                              ponded=np.isin(self.ground_map.objects, list(S.ponded_hrus(swat_dir))))
             if wt:  # what no layer could take goes back to MODFLOW 6 as recharge the same day it was due
                 L.pair("gw_soil:due", ["gw_soil:received", "gw_soil:not_taken"], rtol=FLOAT32)
@@ -1497,6 +1511,33 @@ class Basin:
                 out.setdefault(model, []).append(cell)
         return out
 
+    def _piece_package(self, cfg: C.ExampleConfig, ws: Path) -> str:
+        """``drains = "piece"``: the run's copy of the soil package with one drain per profile bottom in each cell
+        (``gwsoil.write_piece_package``), from the recharge map, each row's land surface and SWAT+'s profiles, before
+        MODFLOW 6 starts (docs/design.md, A soil drain per HRU piece). Returns the start-up's note."""
+        import csv
+        gs = cfg.groundwater_to_soil
+        path = cfg.folder / cfg.recharge_map
+        with open(path, newline="") as f:
+            head = next(csv.reader(f), None) or []
+        if "node" in head or "model" in head:
+            raise ValueError(f'[groundwater_to_soil] drains = "piece" needs the recharge map\'s cells in the grid\'s '
+                             f"form (layer, row, col or layer, icell2d), not nodes, in one model ({cfg.recharge_map})")
+        if not G.is_per_row(gs["land_surface"]):
+            raise ValueError('[groundwater_to_soil] drains = "piece" needs a land_surface file per map row (an object '
+                             "column, the recharge map's rows in its order)")
+        cells: dict[tuple[int, ...], int] = {}
+
+        def label(*cell, model=None):  # each distinct cell a number in the map's order, before MODFLOW 6 has nodes
+            return cells.setdefault(tuple(cell), len(cells))
+        objects = self.sw.names(RC.SOURCES["hru"])
+        amap = AreaMap.from_csv(path, objects, label)
+        land = G.read_row_land(gs["land_surface"], amap, label)
+        drains = G.PieceDrains(amap.node, amap.obj, amap.area, land, G.hru_profile_depths(self.sw, objects),
+                               len(cells))
+        of = list(cells)
+        return G.write_piece_package(ws, cfg.mf6_model, gs["package"], [of[i] for i in amap.node], drains)
+
     def _area_map(self, spec: str, aquifers: list[str]) -> AreaMap:
         if spec.startswith("all:"):
             nodes = self.mf6.package_nodes(self.cfg.recharge_package)
@@ -2192,6 +2233,8 @@ class Basin:
                 L.enter("gw_soil:drains_closed", float(self.gw_soil.closed))
             if self.gw_soil.land_top:  # the soil band's storage in both models at the day's end, m3: a report
                 L.enter("gw_soil:overlap", self.gw_soil.overlap)
+            if self.gw_soil.pieces:  # each piece's water today, into the per-row report's totals
+                self.gw_soil.tally((self.start + dt.timedelta(days=self.day)).month)
         rt.read_wells()
         if self.cfg.rivers:
             self._rivers_out()
@@ -2530,6 +2573,8 @@ class Basin:
                 np.save(folder / f"concentration_{sp}.npy", t.concentration())
         for sp, s in self.salt.items():
             np.savez(folder / f"salt_{sp}.npz", **s.state())
+        if getattr(getattr(self, "gw_soil", None), "pieces", False):  # the per-row report's totals
+            np.savez(folder / "gw_soil_pieces.npz", **self.gw_soil.pieces_state())
         (folder / "basin.json").write_text(json.dumps({
             "day": self.day, "ledger": self.ledger.state(), "series": self.series,
             "rule_memory": self.rule_memory,
@@ -2619,6 +2664,9 @@ class Basin:
                                         "recharge_net": gross - up,
                                         "share": up / gross if gross else float("nan"),
                                         "returned_not_taken": back}
+        if getattr(getattr(self, "gw_soil", None), "pieces", False) and self.gw_soil.mf6 is not None:
+            self.gw_soil.write_pieces(out / "gw_soil_pieces.csv")  # per map row (docs/design.md, The ledger)
+            summary["pieces"] = self.gw_soil.pieces_summary("gw_soil_pieces.csv")
         if getattr(self, "hru_water", None) is not None:
             from .balance import HRU_FILE
             self.hru_water.write(out / HRU_FILE)

@@ -72,6 +72,13 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   "land_surface" (the drain rule's layout: the drain at the profile's bottom
                                         #   by share inside layer 1, its water split as drain's, the layers below the
                                         #   table held; no top check, and no top_tolerance or land surface files)
+    # drains = "cell"                   # "cell" (default: one drain per cell at its share-weighted profile bottom)
+                                        #   or "piece" (drain, or water_table with modflow6_top = "land_surface"):
+                                        #   each HRU piece of a cell its own drain at its own land surface less its
+                                        #   profile, with land_surface a file per map row; Basin Ledger rewrites the
+                                        #   package in the run's copy, one entry per drain, a bottom below layer 1
+                                        #   clipped to it; outputs/gw_soil_pieces.csv per row. cap "none" with drain;
+                                        #   not with transport, salt or a replay record (yet)
     [soil_cover]                        # optional, SWAT+ only: the soil cover its soil evaporation sees, for the HRUs
     rule = "leaves"                     #   and land uses named (coupling/soilcover.py). "leaves": a tree's leaves and
     land_uses = ["frst_lum"]            #   the residue, no wood; other plants SWAT+'s own. And/or hrus = ["hru0001"].
@@ -628,7 +635,9 @@ def load(path: str | Path) -> ExampleConfig:
         if missing:
             raise ValueError(f"{path}: [groundwater_to_soil] needs {missing}: the rule and the cap have no default")
         own = {"held_lateral", "top_tolerance", "land_surface", "cell_land_surface", "modflow6_top"}
-        known = {"rule", "cap", "package"} | (own if gs.get("rule") == "water_table" else set())
+        piece = gs.get("drains", "cell") == "piece"  # a drain per HRU piece (docs/design.md, A soil drain per HRU piece)
+        known = ({"rule", "cap", "package", "drains"} | (own if gs.get("rule") == "water_table" else set())
+                 | ({"land_surface"} if piece else set()))
         if set(gs) - known:
             raise ValueError(f"{path}: [groundwater_to_soil] unknown settings {sorted(set(gs) - known)}"
                              + (" (held_lateral, top_tolerance, land_surface, cell_land_surface and modflow6_top are "
@@ -636,6 +645,28 @@ def load(path: str | Path) -> ExampleConfig:
                                 if set(gs) & own else ""))
         if gs["rule"] not in RULES or gs["cap"] not in CAPS:
             raise ValueError(f"{path}: [groundwater_to_soil] rule is one of {RULES}, cap one of {CAPS}")
+        from .coupling.gwsoil import DRAINS
+        if gs.get("drains", "cell") not in DRAINS:
+            raise ValueError(f"{path}: [groundwater_to_soil] drains is one of {DRAINS}")
+        if piece:
+            if gs["rule"] == "gwflow" or (gs["rule"] == "water_table"
+                                          and gs.get("modflow6_top", "profile_bottom") != "land_surface"):
+                raise ValueError(f'{path}: [groundwater_to_soil] drains = "piece" is rule = "drain"\'s, or '
+                                 '"water_table"\'s with modflow6_top = "land_surface"')
+            if gs["rule"] == "drain" and gs["cap"] == "room":
+                raise ValueError(f'{path}: [groundwater_to_soil] drains = "piece" with rule = "drain" takes '
+                                 "cap = \"none\": the raised drain per piece isn't built")
+            if "land_surface" not in gs or "cell_land_surface" in gs:
+                raise ValueError(f'{path}: [groundwater_to_soil] drains = "piece" needs land_surface, a file of each '
+                                 "map row's land surface (object, the cell, land_m), and no cell_land_surface")
+            with_ = [k for k in ("transport", "salt", "replay") if k in c]
+            if with_:
+                raise ValueError(f'{path}: [groundwater_to_soil] drains = "piece" is not built with '
+                                 f"{', '.join('[' + k + ']' for k in with_)} yet")
+            if str(rch.get("map", "")).startswith("all:"):
+                raise ValueError(f'{path}: [groundwater_to_soil] drains = "piece" needs a recharge map of cells (a '
+                                 'CSV), not "all:"')
+            gs = dict(gs, land_surface=_path(base, gs["land_surface"]))
         if gs["rule"] == "water_table":
             from .coupling.gwsoil import HELD_LATERAL
             if gs.get("held_lateral", "none") not in HELD_LATERAL:
@@ -644,7 +675,8 @@ def load(path: str | Path) -> ExampleConfig:
             top = gs.get("modflow6_top", "profile_bottom")
             if top not in MODFLOW6_TOPS:
                 raise ValueError(f"{path}: [groundwater_to_soil] modflow6_top is one of {MODFLOW6_TOPS}")
-            profile = [k for k in ("top_tolerance", "land_surface", "cell_land_surface") if k in gs]
+            profile = [k for k in ("top_tolerance", "land_surface", "cell_land_surface") if k in gs
+                       and not (piece and k == "land_surface")]
             if top == "land_surface" and profile:
                 raise ValueError(f'{path}: [groundwater_to_soil] {", ".join(profile)} describe MODFLOW 6\'s top at the '
                                  'profile\'s bottom; with modflow6_top = "land_surface" the top is the land surface')
@@ -655,7 +687,7 @@ def load(path: str | Path) -> ExampleConfig:
                 raise ValueError(f"{path}: [groundwater_to_soil] cell_land_surface goes with a land_surface file "
                                  "per map row")
             for k in ("land_surface", "cell_land_surface"):
-                if k in gs:
+                if k in gs and not (piece and k == "land_surface"):  # a piece's already resolved
                     gs = dict(gs, **{k: _path(base, gs[k])})
             with_ = [k for k in ("transport", "salt", "replay") if k in c]
             if with_:
