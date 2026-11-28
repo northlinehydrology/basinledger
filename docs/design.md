@@ -2852,6 +2852,166 @@ How it fits:
     - a restart is bit for bit;
     - the recirculation without the returned water, in the balance, the summary and per HRU.
 
+## Held layers with MODFLOW 6's top at the land surface (approved by Andrew Nov 28, 2026, for the Virginia study)
+
+An option of the water-table link, opt-in. It holds SWAT+'s layers below MODFLOW 6's water table, as the link does,
+on a model whose top stays at the land surface, as the `drain` rule's does. Decision 3 isn't needed.
+
+### Why
+
+- **The profile-bottom top made the Rappahannock's solve stiff.** With MODFLOW 6's top at the profile's bottom
+  (decision 3), a head that rises into the soil is above the cell's top. There the cell is confined and stores by
+  specific storage alone, almost nothing. The land-surface relief drain sits about 3 m above the top. 7 of 14
+  calibration runs failed with MODFLOW 6 not converging within 500 outer iterations, and runs were slower.
+- **So on Nov 28, 2026 Andrew turned the link off for the current calibration.** It runs `rule = "drain"`,
+  `cap = "none"`, on a model whose top is the land surface.
+- **That leaves the loop the link was for.** SWAT–MODFLOW-style couplings let SWAT+ drain groundwater straight back out
+  of the soil. In an earlier posterior, 110 of 165 mm a year of recharge came back up (A water-table link, Why).
+- **The simpler fix:** keep the `drain` rule's layout and solve, and hold the layers below the table with the same
+  hooks. Water that comes up then doesn't percolate back down.
+- **Expected effect: small at present.** The Rappahannock's tables mostly sit below its profiles. The calibration
+  doesn't use this option. It may be tried on posterior realizations later. Andrew will discuss it with Zach Easton
+  (SWAT-VSA) on Dec 2, 2026.
+
+### The setting
+
+`[groundwater_to_soil] rule = "water_table"`, `modflow6_top = "land_surface"`.
+- `modflow6_top` is `"profile_bottom"` (the default, the link as built) or `"land_surface"`.
+- Without the setting nothing changes. `drain`, `gwflow` and `water_table` runs are bit for bit, and their
+  `basin.json`, `summary.json` and ledger columns are as before.
+- It is a setting of the water-table link, not a new rule, because everything SWAT+ does is the link's: the flags,
+  both hooks, (A), `held_lateral`, the saturation-excess read and the refusals. Only MODFLOW 6's side changes, the
+  geometry the `drain` rule already has.
+- `top_tolerance`, `land_surface` and `cell_land_surface` describe the profile-bottom layout and are refused with
+  `"land_surface"`, so none is silently ignored.
+
+### What changes, against the link as built
+
+- **MODFLOW 6's top is the land surface.**
+  - The start-up check of the top against the profile's bottom (`top_problems`, `profile_bottom_cells`) is not made
+    under this setting, and only under it.
+  - The `drain` rule's warning is made instead: when the top looks like the profile's bottom under most of the
+    mapped ground (`looks_like_profile_bottom`), the drain would sit a second profile down.
+- **The drain is the `drain` rule's.**
+  - Each cell's drain is at its top less the profile depths of the HRUs over it, by their shares of its ground
+    (`drain_elevation`). That is the share-weighted profile bottom, inside layer 1. It uses the same package and
+    conductance.
+  - It is never raised.
+  - With `cap = "none"` it gives `C (h - E)` whenever the head is above it.
+- **The table is each piece's.**
+  - A map row's table is its cell's head above its HRU's own profile bottom under that cell: `z_r = h_c - (T_c - D_h)`,
+    where `T_c` is MODFLOW 6's top (the land surface) and `D_h` the HRU's profile depth.
+  - Each HRU's table is its pieces', weighted by their ground (`hru_table_height`, per row).
+  - The flags follow decision 4 as built: held above the layer's middle, released below its bottom, from the bottom
+    up.
+  - With one profile depth per cell, `z_r = h_c - E_c`, the head above the drain.
+- **The drain's water goes where the `drain` rule puts it.**
+  - It is split among a cell's HRUs by ground (`cell_shares`).
+  - Within each HRU it goes into the layers below the table at the depth `T_c - h_c` (`to_layers`).
+  - Hook 1 then places it as built: the held layers first, bottom up. Under (A), what they can't take isn't put above
+    the table and returns to MODFLOW 6 as recharge the same day (`gw_soil:not_taken` = `gw_soil:returned`).
+  - An HRU with no held layers takes its inflow as set, as under `drain`.
+- **`cap`** is the water-table link's, not the `drain` rule's.
+  - `"room"` cuts each cell's conductance for the day to the held layers' room over it, at the drain's elevation, and
+    doesn't raise the drain (`_limit`). Cells with no held layers aren't cut.
+  - So a run of this setting with no layers held is the `drain` rule's run with `cap = "none"`, whatever its `cap`.
+    The `drain` rule's `cap = "room"` (the drain raised to the room below the table) isn't reproduced.
+  - `"none"` returns every day's excess. It is the one to compare with the calibration's `drain` runs.
+
+### What doesn't change
+
+- swatplus-bmi: no change. The flag, Hook 1 under (A), Hook 2, `held_lateral` and the reads are 0.18.0's.
+- The ledger's identities:
+  - `gw_soil:due` = `received` + `not_taken`;
+  - `not_taken` = `returned`;
+  - `recharge:received` = `recharge:sent` + `returned`;
+  - MODFLOW 6's budget.
+- The reports: `gw_soil:held_layers`, `soil:saturation_excess`, `soil:saturation_excess_to_ponds`, and with
+  `cap = "room"` `gw_soil:drains_limited` and `gw_soil:drains_closed`.
+- **Recirculation is counted once,** as built. The returned water is taken out of gross recharge and groundwater to
+  soil alike, in the balance, the summary's `recirculation` block and each HRU's sums, and the share is the two's.
+- The refusals: with `[transport]`, `[salt]` or a `[replay]` record, and with a swatplus-bmi without the hooks.
+
+### The solve
+
+- **The drain works against the aquifer's own storage.** It sits in layer 1, below the cell's top, where a
+  convertible cell stores by specific yield. A head rising into the soil band is unconfined, as under today's `drain`
+  rule.
+- This is the layout the calibration already solves with `drain`. The setting adds no new MODFLOW 6 stress: the drain
+  is set once a day at a fixed elevation, as under `drain`. With `cap = "room"` its conductance is cut once a day,
+  before the solve, as built.
+- A head above the land surface is confined above the top, as under `drain`, and reaches the surface only through
+  the study's relief drain.
+
+### The overlap: the soil band in both models
+
+- **Mass is conserved.** Every m3 crosses between the models through a booked flow, and each m3 is in one model's
+  store at a time.
+- **But the soil band's pore space is in both models,** as it already is with `drain`.
+  - MODFLOW 6 stores water between the profile's bottom and its top by specific yield.
+  - SWAT+'s layers store water in the same band.
+  - Under `drain` SWAT+ drains its layers back to field capacity, so the overlap passes in a few days.
+  - Held, SWAT+ keeps its held layers and MODFLOW 6 keeps its head in the band. The band can then hold water twice:
+    MODFLOW 6's `Sy (h - B)` and SWAT+'s held layers up to saturation.
+- **What that does.**
+  - Raising the table through the band takes MODFLOW 6's specific yield and also the water the drain sends to fill
+    the held layers, so a rising table rises more slowly than either model alone would make it.
+  - As the table falls, both stores give their water back: MODFLOW 6's to its drains and streams, SWAT+'s released
+    layers as recharge.
+  - It doesn't make water, but it can overstate the band's storage by up to the held layers' saturation.
+- **How it is booked: `gw_soil:overlap`, m3, a report in no pair, each day after MODFLOW 6's solve.**
+  - It is computed per map row whose HRU has a held layer at the day's end (the flags from the day's heads, which
+    SWAT+ holds the next day): `Sy_c x clip(min(z_r, D_h), 0) x a_r`. Here `Sy_c` is the cell's specific yield (STO),
+    `z_r` the piece's table above its profile bottom, and `a_r` its ground.
+  - Above the land surface MODFLOW 6 stores by specific storage alone, outside SWAT+'s soil, so the height is capped
+    at the profile.
+  - A dry cell counts 0.
+  - On a cell wholly under one HRU, it is the cell's `Sy x max(h - B, 0) x area`, up to the top.
+- **It is a state, not a flow, so it isn't summed.**
+  - `summary.json`'s `water_table` block gives the setting and `overlap_mean_m3`, `overlap_max_m3` and
+    `overlap_last_m3`.
+  - The whole-basin balance gives `soil_zone_overlap_mean` and `soil_zone_overlap_max` (0 without the account).
+- The pieces whose HRU holds nothing are left out. Their SWAT+ layers drain as under `drain`, and that overlap is the
+  `drain` rule's own, not this setting's.
+
+### Restarts
+
+- The link's saved state carries the flags and the rows the due water came from, as built.
+- Under this setting it also carries `modflow6_top`.
+- A restart whose config says otherwise is refused, because the flags were set from heads measured against another
+  bottom. A saved water-table state without the key was `"profile_bottom"`.
+
+### Not part of this option
+
+- **A land surface per map row.** Its pieces' own bottoms below the cell's top would need their own drain split
+  (`table_shares`), and it would no longer be the `drain` rule's run. It is refused for now, and could follow if the
+  study wants it.
+- **The per-piece split by soil below the table.** A shallow-profile piece in a cell whose drain flows gets its
+  share in its bottom layer, as under `drain`. If its HRU holds layers, Hook 1 fills them or returns the water.
+
+### Tests (`tests/test_water_table.py`)
+
+- **Without models:**
+  - the drain at the share-weighted profile bottom, the table per piece, the flags, the split and the return,
+    against stand-ins;
+  - with nothing held, the day is the `drain` rule's to the bit;
+  - the overlap: held pieces only, capped at the profile, a dry cell nothing;
+  - the top check relaxed under the setting only;
+  - `cap = "room"` cut at the drain's elevation;
+  - the setting carried in a restart's state and a mismatch refused;
+  - the config and its refusals.
+- **On the column** (Osu_1hru's forest HRU on one cell, MODFLOW 6's top at its land surface, the head raised by the
+  GHB and lowered again):
+  - the held layers fill and hold, and every layer held gives no lateral flow;
+  - water crossing the table is recharge, and SWAT+'s percolation is MODFLOW 6's;
+  - a full profile spills as saturation excess;
+  - a released layer drains as recharge;
+  - the recirculation is below the `drain` rule's on the same column;
+  - SWAT+'s soil and MODFLOW 6's storage close every day;
+  - the overlap is reported each day and matches `Sy x min(max(h - B, 0), D) x area` from the heads and the flags;
+  - a table in the bottom layer below its middle (the drain flowing, nothing held) gives the `drain` run bit for bit;
+  - a restart is bit for bit.
+
 ## The routing fix passed through to swatplus-bmi (approved by Andrew Nov 27, 2026, for the Virginia study; built)
 
 **Why.** With `rte_cha` 1 on a daily step, SWAT+ 62.0.1's `ch_rtmusk.f90` resets the stability substeps that
