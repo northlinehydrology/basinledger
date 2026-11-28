@@ -67,7 +67,11 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   drain at the pieces' mean profile bottom), with cell_land_surface (per
                                         #   cell) for the top check where cells are only partly under HRUs;
                                         #   held_lateral "none" (default) or "swatplus" (SWAT+'s own lateral flow from
-                                        #   held layers). Not with transport, salt or a replay record (yet)
+                                        #   held layers). Not with transport, salt or a replay record (yet).
+    # modflow6_top = "profile_bottom"   #   water_table's MODFLOW 6 top: "profile_bottom" (default, as above) or
+                                        #   "land_surface" (the drain rule's layout: the drain at the profile's bottom
+                                        #   by share inside layer 1, its water split as drain's, the layers below the
+                                        #   table held; no top check, and no top_tolerance or land surface files)
     [soil_cover]                        # optional, SWAT+ only: the soil cover its soil evaporation sees, for the HRUs
     rule = "leaves"                     #   and land uses named (coupling/soilcover.py). "leaves": a tree's leaves and
     land_uses = ["frst_lum"]            #   the residue, no wood; other plants SWAT+'s own. And/or hrus = ["hru0001"].
@@ -623,11 +627,12 @@ def load(path: str | Path) -> ExampleConfig:
         missing = [k for k in ("rule", "cap", "package") if k not in gs]
         if missing:
             raise ValueError(f"{path}: [groundwater_to_soil] needs {missing}: the rule and the cap have no default")
-        own = {"held_lateral", "top_tolerance", "land_surface", "cell_land_surface"}
+        own = {"held_lateral", "top_tolerance", "land_surface", "cell_land_surface", "modflow6_top"}
         known = {"rule", "cap", "package"} | (own if gs.get("rule") == "water_table" else set())
         if set(gs) - known:
             raise ValueError(f"{path}: [groundwater_to_soil] unknown settings {sorted(set(gs) - known)}"
-                             + (" (held_lateral, top_tolerance, land_surface and cell_land_surface are water_table's)"
+                             + (" (held_lateral, top_tolerance, land_surface, cell_land_surface and modflow6_top are "
+                                "water_table's)"
                                 if set(gs) & own else ""))
         if gs["rule"] not in RULES or gs["cap"] not in CAPS:
             raise ValueError(f"{path}: [groundwater_to_soil] rule is one of {RULES}, cap one of {CAPS}")
@@ -635,6 +640,14 @@ def load(path: str | Path) -> ExampleConfig:
             from .coupling.gwsoil import HELD_LATERAL
             if gs.get("held_lateral", "none") not in HELD_LATERAL:
                 raise ValueError(f"{path}: [groundwater_to_soil] held_lateral is one of {HELD_LATERAL}")
+            from .coupling.gwsoil import MODFLOW6_TOPS
+            top = gs.get("modflow6_top", "profile_bottom")
+            if top not in MODFLOW6_TOPS:
+                raise ValueError(f"{path}: [groundwater_to_soil] modflow6_top is one of {MODFLOW6_TOPS}")
+            profile = [k for k in ("top_tolerance", "land_surface", "cell_land_surface") if k in gs]
+            if top == "land_surface" and profile:
+                raise ValueError(f'{path}: [groundwater_to_soil] {", ".join(profile)} describe MODFLOW 6\'s top at the '
+                                 'profile\'s bottom; with modflow6_top = "land_surface" the top is the land surface')
             tol = gs.get("top_tolerance", 1.0)
             if isinstance(tol, bool) or not isinstance(tol, (int, float)) or not tol > 0:
                 raise ValueError(f"{path}: [groundwater_to_soil] top_tolerance is a positive number of metres")

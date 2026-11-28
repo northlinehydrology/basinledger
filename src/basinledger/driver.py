@@ -664,6 +664,7 @@ class Basin:
                                              saved=saved.get("gw_soil_state") if saved else None,
                                              n_cells=len(self.mf6.cell_area), land_cells=land_cells,
                                              land_rows=land_rows,
+                                             modflow6_top=gs.get("modflow6_top", "profile_bottom"),
                                              ponded=np.isin(self.ground_map.objects, list(S.ponded_hrus(swat_dir))))
             if wt:  # what no layer could take goes back to MODFLOW 6 as recharge the same day it was due
                 L.pair("gw_soil:due", ["gw_soil:received", "gw_soil:not_taken"], rtol=FLOAT32)
@@ -2189,6 +2190,8 @@ class Basin:
             if self.gw_soil.rule == "water_table" and self.gw_soil.cap == "room":  # the drain cut to the room
                 L.enter("gw_soil:drains_limited", float(self.gw_soil.limited))
                 L.enter("gw_soil:drains_closed", float(self.gw_soil.closed))
+            if self.gw_soil.land_top:  # the soil band's storage in both models at the day's end, m3: a report
+                L.enter("gw_soil:overlap", self.gw_soil.overlap)
         rt.read_wells()
         if self.cfg.rivers:
             self._rivers_out()
@@ -2599,6 +2602,12 @@ class Basin:
                     "drain_limited_cell_days": tot("gw_soil:drains_limited"),
                     "drain_closed_cell_days": tot("gw_soil:drains_closed"),
                 }
+                if self.gw_soil.land_top:  # the soil band's overlap, a state: not summed (docs/design.md)
+                    ov = np.asarray(t["gw_soil:overlap"], float) if "gw_soil:overlap" in t else np.zeros(1)
+                    summary["water_table"].update({
+                        "modflow6_top": self.gw_soil.modflow6_top,
+                        "overlap_mean_m3": float(np.nanmean(ov)), "overlap_max_m3": float(np.nanmax(ov)),
+                        "overlap_last_m3": float(ov[-1])})
             # recirculation (bookkeeping only): recharge is gross; some of it came back up into the soil. What
             # water_table's soils didn't take and returned is neither, booked apart (docs/design.md, Drain water with
             # nowhere to go)

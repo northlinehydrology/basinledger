@@ -14,7 +14,9 @@ pieces:
   above its top, by the HRU's ground in each cell), and which of its layers are held below it (``water_table``);
 - ``top_problems``: MODFLOW 6's top checked against each HRU's land surface less its profile depth (``water_table``);
 - ``row_table_height``, ``table_shares``: with each map row's own land surface (a ``land_surface`` file per row), the table
-  in each HRU's piece of a cell, and a cell's drain water split among its pieces by their soil below it.
+  in each HRU's piece of a cell, and a cell's drain water split among its pieces by their soil below it;
+- ``held_overlap``: with ``modflow6_top = "land_surface"`` (docs/design.md, Held layers with MODFLOW 6's top at the land
+  surface), MODFLOW 6's storage in the soil band under the HRUs that hold layers, which SWAT+'s held layers store too.
 
 Soil layers are given flat, as the hly grid has them: ``layer_hru`` (each layer's HRU index) and ``layer_bottom``
 (each layer's bottom depth below the surface, m).
@@ -301,6 +303,20 @@ def room_takes(amap: AreaMap, want: np.ndarray, room: np.ndarray,
     return np.where(short, cap, want), short
 
 
+def held_overlap(amap: AreaMap, head: np.ndarray, row_bottom: np.ndarray, depth: np.ndarray, sy: np.ndarray,
+                 has_held: np.ndarray) -> float:
+    """``modflow6_top = "land_surface"``: MODFLOW 6's storage (m3) in the soil band under the pieces whose HRU holds
+    layers, the pore space SWAT+'s held layers store too (docs/design.md, Held layers with MODFLOW 6's top at the land
+    surface). Per map row, ``Sy x clip(min(z, D), 0) x a``: the cell's specific yield, the piece's table above its
+    profile bottom (``row_bottom``) capped at its profile depth (above the land surface MODFLOW 6 stores by specific
+    storage alone, outside SWAT+'s soil), and its ground. A dry cell counts 0."""
+    obj = np.asarray(amap.obj)
+    z = row_table_height(amap, head, row_bottom)
+    band = np.clip(np.minimum(z, np.asarray(depth, float)[obj]), 0.0, None)
+    w = np.where(np.asarray(has_held, bool)[obj], np.asarray(sy, float)[amap.node] * np.asarray(amap.area, float), 0.0)
+    return float(np.sum(w * band))
+
+
 def is_per_row(path) -> bool:
     """Whether a ``land_surface`` file gives each map row's land surface (an ``object`` column, as the recharge map
     has) rather than each cell's."""
@@ -351,6 +367,9 @@ FLAG = "soil_layer__saturated_zone_flag"              # per HRU soil layer, 1 he
 NOT_TAKEN = "soil_water__groundwater_inflow_not_taken_rate"  # per HRU, m s-1: what no layer could take at Hook 1
 SATURATION_EXCESS = "land_surface_water__saturation_excess_runoff_rate"  # per HRU, m s-1, part of its runoff
 RULES = ("drain", "gwflow", "water_table")
+# water_table's MODFLOW 6 top: the profile's bottom (decision 3, as built) or the land surface, the drain rule's layout
+# (docs/design.md, Held layers with MODFLOW 6's top at the land surface)
+MODFLOW6_TOPS = ("profile_bottom", "land_surface")
 CAPS = ("none", "room")
 HELD_LATERAL = ("none", "swatplus")
 # held_lateral is swatplus-bmi's own option, given to SWAT+ at its start ("none" or "swat"), not a variable
@@ -393,7 +412,7 @@ class GroundwaterToSoil:
                  due: np.ndarray | None = None, held_lateral: str = "none", land: np.ndarray | None = None,
                  top_tolerance: float = 1.0, saved: dict | None = None, n_cells: int | None = None,
                  land_cells: np.ndarray | None = None, ponded: np.ndarray | None = None,
-                 land_rows: np.ndarray | None = None):
+                 land_rows: np.ndarray | None = None, modflow6_top: str = "profile_bottom"):
         """SWAT+'s side, before either model steps; ``attach`` adds MODFLOW 6's once its package has its entries
         (after the first ``prepare_day``). ``amap``: each HRU's ground in each cell, before ``conserving``.
         ``due``: what a saved run had due for SWAT+'s next day. ``water_table`` only: ``held_lateral``, ``land`` (each
@@ -405,13 +424,25 @@ class GroundwaterToSoil:
         ``land_cells`` when given (``cell_land_surface``: the whole cell's, where a cell is only partly under HRU
         ground), else against the pieces' mean.
         ``ponded``: per HRU, whether it is a paddy or wetland (``swatplus.ponded_hrus``), whose saturation excess
-        SWAT+ puts into its ponded water, not its runoff."""
+        SWAT+ puts into its ponded water, not its runoff.
+        ``modflow6_top`` (``water_table``): ``"profile_bottom"`` (as built) or ``"land_surface"``: MODFLOW 6's top
+        at the land surface, the drain at the profile's bottom by share inside layer 1 and its water split as the
+        ``drain`` rule's, the layers below the table held as built, and the soil band's overlap reported
+        (``overlap``)."""
         if rule not in RULES:
             raise ValueError(f"[groundwater_to_soil] rule must be one of {RULES}")
         if cap not in CAPS:
             raise ValueError(f"[groundwater_to_soil] cap must be one of {CAPS}")
         if not sw.has(INFLOW):
             raise ValueError(f"[groundwater_to_soil] needs swatplus-bmi's {INFLOW} (0.7.0)")
+        if modflow6_top not in MODFLOW6_TOPS:
+            raise ValueError(f"[groundwater_to_soil] modflow6_top must be one of {MODFLOW6_TOPS}")
+        if modflow6_top != "profile_bottom" and rule != "water_table":
+            raise ValueError("[groundwater_to_soil] modflow6_top is water_table's")
+        self.land_top = modflow6_top == "land_surface"
+        if self.land_top and (land_rows is not None or land_cells is not None):
+            raise ValueError('[groundwater_to_soil] modflow6_top = "land_surface" takes no land surface file: MODFLOW '
+                             "6's top is the land surface")
         if rule == "water_table":
             # cap "room": the drain's conductance cut to the held layers' room each day; "none": every day's excess
             # returned as recharge (docs/design.md, Drain water with nowhere to go)
@@ -422,6 +453,8 @@ class GroundwaterToSoil:
                 raise ValueError(f'[groundwater_to_soil] rule = "water_table" needs swatplus-bmi\'s held soil layers '
                                  f"({', '.join(missing)}): a newer swatplus-bmi")
         self.sw, self.map, self.rule, self.cap, self.package = sw, amap, rule, cap, package
+        self.modflow6_top = modflow6_top
+        self.overlap = 0.0  # modflow6_top = "land_surface": the soil band's storage in both models today, m3
         self.mf6 = None
         self.hru_area = np.asarray(hru_area, float)
         hrus = list(amap.objects)
@@ -452,6 +485,10 @@ class GroundwaterToSoil:
             self.hrus = hrus
             self.top_depth = layer_tops(self.layer_hru, self.bottom)
             saved = saved or {}
+            was = saved.get("modflow6_top", "profile_bottom")
+            if saved and was != modflow6_top:
+                raise ValueError(f'[groundwater_to_soil] the saved run had modflow6_top = "{was}", this config '
+                                 f'"{modflow6_top}": its held layers were set against another profile bottom')
             self.flags = None if saved.get("flags") is None else np.asarray(saved["flags"], float)
             self.rows = None if saved.get("rows") is None else np.asarray(saved["rows"], float)
             self.returned = None  # per cell, m3: what SWAT+ didn't take today, recharge in today's solve
@@ -467,7 +504,17 @@ class GroundwaterToSoil:
             raise ValueError(f"MODFLOW 6's {self.package} package must have one entry on each mapped cell and no "
                              f"other ({len(nodes)} entries, {len(mapped)} mapped cells)")
         self.nodes = nodes
-        if self.rule == "water_table":  # MODFLOW 6's top is the profile's bottom: the drain sits at the top
+        if self.rule == "water_table" and self.land_top:
+            # MODFLOW 6's top is the land surface: the drain rule's drain, at the profile's bottom by share; each
+            # piece's table above its own HRU's profile bottom (docs/design.md, Held layers with MODFLOW 6's top at
+            # the land surface). The top isn't checked against the profile's bottom; the drain rule's warning instead
+            self.elev0 = drain_elevation(self.map, self.top, self.depth, n)[nodes]
+            self.piece_bottom = self.top[self.map.node] - self.depth[self.map.obj]
+            self.sy = mf6.node_values("SY", "STO")
+            if self.rows is None:
+                self.rows = np.zeros(len(self.map.obj))
+            self._warn_profile_bottom()
+        elif self.rule == "water_table":  # MODFLOW 6's top is the profile's bottom: the drain sits at the top
             need = (f'[groundwater_to_soil] rule = "water_table" needs MODFLOW 6\'s top at the soil profile\'s '
                     f"bottom (its land surface less its profile depth, within top_tolerance = {self.top_tolerance} m)")
             self.bottom_elev = self.top.copy()  # the profile's bottom per cell: the drain's elevation, the table's zero
@@ -507,16 +554,21 @@ class GroundwaterToSoil:
                 self.rows = np.zeros(len(self.map.obj))
         else:
             self.elev0 = drain_elevation(self.map, self.top, self.depth, n)[nodes]
-            if self.land is not None:
-                share = looks_like_profile_bottom(self.map, self.top, self.land, self.depth)
-                if share > 0.5:
-                    self.notes.append(
-                        f"MODFLOW 6's top looks like the soil profile's bottom under {share:.0%} of the mapped "
-                        f"ground (hru.con's elev less the profile), a model built for rule = \"water_table\": "
-                        f'rule = "{self.rule}" puts its soil link a profile below the top, a second profile down')
+            self._warn_profile_bottom()
         if self.rule == "gwflow":
             self.sy = mf6.node_values("SY", "STO")
         self.planned = np.zeros(len(nodes))
+
+    def _warn_profile_bottom(self):
+        """The rules that take MODFLOW 6's top as the land surface: a note when it looks like the profile's bottom."""
+        if self.land is not None:
+            share = looks_like_profile_bottom(self.map, self.top, self.land, self.depth)
+            if share > 0.5:
+                what = ('modflow6_top = "land_surface"' if self.land_top else f'rule = "{self.rule}"')
+                self.notes.append(
+                    f"MODFLOW 6's top looks like the soil profile's bottom under {share:.0%} of the mapped "
+                    f"ground (hru.con's elev less the profile), a model built for rule = \"water_table\": "
+                    f'{what} puts its soil link a profile below the top, a second profile down')
 
     # -- SWAT+'s side --
     def due_volume(self) -> float:
@@ -557,8 +609,11 @@ class GroundwaterToSoil:
         """What a restart needs beyond ``due``: the held layers, and the rows the due came from."""
         if self.rule != "water_table":
             return {}
-        return {"flags": None if self.flags is None else self.flags.tolist(),
-                "rows": None if self.rows is None else np.asarray(self.rows).tolist()}
+        out = {"flags": None if self.flags is None else self.flags.tolist(),
+               "rows": None if self.rows is None else np.asarray(self.rows).tolist()}
+        if self.land_top:  # a restart's config must say the same (the flags' bottom)
+            out["modflow6_top"] = self.modflow6_top
+        return out
 
     # -- MODFLOW 6's side --
     def _room_rows(self, head: np.ndarray) -> np.ndarray:
@@ -658,6 +713,14 @@ class GroundwaterToSoil:
             self.row_depth = self.depth[self.map.obj] - z
             height = hru_table_height(self.map, head, self.bottom_elev, len(self.depth), self.row_bottom)
             self.flags = held_layers(height, self.depth, self.layer_hru, self.top_depth, self.bottom, self.flags)
+        elif self.rule == "water_table" and self.land_top:
+            # the top is the land surface: the depth to water is the drain rule's (top less head); each piece's
+            # table above its own HRU's profile bottom, and the held layers for tomorrow from today's heads
+            height = hru_table_height(self.map, head, self.top, len(self.depth), self.piece_bottom)
+            self.flags = held_layers(height, self.depth, self.layer_hru, self.top_depth, self.bottom, self.flags)
+            _, has = held_room(self.flags, np.zeros(len(self.flags)), np.zeros(len(self.flags)), self.layer_hru,
+                               len(self.depth))
+            self.overlap = held_overlap(self.map, head, self.piece_bottom, self.depth, self.sy, has)
         elif self.rule == "water_table":
             # the top is the profile's bottom: the depth to water below the land surface is the HRU's profile less
             # the head's height above the top; the held layers for tomorrow, from today's end-of-day heads
