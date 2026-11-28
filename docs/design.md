@@ -2904,7 +2904,8 @@ on a model whose top stays at the land surface, as the `drain` rule's does. Deci
     where `T_c` is MODFLOW 6's top (the land surface) and `D_h` the HRU's profile depth.
   - Each HRU's table is its pieces', weighted by their ground (`hru_table_height`, per row).
   - The flags follow decision 4 as built: held above the layer's middle, released below its bottom, from the bottom
-    up.
+    up. The one change is to the release, which counts the drain water on its way into the held layers (below, The
+    release).
   - With one profile depth per cell, `z_r = h_c - E_c`, the head above the drain.
 - **The drain's water goes where the `drain` rule puts it.**
   - It is split among a cell's HRUs by ground (`cell_shares`).
@@ -2975,6 +2976,46 @@ on a model whose top stays at the land surface, as the `drain` rule's does. Deci
 - The pieces whose HRU holds nothing are left out. Their SWAT+ layers drain as under `drain`, and that overlap is the
   `drain` rule's own, not this setting's.
 
+### The release, with the drain water on its way (found on the column and approved by Andrew, Nov 28, 2026)
+
+**What a column whose head the drain can move showed.** The general head boundary was made weak (500 or 2,000 m2 d-1,
+against the drain's 1e4), so the drain moves the head, and the table was held in the profile. With `cap = "room"`,
+held layers flapped: a layer was released and held again within three days, 2 to 6 times in 150 days, and on one run
+every day for a week.
+1. A layer is held. With `"room"` the drain opens to fill its room.
+2. That draw comes out of MODFLOW 6 and lowers its head by about the room over Sy. Osu's layer 5 has 0.04 m of room
+   above field capacity at a specific yield of 0.15, so about 0.27 m, more than the half-layer gap of 0.075 m. The
+   head falls below the layer's bottom, and it is released.
+3. The next day its water arrives at a layer no longer held, and under (A) it returns as recharge. The head comes
+   back up, and the layer is held again.
+
+The water never enters the soil. The drain's own draw for a held layer releases that layer. This is the soil band in
+both models again: filling SWAT+'s layer takes MODFLOW 6's water out of the same band. With `cap = "none"` the drain
+draws every day, so the head stays steady, and nothing flapped.
+
+**The rule.**
+- Holding is as built: a layer is held once the table rises above its middle.
+- A held layer stays held while the table, counting the drain water on its way into the held layers, is above its
+  bottom.
+  - Per piece, that water is the day's drain water to it, up to its HRU's held room at SWAT+'s pause times its
+    ground: what Hook 1 can put into the held layers the next day.
+  - It is added to the piece's table as height in MODFLOW 6, its volume over `Sy_c a_r`.
+  - The HRU's table is then its pieces' by ground, as before, and decision 4's release is applied to it.
+- The water added back is at most the held layers' room over Sy, the drop the filling causes, so the rule cancels the
+  drain's effect on its own flag and nothing else. A table falling for any other reason (MODFLOW 6's boundaries and
+  streams, ET, pumping) still releases the layer at its bottom.
+- It moves no water. It changes only when a layer is released, under `modflow6_top = "land_surface"` alone.
+- It applies to release only. Applied to holding too, it held a layer before the table reached it, and the layer took
+  longer to fill.
+- A restart carries nothing new. The room is SWAT+'s saved state, and the rows the due water came from are already
+  saved.
+
+**On the column.** With the rule, the `"room"` cases have no flaps, and every other water-table test is unchanged. On
+the same probe, the link as built (MODFLOW 6's top at the profile's bottom, decision 3) flaps much more with `"room"`:
+29 to 279 times in 150 days, against 0 to 3 with `"none"`. Above the top there is almost no storage, so every draw the
+room lets through moves the head far. That link isn't changed here. It is the study's to weigh, since a flag that flaps
+changes the drain's conductance cell by cell from day to day.
+
 ### Restarts
 
 - The link's saved state carries the flags and the rows the due water came from, as built.
@@ -2999,6 +3040,8 @@ on a model whose top stays at the land surface, as the `drain` rule's does. Deci
   - the overlap: held pieces only, capped at the profile, a dry cell nothing;
   - the top check relaxed under the setting only;
   - `cap = "room"` cut at the drain's elevation;
+  - a held layer kept while the drain water on its way would put the table above its bottom, and released when even
+    that leaves it below;
   - the setting carried in a restart's state and a mismatch refused;
   - the config and its refusals.
 - **On the column** (Osu_1hru's forest HRU on one cell, MODFLOW 6's top at its land surface, the head raised by the
@@ -3011,7 +3054,9 @@ on a model whose top stays at the land surface, as the `drain` rule's does. Deci
   - SWAT+'s soil and MODFLOW 6's storage close every day;
   - the overlap is reported each day and matches `Sy x min(max(h - B, 0), D) x area` from the heads and the flags;
   - a table in the bottom layer below its middle (the drain flowing, nothing held) gives the `drain` run bit for bit;
-  - a restart is bit for bit.
+  - a restart is bit for bit;
+  - a head the drain can move (a weak boundary, the table held mid-layer and mid-profile) doesn't flap, with either
+    `cap`.
 
 ## The routing fix passed through to swatplus-bmi (approved by Andrew Nov 27, 2026, for the Virginia study; built)
 
