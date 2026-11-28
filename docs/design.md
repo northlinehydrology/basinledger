@@ -3129,7 +3129,7 @@ land_surface = "build/maps/hru_land.csv" # each map row's land surface (object, 
   - A start-up note says how many drains replaced how many cells' entries.
   - At the first day the package's entries are checked against the drains the map gives: same cells, same order.
 - **Elevation, set each day as now:** `B_r`, never raised.
-- **A profile bottom below the cell's bottom (layer 1's `BOT`) is clipped to it.**
+- **A profile bottom below the cell's bottom (layer 1's `BOT`) is clipped to it** (Andrew agreed, Nov 28, 2026).
   - MODFLOW 6's head in a layer-1 cell can't stand below its bottom, so a drain below it would draw at heads the cell
     can't have.
   - Refusing would stop the study: about 1-2% of its pieces have land within 3 m of layer 1's bottom, and some lie
