@@ -3059,6 +3059,154 @@ changes the drain's conductance cell by cell from day to day.
   - a head the drain can move (a weak boundary, the table held mid-layer and mid-profile) doesn't flap, with either
     `cap`.
 
+## A soil drain per HRU piece (asked by Andrew Nov 28, 2026, for the Virginia study; designed before the build)
+
+An option of the soil link, opt-in: each HRU's piece of a MODFLOW 6 cell (a map row) gets its own drain, at its own
+profile bottom, in place of one drain per cell at the share-weighted profile bottom. For `rule = "drain"`, and for
+`rule = "water_table"` with `modflow6_top = "land_surface"`.
+
+### Why
+
+- **The Rappahannock's low flows are too high.** The base run at the starting values carries about 20 mm a year too
+  much base flow on low-flow days at Fredericksburg (Q10 13.9 against 7.2 m3/s observed). Screening found two errors
+  at once, and this is the second; the first, storm and wet-season flow missing (about 110 mm a year), is being
+  screened with parameters.
+- **The cause is the scale.** A 200 m cell's land surface is a mean. Its floodplain pieces lie 1-3 m below it, so the
+  cell's one drain, at its share-weighted profile bottom, sits 1-3 m below where their roots are. Groundwater rarely
+  reaches riparian roots, and nothing takes water near the streams in dry months.
+- **The size fits.** Riparian groundwater ET in the literature is 25-50 mm a year.
+- **With a drain per piece,** a low piece takes groundwater as soon as the head passes its own profile bottom, and
+  SWAT+ can transpire it.
+- The study's per-row land surface is already written: `build/maps/hru_land.csv`, 1,025,254 pieces over 104,564
+  cells, about 10 a cell (The land surface per map row).
+
+### The setting
+
+```toml
+[groundwater_to_soil]
+rule = "drain"                           # or "water_table" with modflow6_top = "land_surface"
+cap = "none"
+package = "soil"
+drains = "piece"                         # default "cell": one drain per cell, as built
+land_surface = "build/maps/hru_land.csv" # each map row's land surface (object, the cell, land_m), the map's order
+```
+
+- `drains` is `"cell"` (the default, the link as built) or `"piece"`. `land_surface` must be given with `"piece"`,
+  and per row (an `object` column, the recharge map's rows in its order: `read_row_land`, as built). A per-cell file
+  is refused: the setting is about the pieces.
+- Without the setting nothing changes: `drain`, `gwflow` and `water_table` (in both top modes) are bit for bit, and
+  `basin.json`, `summary.json` and the ledger's columns are as before.
+- Refused with `"piece"`, each with its reason:
+  - `rule = "gwflow"`: a well, not a drain;
+  - `rule = "water_table"` with `modflow6_top = "profile_bottom"`: there MODFLOW 6's top is the cell's profile bottom,
+    and the per-row land surface already gives each piece its table, the drain staying per cell (The land surface per
+    map row);
+  - `rule = "drain"` with `cap = "room"`: the raised drain per piece is not built (the study runs `"none"`);
+  - `[transport]`, `[salt]` and a `[replay]` record: not built yet (the mass through each drain);
+  - a recharge map that isn't a CSV of cells in the grid's form (`all:`, or `node` columns), and several MODFLOW 6
+    models coupled: the drains are written into the run's copy before MODFLOW 6 starts, cell by cell.
+
+### The drains
+
+- **One drain per profile bottom in a cell.**
+  - A piece's profile bottom is `B_r = L_r - D_h`: its own land surface less its HRU's profile depth.
+  - The pieces of a cell at exactly one `B_r` share a drain. On the study that is rare: about one drain per piece.
+  - A drain that is a whole cell (every piece of the cell at one bottom) is the `drain` rule's drain: the input's line
+    as it is, and its elevation in the `drain` rule's form, `L - sum(s_r D_h)`. So a run whose pieces are each at
+    their cell's land surface, with one profile depth per cell, is the `drain` run bit for bit.
+- **Conductance:** the cell's input conductance (the study's `SOIL_LEAKANCE` x cell area) times the drain's share of
+  the cell's HRU ground, `C_c x S_g`, where `S_g` is the sum of its pieces' `cell_shares`. The cell's drains add to
+  its conductance. A cell with conductance 0 (the study's stream and lake cells) has drains of 0.
+- **Written into the run's copy, before MODFLOW 6 starts.** The model's soil package keeps one entry per mapped
+  cell, as today, and the study's model doesn't change. Basin Ledger rewrites the package in the run's copy:
+  - one entry per drain, in the map's order (each drain where its first piece is);
+  - each a copy of its cell's line (elevation, auxiliaries, boundname), with the conductance `C_c x S_g`;
+  - every period block the same way, and `MAXBOUND` the number of drains.
+  - Each period must list every mapped cell once and no other cell. Text read through `OPEN/CLOSE` is written in
+    place. A binary file and a conductance that isn't a number (a time series) are refused.
+  - A start-up note says how many drains replaced how many cells' entries.
+  - At the first day the package's entries are checked against the drains the map gives: same cells, same order.
+- **Elevation, set each day as now:** `B_r`, never raised.
+- **A profile bottom below the cell's bottom (layer 1's `BOT`) is clipped to it.**
+  - MODFLOW 6's head in a layer-1 cell can't stand below its bottom, so a drain below it would draw at heads the cell
+    can't have.
+  - Refusing would stop the study: about 1-2% of its pieces have land within 3 m of layer 1's bottom, and some lie
+    below it (steep cells, where a piece's DEM mean is far from the cell's).
+  - The start-up note gives the count and the deepest clip. The summary and the per-row file say which.
+  - The table and the split use the piece's own `B_r`, unclipped.
+- **A piece's land surface off MODFLOW 6's top** is noted at start-up when a cell's pieces' mean is more than 1 m off
+  it (the count and the worst), so a file in the wrong units or for another grid is seen. It isn't refused: a cell
+  partly under HRU ground has its pieces' mean off its top.
+
+### The flows
+
+- **Each drain's flow is MODFLOW 6's,** from its budget (`SIMVALS`), the day's outflow as now.
+- **It goes to its own pieces,** by their ground within the drain (`s_r / S_g`; a whole-cell drain by `cell_shares`,
+  the `drain` rule's expression).
+- **Into each HRU's layers at the piece's own depth to water,** `L_r - h_c` (`to_layers`). So a low piece's water
+  goes into the layers below its own table. Where its table is below its profile (the head above its clipped drain,
+  below its bottom), the water goes to its HRU's bottom layer, `to_layers`' path as now, counted in
+  `gw_soil:to_bottom_layer`.
+- **Under `water_table` (`modflow6_top = "land_surface"`):**
+  - each piece's table is above its own `B_r`, not `T_c - D_h`;
+  - the flags, holding and the release with the drain water on its way are as built, on those tables;
+  - the overlap is per piece, on `B_r`, as built;
+  - `cap = "room"` cuts each drain's conductance, not each cell's, to what its pieces' held layers have room for,
+    and its water goes to its pieces by what each could take (`_limit`, per drain).
+- **What it does to the sum.** Per cell, `sum(C s_r max(h - B_r, 0)) >= C max(h - E_c, 0)` at the same head: the
+  pieces' drains take at least what the cell's drain would, and more when the head is between the lowest and the
+  share-weighted bottom. That is the point (the low pieces take water in dry months), and it also raises the water
+  sent up at every head near the profile, so the recirculation rises. The study's calibration weighs it.
+
+### The ledger
+
+- Unchanged: `gw_soil:sent` (MODFLOW 6's soil package), `due` and `received`, with `due` = `received` every day
+  under `drain`, and `received` + `not_taken` under `water_table`. The whole-basin balance is unchanged.
+- **The per-row report: `outputs/gw_soil_pieces.csv`,** one line per map row:
+  - `object`, `node`, `drain` (its entry in the soil package, 0-based), `land_m`, `profile_bottom_m`, `drain_m` (as
+    set, after a clip), `clipped` (0 or 1);
+  - `sent_m3`, the water it got over the run, `days_taking`, the days it got any, and `sent_m3_01` ... `sent_m3_12`,
+    by calendar month, so a study can show what riparian pieces take in dry months.
+  - The rows add to `gw_soil:sent`, to round-off.
+  - On the study it is about 1 million lines (about 100 MB).
+- **`summary.json`** gains a `pieces` block: `drains`, `entries`, `cells`, `pieces`, `clipped`, `clipped_max_m`,
+  and the file's name.
+
+### Restarts
+
+- The pieces' totals are saved with the run's state (`gw_soil_pieces.npz`) and carried on, so the report covers the
+  whole run.
+- The link's saved state carries `drains = "piece"`. A restart whose config says otherwise is refused: the due water
+  was split by another rule. A saved state without the key was `"cell"`.
+- The drains themselves aren't saved: the run's copy is rewritten from the model and the map at each start.
+
+### The solve
+
+- MODFLOW 6's DRN takes several entries on a cell. Each is linear above its elevation, as one drain is, so the cell's
+  outflow is piecewise linear with more, smaller kinks.
+- On the study the package grows from about 105,000 entries to about 1 million. MODFLOW 6 fills them each outer
+  iteration, so a solve costs a little more, and Basin Ledger's daily work on the rows is as now (its arrays are
+  already per row).
+- Convergence is watched on the test models. The study's runs are the test that counts.
+
+### Tests (`tests/test_pieces.py`)
+
+- **Without models:**
+  - the drains of a cell: pieces at one bottom share one, a whole cell keeps the `drain` rule's drain, conductance by
+    share;
+  - the package rewritten: one entry per drain, every period, `MAXBOUND`, OPEN/CLOSE, the refusals;
+  - a bottom below layer 1 clipped and counted;
+  - the flows to their pieces, adding up to each drain's;
+  - the config and its refusals.
+- **On the column** (Osu_1hru's HRU on one cell, MODFLOW 6's top at the land surface, the head raised slowly by the
+  GHB), with two pieces of the HRU at different land surfaces:
+  - the low piece takes water first, the high one only once the head passes its bottom;
+  - each piece's flow is its drain's in MODFLOW 6's budget, and they add up to `gw_soil:sent`;
+  - the ledger and the basin close every day;
+  - with both pieces at the cell's land surface, the run is the `drain` run bit for bit;
+  - the same under `water_table` with `modflow6_top = "land_surface"`;
+  - a restart is bit for bit and carries the pieces' totals.
+
 ## The routing fix passed through to swatplus-bmi (approved by Andrew Nov 27, 2026, for the Virginia study; built)
 
 **Why.** With `rte_cha` 1 on a daily step, SWAT+ 62.0.1's `ch_rtmusk.f90` resets the stability substeps that
