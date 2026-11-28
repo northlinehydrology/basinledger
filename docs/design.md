@@ -3028,7 +3028,7 @@ changes the drain's conductance cell by cell from day to day.
 
 - **A land surface per map row.** Its pieces' own bottoms below the cell's top would need their own drain split
   (`table_shares`), and it would no longer be the `drain` rule's run. It is refused for now, and could follow if the
-  study wants it.
+  study wants it. (It followed on Nov 28 as a drain per piece, `drains = "piece"`: A soil drain per HRU piece.)
 - **The per-piece split by soil below the table.** A shallow-profile piece in a cell whose drain flows gets its
   share in its bottom layer, as under `drain`. If its HRU holds layers, Hook 1 fills them or returns the water.
 
@@ -3059,7 +3059,7 @@ changes the drain's conductance cell by cell from day to day.
   - a head the drain can move (a weak boundary, the table held mid-layer and mid-profile) doesn't flap, with either
     `cap`.
 
-## A soil drain per HRU piece (asked by Andrew Nov 28, 2026, for the Virginia study; designed before the build)
+## A soil drain per HRU piece (asked by Andrew Nov 28, 2026, for the Virginia study; designed before the build; built, not released)
 
 An option of the soil link, opt-in: each HRU's piece of a MODFLOW 6 cell (a map row) gets its own drain, at its own
 profile bottom, in place of one drain per cell at the share-weighted profile bottom. For `rule = "drain"`, and for
@@ -3111,9 +3111,11 @@ land_surface = "build/maps/hru_land.csv" # each map row's land surface (object, 
 - **One drain per profile bottom in a cell.**
   - A piece's profile bottom is `B_r = L_r - D_h`: its own land surface less its HRU's profile depth.
   - The pieces of a cell at exactly one `B_r` share a drain. On the study that is rare: about one drain per piece.
-  - A drain that is a whole cell (every piece of the cell at one bottom) is the `drain` rule's drain: the input's line
-    as it is, and its elevation in the `drain` rule's form, `L - sum(s_r D_h)`. So a run whose pieces are each at
-    their cell's land surface, with one profile depth per cell, is the `drain` run bit for bit.
+  - A drain that is a whole cell (every piece of the cell at one bottom) keeps the input's line as it is. Where its
+    pieces also share one land surface (so one profile depth), its elevation is in the `drain` rule's form,
+    `L - sum(s_r D_h)`, the same floats; pieces at one bottom from different land surfaces and depths are at that
+    bottom. So a run whose pieces are each at their cell's land surface, with one profile depth per cell, is the
+    `drain` run bit for bit.
 - **Conductance:** the cell's input conductance (the study's `SOIL_LEAKANCE` x cell area) times the drain's share of
   the cell's HRU ground, `C_c x S_g`, where `S_g` is the sum of its pieces' `cell_shares`. The cell's drains add to
   its conductance. A cell with conductance 0 (the study's stream and lake cells) has drains of 0.

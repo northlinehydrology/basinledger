@@ -65,6 +65,10 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   piece of a cell with its own land surface, its own table (a `land_surface` file per map row); or, with
   `modflow6_top = "land_surface"`, the same held layers on a model whose top stays at the land surface, the `drain`
   rule's layout and drain, with the soil band's storage in both models reported each day (`gw_soil:overlap`);
+- a soil drain per HRU piece (`drains = "piece"`, opt-in, on `rule = "drain"` or the water-table link at the land
+  surface): each HRU's piece of a cell its own drain at its own land surface less its profile, the soil package
+  rewritten in the run's copy, each drain's water to its own piece, and each piece's water reported
+  (`outputs/gw_soil_pieces.csv`);
 - swatplus-bmi's fix for SWAT+'s daily Muskingum routing passed through (`[swatplus] routing_fix =
   "muskingum_daily"`; swatplus-bmi 0.18.0), off unless set;
 - conservation across every link: recharge kept on each aquifer's own area, water from outside the models booked as
@@ -320,6 +324,9 @@ package = "soil"               # a DRN package with one entry on each mapped cel
 # cell_land_surface = "cells.csv"  #   with each cell's whole land surface for the top check (partly covered cells)
 # modflow6_top = "profile_bottom"  # water_table only: or "land_surface" (the drain rule's layout, no top check,
                                #   none of the three above)
+# drains = "cell"              # or "piece": a drain per HRU piece at its own profile bottom (drain, or water_table
+                               #   at the land surface), with land_surface per map row; the package keeps one entry
+                               #   per cell, Basin Ledger writes the pieces' into the run's copy
 
 [soil_cover]                   # optional: the soil cover SWAT+'s soil evaporation sees on the HRUs named
 rule = "leaves"                #   "leaves" (leaves + residue) or "swat" (SWAT+'s own, set back: a check)
