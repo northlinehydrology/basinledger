@@ -597,6 +597,11 @@ def stages(kind):
         return [TOP - 1.0] * (DAYS + 1)
     if kind == "mid_layer":  # 0.40 m down, inside layer 4 (0.30-0.45 m) below its middle
         return [TOP + PROFILE - 0.40] * (DAYS + 1)
+    if kind == "slow_rise":  # far above the land, to be reached through a weak boundary and the drain
+        return [float(x) for x in np.interp(np.arange(DAYS + 1), [0, 10, 90, 120, DAYS],
+                                            [TOP - 0.5, TOP - 0.5, TOP + 4.0, TOP + 4.0, TOP - 1.0])]
+    if kind == "drain_no_hold":  # 0.71 m down, in layer 6 (0.60-0.75 m) below its middle: the drain flows, nothing
+        return [TOP + 0.04] * (DAYS + 1)  # held
     if kind == "mid_profile":  # the stage 0.30 m down; the stiff drain holds the head about 0.34 m down: layers 4-6
         return [TOP + PROFILE - 0.30] * (DAYS + 1)  # held (4's middle 0.375 m), 1-3 not (3's bottom 0.30 m)
     up = np.interp(np.arange(DAYS + 1), [0, 15, 35, 70, 85, 110, 125, DAYS],
@@ -629,7 +634,10 @@ def not_ponded():
     return p
 
 
-def column_config(kind="cycle", link=True, held_lateral="none", ponded=False, cap="none"):
+def column_config(kind="cycle", link=True, held_lateral="none", ponded=False, cap="none", land_top=False,
+                  rule="water_table", ghb=None, soil_conductance=None):
+    """``land_top``: MODFLOW 6's top at the land surface (the drain rule's layout), with ``modflow6_top =
+    "land_surface"`` under ``water_table``; the stages are the same heights against the profile's bottom."""
     from basinledger import config as C
     from conftest import ROOT, RUNS
     cfg = C.load(ROOT / "examples" / "synthetic" / "two_way.toml")
@@ -640,11 +648,15 @@ def column_config(kind="cycle", link=True, held_lateral="none", ponded=False, ca
     cfg.mf6_builder = cfg.mf6_builder.replace("build_small", "build_column")
     from basinledger.coupling import swatplus as S
     first = S._period(cfg.swat_project)[0]  # the run's first day: a restart's model takes the stages up from it
-    cfg.mf6_builder_args = {"top": TOP, "stages": stages(kind), "stages_from": first.isoformat()}
+    cfg.mf6_builder_args = {"top": LAND if land_top else TOP, "stages": stages(kind), "stages_from": first.isoformat(),
+                            **({"conductance": ghb} if ghb is not None else {}),  # the boundary's, m2 d-1
+                            **({"soil_conductance": soil_conductance} if soil_conductance is not None else {})}
     cfg.wells, cfg.users = [], []
     cfg.outputs = {"balance": "cha01"}
-    cfg.groundwater_to_soil = ({"rule": "water_table", "cap": cap, "package": "soil",
-                                "held_lateral": held_lateral} if link else None)
+    gs = ({"rule": "drain", "cap": cap, "package": "soil"} if rule == "drain" else
+          {"rule": "water_table", "cap": cap, "package": "soil", "held_lateral": held_lateral,
+           **({"modflow6_top": "land_surface"} if land_top else {})})
+    cfg.groundwater_to_soil = gs if link else None
     return cfg
 
 
@@ -654,7 +666,7 @@ def column_run(cfg, name, days=DAYS, restart=None, save_at=None):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         b = Basin(cfg, run=name, users=False, days=days, restart=restart)
-    rec = {k: [] for k in ("water", "ul", "flags", "perc")}
+    rec = {k: [] for k in ("water", "ul", "flags", "perc", "head", "link_flags")}
     stop = save_at if save_at else days
     while b.day < stop:
         b.run(1)
@@ -662,10 +674,14 @@ def column_run(cfg, name, days=DAYS, restart=None, save_at=None):
         rec["ul"].append(b.sw.get(G.SATURATION).astype(float))
         rec["flags"].append(b.sw.get(G.FLAG).astype(float) if b.sw.has(G.FLAG) else np.zeros(6))
         rec["perc"].append(float(b.sw.get("soil_water__percolation_rate")[0]))
+        rec["head"].append(float(b.mf6.head()[0]))
+        f = getattr(b.gw_soil, "flags", None)  # the link's flags from the day's heads, held the next day
+        rec["link_flags"].append(np.zeros(6) if f is None else np.asarray(f, float).copy())
     if save_at:
         b.save(b.folder / "state")
     b.write_outputs()
     out = {"table": b.ledger.table(), "folder": b.folder, "series": dict(b.series), "heads": b.mf6.head(),
+           "ground": float(np.sum(b.gw_soil.map.area)) if b.gw_soil is not None else 0.0,
            **{k: np.array(v) for k, v in rec.items()}}
     b.finalize()
     return out
@@ -940,3 +956,378 @@ def test_the_recirculation_counts_only_water_that_entered_the_soil(swatplus):
     basin = recirculation(r["folder"], "hru")["basin"]
     assert basin["groundwater_not_taken"] == pytest.approx(t["gw_soil:not_taken"].sum(), rel=1e-4)
     assert basin["groundwater_to_soil"] == pytest.approx(t["gw_soil:received"].sum(), rel=1e-3)
+
+
+# --- MODFLOW 6's top at the land surface (modflow6_top = "land_surface"; docs/design.md, Held layers with MODFLOW 6's
+# top at the land surface): the drain rule's layout and drain, the link's held layers ----------------------------
+
+class LandModflow(StandInModflow):
+    """MODFLOW 6 with its top at the land surface, 100 m, and a specific yield of 0.2."""
+
+    def __init__(self, top=(100.0, 100.0)):
+        super().__init__(top)
+
+    def node_values(self, name, pkg):
+        return np.full(self.nodes, 0.2) if name == "SY" else self.top.copy()
+
+
+def land_link(rule="water_table", cap="none", sw=None, **kw):
+    m, sw0, _ = stand_ins()
+    mf = LandModflow()
+    extra = {"modflow6_top": "land_surface"} if rule == "water_table" else {}
+    gs = G.GroundwaterToSoil(sw or sw0, m, np.array([100.0, 100.0]), rule, cap, "soil",
+                             land=np.array([100.0, 100.0]), n_cells=2, **extra, **kw)
+    gs.attach(mf)
+    return gs, gs.sw, mf
+
+
+def test_at_the_land_surface_the_drain_is_the_drain_rules_and_the_layers_below_the_table_are_held():
+    gs, sw, mf = land_link()
+    area = np.array([100.0, 100.0])
+    # the drain at each cell's top less its HRU's profile: the drain rule's elevation, not the top
+    np.testing.assert_allclose(gs.elev0, [99.25, 99.0])
+    assert gs.notes == []  # MODFLOW 6's top at the land surface isn't refused, and isn't the profile's bottom
+    gs.before_swat()
+    sw.day(area)
+    gs.received()
+    gs.before_solve()
+    np.testing.assert_allclose(mf.elev, [99.25, 99.0])
+    # a's head 0.4 m above its profile's bottom (the table 0.35 m down), b's below its profile; the drain gives 2 m3
+    mf.h, mf.out = np.array([99.25 + 0.4, 98.0]), np.array([2.0, 0.0])
+    assert gs.after_solve() == (2.0, 0.0)
+    np.testing.assert_array_equal(gs.flags, [0, 0, 0, 1, 1, 1, 0, 0])
+    due = gs.due * G.DAY * area[LAYER_HRU]
+    np.testing.assert_allclose(due[:6] / 2.0, [0, 0, 0, 0.10 / 0.40, 0.15 / 0.40, 0.15 / 0.40])  # below the table
+    # the overlap: Sy x the table's height in the soil x the held piece's ground; b holds nothing
+    assert gs.overlap == pytest.approx(0.2 * 0.4 * 100.0)
+    # the held layers take what they have room for; the rest goes back to the cell it came from
+    gs.before_swat()
+    np.testing.assert_array_equal(sw.values[G.FLAG], gs.flags)
+    sw.room[:] = 0.001
+    sw.day(area)
+    assert gs.received() + gs.not_taken == pytest.approx(2.0)
+    np.testing.assert_allclose(gs.returned, [1.7, 0.0])
+
+
+def test_the_overlap_is_capped_at_the_profile_and_counts_only_held_pieces():
+    gs, sw, mf = land_link()
+    gs.before_solve()
+    mf.h, mf.out = np.array([100.3, 99.5]), np.array([0.0, 0.0])  # a above its land; b 0.5 m into its soil
+    gs.after_solve()
+    # a every layer held, its band 0.75 m, not 1.05 m; b's table 0.5 m down, above its lower layer's middle (0.6)
+    np.testing.assert_array_equal(gs.flags, [1, 1, 1, 1, 1, 1, 0, 1])
+    assert gs.overlap == pytest.approx(0.2 * 0.75 * 100.0 + 0.2 * 0.5 * 100.0)
+    mf.h = np.array([1e30, 98.9])  # a's cell dry; b's table below its profile: nothing held
+    gs.after_solve()
+    assert gs.flags.sum() == 0 and gs.overlap == 0.0
+    m = AreaMap(["a", "b"], np.array([0, 1]), np.array([0, 0]), np.array([30.0, 70.0]))  # one cell, two pieces
+    ov = G.held_overlap(m, np.array([99.6]), np.array([99.25, 99.0]), np.array([0.75, 1.0]), np.array([0.1]),
+                        np.array([False, True]))
+    assert ov == pytest.approx(0.1 * 0.6 * 70.0)
+
+
+def test_at_the_land_surface_with_nothing_held_the_day_is_the_drain_rules_to_the_bit():
+    held, sw_h, mf_h = land_link()
+    drain, sw_d, mf_d = land_link("drain")
+    area = np.array([100.0, 100.0])
+    np.testing.assert_array_equal(held.elev0, drain.elev0)
+    # a's table 0.71 m down, in its bottom layer below its middle (0.675 m): the drain flows, nothing is held
+    for h, q in [([99.25 + 0.04, 98.0], [0.4, 0.0]), ([99.25 + 0.03, 99.05], [0.3, 0.5]), ([98.0, 98.5], [0, 0])]:
+        for gs, sw, mf in ((held, sw_h, mf_h), (drain, sw_d, mf_d)):
+            gs.before_swat()
+            sw.day(area)
+            gs.received()
+            gs.before_solve()
+            mf.h, mf.out = np.array(h), np.array(q, float)
+            gs.after_solve()
+        assert held.held_count() == 0 and held.overlap == 0.0
+        np.testing.assert_array_equal(mf_h.elev, mf_d.elev)
+        np.testing.assert_array_equal(held.due, drain.due)
+        np.testing.assert_array_equal(held.rows, drain.rows)
+        assert held.not_taken == 0.0 and held.returned is None
+
+
+def test_at_the_land_surface_the_room_cuts_the_drain_at_the_profiles_bottom():
+    gs, sw, mf = land_link(cap="room")
+    area = np.array([100.0, 100.0])
+    gs.before_solve()
+    mf.h, mf.out = np.array([99.25 + 0.4, 98.0]), np.array([4.0, 0.0])
+    gs.after_solve()
+    gs.before_swat()
+    sw.day(area)
+    gs.received()
+    sw.values[G.WATER] = sw.values[G.SATURATION].copy()
+    sw.values[G.WATER][3:6] -= 0.001  # 0.3 m3 of room; the drain would give 10 x 0.4 = 4 m3 at its elevation
+    gs.before_solve()
+    np.testing.assert_allclose(mf.elev, [99.25, 99.0])  # never raised
+    np.testing.assert_allclose(mf.entries["COND"], [10.0 * 0.3 / 4.0, 10.0])
+    assert (gs.limited, gs.closed) == (1, 0)
+
+
+def test_the_top_check_is_relaxed_only_at_the_land_surface():
+    m, sw, _ = stand_ins()
+    land = np.array([100.0, 100.0])
+    with pytest.raises(ValueError, match="2 HRUs are not"):  # the link as built: the top must be the profile's bottom
+        G.GroundwaterToSoil(sw, m, np.array([100.0, 100.0]), "water_table", "none", "soil", land=land,
+                            n_cells=2, top_tolerance=0.1).attach(LandModflow())
+    # at the land surface, a top at the profile's bottom is warned of, as the drain rule does
+    gs = G.GroundwaterToSoil(StandInSwat(), m, np.array([100.0, 100.0]), "water_table", "none", "soil", land=land,
+                             n_cells=2, modflow6_top="land_surface")
+    gs.attach(LandModflow((99.25, 99.0)))
+    assert 'modflow6_top = "land_surface" puts its soil link a profile below' in gs.notes[0]
+    with pytest.raises(ValueError, match="modflow6_top is water_table's"):
+        G.GroundwaterToSoil(StandInSwat(), m, np.array([100.0, 100.0]), "drain", "none", "soil",
+                            modflow6_top="land_surface")
+    with pytest.raises(ValueError, match="modflow6_top must be one of"):
+        G.GroundwaterToSoil(StandInSwat(), m, np.array([100.0, 100.0]), "water_table", "none", "soil",
+                            modflow6_top="top")
+    with pytest.raises(ValueError, match="takes no land surface file"):
+        G.GroundwaterToSoil(StandInSwat(), m, np.array([100.0, 100.0]), "water_table", "none", "soil",
+                            modflow6_top="land_surface", land_cells=land)
+
+
+def test_a_restart_carries_the_top_and_refuses_another():
+    gs, sw, mf = land_link()
+    gs.before_solve()
+    mf.h, mf.out = np.array([99.65, 98.0]), np.array([2.0, 0.0])
+    gs.after_solve()
+    st = gs.state()
+    assert st["modflow6_top"] == "land_surface"
+    m = gs.map
+    again = G.GroundwaterToSoil(StandInSwat(), m, np.array([100.0, 100.0]), "water_table", "none", "soil",
+                                saved=st, due=gs.due, n_cells=2, modflow6_top="land_surface")
+    np.testing.assert_array_equal(again.flags, gs.flags)
+    with pytest.raises(ValueError, match='saved run had modflow6_top = "land_surface"'):
+        G.GroundwaterToSoil(StandInSwat(), m, np.array([100.0, 100.0]), "water_table", "none", "soil", saved=st)
+    old = {k: v for k, v in st.items() if k != "modflow6_top"}  # saved by the link as built
+    with pytest.raises(ValueError, match='saved run had modflow6_top = "profile_bottom"'):
+        G.GroundwaterToSoil(StandInSwat(), m, np.array([100.0, 100.0]), "water_table", "none", "soil", saved=old,
+                            modflow6_top="land_surface")
+    # the link as built saves what it saved before
+    assert "modflow6_top" not in G.GroundwaterToSoil(StandInSwat(), m, np.array([100.0, 100.0]), "water_table",
+                                                     "none", "soil").state()
+
+
+def test_the_config_takes_modflow6_top_with_water_table(tmp_path):
+    from basinledger import config as C
+    base = ('name = "x"\n[swatplus]\nproject = "p"\n[modflow6]\nbuilder = "m:b"\n'
+            '[recharge]\nsource = "hru"\nmap = "all:hru0001"\n[exchange]\nmap = "all:cha01"\n')
+
+    def load(extra):
+        p = tmp_path / "c.toml"
+        p.write_text(base + "\n[groundwater_to_soil]\n" + extra)
+        return C.load(p)
+    wt = 'rule = "water_table"\ncap = "none"\npackage = "soil"\n'
+    assert load(wt + 'modflow6_top = "land_surface"\n').groundwater_to_soil["modflow6_top"] == "land_surface"
+    assert "modflow6_top" not in load(wt).groundwater_to_soil  # the default, as built
+    for extra, match in [
+        (wt + 'modflow6_top = "surface"\n', "modflow6_top is one of"),
+        (wt + 'modflow6_top = "land_surface"\ntop_tolerance = 0.5\n', "top_tolerance describe"),
+        (wt + 'modflow6_top = "land_surface"\nland_surface = "l.csv"\n', "land_surface describe"),
+        ('rule = "drain"\ncap = "none"\npackage = "soil"\nmodflow6_top = "land_surface"\n', "water_table's"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            load(extra)
+
+
+# --- on the column, MODFLOW 6's top at its land surface ---------------------------------------------------------
+
+SY = 0.15  # examples/synthetic/model.py's build_column
+
+
+@pytest.fixture(scope="module")
+def land_column(swatplus):
+    need_water_table()
+    return column_run(column_config(land_top=True), "water-table-land-column")
+
+
+@pytest.fixture(scope="module")
+def land_drain(swatplus):
+    need_water_table()
+    return column_run(column_config(land_top=True, rule="drain"), "water-table-land-drain")
+
+
+@pytest.mark.slow
+def test_at_the_land_surface_the_held_layers_fill_and_hold(land_column):
+    from basinledger.balance import _table
+    held = land_column["flags"] > 0.5
+    assert held.any(axis=0).all()  # every layer held at some point (the head above the land)
+    # the head rises through the band by specific yield, so the drain can take more than a day to fill a newly held
+    # layer: held three pauses running, it is full, nothing drained out of it; held and still short of full, all
+    # the drain's water went in that day (filling, none returned)
+    three = held[2:] & held[1:-1] & held[:-2]
+    full = land_column["water"][2:] >= land_column["ul"][2:] * (1 - 1e-5)
+    assert three.sum() > 50 and full[three].all()
+    t = land_column["table"]
+    both = held[1:] & held[:-1]
+    short = (both & ~(land_column["water"][1:] >= land_column["ul"][1:] * (1 - 1e-5))).any(axis=1)
+    np.testing.assert_array_equal(t["gw_soil:not_taken"][1:][short], 0.0)
+    assert np.all(np.diff(land_column["flags"], axis=1) >= 0)  # from the bottom up
+    # every layer held: nothing flows sideways (held_lateral = "none"), and rain on it spills
+    head, rows = _table(land_column["folder"] / "swatplus" / "basin_wb_day.txt")
+    latq = np.array([float(r[head.index("latq")]) for r in rows])
+    every = held.all(axis=1)
+    assert every.sum() > 10
+    np.testing.assert_array_equal(latq[every], 0.0)
+    assert land_column["table"]["soil:saturation_excess"].sum() > 0
+
+
+@pytest.mark.slow
+def test_at_the_land_surface_water_crossing_the_table_is_recharge(land_column):
+    t = land_column["table"]
+    held = land_column["flags"] > 0.5
+    some = held.any(axis=1) & ~held.all(axis=1)  # the table in the profile
+    perc = np.array(land_column["perc"]) * 86400.0
+    assert (perc[some] > 0).sum() > 5  # what percolates down to the table crosses it
+    np.testing.assert_allclose(t["recharge:made"], t["recharge:swat_aquifers"], rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(t["recharge:received"], t["recharge:sent"] + t["gw_soil:returned"], rtol=1e-9,
+                               atol=1e-6)
+    np.testing.assert_allclose(t["gw_soil:returned"], t["gw_soil:not_taken"], rtol=1e-12, atol=1e-9)
+
+
+@pytest.mark.slow
+def test_at_the_land_surface_a_released_layer_drains_as_recharge(land_column):
+    held = land_column["flags"] > 0.5
+    last = np.flatnonzero(held.any(axis=1))[-1]
+    after = land_column["water"][last + 1:last + 15]
+    assert after.sum(axis=1)[-1] < after.sum(axis=1)[0]
+    assert np.sum(land_column["perc"][last + 1:last + 15]) > 0
+
+
+@pytest.mark.slow
+def test_at_the_land_surface_the_column_closes(land_column):
+    """SWAT+'s soil and MODFLOW 6's storage close every day: MODFLOW 6's side and the link to round-off, SWAT+'s land
+    day by day from its own records."""
+    from basinledger.balance import _table, basin_balance
+    t = land_column["table"]
+    np.testing.assert_allclose(t["gw_soil:due"], t["gw_soil:received"] + t["gw_soil:not_taken"], rtol=1e-6,
+                               atol=1e-6)
+    np.testing.assert_array_less(np.abs(t["groundwater:closure_share"]), 1e-6)
+    r = basin_balance(land_column["folder"], "cha01")
+    assert abs(r["groundwater_residual"]) <= 1e-6 * (r["recharge_received"] + r["groundwater_to_soil_sent"])
+    head, rows = _table(land_column["folder"] / "swatplus" / "basin_wb_day.txt")
+    c = {k: np.array([float(x[head.index(k)]) for x in rows])
+         for k in ("precip", "irr", "gwsoilq", "et", "surq_cont", "latq", "perc", "qtile", "sw_init", "sw_final",
+                   "sno_init", "sno_final", "lagsurf")}
+    day = (c["precip"] + c["irr"] + c["gwsoilq"] - c["et"] - c["surq_cont"] - c["latq"] - c["perc"] - c["qtile"]
+           - (c["sw_final"] - c["sw_init"]) - (c["sno_final"] - c["sno_init"]))
+    assert c["gwsoilq"].sum() > 100 and np.abs(np.cumsum(day)).max() < 0.5
+    assert r["groundwater_into_soil"] == pytest.approx(t["gw_soil:received"].sum(), rel=1e-3)
+
+
+@pytest.mark.slow
+def test_at_the_land_surface_the_overlap_is_reported(land_column):
+    import json
+    t = land_column["table"]
+    ov = t["gw_soil:overlap"]
+    held = land_column["link_flags"].any(axis=1)  # held at the day's end
+    band = np.clip(np.minimum(land_column["head"] - TOP, PROFILE), 0.0, None)
+    np.testing.assert_allclose(ov, np.where(held, SY * band * land_column["ground"], 0.0), rtol=1e-12)
+    assert held.sum() > 50 and (ov[held] > 0).all() and (ov[~held] == 0).all()
+    assert ov.max() == pytest.approx(SY * PROFILE * land_column["ground"])  # the head above the land: the band
+    wt = json.loads((land_column["folder"] / "outputs" / "summary.json").read_text())["water_table"]
+    assert wt["modflow6_top"] == "land_surface"
+    assert wt["overlap_mean_m3"] == pytest.approx(ov.mean()) and wt["overlap_max_m3"] == pytest.approx(ov.max())
+    assert wt["overlap_last_m3"] == pytest.approx(ov[-1])
+    from basinledger.balance import basin_balance
+    b = basin_balance(land_column["folder"], "cha01")
+    assert b["soil_zone_overlap_mean"] == pytest.approx(ov.mean())
+
+
+@pytest.mark.slow
+def test_at_the_land_surface_the_recirculation_falls(land_column, land_drain):
+    """The loop the link is for: under the drain rule SWAT+ drains the water that came up back down; held, it
+    doesn't. The share is reported as the other rules report it, net of the returned water."""
+    import json
+    from basinledger.balance import basin_balance
+    held = json.loads((land_column["folder"] / "outputs" / "summary.json").read_text())["recirculation"]
+    drain = json.loads((land_drain["folder"] / "outputs" / "summary.json").read_text())["recirculation"]
+    assert held["share"] == pytest.approx(basin_balance(land_column["folder"], "cha01")["recirculation_share"])
+    assert drain["returned_not_taken"] == 0.0
+    assert held["share"] < drain["share"]
+    assert held["recharge_gross"] < drain["recharge_gross"]
+
+
+@pytest.mark.slow
+def test_at_the_land_surface_with_nothing_held_it_is_the_drain_run(swatplus):
+    """The table in the bottom layer below its middle: the drain flows every day, no layer is held, and the run is the
+    drain rule's on the same model, bit for bit."""
+    need_water_table()
+    held = column_run(column_config("drain_no_hold", land_top=True), "water-table-land-nohold", days=60)
+    drain = column_run(column_config("drain_no_hold", land_top=True, rule="drain"), "water-table-land-nohold-drain",
+                       days=60)
+    assert (held["flags"] == 0).all() and (held["link_flags"] == 0).all()
+    assert held["table"]["gw_soil:sent"][5:].min() > 0  # the drain flowing
+    np.testing.assert_array_equal(held["table"]["gw_soil:overlap"], 0.0)
+    for k in ("gw_soil:sent", "gw_soil:received", "recharge:received"):
+        np.testing.assert_array_equal(held["table"][k], drain["table"][k])
+    np.testing.assert_array_equal(held["series"]["flow:cha01"], drain["series"]["flow:cha01"])
+    np.testing.assert_array_equal(held["heads"], drain["heads"])
+    np.testing.assert_array_equal(held["water"], drain["water"])
+
+
+@pytest.mark.slow
+def test_at_the_land_surface_a_restart_is_bit_for_bit(swatplus):
+    need_water_table()
+    cfg = column_config(land_top=True)
+    whole = column_run(cfg, "water-table-land-whole", days=90)
+    first = column_run(cfg, "water-table-land-first", days=90, save_at=45)
+    rest = column_run(cfg, "water-table-land-rest", days=90, restart=first["folder"] / "state")
+    assert (first["flags"][-1] > 0).any() and rest["table"]["gw_soil:due"][45] > 0
+    for k in ("gw_soil:sent", "gw_soil:not_taken", "gw_soil:overlap"):
+        np.testing.assert_array_equal(rest["table"][k], whole["table"][k])
+    np.testing.assert_array_equal(rest["series"]["flow:cha01"], whole["series"]["flow:cha01"])
+    np.testing.assert_array_equal(rest["heads"], whole["heads"])
+    np.testing.assert_array_equal(rest["flags"], whole["flags"][45:])
+
+
+def quick_flaps(flags: np.ndarray, within: int = 3) -> list[tuple[int, int]]:
+    """(day, layer) for each release followed by a hold of the same layer within ``within`` days: a flap, not a table
+    that rain moves across a threshold and back over days."""
+    out = []
+    for layer in range(flags.shape[1]):
+        x = flags[:, layer] > 0.5
+        for d in np.flatnonzero(x[:-1] & ~x[1:]) + 1:
+            if x[d:d + within + 1].any():
+                out.append((int(d), layer + 1))
+    return out
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("cap", ["none", "room"])
+@pytest.mark.parametrize("kind", ["mid_layer", "mid_profile"])
+@pytest.mark.parametrize("ghb", [5e2, 2e3])
+def test_at_the_land_surface_a_head_the_drain_can_move_doesnt_flap(swatplus, kind, ghb, cap):
+    """MODFLOW 6's top at the land surface: the soil band is in both models, so filling a held layer from the drain
+    lowers MODFLOW 6's head by about its room over Sy, here more than the flag's half-layer gap. The column's
+    boundary weak (500 or 2,000 m2 d-1, against the drain's 1e4), so the drain moves the head; the table held in the
+    profile. No layer may be released and held again within three days: with cap "room" the drain, opened to a new
+    held layer's room, pulled the head below its bottom until the release counted the water on its way."""
+    need_water_table()
+    r = column_run(column_config(kind, land_top=True, ghb=ghb, soil_conductance=1e4, cap=cap),
+                   f"water-table-land-flap-{kind}-{int(ghb)}-{cap}")
+    assert r["link_flags"].any(axis=1).sum() > 100  # layers held most of the run
+    assert quick_flaps(r["link_flags"]) == []
+
+
+def test_at_the_land_surface_a_held_layer_is_kept_by_the_drain_water_on_its_way():
+    """The drain's draw to fill a held layer lowers MODFLOW 6's head (the soil band is in both models): the layer
+    stays held while the table with that water is above its bottom, and is released when even that leaves it below."""
+    def day1(h):
+        gs, sw, mf = land_link()
+        gs.before_solve()
+        mf.h, mf.out = np.array([99.25 + 0.24, 98.0]), np.array([0.0, 0.0])  # a's table 0.51 m down: 5 and 6 held
+        gs.after_solve()
+        np.testing.assert_array_equal(gs.flags[:6], [0, 0, 0, 0, 1, 1])
+        # SWAT+'s day: a's layer 5 has 0.01 m of room, 6 is full; the drain then draws 1 m3 and the head falls to
+        # 0.14 m above the bottom, below layer 5's (0.15 m)
+        sw.values[G.WATER] = sw.values[G.SATURATION].copy()
+        sw.values[G.WATER][4] = 0.0
+        gs.before_solve()
+        mf.h, mf.out = np.array([99.25 + h, 98.0]), np.array([1.0, 0.0])
+        gs.after_solve()
+        return gs
+    # the 1 m3 on its way into the held layers is 1 / (0.2 x 100) = 0.05 m of table: 0.19 m, above layer 5's bottom
+    np.testing.assert_array_equal(day1(0.14).flags[:6], [0, 0, 0, 0, 1, 1])
+    # 0.09 m + 0.05 m is still below it: released
+    np.testing.assert_array_equal(day1(0.09).flags[:6], [0, 0, 0, 0, 0, 1])

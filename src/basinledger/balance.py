@@ -132,6 +132,9 @@ def basin_balance(run: str | Path, outlet: str) -> dict[str, float]:
         "groundwater_to_soil_not_taken": float(np.nansum(_sum(t, "gw_soil:not_taken"))),
         "runoff_saturation_excess": float(np.nansum(_sum(t, "soil:saturation_excess", "excess"))),
         "saturation_excess_to_ponds": float(np.nansum(_sum(t, "soil:saturation_excess_to_ponds"))),
+        # modflow6_top = "land_surface": the soil band's pore space in both models under held layers, m3, a state
+        "soil_zone_overlap_mean": float(np.nanmean(t["gw_soil:overlap"])) if "gw_soil:overlap" in t else 0.0,
+        "soil_zone_overlap_max": float(np.nanmax(t["gw_soil:overlap"])) if "gw_soil:overlap" in t else 0.0,
         "inflow_from_elsewhere": _other_inflow(sw, t),
         "outflow": out_gage,
         "max_daily_closure_share": float(np.nanmax(np.abs(t.get("groundwater:closure_share", np.zeros(1))))),
