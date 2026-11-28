@@ -27,7 +27,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.21.0).** Built and tested:
+**Status: early (0.22.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -410,6 +410,7 @@ and returns that share the next day. See [docs/design.md](docs/design.md#water-u
 | Soil cover | SWAT+'s own cover set back gives the same run to the bit; leaves and residue on a forest raise soil evaporation and the water balance still closes; HRUs by name and land use; refused without swatplus-bmi 0.16.0 |
 | Water-table link | layers held below the table from the bottom up and released below their bottom; the drain fills them, rain on a full profile spills as saturation excess, and what the held layers can't take goes back as recharge, never above the table; with `cap = "room"` a full profile draws nothing from MODFLOW 6 and room opens the drain again, without flapping; each piece of a cell on its own land surface; recirculation counted once; the basin closes; a restart bit for bit |
 | Water-table link, top at the land surface | the drain at the share-weighted profile bottom and each piece's table; held layers fill and hold, every layer held gives no lateral flow, a full profile spills, a released layer drains as recharge; soil and MODFLOW 6's storage close every day; the overlap each day matches Sy x the table in the band x the ground; recirculation below the `drain` rule's; nothing held is the `drain` run bit for bit; a head the drain can move doesn't flap, with either cap; a restart bit for bit; the top check made only without the setting |
+| Soil drain per HRU piece | pieces at one profile bottom share a drain and a whole cell keeps the `drain` rule's; the soil package rewritten in the run's copy, every period, and what it can't carry refused; a bottom below layer 1 clipped and counted; the low piece takes water first and the high one once the head passes its bottom; each piece's water is its drain's in MODFLOW 6's budget and they add to what was sent; the column closes every day; pieces at the cell's land surface are the run as built bit for bit (`drain` and `water_table`); a restart bit for bit with the pieces' totals |
 | Routing fix | the setting reaches swatplus-bmi's start file and SWAT+ routes a Muskingum channel differently; unset, no start file; refused before swatplus-bmi 0.18.0; a restart against another setting refused, with the same one bit for bit |
 | Restarts and scenarios | saved after a warm-up and carried on, runs match unbroken runs bit for bit; a case with no change matches the baseline |
 | Start-up warnings | soils that start empty, and a warm-up whose soils haven't settled, are warned of, not stopped |

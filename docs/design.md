@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Nov 28, 2026, release 0.21.0). Built and tested on synthetic examples:
+Status (Nov 28, 2026, release 0.22.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -25,7 +25,8 @@ Status (Nov 28, 2026, release 0.21.0). Built and tested on synthetic examples:
 - a water-table link: SWAT+'s layers below MODFLOW 6's table held saturated, filled from a drain at the profile's
   bottom, cut each day to the held layers' room (`cap = "room"`), the rest returned as recharge (A water-table link
   between MODFLOW 6 and SWAT+'s soils; swatplus-bmi 0.17.0), and the same held layers on a model whose top stays at
-  the land surface, with the soil band's overlap reported (Held layers with MODFLOW 6's top at the land surface);
+  the land surface, with the soil band's overlap reported (Held layers with MODFLOW 6's top at the land surface), and
+  a soil drain per HRU piece at its own profile bottom, each piece's water reported (A soil drain per HRU piece);
 - swatplus-bmi's fix for SWAT+'s daily Muskingum routing, passed through when a study sets it (The routing fix
   passed through to swatplus-bmi; swatplus-bmi 0.18.0);
 - the whole-basin balance, the capture of pumping, and depletion against Glover and Balmer (1954);
@@ -3059,7 +3060,7 @@ changes the drain's conductance cell by cell from day to day.
   - a head the drain can move (a weak boundary, the table held mid-layer and mid-profile) doesn't flap, with either
     `cap`.
 
-## A soil drain per HRU piece (asked by Andrew Nov 28, 2026, for the Virginia study; designed before the build; built, not released)
+## A soil drain per HRU piece (asked by Andrew Nov 28, 2026, for the Virginia study; designed before the build; built, released in 0.22.0)
 
 An option of the soil link, opt-in: each HRU's piece of a MODFLOW 6 cell (a map row) gets its own drain, at its own
 profile bottom, in place of one drain per cell at the share-weighted profile bottom. For `rule = "drain"`, and for
