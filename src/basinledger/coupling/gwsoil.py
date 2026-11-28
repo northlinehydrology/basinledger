@@ -714,13 +714,7 @@ class GroundwaterToSoil:
             height = hru_table_height(self.map, head, self.bottom_elev, len(self.depth), self.row_bottom)
             self.flags = held_layers(height, self.depth, self.layer_hru, self.top_depth, self.bottom, self.flags)
         elif self.rule == "water_table" and self.land_top:
-            # the top is the land surface: the depth to water is the drain rule's (top less head); each piece's
-            # table above its own HRU's profile bottom, and the held layers for tomorrow from today's heads
-            height = hru_table_height(self.map, head, self.top, len(self.depth), self.piece_bottom)
-            self.flags = held_layers(height, self.depth, self.layer_hru, self.top_depth, self.bottom, self.flags)
-            _, has = held_room(self.flags, np.zeros(len(self.flags)), np.zeros(len(self.flags)), self.layer_hru,
-                               len(self.depth))
-            self.overlap = held_overlap(self.map, head, self.piece_bottom, self.depth, self.sy, has)
+            pass  # the flags once the drain's water is placed, which their release counts (_land_flags)
         elif self.rule == "water_table":
             # the top is the profile's bottom: the depth to water below the land surface is the HRU's profile less
             # the head's height above the top; the held layers for tomorrow, from today's end-of-day heads
@@ -735,9 +729,43 @@ class GroundwaterToSoil:
             row = np.where(use, cell[self.map.node] * np.divide(self.takes, planned, out=np.zeros_like(planned),
                                                                   where=planned > 0), row)
             self.rows = row
+        if self.rule == "water_table" and self.land_top:
+            self._land_flags(head, row)
         vol, at_bottom = to_layers(row, self.row_depth, self.map, self.layer_hru, self.bottom)
         self.due = layer_rates(vol, self.layer_hru, self.hru_area, DAY)
         return float(out.sum()), at_bottom
+
+    def _land_flags(self, head: np.ndarray, row: np.ndarray):
+        """``modflow6_top = "land_surface"``: the held layers for tomorrow from today's end-of-day heads, each piece's
+        table above its own HRU's profile bottom; and the soil band's overlap under the HRUs that hold.
+
+        Holding is decision 4's. A held layer stays held while the table, counting the drain water on its way into
+        the held layers, is above its bottom (docs/design.md, The release, with the drain water on its way): the
+        soil band is in both models, so the drain's draw to fill a held layer lowers MODFLOW 6's head by up to its
+        room over Sy, which would otherwise release it, and its water would return as recharge the next day.
+        ``row``: the day's drain water per map row (m3)."""
+        n_hru = len(self.depth)
+        obj, a = self.map.obj, np.asarray(self.map.area, float)
+        ground = np.bincount(obj, weights=a, minlength=n_hru)
+
+        def by_hru(z):  # each HRU's table, its pieces' by ground
+            return np.divide(np.bincount(obj, weights=z * a, minlength=n_hru), ground, out=np.full(n_hru, np.nan),
+                             where=ground > 0)
+        z = row_table_height(self.map, head, self.piece_bottom)
+        before = self.flags
+        flags = held_layers(by_hru(z), self.depth, self.layer_hru, self.top_depth, self.bottom, before)
+        if before is not None and np.any(before > 0.5):
+            room, has = held_room(before, self.sw.get(WATER), self.sw.get(SATURATION), self.layer_hru, n_hru)
+            on_way = np.where(has[obj], np.minimum(row, room[obj] * a), 0.0)  # what Hook 1 can take tomorrow, m3
+            sa = self.sy[self.map.node] * a
+            zt = z + np.divide(on_way, sa, out=np.zeros_like(on_way), where=sa > 0)
+            kept = held_layers(by_hru(zt), self.depth, self.layer_hru, self.top_depth, self.bottom, before)
+            # held as decision 4 has it, or held before and kept by the table with the water on its way: both run up
+            # from the bottom, and so does their union
+            flags = np.maximum(flags, np.where(before > 0.5, kept, 0.0))
+        self.flags = flags
+        _, has = held_room(flags, np.zeros(len(flags)), np.zeros(len(flags)), self.layer_hru, n_hru)
+        self.overlap = held_overlap(self.map, head, self.piece_bottom, self.depth, self.sy, has)
 
     def mass_split(self, x: np.ndarray) -> np.ndarray:
         """The mass (kg) the day's water just solved carried out of each cell at its concentration ``x`` (kg m-3 per
