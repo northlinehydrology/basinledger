@@ -1294,19 +1294,40 @@ def quick_flaps(flags: np.ndarray, within: int = 3) -> list[tuple[int, int]]:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("cap", ["none", pytest.param("room", marks=pytest.mark.xfail(
-    strict=True, reason="the drain opened to a newly held layer's room pulls the head below that layer's bottom, "
-                        "which releases it; its water then returns and it is held again (a fix is proposed: the "
-                        "table counting the drain water on its way into the held layers)"))])
+@pytest.mark.parametrize("cap", ["none", "room"])
 @pytest.mark.parametrize("kind", ["mid_layer", "mid_profile"])
 @pytest.mark.parametrize("ghb", [5e2, 2e3])
 def test_at_the_land_surface_a_head_the_drain_can_move_doesnt_flap(swatplus, kind, ghb, cap):
     """MODFLOW 6's top at the land surface: the soil band is in both models, so filling a held layer from the drain
     lowers MODFLOW 6's head by about its room over Sy, here more than the flag's half-layer gap. The column's
     boundary weak (500 or 2,000 m2 d-1, against the drain's 1e4), so the drain moves the head; the table held in the
-    profile. No layer may be released and held again within three days."""
+    profile. No layer may be released and held again within three days: with cap "room" the drain, opened to a new
+    held layer's room, pulled the head below its bottom until the release counted the water on its way."""
     need_water_table()
     r = column_run(column_config(kind, land_top=True, ghb=ghb, soil_conductance=1e4, cap=cap),
                    f"water-table-land-flap-{kind}-{int(ghb)}-{cap}")
     assert r["link_flags"].any(axis=1).sum() > 100  # layers held most of the run
     assert quick_flaps(r["link_flags"]) == []
+
+
+def test_at_the_land_surface_a_held_layer_is_kept_by_the_drain_water_on_its_way():
+    """The drain's draw to fill a held layer lowers MODFLOW 6's head (the soil band is in both models): the layer
+    stays held while the table with that water is above its bottom, and is released when even that leaves it below."""
+    def day1(h):
+        gs, sw, mf = land_link()
+        gs.before_solve()
+        mf.h, mf.out = np.array([99.25 + 0.24, 98.0]), np.array([0.0, 0.0])  # a's table 0.51 m down: 5 and 6 held
+        gs.after_solve()
+        np.testing.assert_array_equal(gs.flags[:6], [0, 0, 0, 0, 1, 1])
+        # SWAT+'s day: a's layer 5 has 0.01 m of room, 6 is full; the drain then draws 1 m3 and the head falls to
+        # 0.14 m above the bottom, below layer 5's (0.15 m)
+        sw.values[G.WATER] = sw.values[G.SATURATION].copy()
+        sw.values[G.WATER][4] = 0.0
+        gs.before_solve()
+        mf.h, mf.out = np.array([99.25 + h, 98.0]), np.array([1.0, 0.0])
+        gs.after_solve()
+        return gs
+    # the 1 m3 on its way into the held layers is 1 / (0.2 x 100) = 0.05 m of table: 0.19 m, above layer 5's bottom
+    np.testing.assert_array_equal(day1(0.14).flags[:6], [0, 0, 0, 0, 1, 1])
+    # 0.09 m + 0.05 m is still below it: released
+    np.testing.assert_array_equal(day1(0.09).flags[:6], [0, 0, 0, 0, 0, 1])
