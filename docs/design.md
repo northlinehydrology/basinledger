@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Nov 28, 2026, release 0.20.0). Built and tested on synthetic examples:
+Status (Nov 28, 2026, release 0.21.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -24,7 +24,8 @@ Status (Nov 28, 2026, release 0.20.0). Built and tested on synthetic examples:
   (Soil cover for soil evaporation; swatplus-bmi's soil cover);
 - a water-table link: SWAT+'s layers below MODFLOW 6's table held saturated, filled from a drain at the profile's
   bottom, cut each day to the held layers' room (`cap = "room"`), the rest returned as recharge (A water-table link
-  between MODFLOW 6 and SWAT+'s soils; swatplus-bmi 0.17.0);
+  between MODFLOW 6 and SWAT+'s soils; swatplus-bmi 0.17.0), and the same held layers on a model whose top stays at
+  the land surface, with the soil band's overlap reported (Held layers with MODFLOW 6's top at the land surface);
 - swatplus-bmi's fix for SWAT+'s daily Muskingum routing, passed through when a study sets it (The routing fix
   passed through to swatplus-bmi; swatplus-bmi 0.18.0);
 - the whole-basin balance, the capture of pumping, and depletion against Glover and Balmer (1954);
@@ -2852,7 +2853,7 @@ How it fits:
     - a restart is bit for bit;
     - the recirculation without the returned water, in the balance, the summary and per HRU.
 
-## Held layers with MODFLOW 6's top at the land surface (approved by Andrew Nov 28, 2026, for the Virginia study)
+## Held layers with MODFLOW 6's top at the land surface (approved by Andrew Nov 28, 2026, for the Virginia study; built, released in 0.21.0)
 
 An option of the water-table link, opt-in. It holds SWAT+'s layers below MODFLOW 6's water table, as the link does,
 on a model whose top stays at the land surface, as the `drain` rule's does. Decision 3 isn't needed.

@@ -27,7 +27,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.20.0).** Built and tested:
+**Status: early (0.21.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -62,7 +62,9 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   layers below MODFLOW 6's water table held, filled from a drain at the profile's bottom (MODFLOW 6's top, checked per
   cell or per HRU), rain on a full profile spilling as saturation excess, and drain water the held layers can't take
   returned as recharge, or with `cap = "room"` the drain cut each day to the held layers' room; optionally each HRU's
-  piece of a cell with its own land surface, its own table (a `land_surface` file per map row);
+  piece of a cell with its own land surface, its own table (a `land_surface` file per map row); or, with
+  `modflow6_top = "land_surface"`, the same held layers on a model whose top stays at the land surface, the `drain`
+  rule's layout and drain, with the soil band's storage in both models reported each day (`gw_soil:overlap`);
 - swatplus-bmi's fix for SWAT+'s daily Muskingum routing passed through (`[swatplus] routing_fix =
   "muskingum_daily"`; swatplus-bmi 0.18.0), off unless set;
 - conservation across every link: recharge kept on each aquifer's own area, water from outside the models booked as
@@ -316,6 +318,8 @@ package = "soil"               # a DRN package with one entry on each mapped cel
 # land_surface = "land.csv"    #   (land_m, and the cell as a map table gives it), else hru.con's elev per HRU;
                                #   or per map row (object and cell as [recharge] map has them, in its order),
 # cell_land_surface = "cells.csv"  #   with each cell's whole land surface for the top check (partly covered cells)
+# modflow6_top = "profile_bottom"  # water_table only: or "land_surface" (the drain rule's layout, no top check,
+                               #   none of the three above)
 
 [soil_cover]                   # optional: the soil cover SWAT+'s soil evaporation sees on the HRUs named
 rule = "leaves"                #   "leaves" (leaves + residue) or "swat" (SWAT+'s own, set back: a check)
@@ -398,6 +402,7 @@ and returns that share the next day. See [docs/design.md](docs/design.md#water-u
 | Stage floor | a floor that never binds gives the same run to the bit; a floor above the stage holds cell by cell as the ledger and the CSV say; the basin closes; bad settings refused |
 | Soil cover | SWAT+'s own cover set back gives the same run to the bit; leaves and residue on a forest raise soil evaporation and the water balance still closes; HRUs by name and land use; refused without swatplus-bmi 0.16.0 |
 | Water-table link | layers held below the table from the bottom up and released below their bottom; the drain fills them, rain on a full profile spills as saturation excess, and what the held layers can't take goes back as recharge, never above the table; with `cap = "room"` a full profile draws nothing from MODFLOW 6 and room opens the drain again, without flapping; each piece of a cell on its own land surface; recirculation counted once; the basin closes; a restart bit for bit |
+| Water-table link, top at the land surface | the drain at the share-weighted profile bottom and each piece's table; held layers fill and hold, every layer held gives no lateral flow, a full profile spills, a released layer drains as recharge; soil and MODFLOW 6's storage close every day; the overlap each day matches Sy x the table in the band x the ground; recirculation below the `drain` rule's; nothing held is the `drain` run bit for bit; a head the drain can move doesn't flap, with either cap; a restart bit for bit; the top check made only without the setting |
 | Routing fix | the setting reaches swatplus-bmi's start file and SWAT+ routes a Muskingum channel differently; unset, no start file; refused before swatplus-bmi 0.18.0; a restart against another setting refused, with the same one bit for bit |
 | Restarts and scenarios | saved after a warm-up and carried on, runs match unbroken runs bit for bit; a case with no change matches the baseline |
 | Start-up warnings | soils that start empty, and a warm-up whose soils haven't settled, are warned of, not stopped |

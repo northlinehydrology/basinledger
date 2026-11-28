@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.21.0 (2026-11-28)
 
 - **Held layers with MODFLOW 6's top at the land surface** (`[groundwater_to_soil] rule = "water_table"`,
   `modflow6_top = "land_surface"`, opt-in; approved by Andrew Nov 28, 2026, for the Virginia study; docs/design.md,
@@ -19,6 +19,10 @@
     water came back as recharge (docs/design.md, The release, with the drain water on its way). Holding is unchanged.
   - The default, `"profile_bottom"`, is the link as built: `drain`, `gwflow` and `water_table` runs are unchanged.
     A restart carries the setting and refuses another.
+- **Known, unchanged:** with MODFLOW 6's top at the profile's bottom (the water-table link as released in 0.20.0) and
+  `cap = "room"`, held layers can flap where the drain can move the head (a weak boundary): above the top there is
+  almost no storage, so the drain's draw for a held layer's room moves the head past the layer's bottom. Found on a
+  column, not on a basin (docs/design.md, The release, with the drain water on its way). `cap = "none"` doesn't.
 
 ## 0.20.0 (2026-11-28)
 
