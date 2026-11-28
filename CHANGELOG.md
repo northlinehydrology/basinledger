@@ -14,6 +14,9 @@
   - The soil band's pore space is in both models. MODFLOW 6's storage in it under held layers is reported each day
     as `gw_soil:overlap` (m3), and in `summary.json`'s `water_table` block (mean, max, last) and the balance's
     `soil_zone_overlap_mean` and `_max`.
+  - A held layer stays held while the table, counting the drain water on its way into the held layers, is above its
+    bottom. Without it, with `cap = "room"` the drain's draw to fill a newly held layer released that layer, and its
+    water came back as recharge (docs/design.md, The release, with the drain water on its way). Holding is unchanged.
   - The default, `"profile_bottom"`, is the link as built: `drain`, `gwflow` and `water_table` runs are unchanged.
     A restart carries the setting and refuses another.
 
