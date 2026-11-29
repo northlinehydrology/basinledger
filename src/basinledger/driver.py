@@ -108,6 +108,8 @@ def add_route_wells(cfg: C.ExampleConfig, ws: Path) -> list[str]:
 
 
 class Basin:
+    areas = area_budget = None  # [budget] areas (budget.py): none without the section, and in a replay (no flow solved)
+
     def __init__(self, cfg: C.ExampleConfig, run: str = "base", users: bool = True, days: int | None = None,
                  restart: str | Path | None = None, prepare=None, heads: np.ndarray | None = None,
                  wrap_surface=None, parameters: list | None = None, _problems: list | None = None,
@@ -452,6 +454,10 @@ class Basin:
         self.lakes = None
         if cfg.lakes:
             self._part("[[lakes]]", lambda: self._lakes(cfg, swat_dir, saved))
+        # groundwater budgets by area (budget.py, [budget] areas): the areas now, their packages on the first day
+        self.areas = self.area_budget = None
+        if cfg.budget_areas:
+            self._part("[budget]", lambda: self._budget_areas(cfg, swat_dir))
 
         # stream-aquifer exchange (built on the first day, once MODFLOW 6's river package has its entries)
         self.exchange = None
@@ -2242,6 +2248,8 @@ class Basin:
             self._enter_exchange(L)
             L.enter("swatplus:aquifer_outflow", float(self.sw.get(S.AQU_OUT).sum()) * DAY)
         self._groundwater_accounts(L)
+        if self.areas is not None:
+            self._area_budget_day(L)
         if self.transport:
             self._transport_accounts(L)
 
@@ -2396,28 +2404,36 @@ class Basin:
                     sel[s] = True
                     how = "active within the day (A)" if lk.form == "active" else "at a fixed stage (B)"
                     take(sel, f"lake {lk.lake}'s exchange with SWAT+'s reservoir {lk.reservoir}, {how}")
-            wells = np.zeros(n, bool)
-            named = []
-            for name, (pkg, node) in (list(self.router.wells.items())
-                                      + [(f"{n} (to the ground)", v) for n, v in self.router.grounds.items()]):
-                if pkg.upper() != p:
-                    continue
-                if isinstance(node, tuple):  # a multi-aquifer well: its connections
-                    if self._view(node[2]) is mf:
-                        wells[mf.maw_connections(p, node[1])] = True
-                        named.append(name)
-                    continue
-                v, local = self.mf6.model_of(node) if several else (self.mf6, node)
-                if v is not mf:
-                    continue
-                try:
-                    wells[mf.entry(p, local)] = True
-                except ValueError:  # listed under the well by the start-up; refused by the router in a run
-                    continue
-                named.append(name)
-            take(wells, "users' wells: " + ", ".join(named))
+            wells, named = self._users_entries(mf, p, n, self.router.wells)
+            ground, gnamed = self._users_entries(mf, p, n, self.router.grounds)
+            take(wells | ground, "users' wells: " + ", ".join(named + [f"{g} (to the ground)" for g in gnamed]))
             out[p] = (m, links)
         return out
+
+    def _users_entries(self, mf, p: str, n: int, routes: dict) -> tuple[np.ndarray, list[str]]:
+        """The entries of package ``p`` (upper case, ``n`` entries) of one coupled model (``mf``, its view) that the
+        routes' wells set (``routes``: the router's wells or its returns to the ground), and the routes'
+        names."""
+        several = isinstance(self.mf6, Models)
+        wells = np.zeros(n, bool)
+        named = []
+        for name, (pkg, node) in routes.items():
+            if pkg.upper() != p:
+                continue
+            if isinstance(node, tuple):  # a multi-aquifer well: its connections
+                if self._view(node[2]) is mf:
+                    wells[mf.maw_connections(p, node[1])] = True
+                    named.append(name)
+                continue
+            v, local = self.mf6.model_of(node) if several else (self.mf6, node)
+            if v is not mf:
+                continue
+            try:
+                wells[mf.entry(p, local)] = True
+            except ValueError:  # listed under the well by the start-up; refused by the router in a run
+                continue
+            named.append(name)
+        return wells, named
 
     def _start_takeover(self):
         """What Basin Ledger takes over in MODFLOW 6 and what it leaves as the model's (coupling/existing.py), once the
@@ -2477,6 +2493,73 @@ class Basin:
             warnings.warn(n, EX.TakeoverNote, stacklevel=2)
         if bad:
             raise ValueError("MODFLOW 6's own packages would count water twice:\n- " + "\n- ".join(bad))
+
+    def _budget_areas(self, cfg: C.ExampleConfig, swat_dir):
+        """``[budget] areas``: the areas' cells (budget.py), at start-up."""
+        from .budget import build_areas
+        if self.mf6 is None:
+            raise ValueError("[budget] areas are budgets of MODFLOW 6's groundwater; they need [modflow6]")
+        if isinstance(self.mf6, Models):
+            raise ValueError("[budget] areas are built on one groundwater model, not several coupled together (yet)")
+        hru_map = getattr(self, "ground_map", None) if cfg.recharge_source == "hru" else None
+        self.areas = build_areas(cfg.budget_areas, self.mf6, swat_dir, hru_map)
+        for note in self.areas.notes:
+            warnings.warn(f"[budget] {note}", EX.TakeoverNote, stacklevel=2)
+
+    def _budget_term(self, p: str) -> str:
+        """Which of an area's terms a package's flows are (budget.py): by the link that sets it, then by its type."""
+        from .coupling.exchange import package_type
+        t = package_type(self.mf6, p)
+        if self.gw_soil is not None and p == self.gw_soil.package.upper():
+            return "soil_drains"
+        lakes = {lk.package.upper() for lk in self.cfg.lakes}
+        for part in (getattr(self.exchange, "parts", [self.exchange]) if self.exchange is not None else []):
+            if getattr(part, "lakes", None):
+                lakes.add(part.lakes[0].upper())
+        if p in lakes or t == "lak":
+            return "lakes"
+        return {"rch": "recharge", "riv": "rivers", "sfr": "rivers", "drn": "drains", "wel": "wells",
+                "maw": "wells"}.get(t, t)
+
+    def _build_area_budget(self):
+        """Each area's budget (budget.AreaBudget), once MODFLOW 6 has read its first day: the grid's connections and
+        each package's term. A GWF-GWF exchange's flow into the model's cells isn't built yet, and is refused."""
+        from .budget import CLOSURE_ATOL, AreaBudget
+        mf = self.mf6
+        if mf.exchanges():
+            raise ValueError("[budget] areas: the model exchanges groundwater with another model of the simulation "
+                             "(GWF-GWF), whose flow into its cells isn't in an area's budget yet")
+        ia, ja, horizontal = mf.connections()
+        self.area_budget = AreaBudget(self.areas.names, self.areas.node, ia, ja, horizontal)
+        self._budget_terms = {p: self._budget_term(p) for p in EX.flow_packages(mf)}
+        self._budget_storage = [v for v in ("STRGSY", "STRGSS") if mf._try(v, mf.model, "STO") is not None]
+        for a in self.areas.names:
+            self.ledger.zero(f"budget:{a}:closure_share", atol=CLOSURE_ATOL)
+
+    def _area_budget_day(self, L):
+        """The day's budget of each area, m3, into the ledger (``budget:<area>:<term>``)."""
+        if self.area_budget is None:
+            self._build_area_budget()
+        mf = self.mf6
+        terms: dict[str, list] = {}
+        for v in self._budget_storage:
+            terms["storage_sy" if v == "STRGSY" else "storage_ss"] = [(np.arange(mf.nodes), mf.get(v, mf.model, "STO"))]
+        routes = {"users_wells": self.router.wells, "users_ground": self.router.grounds}
+        for p, t in self._budget_terms.items():
+            q, nodes = mf.simvals(p), mf.package_nodes(p)
+            if t == "wells":  # users' wells and returns to the ground apart from the model's own
+                own = np.ones(len(q), bool)
+                for k, r in routes.items():
+                    if r:  # a term for users' wells (returns) wherever the run has some, every day the same terms
+                        sel, _ = self._users_entries(mf, p, len(q), r)
+                        own &= ~sel
+                        terms.setdefault(k, []).append((nodes[sel], q[sel]))
+                terms.setdefault("wells", []).append((nodes[own], q[own]))
+            else:
+                terms.setdefault(t, []).append((nodes, q))
+        for a, accounts in self.area_budget.day(mf.flowja(), terms).items():
+            for k, x in accounts.items():
+                L.enter(f"budget:{a}:{k}", x)
 
     def _groundwater_accounts(self, L):
         """Every flow in or out of the groundwater that no link carries, by package (water from or to outside the
@@ -2734,6 +2817,8 @@ class Basin:
                         if b.transport:
                             b._part("[transport]", b._build_mass_links)
                         b._part("[modflow6]", b._start_takeover)
+                        if b.areas is not None:
+                            b._part("[budget]", b._build_area_budget)
                         if takeover is not None:
                             takeover.extend(getattr(b, "takeover", []))
                     if b.mf6 is not None and units is not None:

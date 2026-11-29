@@ -30,6 +30,8 @@ Status (Nov 28, 2026, release 0.22.0). Built and tested on synthetic examples:
 - swatplus-bmi's fix for SWAT+'s daily Muskingum routing, passed through when a study sets it (The routing fix
   passed through to swatplus-bmi; swatplus-bmi 0.18.0);
 - the whole-basin balance, the capture of pumping, and depletion against Glover and Balmer (1954);
+- a groundwater budget by area every day, from MODFLOW 6's flows in memory, for areas named as cells or SWAT+
+  channels, and the increments between gages (Groundwater budgets by area; not released);
 - intakes on any channel or reservoir, several to one served senior first, a user returning only the share its intake
   delivered, the next day, and SWAT+'s own irrigation from its channels and reservoirs booked by source
   (swatplus-bmi 0.14.0; Irrigation from surface water), and users' returns to the ground, into an aquifer cell;
@@ -3235,6 +3237,89 @@ water-table link's file as it was; on the synthetic example with Muskingum routi
 SWAT+ routing cha01 differently (a year's daily outflow, its centroid 5 days earlier), and no start file unset; refused
 before 0.18.0; a restart refused against another setting either way, and with the same one matching the unbroken run
 to the bit. How the fix routes is swatplus-bmi's to test (its `tests/test_routing_fix.py`).
+
+## Groundwater budgets by area (asked Nov 29, 2026, for the Virginia study; built, not released)
+
+**Why.** The Rappahannock's open question is that recharge and the drought low-flow floor move together. Where an
+increment between gages gets its groundwater, and where it goes, was answered by hand: a zone budget from a budget
+file MODFLOW 6 saved only on the run's last day. A budget by area every day, on every run, answers it for every day
+and every run, and closes the way the rest of the ledger does.
+
+**The setting.** `[budget] areas = "areas.csv"`, or a list of files; one groundwater model (several coupled together,
+or a model with a GWF-GWF exchange, are refused: the exchange's flow into the cells isn't in an area's budget yet).
+Each file names areas in one of two forms (`budget.py`):
+
+- cells: `area, layer, row, col` (DIS), `area, layer, icell2d` (DISV) or `area, node`; without `layer`
+  (`area, row, col` or `area, icell2d`), every active layer of that column;
+- channels: `area, channel`, SWAT+'s channels and reservoirs by name. The area is the columns of cells under the HRUs
+  that route to them. Each HRU's surface runoff is followed through its routing units (`rout_unit.def`, `.ele`,
+  `.con`, or its own outputs in `hru.con`) to its channels and reservoirs, with the units' shares (salt's reader of
+  SWAT+'s routing). Each column's HRU ground is the recharge map's (by HRU; the map as read, not scaled to SWAT+'s
+  areas). A column goes to the area that holds more than half of its ground, with every layer under it. A column no
+  area holds more than half of is in none (counted at start-up).
+
+Areas don't overlap: a cell in two areas, or a channel in two, is refused. A name is not empty, has no `:` and isn't
+`outside`.
+
+**Areas between gages.** `budget.gage_increments(project, {area: channel})` (or `basinledger increments PROJECT
+AREA=CHANNEL ... --out areas.csv`) gives each gage's increment: the channels and reservoirs upstream of the gage's
+channel, itself included, less those upstream of the gages above it. Upstream follows chandeg.con's and
+reservoir.con's outflows, so a reservoir and the channels above it are in the increment they drain to, and so are the
+routing units that drain to the reservoir.
+
+**The budget.** Each day after the solve, from MODFLOW 6's memory, m3 for the day, positive into the area's
+groundwater, as `budget:<area>:<term>`:
+
+| Term | From |
+|---|---|
+| `recharge` | RCH packages' SIMVALS: SWAT+'s recharge and the model's own |
+| `storage_sy`, `storage_ss` | STO's STRGSY and STRGSS per cell: water released from storage, positive |
+| `rivers` | RIV and SFR packages, other than a lake's |
+| `drains` | DRN packages other than the soil's: the exchange's seepage and the model's own drains |
+| `soil_drains` | the `[groundwater_to_soil]` package |
+| `lakes` | LAK packages, `[[lakes]]`' packages and `[exchange] lakes`' river package |
+| `wells`, `users_wells`, `users_ground` | WEL and MAW entries: the model's own, users' wells (`[[wells]]`), returns to the ground (`[[ground]]`) |
+| any other | by package type (`ghb`, `chd`, `evt`, `uzf`, ...) |
+| `sides` | FLOWJA at each horizontal face between a cell in the area and one not in it (IHC > 0) |
+| `top_bottom` | the same at vertical faces, for an area that isn't whole columns |
+| `from:<other>` | of those faces, the net from each other area, or `outside` (cells in no area) |
+| `closure`, `closure_share` | the terms' sum; it over the sum of their sizes, at least 1 m3 |
+
+FLOWJA is FLOW-JA-FACE in memory, so no budget file is needed. At a cell's own position it holds the cell's residual,
+and at each other position the flow across the face into the cell. A face's two values are equal and opposite, so the
+faces inside an area cancel and its closure is the sum of its cells' residuals: MODFLOW 6's own, to the solver's
+precision. `closure_share` is held to zero within 1e-6 every day, as the whole model's is, and a day it isn't stops
+the run. A term that left a package out would show here. What one area gets across a shared face, the other gives:
+`from:b` of area a is `-from:a` of b.
+
+The areas are built at start-up (`basinledger check` lists each one's cells and any problem under `[budget]`), and
+each package's term on the first day, once MODFLOW 6 has its entries. The budget keeps no state of its own, so a
+restart needs nothing saved. A replay (`--replay`) doesn't solve the flow, so it has no budgets.
+
+**Checked on the Rappahannock (Nov 29, 2026).** On the base run's last day (Sep 30, 2023), from its budget file (the
+code's own `AreaBudget` on the file's FLOW-JA-FACE and package records, the areas by `build_areas` from the run's SWAT+
+project and the recharge map; nothing rerun):
+
+- the hand-built lower area's 360 channels give the hand budget to its digits: rivers -2.421 m3/s, soil drains
+  -0.759, drains -0.105, users' wells -0.132, specific yield +2.311, recharge +0.887, specific storage +0.054, sides
+  +0.108. Two small terms the hand table left out close it: returns to the ground +0.037 and lakes +0.021. The
+  closure is -2e-10 of the gross flow, MODFLOW 6's own residual in those cells;
+- `gage_increments` gives cha1029 less cha0295 and cha0783 404 bodies: the 360, 6 reservoirs (res26, 27, 28, 30, 32,
+  33) and the 38 channels above them. The hand list stopped at the reservoirs. With them the area has 33,419 columns
+  in place of 29,810, and its day is rivers -2.616, soil drains -0.899, specific yield +2.671, recharge +0.953 and
+  sides +0.012 m3/s (closure -2e-10).
+
+**Tested** (`tests/test_budget.py`): on a two-layer model alone, through libmf6, with three areas covering the grid
+(the west columns; the east's top layer; its bottom layer), each area's budget closes every day and its closure is
+MODFLOW 6's own residual in its cells; each shared face is equal and opposite; the areas' terms add up to the model's;
+the sides and storage are the budget file's (read with flopy, as a zone budget by hand reads it); cells in no area are
+`outside`; a column leaves inactive cells out; overlaps, bad names and forms refused. Channel areas against a stand-in
+SWAT+ project: a gage's increment through a reservoir, three gages nested, the majority rule (a split unit, a column
+split evenly in none, a reservoir's units its area's), and channel areas on the grid. The config and the command line.
+In coupled runs of the synthetic example (Osu_1hru over the small aquifer, the soil's drain and a user's well): two
+halves close every day and share their side; the river is the west's and the well the east's; their recharge, soil
+drains and storage add up to the ledger's; a channel area under the one HRU is the whole model. `check` lists an
+area's problem.
 
 ## Extending an existing MODFLOW 6 model (decided Nov 14, 2026; first step built)
 
