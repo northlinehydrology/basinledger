@@ -134,7 +134,10 @@ class Modflow6:
         reduced = self._try("NODEREDUCED", self.model, "DIS")
         # NODEREDUCED is only allocated (to the user node count) when IDOMAIN removes cells
         nuser = int(np.prod(self.shape))
-        self._reduced = reduced.astype(int) if reduced is not None and len(reduced) == nuser else None
+        # (on a one-cell grid it is allocated to 1 either way: as many nodes as cells removes none, the numbering the
+        # identity)
+        self._reduced = (reduced.astype(int) if reduced is not None and len(reduced) == nuser and self.nodes < nuser
+                         else None)
         self._rows: dict[str, np.ndarray] = {}
 
     def view(self, model: str) -> Modflow6:

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.22.0 (2026-11-28)
+
+- **A soil drain per HRU piece** (`[groundwater_to_soil] drains = "piece"`, opt-in; asked by Andrew Nov 28, 2026, for
+  the Rappahannock's low-flow floor; docs/design.md, A soil drain per HRU piece).
+  - Each HRU's piece of a MODFLOW 6 cell (a map row) gets its own drain at its own profile bottom, its land surface
+    (`land_surface`, a file per map row, required) less its HRU's profile depth, in place of one drain per cell at
+    the share-weighted bottom. Pieces of a cell at one bottom share a drain.
+  - For `rule = "drain"` (`cap = "none"`) and for `rule = "water_table"` with `modflow6_top = "land_surface"`.
+    Refused with `gwflow`, the profile-bottom top, the drain rule's `cap = "room"`, `[transport]`, `[salt]`, a
+    `[replay]` record, an `all:` or node-form map and several MODFLOW 6 models.
+  - The model's soil package keeps one entry per cell. Basin Ledger rewrites it in the run's copy, one entry per
+    drain in every period, the conductance the cell's times the drain's share of its HRU ground.
+  - A profile bottom below its cell's bottom (layer 1's) is clipped to it, counted at start-up and in the report.
+  - Each drain's water goes to its own pieces, and into its HRU's layers at the piece's own depth to water.
+  - The ledger is unchanged. `outputs/gw_soil_pieces.csv` gives each piece's water over the run, its days and by
+    calendar month; `summary.json` a `pieces` block. A restart carries the totals and refuses another `drains`.
+  - Without the setting nothing changes. With every piece of a cell at one land surface and profile, the run is the
+    link's as built, bit for bit.
+- **A one-cell MODFLOW 6 grid's cells are found by their layer, row and column.** MODFLOW 6 allocates its reduced
+  numbering to one entry there even with no cell removed, and `Modflow6.node` called the cell inactive.
+
 ## 0.21.0 (2026-11-28)
 
 - **Held layers with MODFLOW 6's top at the land surface** (`[groundwater_to_soil] rule = "water_table"`,

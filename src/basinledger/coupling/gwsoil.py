@@ -355,6 +355,161 @@ def read_row_land(path, amap: AreaMap, node_of) -> np.ndarray:
     return np.array(out)
 
 
+# ---------- a drain per HRU piece (drains = "piece"; docs/design.md, A soil drain per HRU piece) ----------
+
+class PieceDrains:
+    """The soil drains of ``drains = "piece"``: one per profile bottom in a cell, the pieces of a cell at exactly
+    one bottom sharing it (on a study, about one per piece). Drains are numbered in the map's order, each where its
+    first piece is. Per map row: ``drain`` (its drain), ``frac`` (its part of its drain's water: its ground over the
+    drain's, or its ``cell_shares`` for a drain that is its whole cell), ``bottom`` (its profile bottom, ``L_r -
+    D_h``). Per drain: ``first`` (its first row), ``cell`` (its node), ``share`` (``S_g``, its pieces' shares of the
+    cell's HRU ground), ``whole`` (the cell's only drain) and ``elevation`` (``B_r``, or for a whole cell whose
+    pieces share one land surface the ``drain`` rule's form, ``L - sum(s_r D_h)``, so its floats are that rule's;
+    unclipped)."""
+
+    def __init__(self, node: np.ndarray, obj: np.ndarray, area: np.ndarray, land: np.ndarray, depth: np.ndarray,
+                 n_cells: int):
+        node, obj = np.asarray(node, int), np.asarray(obj, int)
+        area, land, depth = np.asarray(area, float), np.asarray(land, float), np.asarray(depth, float)
+        n = len(node)
+        shares = cell_shares(AreaMap([], obj, node, area), n_cells)
+        self.bottom = land - depth[obj]
+        o = np.lexsort((self.bottom, node))
+        ns, bs = node[o], self.bottom[o]
+        new = np.concatenate([[True], (ns[1:] != ns[:-1]) | (bs[1:] != bs[:-1])]) if n else np.zeros(0, bool)
+        gid = np.empty(n, int)
+        gid[o] = np.cumsum(new) - 1
+        k = int(new.sum())
+        first = np.full(k, n)
+        np.minimum.at(first, gid, np.arange(n))
+        order = np.argsort(first, kind="stable")
+        rank = np.empty(k, int)
+        rank[order] = np.arange(k)
+        self.drain = rank[gid]
+        self.first = first[order]
+        self.cell = node[self.first]
+        self.share = np.bincount(self.drain, weights=shares, minlength=k)
+        self.whole = np.bincount(self.cell, minlength=n_cells)[self.cell] == 1
+        # a whole cell whose pieces share one land surface too (so one profile depth): the drain rule's form, its
+        # floats; any other drain at its pieces' bottom
+        lo, hi = np.full(n_cells, np.inf), np.full(n_cells, -np.inf)
+        np.minimum.at(lo, node, land)
+        np.maximum.at(hi, node, land)
+        rule = self.whole & (lo[self.cell] == hi[self.cell])
+        d = np.bincount(node, weights=shares * depth[obj], minlength=n_cells)  # drain_elevation's sum
+        self.elevation = np.where(rule, land[self.first] - d[self.cell], self.bottom[self.first])
+        self.frac = np.where(self.whole[self.drain], shares,
+                             np.divide(shares, self.share[self.drain], out=np.zeros(n),
+                                       where=self.share[self.drain] > 0))
+
+    def __len__(self):
+        return len(self.first)
+
+
+def hru_profile_depths(sw, objects: list[str]) -> np.ndarray:
+    """Each object's (HRU's) profile depth (m), from swatplus-bmi's layers, as the link takes it."""
+    index = {h: i for i, h in enumerate(objects)}
+    layer_hru = np.array([index[n.split(":")[0]] for n in sw.names(INFLOW)])
+    return profile_depth(layer_hru, sw.get(BOTTOM).astype(float), len(objects))
+
+
+def write_piece_package(ws, model: str, package: str, cells: list[tuple[int, ...]], drains: PieceDrains) -> str:
+    """The run's copy of the soil package rewritten for ``drains = "piece"``: in every period block, one entry per
+    drain in its order, each a copy of its cell's line (0-based ``cells`` per map row, in the grid's form) with the
+    conductance ``C_c x S_g`` (a whole-cell drain's line as it is), and MAXBOUND the number of drains. Each period
+    must list every mapped cell once and no other; text through OPEN/CLOSE is written in place; a binary file and a
+    conductance that isn't a number (a time series) are refused. Returns the start-up's note."""
+    from pathlib import Path
+
+    from .existing import _model_nam
+    from .mover import _blocks
+    ws = Path(ws)
+    where = f'[groundwater_to_soil] drains = "piece": the {package} package'
+    nam, _, grid = _model_nam(ws, model)
+    f = None
+    for name, _, lines in _blocks(nam, ws):
+        if name == "PACKAGES":
+            for words in lines:
+                pname = words[2].lower() if len(words) > 2 else Path(words[1].strip("'\"")).name.lower()
+                if pname == package.lower():
+                    if words[0].upper() != "DRN6":
+                        raise ValueError(f"{where} is a {words[0].upper()}, not a drain (DRN6)")
+                    f = ws / words[1].strip("'\"")
+    if f is None:
+        raise ValueError(f"{where} isn't in model {model}'s name file")
+    k = {"dis": 3, "disv": 2, "disu": 1}[grid]
+    if any(len(c) != k for c in cells):
+        raise ValueError(f"{where}: the map's cells aren't in the {grid.upper()} form")
+    cell_of = [tuple(int(i) + 1 for i in cells[r]) for r in drains.first]  # 1-based, as the file has them
+    mapped = set(cell_of)
+    n = len(drains)
+
+    def words_of(line):
+        return line.split("#", 1)[0].split("!", 1)[0].split()
+
+    def entries(lines):
+        seen = {}
+        for line in lines:
+            w = words_of(line)
+            if not w:
+                continue
+            if w[0].upper() == "OPEN/CLOSE":
+                if any(x.upper() == "(BINARY)" for x in w):
+                    raise ValueError(f"{where} reads a binary period file ({w[1]}); write it as text")
+                seen.update(entries((ws / w[1].strip("'\"")).read_text().splitlines()))
+                continue
+            try:
+                cell = tuple(int(x) for x in w[:k])
+            except ValueError:
+                raise ValueError(f"{where}: an entry {' '.join(w)!r} isn't a {grid.upper()} cell") from None
+            if cell not in mapped:
+                raise ValueError(f"{where} has an entry at {list(cell)} (1-based), a cell the map doesn't have")
+            if cell in seen:
+                raise ValueError(f"{where} has two entries at {list(cell)} (1-based); give it one per mapped cell")
+            rest = w[k:]
+            if len(rest) < 2:
+                raise ValueError(f"{where}: the entry {' '.join(w)!r} has no elevation and conductance")
+            try:
+                float(rest[1])
+            except ValueError:
+                raise ValueError(f"{where}: the conductance at {list(cell)} is {rest[1]!r}, not a number (a time "
+                                 "series is not built with drains per piece)") from None
+            seen[cell] = rest
+        return seen
+
+    out, block, period = [], None, []
+    for line in f.read_text().splitlines():
+        w = [x.upper() for x in words_of(line)]
+        if w[:1] == ["BEGIN"] and len(w) > 1:
+            block = w[1]
+            if block == "PERIOD":
+                period = []
+            out.append(line)
+        elif w[:1] == ["END"]:
+            if block == "PERIOD":
+                seen = entries(period)
+                missing = mapped - set(seen)
+                if missing:
+                    raise ValueError(f"{where} has no entry at {len(missing)} mapped cells (e.g. {sorted(missing)[0]}, "
+                                     "1-based) in a period; give every mapped cell one")
+                for g in range(n):
+                    rest = seen[cell_of[g]]
+                    cond = rest[1] if drains.whole[g] else repr(float(rest[1]) * float(drains.share[g]))
+                    out.append("  " + " ".join(str(i) for i in cell_of[g]) + "  " + "  ".join([rest[0], cond,
+                                                                                               *rest[2:]]))
+            block = None
+            out.append(line)
+        elif block == "PERIOD":
+            period.append(line)
+        elif block == "DIMENSIONS" and w[:1] == ["MAXBOUND"]:
+            out.append(f"  MAXBOUND  {n}")
+        else:
+            out.append(line)
+    f.write_text("\n".join(out) + "\n")
+    return (f"{package}: one drain per HRU piece's profile bottom (drains = \"piece\"), {n:,} drains in place of "
+            f"{len(mapped):,} cells' entries, written into the run's copy")
+
+
 # ---------- the link ----------
 
 INFLOW = "soil_layer_water__groundwater_inflow_rate"  # per HRU soil layer, m s-1, set for the next day (0.7.0)
@@ -371,6 +526,9 @@ RULES = ("drain", "gwflow", "water_table")
 # (docs/design.md, Held layers with MODFLOW 6's top at the land surface)
 MODFLOW6_TOPS = ("profile_bottom", "land_surface")
 CAPS = ("none", "room")
+# the soil drains: one per cell at its share-weighted profile bottom (as built), or one per HRU piece's own profile
+# bottom (docs/design.md, A soil drain per HRU piece)
+DRAINS = ("cell", "piece")
 HELD_LATERAL = ("none", "swatplus")
 # held_lateral is swatplus-bmi's own option, given to SWAT+ at its start ("none" or "swat"), not a variable
 SWATPLUS_BMI_HELD_LATERAL = {"none": "none", "swatplus": "swat"}
@@ -412,7 +570,8 @@ class GroundwaterToSoil:
                  due: np.ndarray | None = None, held_lateral: str = "none", land: np.ndarray | None = None,
                  top_tolerance: float = 1.0, saved: dict | None = None, n_cells: int | None = None,
                  land_cells: np.ndarray | None = None, ponded: np.ndarray | None = None,
-                 land_rows: np.ndarray | None = None, modflow6_top: str = "profile_bottom"):
+                 land_rows: np.ndarray | None = None, modflow6_top: str = "profile_bottom", drains: str = "cell",
+                 saved_pieces: dict | None = None):
         """SWAT+'s side, before either model steps; ``attach`` adds MODFLOW 6's once its package has its entries
         (after the first ``prepare_day``). ``amap``: each HRU's ground in each cell, before ``conserving``.
         ``due``: what a saved run had due for SWAT+'s next day. ``water_table`` only: ``held_lateral``, ``land`` (each
@@ -428,7 +587,11 @@ class GroundwaterToSoil:
         ``modflow6_top`` (``water_table``): ``"profile_bottom"`` (as built) or ``"land_surface"``: MODFLOW 6's top
         at the land surface, the drain at the profile's bottom by share inside layer 1 and its water split as the
         ``drain`` rule's, the layers below the table held as built, and the soil band's overlap reported
-        (``overlap``)."""
+        (``overlap``).
+        ``drains = "piece"`` (``drain``, or ``water_table`` with ``modflow6_top = "land_surface"``; docs/design.md, A
+        soil drain per HRU piece): a drain per profile bottom in each cell, each piece's at its own land surface
+        (``land_rows``, required) less its HRU's profile, the package as ``write_piece_package`` writes it into the
+        run's copy; each drain's water to its own pieces. ``saved_pieces``: a saved run's per-row totals."""
         if rule not in RULES:
             raise ValueError(f"[groundwater_to_soil] rule must be one of {RULES}")
         if cap not in CAPS:
@@ -440,7 +603,24 @@ class GroundwaterToSoil:
         if modflow6_top != "profile_bottom" and rule != "water_table":
             raise ValueError("[groundwater_to_soil] modflow6_top is water_table's")
         self.land_top = modflow6_top == "land_surface"
-        if self.land_top and (land_rows is not None or land_cells is not None):
+        if drains not in DRAINS:
+            raise ValueError(f"[groundwater_to_soil] drains must be one of {DRAINS}")
+        self.drains = drains
+        self.pieces = drains == "piece"
+        if self.pieces:
+            if rule == "gwflow" or (rule == "water_table" and not self.land_top):
+                raise ValueError('[groundwater_to_soil] drains = "piece" is the drain rule\'s, and water_table\'s with '
+                                 'modflow6_top = "land_surface"')
+            if rule == "drain" and cap == "room":
+                raise ValueError('[groundwater_to_soil] drains = "piece" with rule = "drain" takes cap = "none": the '
+                                 "raised drain per piece isn't built")
+            if land_rows is None or land_cells is not None:
+                raise ValueError('[groundwater_to_soil] drains = "piece" needs a land_surface file per map row (an '
+                                 "object column), and no other land surface")
+        if saved is not None and saved.get("drains", "cell") != drains:
+            raise ValueError(f'[groundwater_to_soil] the saved run had drains = "{saved.get("drains", "cell")}", this '
+                             f'config "{drains}": its due water was split by another rule')
+        if self.land_top and not self.pieces and (land_rows is not None or land_cells is not None):
             raise ValueError('[groundwater_to_soil] modflow6_top = "land_surface" takes no land surface file: MODFLOW '
                              "6's top is the land surface")
         if rule == "water_table":
@@ -468,7 +648,7 @@ class GroundwaterToSoil:
         self.held_lateral, self.land, self.top_tolerance = held_lateral, land, top_tolerance
         self.land_cells = None if land_cells is None else np.asarray(land_cells, float)
         self.land_rows = None if land_rows is None else np.asarray(land_rows, float)
-        if self.land_rows is not None and rule != "water_table":
+        if self.land_rows is not None and rule != "water_table" and not self.pieces:
             raise ValueError("[groundwater_to_soil] a land surface per map row is water_table's")
         self.land_source = ("rows and cells" if self.land_rows is not None and self.land_cells is not None else
                             "rows" if self.land_rows is not None else "cells" if self.land_cells is not None else
@@ -481,6 +661,14 @@ class GroundwaterToSoil:
         self.limited = self.closed = 0  # water_table with cap "room": the cells whose drain was cut, and cut to 0
         self.takes = None  # per map row, what its piece could take of the day's drain water (m3), where it was less
         self.cond_base = self.cond_set = None  # the drain's conductance from the input, and as set for the day
+        if self.pieces:  # per map row, the run's totals for the report (outputs/gw_soil_pieces.csv)
+            n_rows = len(amap.obj)
+            sp = saved_pieces or {}
+            self.piece_sent = np.asarray(sp.get("sent", np.zeros(n_rows)), float).copy()
+            self.piece_days = np.asarray(sp.get("days", np.zeros(n_rows)), float).copy()
+            self.piece_month = np.asarray(sp.get("month", np.zeros((12, n_rows))), float).copy()
+            if self.piece_sent.shape != (n_rows,) or self.piece_month.shape != (12, n_rows):
+                raise ValueError("[groundwater_to_soil] the saved run's pieces aren't this map's rows")
         if rule == "water_table":
             self.hrus = hrus
             self.top_depth = layer_tops(self.layer_hru, self.bottom)
@@ -500,6 +688,15 @@ class GroundwaterToSoil:
         self.top = mf6.node_values("TOP", "DIS")
         nodes = mf6.package_nodes(self.package)
         mapped = np.unique(self.map.node)
+        if self.pieces:  # one entry per drain, as write_piece_package wrote the run's copy
+            self.drain_set = PieceDrains(self.map.node, self.map.obj, self.map.area, self.land_rows, self.depth, n)
+            if len(nodes) != len(self.drain_set) or not np.array_equal(nodes, self.drain_set.cell):
+                raise ValueError(f'MODFLOW 6\'s {self.package} package must have one entry per drain of drains = '
+                                 f'"piece", in the map\'s order, as Basin Ledger writes it into the run\'s copy '
+                                 f"({len(nodes)} entries, {len(self.drain_set)} drains)")
+            self.nodes = nodes
+            self._attach_pieces(mf6)
+            return
         if sorted(nodes.tolist()) != mapped.tolist():
             raise ValueError(f"MODFLOW 6's {self.package} package must have one entry on each mapped cell and no "
                              f"other ({len(nodes)} entries, {len(mapped)} mapped cells)")
@@ -559,6 +756,33 @@ class GroundwaterToSoil:
             self.sy = mf6.node_values("SY", "STO")
         self.planned = np.zeros(len(nodes))
 
+    def _attach_pieces(self, mf6):
+        """``drains = "piece"``: each drain's elevation, clipped to its cell's bottom (layer 1's BOT) where the
+        profile's bottom is below it; each piece's own profile bottom for its table (unclipped)."""
+        ds, n = self.drain_set, mf6.nodes
+        bot = mf6.node_values("BOT", "DIS")[ds.cell]
+        self.elev0 = np.maximum(ds.elevation, bot)
+        self.clipped = ds.elevation < bot
+        if self.clipped.any():
+            self.notes.append(f"{int(self.clipped.sum()):,} of {len(ds):,} drains have their profile bottom below "
+                              f"their cell's bottom (layer 1's), by up to "
+                              f"{float(np.max(bot[self.clipped] - ds.elevation[self.clipped])):.2f} m: each drain at "
+                              "its cell's bottom (gw_soil_pieces.csv's clipped)")
+        land = cell_land(self.map, self.land_rows, n)
+        off = np.abs(land - self.top) > 1.0
+        if off.any():
+            i = int(np.nanargmax(np.where(off, np.abs(land - self.top), -1.0)))
+            self.notes.append(f"{int(off.sum()):,} cells' pieces' mean land surface is more than 1 m off MODFLOW 6's "
+                              f"top (up to {land[i] - self.top[i]:+.2f} m, node {i}): the land surface file is for "
+                              "this grid, in metres?")
+        self.piece_bottom = ds.bottom  # each piece's own, for its table (water_table)
+        if self.rule == "water_table":
+            self.sy = mf6.node_values("SY", "STO")
+            if self.rows is None:
+                self.rows = np.zeros(len(self.map.obj))
+        self._warn_profile_bottom()
+        self.planned = np.zeros(len(ds))
+
     def _warn_profile_bottom(self):
         """The rules that take MODFLOW 6's top as the land surface: a note when it looks like the profile's bottom."""
         if self.land is not None:
@@ -608,11 +832,13 @@ class GroundwaterToSoil:
     def state(self) -> dict:
         """What a restart needs beyond ``due``: the held layers, and the rows the due came from."""
         if self.rule != "water_table":
-            return {}
+            return {"drains": "piece"} if self.pieces else {}
         out = {"flags": None if self.flags is None else self.flags.tolist(),
                "rows": None if self.rows is None else np.asarray(self.rows).tolist()}
         if self.land_top:  # a restart's config must say the same (the flags' bottom)
             out["modflow6_top"] = self.modflow6_top
+        if self.pieces:
+            out["drains"] = "piece"
         return out
 
     # -- MODFLOW 6's side --
@@ -650,7 +876,7 @@ class GroundwaterToSoil:
                 self.raised = int(np.sum(elev > self.elev0))
             mf.set_entries("ELEV", self.package, elev)
             if self.rule == "water_table" and self.cap == "room":
-                self._limit(h0)
+                self._limit_pieces(h0) if self.pieces else self._limit(h0)
             return
         # gwflow: Sy x the water table's height above each HRU's profile bottom x its ground in the cell
         bottom_elev = self.top[self.map.node] - self.depth[self.map.obj]
@@ -689,9 +915,85 @@ class GroundwaterToSoil:
         self.cond_set = np.where(cut, self.cond_base * scale, self.cond_base)
         mf.set_entries("COND", self.package, self.cond_set)
 
+    def _limit_pieces(self, h0: np.ndarray):
+        """``_limit`` per drain (``drains = "piece"``): each drain's conductance cut to what its pieces' held layers
+        have room for, its water at the day's starting heads split among them as it will be."""
+        ds, mf = self.drain_set, self.mf6
+        now = mf.entry_values("COND", self.package)
+        self.cond_base = now if self.cond_set is None else np.where(now != self.cond_set, now, self.cond_base)
+        q = self.cond_base * mf.entry_multipliers(self.package) * np.clip(h0[ds.cell] - self.elev0, 0.0, None)
+        want = q[ds.drain] * ds.frac
+        n_hru = len(self.depth)
+        room, has = ((np.zeros(n_hru), np.zeros(n_hru, bool)) if self.flags is None else
+                     held_room(self.flags, self.sw.get(WATER), self.sw.get(SATURATION), self.layer_hru, n_hru))
+        take, short = room_takes(self.map, want, room, has)
+        k = len(ds)
+        cut = np.bincount(ds.drain, weights=short.astype(float), minlength=k) > 0
+        got = np.bincount(ds.drain, weights=take, minlength=k)
+        scale = np.where(cut, np.clip(np.divide(got, q, out=np.zeros_like(q), where=q > 0), 0.0, 1.0), 1.0)
+        self.limited, self.closed = int(cut.sum()), int((cut & (scale == 0.0)).sum())
+        self.takes = take if self.limited else None
+        self.cond_set = np.where(cut, self.cond_base * scale, self.cond_base)
+        mf.set_entries("COND", self.package, self.cond_set)
+
+    def _after_solve_pieces(self) -> tuple[float, float]:
+        """``after_solve`` with ``drains = "piece"``: each drain's water to its own pieces, into each HRU's layers at
+        the piece's own depth to water (its land surface less its cell's head)."""
+        ds = self.drain_set
+        out = np.clip(-self.mf6.simvals(self.package), 0.0, None)  # m3 per drain, out of the aquifer
+        head = self.mf6.head()
+        row = out[ds.drain] * ds.frac
+        if self.takes is not None:  # a cut drain's water to its pieces by what each could take
+            k = len(ds)
+            planned = np.bincount(ds.drain, weights=self.takes, minlength=k)[ds.drain]
+            use = (self.cond_set != self.cond_base)[ds.drain] & (planned > 0)
+            row = np.where(use, out[ds.drain] * np.divide(self.takes, planned, out=np.zeros_like(planned),
+                                                          where=planned > 0), row)
+        self.rows, self.row_depth = row, self.land_rows - head[self.map.node]
+        if self.rule == "water_table":
+            self._land_flags(head, row)
+        vol, at_bottom = to_layers(row, self.row_depth, self.map, self.layer_hru, self.bottom)
+        self.due = layer_rates(vol, self.layer_hru, self.hru_area, DAY)
+        return float(out.sum()), at_bottom
+
+    def tally(self, month: int):
+        """``drains = "piece"``: the day's water per map row (``rows``, m3) into the run's totals, by calendar month
+        (1-12)."""
+        r = np.asarray(self.rows, float)
+        self.piece_sent += r
+        self.piece_days += r > 0
+        self.piece_month[month - 1] += r
+
+    def pieces_state(self) -> dict:
+        return {"sent": self.piece_sent, "days": self.piece_days, "month": self.piece_month}
+
+    def write_pieces(self, path, node_cell=None):
+        """``outputs/gw_soil_pieces.csv``: per map row its drain, land surface, profile bottom, drain elevation as
+        set, whether clipped, and the water it got over the run, its days and by calendar month (m3)."""
+        ds = self.drain_set
+        objects = list(self.map.objects)
+        months = ",".join(f"sent_m3_{m:02d}" for m in range(1, 13))
+        with open(path, "w") as f:
+            f.write(f"object,node,drain,land_m,profile_bottom_m,drain_m,clipped,sent_m3,days_taking,{months}\n")
+            for r in range(len(self.map.obj)):
+                g = ds.drain[r]
+                f.write(f"{objects[self.map.obj[r]]},{int(self.map.node[r])},{int(g)},{self.land_rows[r]:.6g},"
+                        f"{ds.bottom[r]:.6g},{self.elev0[g]:.6g},{int(self.clipped[g])},{self.piece_sent[r]:.6g},"
+                        f"{int(self.piece_days[r])}," + ",".join(f"{x:.6g}" for x in self.piece_month[:, r]) + "\n")
+
+    def pieces_summary(self, name: str) -> dict:
+        ds = self.drain_set
+        bot = self.elev0 - ds.elevation
+        return {"drains": len(ds), "entries": len(ds), "cells": int(len(np.unique(ds.cell))),
+                "pieces": int(len(self.map.obj)), "clipped": int(self.clipped.sum()),
+                "clipped_max_m": float(bot[self.clipped].max()) if self.clipped.any() else 0.0,
+                "sent_m3": float(self.piece_sent.sum()), "file": name}
+
     def after_solve(self) -> tuple[float, float]:
         """What left the cells on the day just solved (m3), split for SWAT+'s next day; returns it and the part that
         went to bottom layers because the water table was below that HRU's profile."""
+        if self.pieces:
+            return self._after_solve_pieces()
         out = np.clip(-self.mf6.simvals(self.package), 0.0, None)  # m3 per entry, out of the aquifer
         cell = np.zeros(self.mf6.nodes)
         cell[self.nodes] = out
