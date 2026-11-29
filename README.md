@@ -69,6 +69,11 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   surface): each HRU's piece of a cell its own drain at its own land surface less its profile, the soil package
   rewritten in the run's copy, each drain's water to its own piece, and each piece's water reported
   (`outputs/gw_soil_pieces.csv`);
+- a groundwater budget by area every day, from MODFLOW 6's flows in memory (no budget file): areas named as cells or
+  as SWAT+ channels and reservoirs (the columns under their HRUs, by majority), and the increments between gages; for
+  each area its recharge, storage (specific yield and specific storage), rivers, drains, soil drains, lakes, wells and
+  users' wells, and the flow across its sides from FLOW-JA-FACE, from each neighbouring area, each area closing every
+  day (`[budget] areas`, `basinledger increments`);
 - swatplus-bmi's fix for SWAT+'s daily Muskingum routing passed through (`[swatplus] routing_fix =
   "muskingum_daily"`; swatplus-bmi 0.18.0), off unless set;
 - conservation across every link: recharge kept on each aquifer's own area, water from outside the models booked as
@@ -251,7 +256,11 @@ uv run python -m basinledger status examples/synthetic/surface.toml           # 
 uv run python -m basinledger check examples/synthetic/sfr.toml                # every problem the start-up finds
 uv run python -m basinledger forward basin.toml parameters.csv observations.csv simulated.csv --run-folder runs
 uv run python -m basinledger run examples/synthetic/salt.toml --replay runs/flow-record   # the salt alone, from a record
+uv run python -m basinledger increments TxtInOut lower=cha1029 upper=cha0295 --out areas.csv  # areas between gages
 ```
+
+With `[budget] areas = "areas.csv"` in the config, the ledger gets each area's groundwater budget every day,
+`budget:<area>:<term>` in m3 (docs/design.md, Groundwater budgets by area).
 
 A run with `[replay] record = "runs/flow-record"` in its config records its flow side; `--replay` (on `run` and
 `forward`) then runs only the salt from it, with the salt's settings and parameters changed and nothing else
@@ -327,6 +336,10 @@ package = "soil"               # a DRN package with one entry on each mapped cel
 # drains = "cell"              # or "piece": a drain per HRU piece at its own profile bottom (drain, or water_table
                                #   at the land surface), with land_surface per map row; the package keeps one entry
                                #   per cell, Basin Ledger writes the pieces' into the run's copy
+
+[budget]                       # optional: each area's groundwater budget every day, in the ledger
+areas = "areas.csv"            #   area, channel (SWAT+'s channels and reservoirs) or area, layer, row, col (cells;
+                               #   area, row, col a column); or a list of files
 
 [soil_cover]                   # optional: the soil cover SWAT+'s soil evaporation sees on the HRUs named
 rule = "leaves"                #   "leaves" (leaves + residue) or "swat" (SWAT+'s own, set back: a check)
@@ -411,6 +424,7 @@ and returns that share the next day. See [docs/design.md](docs/design.md#water-u
 | Water-table link | layers held below the table from the bottom up and released below their bottom; the drain fills them, rain on a full profile spills as saturation excess, and what the held layers can't take goes back as recharge, never above the table; with `cap = "room"` a full profile draws nothing from MODFLOW 6 and room opens the drain again, without flapping; each piece of a cell on its own land surface; recirculation counted once; the basin closes; a restart bit for bit |
 | Water-table link, top at the land surface | the drain at the share-weighted profile bottom and each piece's table; held layers fill and hold, every layer held gives no lateral flow, a full profile spills, a released layer drains as recharge; soil and MODFLOW 6's storage close every day; the overlap each day matches Sy x the table in the band x the ground; recirculation below the `drain` rule's; nothing held is the `drain` run bit for bit; a head the drain can move doesn't flap, with either cap; a restart bit for bit; the top check made only without the setting |
 | Soil drain per HRU piece | pieces at one profile bottom share a drain and a whole cell keeps the `drain` rule's; the soil package rewritten in the run's copy, every period, and what it can't carry refused; a bottom below layer 1 clipped and counted; the low piece takes water first and the high one once the head passes its bottom; each piece's water is its drain's in MODFLOW 6's budget and they add to what was sent; the column closes every day; pieces at the cell's land surface are the run as built bit for bit (`drain` and `water_table`); a restart bit for bit with the pieces' totals |
+| Budgets by area | on a two-layer model alone and in coupled runs: each area's budget closes every day, its closure MODFLOW 6's own residual in its cells; a shared face's flow is equal and opposite in the two areas; the areas' terms add up to the model's; the sides are the budget file's face flows; cells in no area are outside; a column of cells, inactive cells left out; overlaps, bad names and forms refused. Channel areas: a column to the area holding more than half of its HRU ground, through routing units and reservoirs; a gage's increment its upstream less the gages above it |
 | Routing fix | the setting reaches swatplus-bmi's start file and SWAT+ routes a Muskingum channel differently; unset, no start file; refused before swatplus-bmi 0.18.0; a restart against another setting refused, with the same one bit for bit |
 | Restarts and scenarios | saved after a warm-up and carried on, runs match unbroken runs bit for bit; a case with no change matches the baseline |
 | Start-up warnings | soils that start empty, and a warm-up whose soils haven't settled, are warned of, not stopped |

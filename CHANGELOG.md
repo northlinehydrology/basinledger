@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- **Groundwater budgets by area, every day** (`[budget] areas`, opt-in; asked Nov 29, 2026, for the Virginia study;
+  docs/design.md, Groundwater budgets by area).
+  - Areas are named in CSV files as MODFLOW 6 cells (`area, layer, row, col`; `area, row, col` for a column; DISV's
+    `layer, icell2d`; `node`) or as SWAT+ channels and reservoirs (`area, channel`): the columns under the HRUs that
+    route to them, through the routing units, each column to the area holding more than half of its HRU ground in
+    the recharge map.
+  - `budget.gage_increments` and `basinledger increments` write the areas between gages: the channels and reservoirs
+    upstream of each gage, less those upstream of the gages above it.
+  - Each day, from MODFLOW 6's flows in memory (no budget file), each area's recharge, storage (specific yield and
+    specific storage apart), rivers, drains, soil drains, lakes, wells, users' wells and returns to the ground, any
+    other package by its type, and the flow across its sides from FLOW-JA-FACE, by neighbouring area: ledger accounts
+    `budget:<area>:<term>`, m3.
+  - Each area's budget closes every day (`closure_share` held to 1e-6, as the whole model's), its closure MODFLOW 6's
+    own residual in its cells. What one area gets across a shared face the other gives.
+  - Refused: overlapping areas, several coupled models, a GWF-GWF exchange, and channel areas without SWAT+ and the
+    recharge map by HRU.
+  - `Modflow6` reads the grid's connections (`connections`), FLOWJA (`flowja`) and each node's layer and column
+    (`columns`).
+
 ## 0.22.0 (2026-11-28)
 
 - **A soil drain per HRU piece** (`[groundwater_to_soil] drains = "piece"`, opt-in; asked by Andrew Nov 28, 2026, for
