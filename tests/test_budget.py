@@ -320,9 +320,10 @@ def test_channel_areas_on_a_grid(libmf6, tmp_path):
 # --- the config ------------------------------------------------------------------------------------------------------
 
 def test_the_config_takes_areas(tmp_path):
+    here = (ROOT / "examples" / "synthetic").as_posix()  # forward slashes: a TOML string takes no backslash
     src = (ROOT / "examples" / "synthetic" / "two_way.toml").read_text().replace(
-        'project = "', f'project = "{ROOT}/examples/synthetic/').replace('builder = "model:build_small"',
-                                                                          f'builder = "{ROOT}/examples/synthetic/model.py:build_small"')
+        'project = "', f'project = "{here}/').replace('builder = "model:build_small"',
+                                                      f'builder = "{here}/model.py:build_small"')
     for body, match in (('[budget]\nareas = "a.csv"\n', None), ('[budget]\nareas = ["a.csv", "b.csv"]\n', None),
                         ('[budget]\nareas = "a.csv"\nzones = 1\n', "takes areas"),
                         ('[budget]\nareas = []\n', "a CSV file of areas")):
