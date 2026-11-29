@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.23.0 (2026-11-29)
 
 - **Groundwater budgets by area, every day** (`[budget] areas`, opt-in; asked Nov 29, 2026, for the Virginia study;
   docs/design.md, Groundwater budgets by area).

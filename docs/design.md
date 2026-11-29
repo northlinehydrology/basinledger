@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Nov 28, 2026, release 0.22.0). Built and tested on synthetic examples:
+Status (Nov 29, 2026, release 0.23.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -31,7 +31,7 @@ Status (Nov 28, 2026, release 0.22.0). Built and tested on synthetic examples:
   passed through to swatplus-bmi; swatplus-bmi 0.18.0);
 - the whole-basin balance, the capture of pumping, and depletion against Glover and Balmer (1954);
 - a groundwater budget by area every day, from MODFLOW 6's flows in memory, for areas named as cells or SWAT+
-  channels, and the increments between gages (Groundwater budgets by area; not released);
+  channels, and the increments between gages (Groundwater budgets by area);
 - intakes on any channel or reservoir, several to one served senior first, a user returning only the share its intake
   delivered, the next day, and SWAT+'s own irrigation from its channels and reservoirs booked by source
   (swatplus-bmi 0.14.0; Irrigation from surface water), and users' returns to the ground, into an aquifer cell;
@@ -3238,7 +3238,7 @@ SWAT+ routing cha01 differently (a year's daily outflow, its centroid 5 days ear
 before 0.18.0; a restart refused against another setting either way, and with the same one matching the unbroken run
 to the bit. How the fix routes is swatplus-bmi's to test (its `tests/test_routing_fix.py`).
 
-## Groundwater budgets by area (asked Nov 29, 2026, for the Virginia study; built, not released)
+## Groundwater budgets by area (asked Nov 29, 2026, for the Virginia study; built, released in 0.23.0)
 
 **Why.** The Rappahannock's open question is that recharge and the drought low-flow floor move together. Where an
 increment between gages gets its groundwater, and where it goes, was answered by hand: a zone budget from a budget
