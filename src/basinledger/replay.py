@@ -64,7 +64,7 @@ class ReplayRefused(ValueError):
 FLOW_FIELDS_LEFT_OUT = {  # ExampleConfig's fields that don't change the flow (or that the flow model's files carry)
     "path", "name", "description", "run_folder", "days", "transport", "salt", "salt_conductance", "outputs",
     "calibration_record", "calibration_parameters", "replay_record", "replay_precision", "replay_mantissa_bits",
-    "replay_specific_discharge", "mf6_builder_args", "mf6_workspace",
+    "replay_specific_discharge", "mf6_builder_args", "mf6_workspace", "budget_areas",
 }
 SALT_PARAMETER_MODELS = ("salt",)
 

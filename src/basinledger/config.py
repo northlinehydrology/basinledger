@@ -84,6 +84,13 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     land_uses = ["frst_lum"]            #   the residue, no wood; other plants SWAT+'s own. And/or hrus = ["hru0001"].
                                         #   Off without this section
 
+    [budget]                            # optional: a groundwater budget for each area, every day, in the ledger
+    areas = "areas.csv"                 #   (budget:<area>:<term>; budget.py): a CSV of areas as cells (area, layer,
+                                        #   row, col; area, row, col a column of cells; area, layer, icell2d; area,
+                                        #   node) or SWAT+ channels and reservoirs (area, channel: the columns under
+                                        #   their HRUs, by majority, through the recharge map by HRU), or a list of
+                                        #   such files. One groundwater model; areas don't overlap
+
     [[wells]]
     name = "pw1"
     package = "wel"
@@ -501,6 +508,7 @@ class ExampleConfig:
     replay_precision: str = "float32"   # of MODFLOW 6's flows in the record: float32 or float64
     replay_mantissa_bits: int | None = None  # float32's mantissa rounded to these bits (replay.Precision)
     replay_specific_discharge: bool = True  # recorded, for dispersion
+    budget_areas: list = field(default_factory=list)  # [budget] areas: files of areas, a budget for each (budget.py)
 
     @property
     def surface(self) -> str:
@@ -585,7 +593,7 @@ def load(path: str | Path) -> ExampleConfig:
     known = {"name", "description", "run", "swatplus", "modflow6", "recharge", "wells", "users", "calibration",
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
              "groundwater_to_soil", "irrigation", "lakes", "salt", "replay", "ground", "transfers", "land",
-             "soil_cover"}
+             "soil_cover", "budget"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
     mf = c.get("modflow6", {})
@@ -808,6 +816,18 @@ def load(path: str | Path) -> ExampleConfig:
     for r in c.get("rules", []):
         if r.get("kind") == "drawdown_limit":
             _cell(path, f"rule {r.get('name', r['kind'])!r}", r.get("cell"))
+    bd = c.get("budget", {})
+    if "budget" in c:
+        if set(bd) != {"areas"}:
+            raise ValueError(f"{path}: [budget] takes areas (a CSV of areas, or a list of them); got {sorted(bd)}")
+        if "modflow6" not in c:
+            raise ValueError(f"{path}: [budget] areas are budgets of MODFLOW 6's groundwater; they need [modflow6]")
+        if models and len(models) > 1:
+            raise ValueError(f"{path}: [budget] areas are built on one groundwater model, not several coupled "
+                             "together (yet)")
+        files = bd["areas"] if isinstance(bd["areas"], list) else [bd["areas"]]
+        if not files or not all(isinstance(x, str) for x in files):
+            raise ValueError(f"{path}: [budget] areas is a CSV file of areas, or a list of them")
     users = [_user(path, base, u) for u in c.get("users", [])]
     return ExampleConfig(
         path=path, name=c["name"], description=c.get("description", ""),
@@ -858,4 +878,5 @@ def load(path: str | Path) -> ExampleConfig:
         replay_precision=rp.get("precision", "float32"),
         replay_mantissa_bits=rp.get("mantissa_bits"),
         replay_specific_discharge=_flag(path, "[replay] specific_discharge", rp.get("specific_discharge", True)),
+        budget_areas=[_path(base, x) for x in files] if "budget" in c else [],
     )

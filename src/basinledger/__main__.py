@@ -7,6 +7,7 @@
     python -m basinledger forward basin.toml parameters.csv observations.csv simulated.csv [--run-folder DIR]
                                                                                           [--replay RECORD]
     python -m basinledger scenarios set.toml [--workers N] [--cases A,B] [--fresh] [--tables]
+    python -m basinledger increments PROJECT AREA=CHANNEL [AREA=CHANNEL ...] --out areas.csv
 
 ``run`` steps the example's models through its period (or ``--days``), checking the ledger every day, and writes
 ledger.csv, series.csv and summary.json to the run's outputs folder. ``--baseline`` runs it without its water users.
@@ -21,7 +22,9 @@ runs (calibration.py): the parameter set applied, the example run, and its value
 parameters may then be salt's only, and anything that would change the flow is refused. ``scenarios`` runs a set of
 scenarios of water users (scenarios.py): the warm-up once, then the baseline, each scenario and each combination in
 parallel processes, skipping what is done and resuming what was stopped, and writes the tables comparing them
-(attribution.py); ``--tables`` only writes the tables from the cases already run.
+(attribution.py); ``--tables`` only writes the tables from the cases already run. ``increments`` writes a file of
+channel areas for ``[budget] areas`` (budget.py): for each gage, named by its area and the SWAT+ channel it is at the
+outlet of, the channels and reservoirs upstream of it in the SWAT+ project, less those upstream of the gages above it.
 """
 
 from __future__ import annotations
@@ -63,7 +66,26 @@ def main(argv=None) -> int:
     sc.add_argument("--cases", default=None, help="only these cases, comma-separated")
     sc.add_argument("--fresh", action="store_true", help="run everything again")
     sc.add_argument("--tables", action="store_true", help="only write the tables from the cases already run")
+    inc = sub.add_parser("increments", help="channel areas between gages, for [budget] areas")
+    inc.add_argument("project", help="the SWAT+ project (its TxtInOut folder)")
+    inc.add_argument("gages", nargs="+", help="AREA=CHANNEL: an area's name and the channel its gage is at")
+    inc.add_argument("--out", required=True, help="the CSV to write (area, channel)")
     a = ap.parse_args(argv)
+
+    if a.cmd == "increments":
+        from .budget import gage_increments, write_channel_areas
+        gages = {}
+        for g in a.gages:
+            name, sep, channel = g.partition("=")
+            if not sep or not name or not channel:
+                ap.error(f"increments: {g!r} isn't AREA=CHANNEL")
+            gages[name] = channel
+        areas = gage_increments(a.project, gages)
+        out = write_channel_areas(a.out, areas)
+        for name, bodies in areas.items():
+            print(f"{name}: {len(bodies)} channels and reservoirs")
+        print(f"areas: {out}")
+        return 0
 
     if a.cmd == "scenarios":
         from . import scenarios as SC
