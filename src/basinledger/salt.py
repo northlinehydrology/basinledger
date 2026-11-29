@@ -611,13 +611,14 @@ class Routing:
     points: dict[str, int]  # recall object -> body
 
 
-def routing(swat: Path, hrus: list[str], channels: list[str], reservoirs: list[str]) -> Routing:
+def routing(swat: Path, hrus: list[str], channels: list[str], reservoirs: list[str], who: str = "salt") -> Routing:
     """Read the routing from a SWAT+ project (the run's copy). An HRU's water reaches the streams through its routing
     units (``rout_unit.def``, ``.ele``, ``.con``) or its own outputs in ``hru.con``; each HRU's mass is sent in full,
     split among its units by their share of its water (``ru_control.f90``'s expansion factor) and then as each unit
     splits its hydrographs (``tot`` all, ``sur``, ``lat``, ``til`` each its own; ``rhg``, recharge, is percolation and
     goes through the recharge map). Refused: water from the land or a body to anything but channels, reservoirs and
-    routing units (runon to HRUs, an aquifer's surface or lateral water), and shares that don't add to 1."""
+    routing units (runon to HRUs, an aquifer's surface or lateral water), and shares that don't add to 1. ``who``
+    starts each refusal's message: the section reading the routing (salt, or [budget]'s channel areas)."""
     swat = Path(swat)
     cio = _cio_files(swat)
     connect = cio.get("connect", [])
@@ -629,7 +630,7 @@ def routing(swat: Path, hrus: list[str], channels: list[str], reservoirs: list[s
     def body(typ, i, what):
         name = {"sdc": cha, "res": res}[typ].get(i)
         if name is None or name not in index:
-            raise ValueError(f"salt: {what} sends water to {typ} {i}, which isn't among the model's channels and "
+            raise ValueError(f"{who}: {what} sends water to {typ} {i}, which isn't among the model's channels and "
                              "reservoirs")
         return index[name]
 
@@ -653,7 +654,7 @@ def routing(swat: Path, hrus: list[str], channels: list[str], reservoirs: list[s
     def unit_shares(outs, comp, what, depth=0) -> dict[int, float]:
         """body -> share of a unit's ``comp`` water."""
         if depth > 50:
-            raise ValueError(f"salt: {what}: routing units route in a loop")
+            raise ValueError(f"{who}: {what}: routing units route in a loop")
         got: dict[int, float] = {}
         for typ, i, hyd, frac in outs:
             if hyd == "rhg":
@@ -667,7 +668,7 @@ def routing(swat: Path, hrus: list[str], channels: list[str], reservoirs: list[s
                 for b, s in unit_shares(rus[i]["out"], comp, f"routing unit {rus[i]['name']}", depth + 1).items():
                     got[b] = got.get(b, 0.0) + frac * s
             else:
-                raise ValueError(f"salt: {what} sends its {hyd} water to {typ} {i}; only channels, reservoirs and "
+                raise ValueError(f"{who}: {what} sends its {hyd} water to {typ} {i}; only channels, reservoirs and "
                                  "routing units are built")
         return got
 
@@ -676,7 +677,7 @@ def routing(swat: Path, hrus: list[str], channels: list[str], reservoirs: list[s
     for ru in rus.values():
         for typ, oid, frac in ru["elements"]:
             if typ != "hru":
-                raise ValueError(f"salt: routing unit {ru['name']} has a {typ} element; HRUs only are built")
+                raise ValueError(f"{who}: routing unit {ru['name']} has a {typ} element; HRUs only are built")
             name = hru_by_id[oid]["name"]
             if name not in hidx:
                 continue
@@ -686,7 +687,7 @@ def routing(swat: Path, hrus: list[str], channels: list[str], reservoirs: list[s
     for r in hru_con:
         if r["out"] and r["name"] in hidx:
             if units[hidx[r["name"]]]:
-                raise ValueError(f"salt: {r['name']} routes by its own outputs in hru.con and through a routing unit")
+                raise ValueError(f"{who}: {r['name']} routes by its own outputs in hru.con and through a routing unit")
             units[hidx[r["name"]]].append((r["out"], 1.0, r["name"]))
     land = {}
     for comp in COMPONENTS:
@@ -699,7 +700,7 @@ def routing(swat: Path, hrus: list[str], channels: list[str], reservoirs: list[s
                     got[b] = got.get(b, 0.0) + s * ef / total
             total_share = sum(got.values())
             if abs(total_share - 1.0) > 1e-4:
-                raise ValueError(f"salt: {hrus[h]}'s {comp} water reaches the streams in shares adding to "
+                raise ValueError(f"{who}: {hrus[h]}'s {comp} water reaches the streams in shares adding to "
                                  f"{total_share:.6f}, not 1")
             for b, s in got.items():  # held to 1 exactly, so the land's mass reaches the streams whole
                 hh.append(h); bb.append(b); ss.append(s / total_share)
@@ -716,11 +717,11 @@ def routing(swat: Path, hrus: list[str], channels: list[str], reservoirs: list[s
             b = index[r["name"]]
             for typ, i, hyd, frac in r["out"]:
                 if typ not in ("sdc", "res"):
-                    raise ValueError(f"salt: {kind} {r['name']} sends water to {typ} {i}; only channels and "
+                    raise ValueError(f"{who}: {kind} {r['name']} sends water to {typ} {i}; only channels and "
                                      "reservoirs are built downstream")
                 down[b].append((body(typ, i, f"{kind} {r['name']}"), frac))
             if down[b] and abs(sum(s for _, s in down[b]) - 1.0) > 1e-4:
-                raise ValueError(f"salt: {kind} {r['name']}'s outflow shares add to {sum(s for _, s in down[b])}")
+                raise ValueError(f"{who}: {kind} {r['name']}'s outflow shares add to {sum(s for _, s in down[b])}")
     # upstream first (Kahn)
     n_up = np.zeros(len(bodies), int)
     for b in range(len(bodies)):
@@ -736,13 +737,13 @@ def routing(swat: Path, hrus: list[str], channels: list[str], reservoirs: list[s
             if n_up[d] == 0:
                 ready.append(d)
     if len(order) != len(bodies):
-        raise ValueError("salt: the channels and reservoirs route in a loop")
+        raise ValueError(f"{who}: the channels and reservoirs route in a loop")
     points = {}
     if (swat / "recall.con").exists() and "recall.con" in connect:
         for r in _con(swat / "recall.con"):
             outs = [(t, i) for t, i, _, _ in r["out"] if t in ("sdc", "res")]
             if len(outs) != 1 or len(r["out"]) != 1:
-                raise ValueError(f"salt: point source {r['name']} must send its water to one channel or reservoir")
+                raise ValueError(f"{who}: point source {r['name']} must send its water to one channel or reservoir")
             points[r["name"]] = body(*outs[0], f"point source {r['name']}")
     return Routing(bodies, len(channels), order, down, land, points)
 
