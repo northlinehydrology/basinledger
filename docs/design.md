@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Nov 29, 2026, release 0.23.0). Built and tested on synthetic examples:
+Status (Nov 29, 2026, release 0.24.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -32,6 +32,8 @@ Status (Nov 29, 2026, release 0.23.0). Built and tested on synthetic examples:
 - the whole-basin balance, the capture of pumping, and depletion against Glover and Balmer (1954);
 - a groundwater budget by area every day, from MODFLOW 6's flows in memory, for areas named as cells or SWAT+
   channels, and the increments between gages (Groundwater budgets by area);
+- riparian groundwater ET at stream cells, the strip's share of the unmet demand SWAT+'s HRUs leave, beside the
+  groundwater-to-soil link (Riparian groundwater ET at stream cells);
 - intakes on any channel or reservoir, several to one served senior first, a user returning only the share its intake
   delivered, the next day, and SWAT+'s own irrigation from its channels and reservoirs booked by source
   (swatplus-bmi 0.14.0; Irrigation from surface water), and users' returns to the ground, into an aquifer cell;
@@ -3321,7 +3323,7 @@ halves close every day and share their side; the river is the west's and the wel
 drains and storage add up to the ledger's; a channel area under the one HRU is the whole model. `check` lists an
 area's problem.
 
-## Riparian groundwater ET at stream cells (asked Nov 29, 2026, for the Virginia study; designed before the build; built, not released)
+## Riparian groundwater ET at stream cells (asked Nov 29, 2026, for the Virginia study; designed before the build; built, released in 0.24.0)
 
 ### Why
 
