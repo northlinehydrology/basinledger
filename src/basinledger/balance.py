@@ -12,8 +12,9 @@ Over the area the surface model covers:
   ``irr``, and the land takes as an input (``irrigation_runoff_from_routes``);
 - **the link** (the ledger): what SWAT+'s aquifers recharged, what MODFLOW 6 received, and what the map added;
 - **groundwater** (the ledger): recharge + boundary inflow + users' returns to the ground (``route:ground:``) +
-  release from storage = discharge to the coupled streams + pumping + water up into the soil (``gw_soil:sent``),
-  which closes by MODFLOW 6's budget;
+  release from storage = discharge to the coupled streams + pumping + water up into the soil (``gw_soil:sent``) +
+  riparian groundwater ET (``riparian_et:taken``, ``[riparian_et]``), which closes by MODFLOW 6's budget. The
+  riparian ET leaves the basin: ``et_total`` is SWAT+'s ET on the land plus it;
 - **channels and lakes**: runoff + groundwater SWAT+'s channels received (the exchange as applied, gains less
   losses) + precipitation on lakes and channels + water users' returns to the streams + inflow from elsewhere =
   evaporation from lakes and channels + withdrawals from the streams + irrigation from the streams and lakes +
@@ -126,6 +127,8 @@ def basin_balance(run: str | Path, outlet: str) -> dict[str, float]:
         "irrigation_runoff_from_routes": float(np.nansum(_sum(t, "route:land:", ":runoff"))),
         "groundwater_into_soil": to_m3(mm("gwsoilq")) if "gwsoilq" in col else 0.0,
         "groundwater_to_soil_sent": float(np.nansum(_sum(t, "gw_soil:sent"))),
+        # [riparian_et]: groundwater ET at the stream cells, out of the aquifer to the air
+        "groundwater_et_riparian": float(np.nansum(_sum(t, "riparian_et:taken"))),
         # rule = "water_table": what no soil layer took, back in the recharge received (a report), and what full
         # profiles spilled at the surface: a part of runoff_to_channels already, or on a paddy or wetland, of its
         # ponded water (reports, not added)
@@ -155,7 +158,8 @@ def basin_balance(run: str | Path, outlet: str) -> dict[str, float]:
                           - b["soil_water_gain"] - b["snow_gain"])
     b["groundwater_residual"] = (b["recharge_received"] + b["groundwater_boundary_in"] + b["returns_to_ground"]
                                  + b["groundwater_storage_release"] - b["groundwater_to_streams"] - b["pumping"]
-                                 - b["groundwater_to_soil_sent"])
+                                 - b["groundwater_to_soil_sent"] - b["groundwater_et_riparian"])
+    b["et_total"] = b["et_land"] + b["groundwater_et_riparian"]
     b["lake_storage_gain"] = _storage_gain(sw / "reservoir_day.txt")
     b["channel_storage_gain"] = _storage_gain(sw / "channel_sd_day.txt")
     b["channels_residual"] = (- b["lake_storage_gain"] - b["channel_storage_gain"]
