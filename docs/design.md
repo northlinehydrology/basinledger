@@ -3321,6 +3321,153 @@ halves close every day and share their side; the river is the west's and the wel
 drains and storage add up to the ledger's; a channel area under the one HRU is the whole model. `check` lists an
 area's problem.
 
+## Riparian groundwater ET at stream cells (asked Nov 29, 2026, for the Virginia study; designed before the build)
+
+### Why
+
+- **The drought floor is too high.** On Fredericksburg's driest 20% of days (WY2014-2023, mostly July to November)
+  the Rappahannock gives 14.1 m3/s against 7.0 observed. Nearly all of it is groundwater released from storage.
+- **The gap is the size of riparian groundwater ET.** 7.1 m3/s is 0.15 mm a day over the domain. Riparian
+  groundwater ET in the literature is 25-50 mm a year (Rutledge and Mesko 1996; Sanford and others 2012).
+- **Nothing in the coupled model takes it.** Coupling turns off SWAT+'s revap, and MODFLOW 6 has no groundwater ET
+  near the streams. The soil link (`[groundwater_to_soil]`) puts groundwater in the soil only where the head reaches
+  the profile's bottom. Under a 200 m cell's mean land surface, that is rare at the streams.
+- **The scale.** The study's EVT tests put the ET surface at the cell's mean land surface. There the water table is
+  below the roots, and EVT took 17 mm a year. A riparian strip's roots are near the stream's water, so its surface
+  is the stream bed, and only the strip's share of the cell transpires.
+- **Why it matters for this study.** It asks whether data center wells deplete streams, and drought low flow is
+  where pumping shows most.
+
+### The setting
+
+```toml
+[riparian_et]
+cells = "riparian.csv"     # the stream cells: the cell (layer, row, col | layer, icell2d | node), surface_m, length_m
+width_m = 30.0             # the strip's width on each side of the stream, m [A]
+extinction_depth = 3.0     # m below the surface, where the strip's ET stops [A]
+# package = "riparian"     # the EVT package Basin Ledger adds to the run's copy (default "riparian")
+```
+
+- `surface_m`: the stream bed's top in the cell, m. The study gives it, as its riparian test does (the RIV bottom
+  plus its bed thickness). Basin Ledger doesn't know a bed's thickness, so it doesn't derive the surface.
+- `length_m`: the stream's length in the cell, m.
+- The strip's share of the cell is `2 x width_m x length_m / cell area`. It is held to the HRU ground in the cell:
+  the strip is a part of that ground. A start-up note counts the cells held to it.
+- Needs SWAT+, MODFLOW 6 and `[recharge] source = "hru"` (each HRU's ground in each cell).
+- Refused for now:
+  - with several groundwater models coupled;
+  - with `[transport]`, `[salt]` or a `[replay]` record. EVT takes water and leaves its mass behind, and the
+    transport side isn't built.
+
+### What it does
+
+Each day, after SWAT+'s day and before MODFLOW 6's solve of the same day:
+
+1. **Each HRU's unmet demand:** `d_h = max(0, PET_h - ET_h)`, from SWAT+'s day just run, m a day. It is what the
+   HRU's plants, soil and canopy wanted and didn't get. SWAT+'s own gwflow takes groundwater ET from the same
+   quantity (`etremain = pet_day - etday` in `hru_control`, used by `gwflow_gwet`).
+2. **Each stream cell's demand:** the mean of `d_h` over its HRU pieces, weighted by each piece's ground (the
+   recharge map's rows, as read). A cell with no HRU ground has none.
+3. **The day's maximum rate:** EVT's `RATE` in the cell is the strip's share times that demand. MODFLOW 6 multiplies
+   it by the cell's area, so the most the strip can take in a day is its own area times the demand.
+4. **The solve.** MODFLOW 6's EVT, implicit in the solve: the full rate with the head at or above the surface, falling
+   linearly to nothing at `extinction_depth` below it. The surface and the extinction depth are fixed for the run.
+5. **After the solve:** what EVT took is booked.
+
+The strip is taken to be the cell's HRUs in proportion to their ground in it [A]. The strip's ET is then SWAT+'s ET
+on that ground plus EVT's groundwater, and that is never above PET. Per HRU, the groundwater ET over its pieces is
+never above its unmet demand times its ground.
+
+Same day, no lag: SWAT+ runs day d before MODFLOW 6 does, so day d's demand sets day d's rate. A restart needs
+nothing saved: the rate comes from the day being run, and the package is written into the run's copy at every
+start.
+
+### Next to the soil link, and what can't be counted twice
+
+Today `coupling/existing.py` refuses EVT with `[groundwater_to_soil]`. The model's own EVT has a rate of its own, which
+doesn't know what SWAT+'s plants already took. With the link they draw groundwater from the soil as well, so the two
+together can exceed PET.
+
+The riparian package's rate is the demand SWAT+ left. So the refusal is lifted for it alone:
+- **The model's own EVT stays refused with the link**, as now.
+- **The model's own EVT on a riparian cell is refused** with or without the link: the cell would have two ET rules.
+- Off those cells, without the link, the model's own EVT stays a note, as now.
+
+**The overlap: a stream cell where the drain sends groundwater up into the soil, and the strip transpires.** Both
+act, on the same cell, in the same solve. Nothing is cut or switched off. What makes this safe:
+- **The water.** The soil drain's outflow and EVT's are two boundary flows out of the cell, each taken once in
+  MODFLOW 6's budget. The drain's goes to SWAT+'s soil the next day (`gw_soil:sent`); EVT's leaves the basin as ET
+  (`riparian_et:taken`). The groundwater closure has both.
+- **The demand.** The drain's water is in SWAT+'s soil the next day, and what SWAT+'s plants take of it is in that
+  day's ET. That lowers the unmet demand EVT may take that day. A plant's demand is met once: from the soil,
+  including groundwater the drain sent up, and only then from the water table under the strip.
+- **The head.** Both outflows lower the same head, inside the same solve. A strip that transpires leaves less for
+  the drain.
+
+Rejected:
+- **Turning EVT off where the drain flows.** That would take riparian ET away where the water table is shallowest.
+- **Taking the drain's water off the demand the same day.** It is in SWAT+'s soil only the next day. By then
+  SWAT+'s ET has it, so taking it off again would count it twice the other way.
+
+The test runs the soil link's column with the strip on. Both flow on the same days, the strip never takes more than
+the unmet demand, each flow is MODFLOW 6's once, the column closes, and the drain sends up less than without the
+strip.
+
+### The ledger
+
+New accounts, m3 a day:
+- `riparian_et:demand`: the strip's share times the unmet demand, over the riparian cells. The most EVT may take.
+- `riparian_et:taken`: what EVT took out of the aquifer, positive.
+- `riparian_et:above_demand_share`: `max(0, taken - demand) / max(demand, 1 m3)`, held to zero within 1e-9 every
+  day. MODFLOW 6's EVT never takes more than the rate times the area, so a day above it stops the run.
+
+The package is a link's, so `groundwater:boundary:riparian` is zero. Its flow is in MODFLOW 6's closure
+(`groundwater:closure_share`, to 1e-6, as now). Elsewhere:
+- **An area's budget** (`[budget] areas`) gets the term `riparian_et`.
+- **The whole-basin balance** reports `groundwater_et_riparian`, out of the groundwater in its residual, and
+  `et_total` (SWAT+'s ET on the land plus it).
+- **`summary.json`** gets a `riparian_et` block: the cells, the strip's area, the demand and the take over the run.
+
+### swatplus-bmi's side
+
+Nothing new is needed. swatplus-bmi already exposes both (0.13.1 and 0.18.0, from SWAT+ 62.0.1's `hru_control`):
+- `land_surface__potential_evapotranspiration_rate`: HRU, m s-1, read-only. SWAT+'s `pet_day` (after the HRU's
+  `pet_co`), from `hwb_d%pet`.
+- `land_surface__evapotranspiration_rate`: HRU, m s-1, read-only. `hwb_d%et = ep_day + es_day + canev`:
+  transpiration, soil evaporation (with a ponded HRU's water) and canopy evaporation.
+
+Both are the day just run, read at the pause, so they are day d's when MODFLOW 6 solves day d. Caveats, none of them
+gaps in the interface:
+- They are SWAT+'s 4-byte reals, in mm a day.
+- PET is SWAT+'s reference PET, not the riparian canopy's. `PET - ET` on a sparse or dormant canopy is demand the
+  strip's trees may not have. It is the same quantity SWAT+'s gwflow uses. The width and the extinction depth are
+  where a study fits the take.
+- The strip is part of an HRU, so its ET in SWAT+ is the HRU's. A strip with its own vegetation would need its own
+  HRUs, which is the project's choice, not swatplus-bmi's.
+
+### For Andrew to decide
+
+1. **The width is calibrated.** It is one number for the basin. A calibration parameter for it is the next step
+   (a `riparian_et` parameter on `width_m`), not part of this build.
+2. **The demand is PET - ET as SWAT+ computes it** (above). Another demand, such as reference ET by month as in the
+   study's test, would be a setting to add.
+
+### Tests (`tests/test_riparian.py`)
+
+Without models: the cells file in each grid form; the strip's share and its hold to the HRU ground; the demand from
+stand-in PET and ET (negative demand clipped, the ground weighting, a cell with no ground); the package as written;
+the config, its refusals and those of the takeover (the model's EVT with the link, the model's EVT on a riparian cell,
+the riparian package with the link accepted).
+
+On the soil link's column (Osu_1hru's one HRU over one MODFLOW 6 cell, the head driven by a general head boundary):
+- **identity at share 0:** with `width_m = 0`, the run is the run without `[riparian_et]`, bit for bit (heads, SWAT+'s
+  flows, the ledger's shared accounts);
+- **the cap:** every day `riparian_et:taken` <= `riparian_et:demand`, equal to it with the head above the surface,
+  and nothing below the extinction depth;
+- **mass balance:** the column closes, MODFLOW 6's side every day and the whole-basin balance's groundwater residual
+  with the riparian ET in it;
+- **with the soil link:** the overlap above.
+
 ## Extending an existing MODFLOW 6 model (decided Nov 14, 2026; first step built)
 
 **Decided (Andrew).** Basin Ledger gets a second way in: take a MODFLOW 6 model someone already has (a consultant's,
@@ -4129,6 +4276,11 @@ Next:
   https://doi.org/10.1175/1520-0493(1980)108<1046:TCOEPT>2.0.CO;2
 - Moriasi, D.N., Gitau, M.W., Pai, N., Daggupati, P., 2015. Hydrologic and water quality models: performance measures
   and evaluation criteria. Trans. ASABE 58(6), 1763–1785. https://doi.org/10.13031/trans.58.10715
+- Rutledge, A.T., Mesko, T.O., 1996. Estimated hydrologic characteristics of shallow aquifer systems in the Valley
+  and Ridge, the Blue Ridge, and the Piedmont physiographic provinces based on analysis of streamflow recession and
+  base flow. USGS Professional Paper 1422-B.
+- Sanford, W.E., Nelms, D.L., Pope, J.P., Selnick, D.L., 2012. Quantifying components of the hydrologic cycle in
+  Virginia using chemical hydrograph separation and multiple regression analysis. USGS SIR 2011-5198.
 - Sommerlot, A., 2026. swatplus-bmi: run SWAT+ one day at a time through BMI. Zenodo.
   https://doi.org/10.5281/zenodo.23963201
 - Other couplings: `docs/prior-art.md`.
