@@ -3321,7 +3321,7 @@ halves close every day and share their side; the river is the west's and the wel
 drains and storage add up to the ledger's; a channel area under the one HRU is the whole model. `check` lists an
 area's problem.
 
-## Riparian groundwater ET at stream cells (asked Nov 29, 2026, for the Virginia study; designed before the build)
+## Riparian groundwater ET at stream cells (asked Nov 29, 2026, for the Virginia study; designed before the build; built, not released)
 
 ### Why
 
@@ -3452,21 +3452,47 @@ gaps in the interface:
 2. **The demand is PET - ET as SWAT+ computes it** (above). Another demand, such as reference ET by month as in the
    study's test, would be a setting to add.
 
-### Tests (`tests/test_riparian.py`)
+### As built (Nov 29, 2026)
 
-Without models: the cells file in each grid form; the strip's share and its hold to the HRU ground; the demand from
-stand-in PET and ET (negative demand clipped, the ground weighting, a cell with no ground); the package as written;
-the config, its refusals and those of the takeover (the model's EVT with the link, the model's EVT on a riparian cell,
-the riparian package with the link accepted).
+`coupling/riparian.py` (the cells file, the package, the strip's shares, the demand, the day), `[riparian_et]` in
+`config.py`, the driver's day and takeover, `existing.riparian_problems`, the balance, `capture` and the summary.
+The package's flow is in the ledger as planned. The surface and the extinction depth are set in memory each day with
+the rate, in the model's units, so a model not in metres takes them right too.
 
-On the soil link's column (Osu_1hru's one HRU over one MODFLOW 6 cell, the head driven by a general head boundary):
-- **identity at share 0:** with `width_m = 0`, the run is the run without `[riparian_et]`, bit for bit (heads, SWAT+'s
-  flows, the ledger's shared accounts);
-- **the cap:** every day `riparian_et:taken` <= `riparian_et:demand`, equal to it with the head above the surface,
-  and nothing below the extinction depth;
-- **mass balance:** the column closes, MODFLOW 6's side every day and the whole-basin balance's groundwater residual
-  with the riparian ET in it;
-- **with the soil link:** the overlap above.
+### Tests (`tests/test_riparian.py`, 33 passing)
+
+Without models: the cells file in each grid form and what it refuses; the strip's share and its hold to the HRU
+ground; the demand from stand-in PET and ET (negative demand clipped, the ground weighting, the map's HRUs in another
+order than swatplus-bmi's, a cell with no ground); the rate, surface and depth set; the package as written, and
+refused under a name the model has or in the other grid's form; the config and its refusals; the takeover's
+refusals (the model's EVT with the link, the model's EVT on a riparian cell, the riparian package with the link
+accepted).
+
+Through libmf6, on a small model alone: the package as written runs, and the rate, surface and depth set in memory
+are what MODFLOW 6 solves with (the full rate with the head above the surface, half of it half way down, none
+below).
+
+On the soil link's column (Osu_1hru's one HRU over one MODFLOW 6 cell, the head driven by a general head boundary;
+MODFLOW 6's top at the land surface and `rule = "drain"`, as the study runs; the bed 0.2 m below the profile's
+bottom, the strip's share 0.19):
+- **identity at share 0:** with `width_m = 0`, the run is the run without `[riparian_et]`, bit for bit: heads,
+  SWAT+'s ET and flow, and every ledger account the two share;
+- **the cap:** every day the demand is the strip's area times SWAT+'s own PET - ET (read at the pause), the take is
+  never above it, all of it with the head above the bed, less part way down, and nothing with the head below the
+  extinction depth (142 days of 150 with demand; 366 m3 taken);
+- **mass balance:** MODFLOW 6's closure every day, `groundwater:boundary:riparian` zero, and the whole-basin
+  balance's groundwater residual with the riparian ET in it within 1e-6 of the gross flow;
+- **with the soil link:** on 91 days both the drain and the strip flow. Each is its own MODFLOW 6 flow in its own
+  account. The strip's SWAT+ ET plus its groundwater ET is never above its PET. With the link, SWAT+'s ET is higher
+  and the strip's demand lower than without it. The drain sends up less with the strip on (532,022 m3 against
+  532,047);
+- **a restart** halfway is the unbroken run bit for bit.
+
+On Osu_1hru over the synthetic 10 x 10 aquifer with its soil drain, the strip on the river's ten cells: each area's
+budget has the strip's ET as its own term (`riparian_et`), the ledger's, and closes with it.
+
+Not tested here: a one-cell grid's `[budget] areas` fails (the grid has no connections). That was there before this
+build, and the area test runs on the 10 x 10 aquifer instead.
 
 ## Extending an existing MODFLOW 6 model (decided Nov 14, 2026; first step built)
 

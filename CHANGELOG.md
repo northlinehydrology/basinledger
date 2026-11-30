@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- **Riparian groundwater ET at stream cells** (`[riparian_et]`, opt-in; asked Nov 29, 2026, for the Virginia study's
+  drought low flows; docs/design.md, Riparian groundwater ET at stream cells).
+  - An EVT package of Basin Ledger's own, written into the run's copy, on the stream cells a CSV names (the cell,
+    `surface_m` the stream bed's top, `length_m` the stream's length in the cell), with the config's
+    `extinction_depth`.
+  - Each day its rate is the riparian strip's share of the cell (`2 x width_m x length_m / cell area`, held to the
+    HRU ground in the cell) times the cell's unmet demand: max(0, PET - ET) from SWAT+'s day just run
+    (swatplus-bmi's HRU PET and ET), by each HRU piece's ground. Same day, no lag; a restart needs nothing saved.
+  - Allowed with `[groundwater_to_soil]`: on a stream cell both the soil drain and the strip act in the same solve,
+    each one of MODFLOW 6's flows, and the strip takes only what SWAT+'s ET, with the drain's water in the soil, left
+    of PET. The model's own EVT stays refused with the link, and is refused on a riparian cell.
+  - Ledger: `riparian_et:demand`, `riparian_et:taken` (m3) and `riparian_et:above_demand_share`, held to zero
+    within 1e-9 every day; the package's flow in MODFLOW 6's closure. An area's budget gets `riparian_et`; the
+    whole-basin balance `groundwater_et_riparian` (in the groundwater residual) and `et_total`; `capture` a
+    `from_riparian_et` part; `summary.json` a `riparian_et` block.
+  - Refused for now: several coupled groundwater models, `[transport]`, `[salt]` and a `[replay]` record.
+
 ## 0.23.0 (2026-11-29)
 
 - **Groundwater budgets by area, every day** (`[budget] areas`, opt-in; asked Nov 29, 2026, for the Virginia study;
