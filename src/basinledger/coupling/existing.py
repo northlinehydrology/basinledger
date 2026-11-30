@@ -148,13 +148,30 @@ def problems(rows: list[PackageRole], groundwater_to_soil: bool,
                        "SWAT+'s percolation isn't built")
         elif r.type == "evt" and groundwater_to_soil:
             bad.append(f"{r.package}: EVT takes groundwater ET, and with [groundwater_to_soil] SWAT+'s plants take it "
-                       "from the soil too; leave EVT out of the run's copy of the model")
+                       "from the soil too; leave EVT out of the run's copy of the model ([riparian_et] takes "
+                       "groundwater ET at stream cells beside the link, its rate the demand SWAT+ left)")
         elif r.type == "evt":
             notes.append(f"{r.package}: groundwater ET stays the model's (EVT), apart from SWAT+'s ET from the soil")
         elif r.type in ("sfr", "lak"):
             notes.append(f"{r.package}: the model's {r.type.upper()} carries water SWAT+ doesn't see; if it stands for "
                          "the same streams or lakes as SWAT+'s channels, that water is carried twice")
     return bad, notes
+
+
+def riparian_problems(rows: list[PackageRole], mf6, nodes, package: str) -> list[str]:
+    """A model's own EVT left as the model's on a cell ``[riparian_et]``'s package (``package``) has (``nodes``):
+    the cell would have two rules for its groundwater ET, and the model's rate doesn't know SWAT+'s. Refused."""
+    bad = []
+    mine = set(np.asarray(nodes, int).tolist())
+    for r in rows:
+        if r.type != "evt" or r.taken or r.package.lower() == package.lower():
+            continue
+        on = [int(n) for n in mf6.package_nodes(r.package) if int(n) in mine]
+        if on:
+            bad.append(f"{r.package}: the model's own EVT on {len(on)} of [riparian_et]'s cells (node {on[0]}, ...), "
+                       "which would take groundwater ET there twice; leave it off those cells, or out of the run's "
+                       "copy of the model")
+    return bad
 
 
 def table(rows: list[PackageRole]) -> str:

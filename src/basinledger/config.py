@@ -91,6 +91,15 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   their HRUs, by majority, through the recharge map by HRU), or a list of
                                         #   such files. One groundwater model; areas don't overlap
 
+    [riparian_et]                       # optional: riparian groundwater ET at stream cells (coupling/riparian.py):
+    cells = "riparian.csv"              #   an EVT package Basin Ledger adds on the cells (layer, row, col or layer,
+    width_m = 30.0                      #   icell2d, 0-based; surface_m the stream bed's top, length_m the stream's
+    extinction_depth = 3.0              #   length in the cell), its rate each day the strip's share of the cell
+    # package = "riparian"              #   (2 x width_m x length_m / cell area, held to the HRU ground) times the
+                                        #   unmet demand SWAT+'s HRUs left, max(0, PET - ET). Needs SWAT+, MODFLOW 6
+                                        #   and [recharge] source = "hru"; with [groundwater_to_soil] too. One model;
+                                        #   not with transport, salt or a replay record (yet)
+
     [[wells]]
     name = "pw1"
     package = "wel"
@@ -509,6 +518,7 @@ class ExampleConfig:
     replay_mantissa_bits: int | None = None  # float32's mantissa rounded to these bits (replay.Precision)
     replay_specific_discharge: bool = True  # recorded, for dispersion
     budget_areas: list = field(default_factory=list)  # [budget] areas: files of areas, a budget for each (budget.py)
+    riparian_et: dict | None = None  # [riparian_et]: cells (a path), width_m, extinction_depth, package (riparian.py)
 
     @property
     def surface(self) -> str:
@@ -593,7 +603,7 @@ def load(path: str | Path) -> ExampleConfig:
     known = {"name", "description", "run", "swatplus", "modflow6", "recharge", "wells", "users", "calibration",
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
              "groundwater_to_soil", "irrigation", "lakes", "salt", "replay", "ground", "transfers", "land",
-             "soil_cover", "budget"}
+             "soil_cover", "budget", "riparian_et"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
     mf = c.get("modflow6", {})
@@ -828,6 +838,7 @@ def load(path: str | Path) -> ExampleConfig:
         files = bd["areas"] if isinstance(bd["areas"], list) else [bd["areas"]]
         if not files or not all(isinstance(x, str) for x in files):
             raise ValueError(f"{path}: [budget] areas is a CSV file of areas, or a list of them")
+    riparian = _riparian(path, base, c)
     users = [_user(path, base, u) for u in c.get("users", [])]
     return ExampleConfig(
         path=path, name=c["name"], description=c.get("description", ""),
@@ -879,4 +890,41 @@ def load(path: str | Path) -> ExampleConfig:
         replay_mantissa_bits=rp.get("mantissa_bits"),
         replay_specific_discharge=_flag(path, "[replay] specific_discharge", rp.get("specific_discharge", True)),
         budget_areas=[_path(base, x) for x in files] if "budget" in c else [],
+        riparian_et=riparian,
     )
+
+
+def _riparian(path: Path, base: Path, c: dict) -> dict | None:
+    """``[riparian_et]`` (coupling/riparian.py; docs/design.md, Riparian groundwater ET at stream cells)."""
+    if "riparian_et" not in c:
+        return None
+    r = c["riparian_et"]
+    where = f"{path}: [riparian_et]"
+    known = {"cells", "width_m", "extinction_depth", "package"}
+    if set(r) - known:
+        raise ValueError(f"{where} unknown settings {sorted(set(r) - known)} (it takes {sorted(known)})")
+    missing = [k for k in ("cells", "width_m", "extinction_depth") if k not in r]
+    if missing:
+        raise ValueError(f"{where} needs {missing}: the cells, the strip's width and the extinction depth have no "
+                         "default")
+    if not isinstance(r["cells"], str):
+        raise ValueError(f"{where} cells is a CSV file of the stream cells")
+    for k, low in (("width_m", 0.0), ("extinction_depth", None)):
+        v = r[k]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not (v >= 0 if low is not None else v > 0):
+            raise ValueError(f"{where} {k} is a number of metres, {'0 or more' if low is not None else 'above 0'}; "
+                             f"got {v!r}")
+    package = r.get("package", "riparian")
+    if not isinstance(package, str) or not package or len(package) > 16 or " " in package:
+        raise ValueError(f"{where} package is a MODFLOW 6 package name (1 to 16 characters, no spaces)")
+    if "swatplus" not in c or "modflow6" not in c or c.get("recharge", {}).get("source") != "hru":
+        raise ValueError(f'{where} needs SWAT+, MODFLOW 6 and [recharge] source = "hru" (the HRU ground in each '
+                         "cell, for the unmet demand)")
+    if len(c["modflow6"].get("models", [])) > 1:
+        raise ValueError(f"{where} with several groundwater models coupled isn't built")
+    with_ = [k for k in ("transport", "salt", "replay") if k in c]
+    if with_:
+        raise ValueError(f"{where} is not built with {', '.join('[' + k + ']' for k in with_)} yet: EVT takes the "
+                         "water and leaves its mass, which the transport side doesn't carry")
+    return {"cells": _path(base, r["cells"]), "width_m": float(r["width_m"]),
+            "extinction_depth": float(r["extinction_depth"]), "package": package.lower()}

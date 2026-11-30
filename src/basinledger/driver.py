@@ -66,6 +66,7 @@ from .coupling.exchange import (
 from .coupling.exchange import requests as exchange_requests
 from .coupling import gwsoil as G
 from .coupling.gwsoil import GroundwaterToSoil
+from .coupling import riparian as RP
 from .coupling.modflow6 import Models, Modflow6, remaining_simulation
 from .coupling.recharge import RechargeLink
 from .coupling.timesteps import daily_steps, start_date
@@ -325,6 +326,11 @@ class Basin:
                     raise ValueError('[groundwater_to_soil] drains = "piece" with several groundwater models coupled '
                                      "isn't built")
                 warnings.warn(self._piece_package(cfg, ws), EX.TakeoverNote, stacklevel=2)
+            if cfg.riparian_et:  # riparian groundwater ET: an EVT package of Basin Ledger's own on the stream cells
+                rp = cfg.riparian_et
+                self._riparian_cells = RP.read_cells(rp["cells"])
+                warnings.warn(RP.write_package(ws, cfg.mf6_model, rp["package"], self._riparian_cells,
+                                               rp["extinction_depth"]), EX.TakeoverNote, stacklevel=2)
             if saved and not cfg.mf6_builder:
                 remaining_simulation(ws, ws, self.day, cfg.mf6_time_units)
             elif not saved:
@@ -397,10 +403,13 @@ class Basin:
         # recharge: SWAT+ aquifers (or HRUs) -> MODFLOW 6 cells
         self.aquifer_check = None
         self.gw_soil = None
+        self.riparian = None  # [riparian_et]: riparian groundwater ET at stream cells (coupling/riparian.py)
         self.hru_water = None  # [outputs] recirculation: each HRU's water over the run (balance.HruWater)
         self.recharge = None
         if self.mf6 is not None:
             self._part("[recharge]", lambda: self._recharge(cfg, swat_dir, saved))
+            if cfg.riparian_et and getattr(self, "ground_map", None) is not None:
+                self._part("[riparian_et]", lambda: self._riparian(cfg))
         if cfg.outputs.get("recirculation"):
             self._part("[outputs] recirculation", lambda: self._hru_water(cfg, swat_dir, saved))
         self.surface = {}  # species -> SurfaceMass, for species SWAT+ carries (coupling/surface_mass.py)
@@ -2157,8 +2166,25 @@ class Basin:
         L.close_day()
         self.day += 1
 
+    def _riparian(self, cfg):
+        """``[riparian_et]``: SWAT+'s side now, MODFLOW 6's on the first day (coupling/riparian.py). The package's
+        cells were read when it was written into the run's copy."""
+        rp = cfg.riparian_et
+        cells = getattr(self, "_riparian_cells", None) or RP.read_cells(rp["cells"])
+        self.riparian = RP.RiparianET(self.sw, self.ground_map, cells, rp["width_m"], rp["extinction_depth"],
+                                      rp["package"])
+        # EVT takes at most its rate times the cell's area, which is the day's demand: a day above it stops the run
+        self.ledger.zero("riparian_et:above_demand_share", atol=RP.ABOVE_ATOL)
+
+    def _attach_riparian(self):
+        self.riparian.attach(self.mf6)
+        for note in self.riparian.notes:
+            warnings.warn(f"[riparian_et] {note}", EX.TakeoverNote, stacklevel=2)
+
     def _modflow_day(self, L, rt):
         self.mf6.prepare_day()
+        if self.riparian is not None and self.riparian.mf6 is None:
+            self._attach_riparian()
         if self.cfg.exchange and self.exchange is None:
             self._build_exchange()
             if self.exchange is not None and getattr(self, "_saved_limit", None) is not None:
@@ -2212,6 +2238,8 @@ class Basin:
                 for note in self.gw_soil.notes:
                     warnings.warn(f"[groundwater_to_soil] {note}", EX.TakeoverNote, stacklevel=2)
             self.gw_soil.before_solve()
+        if self.riparian is not None:  # the strip's share of the unmet demand SWAT+'s day just run left
+            L.enter("riparian_et:demand", self.riparian.before_solve())
         self.mf6.solve_day(limit)
         if limit is not None:
             if not sfr:
@@ -2241,6 +2269,9 @@ class Basin:
                 L.enter("gw_soil:overlap", self.gw_soil.overlap)
             if self.gw_soil.pieces:  # each piece's water today, into the per-row report's totals
                 self.gw_soil.tally((self.start + dt.timedelta(days=self.day)).month)
+        if self.riparian is not None:  # out of the aquifer as ET, positive
+            L.enter("riparian_et:taken", self.riparian.after_solve())
+            L.enter("riparian_et:above_demand_share", self.riparian.above_demand_share())
         rt.read_wells()
         if self.cfg.rivers:
             self._rivers_out()
@@ -2397,6 +2428,8 @@ class Basin:
                     take(part.lakes[1].entry_channel[:n] >= 0, "lakes at a fixed stage, through SWAT+'s channels")
             if self.gw_soil is not None and p == self.gw_soil.package.upper():
                 take(np.ones(n, bool), "groundwater up into SWAT+'s soil")
+            if self.riparian is not None and p == self.riparian.package.upper():
+                take(np.ones(n, bool), "riparian groundwater ET, the strip's share of SWAT+'s unmet demand")
             for lk, s, v in zip(self.cfg.lakes, self.lakes.conn if self.lakes is not None else [],
                                 self.lakes.views if self.lakes is not None else []):
                 if v is mf and p == lk.package.upper():
@@ -2468,6 +2501,8 @@ class Basin:
                         cover[r.package] = EX.recharge_cover(share, np.where(n >= 0, n + off, n),
                                                              v.entry_multipliers(name), self.mf6.cell_area)
         bad, notes = EX.problems(self.takeover, self.gw_soil is not None, cover)
+        if self.riparian is not None and self.riparian.mf6 is not None:  # a model's own EVT on a riparian cell
+            bad += EX.riparian_problems(self.takeover, self.mf6, self.riparian.nodes, self.riparian.package)
         # other groundwater models of the simulation: what crosses to one not coupled is water from or to outside;
         # between coupled models it stays inside the groundwater
         for v in views:
@@ -2512,6 +2547,8 @@ class Basin:
         t = package_type(self.mf6, p)
         if self.gw_soil is not None and p == self.gw_soil.package.upper():
             return "soil_drains"
+        if self.riparian is not None and p == self.riparian.package.upper():
+            return "riparian_et"
         lakes = {lk.package.upper() for lk in self.cfg.lakes}
         for part in (getattr(self.exchange, "parts", [self.exchange]) if self.exchange is not None else []):
             if getattr(part, "lakes", None):
@@ -2747,6 +2784,11 @@ class Basin:
                                         "recharge_net": gross - up,
                                         "share": up / gross if gross else float("nan"),
                                         "returned_not_taken": back}
+        if getattr(self, "riparian", None) is not None:  # riparian groundwater ET (docs/design.md)
+            tot = self.ledger.totals()
+            summary["riparian_et"] = {**self.riparian.summary(),
+                                      "demand_m3": float(tot.get("riparian_et:demand", 0.0)),
+                                      "taken_m3": float(tot.get("riparian_et:taken", 0.0))}
         if getattr(getattr(self, "gw_soil", None), "pieces", False) and self.gw_soil.mf6 is not None:
             self.gw_soil.write_pieces(out / "gw_soil_pieces.csv")  # per map row (docs/design.md, The ledger)
             summary["pieces"] = self.gw_soil.pieces_summary("gw_soil_pieces.csv")
@@ -2814,6 +2856,8 @@ class Basin:
                                 b._part(f"well {name}", lambda pkg=pkg, node=node: b.mf6.entry(pkg, node))
                         if b.gw_soil is not None:
                             b._part("[groundwater_to_soil]", lambda: b.gw_soil.attach(b.mf6))
+                        if b.riparian is not None:
+                            b._part("[riparian_et]", b._attach_riparian)
                         if b.transport:
                             b._part("[transport]", b._build_mass_links)
                         b._part("[modflow6]", b._start_takeover)
