@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.24.0 (2026-11-29)
 
 - **Riparian groundwater ET at stream cells** (`[riparian_et]`, opt-in; asked Nov 29, 2026, for the Virginia study's
   drought low flows; docs/design.md, Riparian groundwater ET at stream cells).
