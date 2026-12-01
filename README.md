@@ -21,7 +21,10 @@ steps them together one day at a time with one Python driver:
   [modflowapi](https://github.com/MODFLOW-ORG/modflowapi);
 - **water users** as BMI components from
   [waterledger-models](https://github.com/northlinehydrology/waterledger), starting with data center cooling
-  (`CoolingWaterBmi`).
+  (`CoolingWaterBmi`);
+- **nested sites**: an EPA SWMM 5 model of a campus or any site, through
+  [epaswmm-bmi](https://github.com/northlinehydrology/epaswmm-bmi)
+  ([doi:10.5281/zenodo.24705699](https://doi.org/10.5281/zenodo.24705699)), stepped at its own minutes to each day's end.
 
 Every volume and mass that moves between models is entered in a ledger twice, as sent and as received. A day where
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
@@ -66,13 +69,18 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 - the ledger and the command line, with `check`: every problem an example's start-up finds, without running a day
   (with a run's start-up hooks);
 - calibration records per model. An example is a screening run unless every model it runs is calibrated;
+- a nested SWMM site (`[[sites]]`, `basinledger[swmm]`): each outfall's water on a route into its channel the same day
+  (its loads booked beside it), flooded water on a route, infiltration and pond seepage into MODFLOW 6's recharge on
+  the cells under them, and SWMM's own balance booked term by term, its error as its own account. Every outfall must
+  have a route, and the site's area in the map is held to SWMM's. CSDMS's BMI conformance tests (bmi-tester) run on
+  the Python components Basin Ledger couples: the synthetic user, `CoolingWaterBmi` and `SwmmBmi`;
 - calibration parameters written into a run's copy of the models' files: SWAT+ through its own `calibration.cal`
   (swatplus-bmi 0.9.0), MODFLOW 6 as multipliers on package values everywhere, by layer or by zone; and PEST++ IES
   files with Basin Ledger's forward model as the model command;
 
 Examples:
 
-- **synthetic:** SWAT+'s Osu_1hru with small MODFLOW 6 models, for the tests;
+- **synthetic:** SWAT+'s Osu_1hru with small MODFLOW 6 models, for the tests; `site.toml` adds a small SWMM campus;
 - **[Plaster Creek](examples/plaster-creek/), Michigan:** the worked example below;
 - **[Michigan cold-stream screen](examples/michigan-cold-streams/):** a script that scores Michigan's gaged basins for
   a cold-stream study from public data. A worked example on the Dowagiac River, a groundwater-fed trout stream in
@@ -83,7 +91,9 @@ Still to come ([docs/design.md](docs/design.md)):
 - water quality through SWAT+'s streams (stage 2), on swatplus-bmi 0.5.0's species variables;
 - SWAT+ built on the NextGen hydrofabric, for water quality on the same catchments;
 - AORC forcing;
-- USGS groundwater levels as observations.
+- USGS groundwater levels as observations;
+- for nested SWMM sites: the footprint taken out of the surface model (today a site sits beside it), sites under a
+  NextGen replay, outfall loads into SWAT+'s point sources, restarts, and SWMM's own aquifer linked to MODFLOW 6.
 
 ## How it works
 

@@ -278,6 +278,43 @@ A study can add its own rule as a function in its example folder. When rules dis
 The ledger records each rule's decision every day. A rule asking a user for a control the component doesn't take is
 refused when the run starts.
 
+## A nested site: EPA SWMM 5 (first step built Nov 30, 2026)
+
+A campus, or any site, modeled in SWMM at its own time step inside the basin's day, through
+[epaswmm-bmi](https://github.com/northlinehydrology/epaswmm-bmi) (`coupling/swmm.py`, `[[sites]]`). epaswmm-bmi's own
+note on the coupling is `docs/basinledger-coupling.md` there.
+
+- **The day.** After the users and the utility chains, before the surface model, each site marks the day's start and
+  runs to midnight (`update_until`, SWMM's last routing step cut to land on it). The driver books what SWMM booked,
+  volumes and masses since the mark, never a rate times a day: SWMM integrates its drainage volumes as trapezoids and
+  its outfall loads as rectangles, and epaswmm-bmi passes both on as SWMM summed them.
+- **Where its water goes.** Each outfall's volume is requested on its route, a SWAT+ point source on the channel it
+  drains to (delivered the same day), or `outfall:` or `offsite:`; its loads are booked beside it
+  (`site:<name>:outfall:<o>:<pollutant>:kg`). Flooded water goes on a route too, unless SWMM ponds it. All of SWMM's
+  outflow must leave through the outfalls the config routes (`site:<name>:outflow_elsewhere` must be zero).
+- **Recharge.** Infiltration under each subcatchment and seepage from each storage unit go to MODFLOW 6's recharge on
+  the cells a map gives them, added to the basin's recharge on those cells. Each subcatchment's mapped area is held to
+  SWMM's (`area_rtol`), and the map places each object's own volume (`AreaMap.conserving`); the ledger pairs
+  `recharge:received` with every sender. A SWMM aquifer (`[GROUNDWATER]`) under a coupled MODFLOW 6 is refused: one
+  owner per process. Infiltration is the upper bound on recharge, since SWMM without an aquifer has no soil
+  evaporation (epaswmm-bmi's `docs/groundwater-hooks.md` has the way to the better link).
+- **The site's own balance**, each day: precipitation, dry-weather, groundwater, RDII and external inflow, against
+  evaporation, infiltration, seepage, snow removed, outflow, flooding, the change in storage, the water between
+  SWMM's runoff and routing clocks at midnight, and SWMM's own continuity error (`site:<name>:swmm_residual`). The pair
+  closes by construction; SWMM's error is what it is, recorded, not corrected.
+- **Checks at start-up:** SWMM starts on the run's first day at 00:00 and runs long enough; every outfall has a route
+  and every routed outfall exists; flooded water has a route or ponds; the map's areas match; the mapped cells are in
+  the recharge package.
+- **Not built yet:**
+  - the footprint taken out of the surface model: a site sits beside SWAT+, so its area is added to the basin's (in
+    SWAT+, a routing unit of its own removed from the run's copy; under a replay, the footprint's share of its
+    catchment's output taken off afterward);
+  - sites under a NextGen replay;
+  - outfall loads into SWAT+'s point sources (swatplus-bmi takes nitrate and soluble phosphorus; the mapping from
+    SWMM's pollutants is a study's choice);
+  - restarts with a site (SWMM's state isn't saved);
+  - more than one site in a run: swmm-toolkit holds one model per process, so a second needs a process of its own.
+
 ## NextGen geography
 
 To be usable with NextGen, Basin Ledger adopts NextGen's geography. The spatial frame for every real example is

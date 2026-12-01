@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Nested sites: an EPA SWMM 5 model of a campus or any site, through epaswmm-bmi (`[[sites]]`, `coupling/swmm.py`,
+  `basinledger[swmm]`). Each day it runs to midnight at its own steps. Its outfalls' water goes on routes into their
+  channels the same day, with their loads booked, and flooded water too. Its infiltration and pond seepage go to MODFLOW
+  6's recharge on the cells under them, added to the basin's. Its own balance is booked term by term, with SWMM's error
+  as its own account. Start-up refuses an outfall without a route, flooded water with nowhere to go, a map whose areas
+  differ from SWMM's, and a SWMM aquifer under a coupled MODFLOW 6. The synthetic example's `site.toml` couples a small
+  campus to Osu_1hru and the synthetic aquifer. The footprint isn't taken out of the surface model yet.
+- `recharge:received` is now paired with every sender (the surface model and each site), declared after the sites.
+- CSDMS's BMI conformance tests run on the Python components Basin Ledger couples (`tests/test_bmi_conformance.py`):
+  the synthetic user, `CoolingWaterBmi` and `SwmmBmi`.
+
 ## 0.10.1 (2026-11-22)
 
 - A map from pixels reads in seconds: `AreaMap.from_csv` finds each object by name in a table and each distinct cell's
