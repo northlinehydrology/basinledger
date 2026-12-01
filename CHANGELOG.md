@@ -10,6 +10,15 @@
   differ from SWMM's, and a SWMM aquifer under a coupled MODFLOW 6. The synthetic example's `site.toml` couples a small
   campus to Osu_1hru and the synthetic aquifer. The footprint isn't taken out of the surface model yet.
 - `recharge:received` is now paired with every sender (the surface model and each site), declared after the sites.
+- The surface model is optional (docs/components-and-links.md, round A). A run gives its own clock (`[run] start`
+  and `days`) and can be MODFLOW 6 with users, a SWMM site alone, a site over MODFLOW 6 (its recharge through a
+  package Basin Ledger adds on the site's cells), or users alone on ledger-only routes. With a surface model,
+  `[run] start` is optional and must agree with it. A route, rule or section that needs a model the run doesn't have
+  is refused by name at start-up. Without a surface model, MODFLOW 6's own recharge and UZF are the model's, booked as
+  water from outside, and recharge the sites' recharge also covers is refused. Every synthetic example's ledger and
+  series are identical to before, and the site's own accounts are identical alone, over MODFLOW 6 and beside SWAT+
+  (`tests/test_components.py`). New synthetic examples: `groundwater.toml`, `site_alone.toml`,
+  `site_groundwater.toml`, `users_alone.toml`.
 - CSDMS's BMI conformance tests run on the Python components Basin Ledger couples (`tests/test_bmi_conformance.py`):
   the synthetic user, `CoolingWaterBmi` and `SwmmBmi`.
 

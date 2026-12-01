@@ -85,6 +85,7 @@ not the basin.
 | wells and capture of pumping | | yes | yes (G1, two-way and one-way) | Glover and Balmer (G2) | | study |
 | water users (CoolingWaterBmi) on SWAT+'s weather | yes | yes | yes (G7) | user balance | | study |
 | a nested SWMM site (`[[sites]]`) | yes (config and start-up refusals, the map held to SWMM's areas, a day against SWMM run alone) | yes (outfalls and flooding on their routes, recharge received from every sender, the site's own balance, no outflow but through routed outfalls) | yes (the synthetic campus, 60 days) | SWAT+'s point source, MODFLOW 6's recharge, SWMM alone | yes (one owner of the groundwater) | |
+| runs without a surface model (`[run] start`; MODFLOW 6 with users, SWMM alone or over MODFLOW 6, users alone) | yes (config, route and rule refusals by the model they need) | yes (the site's recharge received whole; MODFLOW 6's closure; the model's own recharge left as its own) | yes (every synthetic example identical to before; four new examples) | the site alone, over MODFLOW 6 and beside SWAT+, identical | yes (recharge on the model's own package, or recharged twice) | |
 | the components' BMI (bmi-tester, stages 1 to 3) | yes (the synthetic user, CoolingWaterBmi, SwmmBmi) | | | | | |
 | return water to a stream, and its loads | yes (G6) | yes | yes (G6, G7) | | | study |
 | rules | yes | | yes (one-way) | | | study |

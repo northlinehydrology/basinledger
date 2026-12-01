@@ -74,6 +74,10 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   the cells under them, and SWMM's own balance booked term by term, its error as its own account. Every outfall must
   have a route, and the site's area in the map is held to SWMM's. CSDMS's BMI conformance tests (bmi-tester) run on
   the Python components Basin Ledger couples: the synthetic user, `CoolingWaterBmi` and `SwmmBmi`;
+- any of these models alone or with the others, the surface model optional (`[run] start` and `days` give the
+  run's clock without one): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone. A study can be
+  built piece by piece, each stage a run that works, and a one-way link leaves the model upstream of it unchanged
+  ([docs/components-and-links.md](docs/components-and-links.md));
 - calibration parameters written into a run's copy of the models' files: SWAT+ through its own `calibration.cal`
   (swatplus-bmi 0.9.0), MODFLOW 6 as multipliers on package values everywhere, by layer or by zone; and PEST++ IES
   files with Basin Ledger's forward model as the model command;
@@ -81,6 +85,7 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 Examples:
 
 - **synthetic:** SWAT+'s Osu_1hru with small MODFLOW 6 models, for the tests; `site.toml` adds a small SWMM campus;
+  `groundwater.toml`, `site_alone.toml`, `site_groundwater.toml` and `users_alone.toml` run without a surface model;
 - **[Plaster Creek](examples/plaster-creek/), Michigan:** the worked example below;
 - **[Michigan cold-stream screen](examples/michigan-cold-streams/):** a script that scores Michigan's gaged basins for
   a cold-stream study from public data. A worked example on the Dowagiac River, a groundwater-fed trout stream in

@@ -1,8 +1,9 @@
 # Components and links: any model alone or with others (proposed Dec 1, 2026)
 
-Status: direction agreed, not scheduled (Andrew, Dec 1, 2026). Nothing here is built. Build the combinations that
-make sense for a study, not every subset for its own sake, and nothing in the driver while the Rappahannock study is
-running (Which combinations, below). The SWMM site (`[[sites]]`, design.md) is built to today's structure and carries
+Status: direction agreed (Andrew, Dec 1, 2026). Round A, a universal driver with the surface model optional, is
+built on the `universal-driver` branch and held from merging until it makes sense against the Rappahannock study
+(Andrew, Dec 1). Rounds B and C aren't built. Build the combinations that make sense for a study, not every subset for
+its own sake (Which combinations, below). The SWMM site (`[[sites]]`, design.md) is built to today's structure and carries
 over; only how it registers changes.
 
 ## The aim
@@ -262,8 +263,26 @@ Building the models themselves (the SWAT+ area around a site, the MODFLOW 6 grid
 (principle 8): QSWAT+, flopy and the study's tools build them, and Basinworks is where a guided, possibly AI-assisted,
 build would live. Basin Ledger's part is that each stage runs, links and balances.
 
-Timing: none of it while the Rappahannock study is running. Its pinned commits would keep it safe, but the driver is
-what the study runs on and the attention goes there first.
+Timing (Andrew, Dec 1): the universal driver is built now, on its own branch; it merges, and the studies move their
+pins to it, only when that makes sense against the Rappahannock study.
+
+## Round A as built (Dec 1, 2026, `universal-driver`)
+
+- `[run] start` (a date) and `days`; without a surface model both are required. With one, `start` is optional and a
+  different start is refused (the first open question, settled the conservative way for now).
+- `self.swat` and `self.sw` may be `None`. The surface model's day is `Basin._surface_day`, skipped without one. The
+  router refuses `swat:` routes without a surface model and `well:` routes without MODFLOW 6; a rule reading a
+  channel or a cell is refused at start-up without the model it reads.
+- Sections that need a surface model (`[exchange]`, `[rivers]`, `[transport]`, `[weather]`,
+  `[groundwater_to_soil]`, `[irrigation]`, `[[lakes]]`) are refused in the config. `[recharge]` without one names
+  only the package the sites' recharge goes to (`package`, `add`).
+- MODFLOW 6 with no surface model keeps its own recharge (and UZF), booked as water from outside, as a start-up note.
+  A site's recharge goes through `recharge.SitesRecharge`: every entry of its package must be on a site's cell
+  (usually a package Basin Ledger adds, `[recharge] add = true`), and the model's own recharge on the same cells is
+  refused (`existing.problems(surface=False)`).
+- Users without a surface model take constant inputs; hourly weather waits for round C.
+- Checked: every synthetic example's ledger and series identical to before, to the byte (15 days each); the four new
+  examples; the site's own accounts identical alone, over MODFLOW 6 and beside SWAT+.
 
 ## Still open, for when it's built
 
