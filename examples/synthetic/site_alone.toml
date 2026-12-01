@@ -1,0 +1,16 @@
+name = "synthetic-site-alone"
+description = """The synthetic campus in SWMM alone (site.toml without SWAT+ or MODFLOW 6): its outfall and any flooded
+water to a ledger-only outfall, its infiltration and seepage booked as leaving the modeled system. Basin Ledger adds
+the run's clock, the site's balance checked every day, and the ledger. For the engine's tests only: the places and
+numbers mean nothing."""
+
+[run]
+folder = "../../runs/synthetic-site-alone"
+start = 2010-01-01
+days = 60
+
+[[sites]]
+name = "campus"
+inp = "site/campus.inp"
+outfalls = {OUT1 = "outfall:creek"}
+flooding = "outfall:creek"

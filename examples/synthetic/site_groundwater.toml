@@ -1,0 +1,26 @@
+name = "synthetic-site-groundwater"
+description = """The synthetic campus in SWMM over the synthetic aquifer in MODFLOW 6, with no surface model: the site's
+infiltration and pond seepage recharge the cells under it through a recharge package Basin Ledger adds on the site's
+cells (the aquifer has none of its own here, so no ground is recharged twice), and its outfall goes to a ledger-only
+outfall. For the engine's tests only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/synthetic-site-groundwater"
+start = 2010-01-01
+days = 60
+
+[modflow6]
+builder = "model:build"
+builder_args = {recharge = false}
+model = "gwf"
+
+[recharge]
+package = "rch_site"
+add = true                # a package of the site's own, on its mapped cells
+
+[[sites]]
+name = "campus"
+inp = "site/campus.inp"
+outfalls = {OUT1 = "outfall:creek"}
+flooding = "outfall:creek"
+recharge_map = "maps/campus_recharge.csv"

@@ -19,7 +19,9 @@ RIVER_STAGE = 88.0
 WELL = (0, 20, 28)
 
 
-def build(workspace: str | Path, days: int, start: dt.date) -> Path:
+def build(workspace: str | Path, days: int, start: dt.date, recharge: bool = True) -> Path:
+    """``recharge=False``: no recharge package of the model's own (site_groundwater.toml, whose site recharges
+    through a package Basin Ledger adds)."""
     ws = Path(workspace)
     sim = flopy.mf6.MFSimulation(sim_name="synthetic", sim_ws=ws, exe_name="mf6")
     flopy.mf6.ModflowTdis(sim, time_units="days", start_date_time=start.isoformat(),
@@ -32,7 +34,8 @@ def build(workspace: str | Path, days: int, start: dt.date) -> Path:
     flopy.mf6.ModflowGwfnpf(gwf, icelltype=0, k=5.0)
     flopy.mf6.ModflowGwfsto(gwf, iconvert=1, sy=0.15, ss=1e-5, transient={0: True})
     flopy.mf6.ModflowGwfic(gwf, strt=RIVER_STAGE + 0.5)
-    flopy.mf6.ModflowGwfrcha(gwf, recharge=0.0, pname="rch")
+    if recharge:
+        flopy.mf6.ModflowGwfrcha(gwf, recharge=0.0, pname="rch")
     flopy.mf6.ModflowGwfwel(gwf, stress_period_data={0: [(WELL, 0.0)]}, pname="wel")
     # conductance: K (1 m/d) x width (5 m) x length (50 m) / bed thickness (1 m)
     flopy.mf6.ModflowGwfriv(gwf, stress_period_data={0: [((0, r, 0), RIVER_STAGE, 250.0, RIVER_STAGE - 3.0)
