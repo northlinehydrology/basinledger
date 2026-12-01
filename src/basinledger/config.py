@@ -29,6 +29,11 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # length_units = "feet"             # the model's, only where its DIS leaves LENGTH_UNITS undefined
     # time_units = "days"               # the model's, only where its TDIS leaves TIME_UNITS undefined
     model = "gwf"
+    # steps = "daily"                   # "daily" (default): every step cut to one day; "own": the model's own steps
+                                        #   (monthly, say), its one-way links (recharge, wells) held each day and set
+                                        #   as the step's mean rates at its end; links that feed back each day are
+                                        #   refused (docs/components-and-links.md, section 7)
+    # rules_on_step_heads = true        # with steps = "own": rules may read heads held from its last step
     # storage = {sy = 0.15, ss = 1e-5}  # for a model handed over steady: Basin Ledger adds a storage package to the
                                         #   run's copy (or makes the model's own transient, with storage = {}); sy a
                                         #   fraction, ss per meter, the study's values [A] (existing.add_storage)
@@ -291,6 +296,8 @@ class ExampleConfig:
     lakes: list = field(default_factory=list)  # LakeConfig: a SWAT+ reservoir coupled to a LAK lake (coupling/lakes.py)
     sites: list = field(default_factory=list)  # SiteConfig: a nested SWMM site (coupling/swmm.py)
     start: dt.date | None = None  # [run] start: the run's first day (the surface model's start if not given)
+    mf6_steps: str = "daily"   # "daily": cut into one-day steps; "own": MODFLOW 6 at its own steps (round D)
+    mf6_rules_on_step_heads: bool = False  # rules may read heads held from MODFLOW 6's last step (steps = "own")
 
     @property
     def surface(self) -> str | None:
@@ -353,6 +360,25 @@ def load(path: str | Path) -> ExampleConfig:
     for key, known in (("length_units", METERS), ("time_units", DAYS)):
         if key in mf and mf[key] not in known:
             raise ValueError(f"{path}: [modflow6] {key} = {mf[key]!r}; one of {', '.join(known)}")
+    steps = mf.get("steps", "daily")
+    if steps not in ("daily", "own"):
+        raise ValueError(f"{path}: [modflow6] steps is \"daily\" (cut into one-day steps) or \"own\" (the model's "
+                         f"own steps); got {steps!r}")
+    if steps == "own":
+        # links that feed back each day stay daily (docs/components-and-links.md, section 7)
+        daily_only = [s for s in ("exchange", "rivers", "transport", "groundwater_to_soil", "irrigation", "lakes")
+                      if s in c]
+        if daily_only:
+            raise ValueError(f"{path}: {', '.join(f'[{s}]' for s in daily_only)} exchange with MODFLOW 6 every day; "
+                             "with [modflow6] steps = \"own\" only one-way links (recharge, wells) step with it")
+        if "models" in mf and len(models) > 1:
+            raise ValueError(f"{path}: [modflow6] steps = \"own\" with several groundwater models isn't built")
+        heads = [r.get("name", r.get("kind")) for r in c.get("rules", []) if r.get("kind") == "drawdown_limit"]
+        if heads and not mf.get("rules_on_step_heads", False):
+            raise ValueError(f"{path}: rules {heads} read heads, which with [modflow6] steps = \"own\" are held from "
+                             "the end of its last step; say so with [modflow6] rules_on_step_heads = true")
+    if "rules_on_step_heads" in mf and steps != "own":
+        raise ValueError(f"{path}: [modflow6] rules_on_step_heads is for steps = \"own\"")
     if "swatplus" in c and "nextgen" in c:
         raise ValueError(f"{path}: one surface model, [swatplus] or [nextgen], not both")
     run = c.get("run", {})
@@ -470,6 +496,8 @@ def load(path: str | Path) -> ExampleConfig:
         run_folder=_path(base, c.get("run", {}).get("folder", f"runs/{c['name']}")),
         days=int(c.get("run", {}).get("days", 0)),
         start=start,
+        mf6_steps=steps,
+        mf6_rules_on_step_heads=_flag(path, "[modflow6] rules_on_step_heads", mf.get("rules_on_step_heads", False)),
         swat_project=_path(base, sw["project"]) if sw else None,
         mf6_builder=mf.get("builder"),
         mf6_workspace=_path(base, mf["workspace"]) if mf.get("workspace") else None,

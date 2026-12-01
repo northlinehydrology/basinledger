@@ -308,3 +308,43 @@ def remaining_days(ws: str | Path, day: int, time_units: str | None = None) -> l
         if (_shift_times(f, t0) if kind else _rekey(f, k + 1)):
             changed.append(f.name)
     return changed
+
+
+def own_steps(ws: str | Path, time_units: str | None = None) -> tuple[list[int], list[str]]:
+    """MODFLOW 6 at its own time steps (``[modflow6] steps = "own"``, docs/components-and-links.md, round D): each
+    step's length in whole days, in order, and the start-up's notes. The model keeps its steps; where its periods
+    aren't whole days (30.4375-day months), each period's end moves to the nearest day from the start, as
+    ``daily_steps`` does, and the run's copy of TDIS says so. A period of several steps keeps them only where they
+    fall on whole days (equal steps that divide its days); otherwise it's refused, and ``steps = "daily"`` takes it.
+    Adaptive time stepping is refused: its steps aren't known before the run."""
+    path = tdis_file(ws)
+    lines, options, rows = _read(path)
+    unit = _unit(path, options, time_units)
+    per_day = 1.0 / DAYS[unit]
+    if "ATS6" in options:
+        raise ValueError(f"{path.name}: adaptive time stepping (ATS6) gives steps Basin Ledger can't know before the "
+                         "run; [modflow6] steps = \"daily\" cuts the model into days instead")
+    t, ends, steps, out, moved = 0.0, [0], [], list(lines), False
+    for k, (i, perlen, nstp, tsmult) in enumerate(rows, start=1):
+        if perlen <= 0.0 or nstp < 1:
+            raise ValueError(f"{path.name}: period {k} has length {perlen} and {nstp} steps")
+        t += perlen / per_day
+        end = math.floor(t + 0.5)
+        days = end - ends[-1]
+        if days < nstp or (nstp > 1 and (tsmult != 1.0 or days % nstp)):
+            raise ValueError(f"{path.name}: period {k}'s {nstp} steps of {perlen / per_day:g} days don't fall on whole "
+                             "days; [modflow6] steps = \"daily\" cuts the model into days instead")
+        if abs(perlen / per_day - days) > 1e-9:
+            out[i] = f"  {days * per_day!r} {nstp} {tsmult!r}  was {' '.join(lines[i].split())}"
+            moved = True
+        ends.append(end)
+        steps += [days // nstp] * nstp
+    notes = [f"MODFLOW 6 at its own steps: {len(steps):,} steps over {ends[-1]:,} days, from {min(steps)} to "
+             f"{max(steps)} days; links to it exchange at its steps"]
+    if moved:
+        path.write_text("\n".join(["# Basin Ledger: period ends moved to whole days (coupling/timesteps.py, own_steps)"]
+                                  + out) + "\n")
+        shifts = [abs(e - s) for e, s in zip(ends[1:], _starts(rows, per_day)) if abs(e - s) > 1e-9]
+        notes.append(f"MODFLOW 6's stress periods aren't whole days: {len(shifts)} of {len(rows)} period ends moved "
+                     f"to the nearest day, at most {max(shifts) * 24:.3g} hours")
+    return steps, notes

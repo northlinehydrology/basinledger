@@ -240,8 +240,17 @@ class Basin:
                                                                  **cfg.mf6_builder_args)
             else:
                 shutil.copytree(cfg.mf6_workspace, ws)
-            # every step one day, each stress period kept (coupling/timesteps.py), then a restart's days cut off
-            for note in daily_steps(ws, cfg.mf6_time_units):
+            # every step one day, each stress period kept (coupling/timesteps.py), then a restart's days cut off; or
+            # the model at its own steps, its one-way links exchanging at them (round D)
+            self.mf6_steps = None
+            if cfg.mf6_steps == "own":
+                if saved:
+                    raise NotImplementedError("a restart with [modflow6] steps = \"own\" isn't built")
+                from .coupling.timesteps import own_steps
+                self.mf6_steps, notes = own_steps(ws, cfg.mf6_time_units)
+            else:
+                notes = daily_steps(ws, cfg.mf6_time_units)
+            for note in notes:
                 warnings.warn(note, EX.TakeoverNote, stacklevel=2)
             several = len(cfg.mf6_models) > 1  # several groundwater models coupled together (modflow6.Models)
             if several:
@@ -345,6 +354,11 @@ class Basin:
                           or True) is None:
                 self._wells_left_out.add(w.name)
         self.router = Router(self.sw, self.mf6, wells, L)
+        if getattr(self, "mf6_steps", None):
+            self.router.stepped = True
+            self._mf6_k = self._mf6_in_step = 0
+            if any(isinstance(node, tuple) for _, node in wells.values()):
+                self._problem(ValueError("multi-aquifer wells with [modflow6] steps = \"own\" aren't built"))
 
         # irrigation pumped from MODFLOW 6's wells (coupling/irrigation.py): the HRUs mapped and their wells
         self.irrigation = None
@@ -390,7 +404,10 @@ class Basin:
                 self._problem(ValueError("one [[sites]] SWMM model per run: swmm-toolkit holds one model per process"))
             for s in cfg.sites[:1]:
                 self._part(f"site {s.name}", lambda s=s: self._add_site(s, L))
-        if self.recharge is not None:
+        if self.recharge is not None and getattr(self, "mf6_steps", None):
+            # what the senders sent today is received at the step's end or held till then
+            L.pair("recharge:sent_to_groundwater", ["recharge:received", "recharge:held_change"])
+        elif self.recharge is not None:
             L.pair("recharge:received", self._recharge_senders)
         # intakes from the aquifer: each user on a configured well, for each species its component takes
         self.intakes = []  # (user, WaterUser, input variable, species, node)
@@ -974,9 +991,13 @@ class Basin:
         if self.swat is not None:
             self._surface_day(L, rt)
 
-        # 5. MODFLOW 6
-        if self.mf6 is not None:
+        # 5. MODFLOW 6, every day or at its own steps
+        self._mf6_solved = False
+        if self.mf6 is not None and getattr(self, "mf6_steps", None):
+            self._modflow_own_day(L, rt)
+        elif self.mf6 is not None:
             self._modflow_day(L, rt)
+            self._mf6_solved = True
         rt.close_day()
 
         # 6. outputs and checks
@@ -985,12 +1006,56 @@ class Basin:
             self.series[f"flow:{c}"].append(float(q[i]))
         for nx, idx in self._nexus.items():
             self.series[f"flow:{nx}"].append(float(q[idx].sum()))
-        if self.out_heads:
-            h = self.mf6.head()
+        if self.out_heads:  # at MODFLOW 6's own steps, a head on the day its step ends, else none
+            h = self.mf6.head() if self._mf6_solved else None
             for n, node in self.out_heads:
-                self.series[f"head:{n}"].append(float(h[node]))
+                self.series[f"head:{n}"].append(float(h[node]) if h is not None else math.nan)
         L.close_day()
         self.day += 1
+
+    def _modflow_own_day(self, L, rt):
+        """MODFLOW 6 at its own steps (round D): each day the one-way links' water is booked and held; on the step's
+        last day it's set as the step's mean rates and the step is solved. Held water is its own account, so every
+        pair closes each day: sent = received + the change in what's held."""
+        to_gw = 0.0
+        extra = None
+        for site, d in getattr(self, "_site_recharge", []):
+            rates = site.cell_rates(d, len(self.mf6.cell_area), self.mf6.cell_area)
+            v = float(np.sum(rates * self.mf6.cell_area))
+            L.enter(f"site:{site.name}:recharge:sent", v)
+            to_gw += v
+            extra = rates if extra is None else extra + rates
+        if self.recharge is not None:
+            before = self.recharge.held_volume()
+            sent = self.recharge.hold(extra)
+            if self.swat is not None:
+                L.enter("recharge:sent", sent)
+                L.enter("recharge:made", self.recharge.made)
+                L.enter("recharge:by_the_map", sent - self.recharge.made)
+                to_gw += sent
+            L.enter("recharge:sent_to_groundwater", to_gw)
+            L.enter("recharge:held_change", self.recharge.held_volume() - before)
+        rt.hold_wells()
+        self._mf6_in_step += 1
+        days = self.mf6_steps[self._mf6_k]
+        if self._mf6_in_step < days:
+            return
+        self.mf6.prepare_step(days)
+        if not hasattr(self, "_gw_packages"):
+            self._start_takeover()
+        if self.recharge is not None:
+            held = self.recharge.held_volume()
+            self.recharge.release(days)
+        rt.release_wells(days)
+        self.mf6.solve_day()
+        if self.recharge is not None:
+            L.enter("recharge:received", self.recharge.received())
+            L.enter("recharge:held_change", -held)
+        rt.read_held_wells()
+        self._groundwater_accounts(L)
+        self._mf6_k += 1
+        self._mf6_in_step = 0
+        self._mf6_solved = True
 
     def _surface_day(self, L, rt):
         rt.apply_swat()
@@ -1375,7 +1440,7 @@ class Basin:
                     x = mf.get(v, mf.model, "STO")
                 except Exception:  # noqa: BLE001, S112  (a steady model has no storage)
                     continue
-                sto += float(np.sum(x))
+                sto += float(np.sum(x)) * (mf.step_days if mf.step_days != 1.0 else 1.0)
             if several:
                 L.enter(f"groundwater:{mf.model.lower()}:storage_release", sto)
                 L.enter(f"groundwater:{mf.model.lower()}:closure_share", (net + sto) / max(gross + abs(sto), 1.0))
@@ -1419,6 +1484,8 @@ class Basin:
         """The state at the pause after the last day run, for ``Basin(..., restart=folder)``."""
         if self.sites:
             raise NotImplementedError("saving a run with a [[sites]] SWMM model: SWMM's state isn't saved yet")
+        if getattr(self, "mf6_steps", None):
+            raise NotImplementedError("saving a run with [modflow6] steps = \"own\" isn't built")
         folder = Path(folder)
         if folder.exists():
             shutil.rmtree(folder)
@@ -1519,7 +1586,9 @@ class Basin:
                 b = None
             if b is not None:
                 try:
-                    if b.mf6 is not None and b._part("MODFLOW 6's first day", lambda: b.mf6.prepare_day() or True):
+                    first = ((lambda: b.mf6.prepare_step(b.mf6_steps[0]) or True) if getattr(b, "mf6_steps", None)
+                             else (lambda: b.mf6.prepare_day() or True))
+                    if b.mf6 is not None and b._part("MODFLOW 6's first day", first):
                         if cfg.exchange:
                             b._part("[exchange]", b._build_exchange)
                         if cfg.rivers:

@@ -68,6 +68,29 @@ class RechargeLink:
         self.made = float(np.sum(rate * self.source_area))  # what the surface model made, one day
         return self.map.volume(rate)  # one day
 
+    def hold(self, extra: np.ndarray | None = None) -> float:
+        """At MODFLOW 6's own steps (round D): read the day's recharge and add it to the step's, held until
+        ``release``. Returns the volume sent from the surface model, m3, as ``transfer`` does."""
+        self.swat.get_value(self.var, self._buf)
+        rate = self._buf.astype(np.float64) * DAY
+        cells = self.map.to_cells(rate, self.mf6.cell_area)
+        if extra is not None:
+            cells = cells + extra
+        self.held = cells if getattr(self, "held", None) is None else self.held + cells
+        self.made = float(np.sum(rate * self.source_area))
+        return self.map.volume(rate)
+
+    def release(self, days: int):
+        """Set the step's held recharge as its mean rate over the step's ``days`` (prepared), and start the next."""
+        if not getattr(self, "_checked", False):
+            self.check_package()
+            self._checked = True
+        self.mf6.set_recharge(self.package, self.held / days)
+        self.held = None
+
+    def held_volume(self) -> float:
+        return 0.0 if getattr(self, "held", None) is None else float(np.sum(self.held * self.mf6.cell_area))
+
     def check_package(self):
         """The recharge package Basin Ledger sets must give each cell one entry with no auxiliary multiplier: an
         entry's rate is its cell's rate, so a second entry or a multiplier would change the volume sent."""
@@ -117,6 +140,21 @@ class SitesRecharge:
         cells = np.zeros(len(self.mf6.cell_area)) if extra is None else extra
         self.mf6.set_recharge(self.package, cells)
         return 0.0
+
+    def hold(self, extra: np.ndarray | None = None) -> float:
+        cells = np.zeros(len(self.mf6.cell_area)) if extra is None else extra
+        self.held = cells if getattr(self, "held", None) is None else self.held + cells
+        return 0.0
+
+    def release(self, days: int):
+        if not getattr(self, "_checked", False):
+            self.check_package()
+            self._checked = True
+        self.mf6.set_recharge(self.package, self.held / days)
+        self.held = None
+
+    def held_volume(self) -> float:
+        return 0.0 if getattr(self, "held", None) is None else float(np.sum(self.held * self.mf6.cell_area))
 
     def check_package(self):
         nodes = self.mf6.package_nodes(self.package)

@@ -44,6 +44,9 @@ class Router:
         self.points = swat.names(S.POINT) if swat is not None and swat.has(S.POINT) else []
         self.req: dict[str, float] = defaultdict(float)
         self.used: set[str] = set()
+        # MODFLOW 6 at its own steps (round D): wells' requests held over a step, then pumped at the step's mean rate
+        self.stepped = False
+        self.held: dict[str, float] = defaultdict(float)
 
     def check(self, route: str):
         k, name = kind(route)
@@ -62,6 +65,8 @@ class Router:
                 self.ledger.zero(r + "overdraw")
             elif k == "swat:point_source":
                 self.ledger.pair(r + "requested", r + "delivered", rtol=FLOAT32)
+            elif k == "well" and self.stepped:  # what was asked today is pumped now or held for the step's end
+                self.ledger.pair(r + "requested", [r + "delivered", r + "held_change"])
             else:
                 self.ledger.pair(r + "requested", r + "delivered")
 
@@ -135,6 +140,31 @@ class Router:
                     self.ledger.enter(f"route:{r}:from_wellbore", v.maw_wellbore(pkg, k))
                 else:
                     self.ledger.enter(f"route:{r}:delivered", -self.mf6.simvals(pkg)[i])
+
+    def hold_wells(self):
+        """Each day at MODFLOW 6's own steps: the wells' requests booked and added to the step's."""
+        for name in self.wells:
+            r = f"well:{name}"
+            if r in self.used:
+                q = self.req.get(r, 0.0)
+                self.ledger.enter(f"route:{r}:requested", q)
+                self.ledger.enter(f"route:{r}:held_change", q)  # the step's end takes it back out (read_held_wells)
+                self.held[r] += q
+
+    def release_wells(self, days: int):
+        """At the step's end (prepared): each well pumps its held volume at the step's mean rate."""
+        self._entries = {name: (pkg, self.mf6.entry(pkg, node)) for name, (pkg, node) in self.wells.items()}
+        for name, (pkg, i) in self._entries.items():
+            self.mf6.set_well(pkg, i, -self.held.get(f"well:{name}", 0.0) / days)
+
+    def read_held_wells(self):
+        """After the step's solve: what each well pumped over the step, and its held volume let go."""
+        for name, (pkg, i) in self._entries.items():
+            r = f"well:{name}"
+            if r in self.used:
+                self.ledger.enter(f"route:{r}:delivered", -self.mf6.simvals(pkg)[i])
+                self.ledger.enter(f"route:{r}:held_change", -self.held.get(r, 0.0))
+        self.held = defaultdict(float)
 
     def close_day(self):
         for r in self.used:
