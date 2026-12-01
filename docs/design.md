@@ -121,7 +121,7 @@ tests/                 unit tests, and the one-way coupling run on the synthetic
 docs/
   design.md            this note
   prior-art.md         earlier SWAT/SWAT+ and MODFLOW couplings
-  components-and-links.md   any model alone or with others: the run's clock, slots, ports and links (proposed)
+  components-and-links.md   models with or without a surface model: the run's clock, slots, ports and links (agreed, not built)
   requests.md          changes asked of waterledger-models and swatplus-bmi
 ```
 
@@ -1819,8 +1819,9 @@ to the run's copy, MAW wells, several models coupled together, LAK lakes on SWAT
 wells (swatplus-bmi 0.11.0); and lakes at a fixed stage through their outlet channels, check's start-up hooks and the
 recharge precision bound, what the Clam basin study ran on.
 
-Proposed Dec 1, 2026, for Andrew to agree: any of SWAT+, MODFLOW 6, water users and SWMM sites run alone or with
-any of the others, the run owning the clock and the surface model no longer required (`components-and-links.md`).
+Agreed Dec 1, 2026, not scheduled: the surface model made optional where a study needs it, MODFLOW 6 + users
+first, then SWMM + MODFLOW 6 and SWMM + users; not every subset, and not while the Rappahannock study runs
+(`components-and-links.md`).
 
 Next:
 

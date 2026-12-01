@@ -1,7 +1,9 @@
 # Components and links: any model alone or with others (proposed Dec 1, 2026)
 
-Status: proposed, for Andrew to agree. Nothing here is built. The SWMM site (`[[sites]]`, design.md) is built to
-today's structure and carries over; only how it registers changes.
+Status: direction agreed, not scheduled (Andrew, Dec 1, 2026). Nothing here is built. Build the combinations that
+make sense for a study, not every subset for its own sake, and nothing in the driver while the Rappahannock study is
+running (Which combinations, below). The SWMM site (`[[sites]]`, design.md) is built to today's structure and carries
+over; only how it registers changes.
 
 ## The aim
 
@@ -208,12 +210,28 @@ study's weather.
 run in progress. A study takes the refactor when it moves its pin, and the identical-runs test is what makes that
 safe. Test runs stay small and niced while it calibrates.
 
-## For Andrew to decide
+## Which combinations (Andrew, Dec 1, 2026)
+
+Not full subsetting: a combination is built when a study needs it, and only the parts of round A it needs. Ranked by
+how often a study would ask for it:
+
+1. **MODFLOW 6 + users, no surface model.** A user's wells in someone's existing groundwater model, with drawdown
+   rules and capture against Glover and Balmer: the groundwater study firms already sell, and the extend-an-existing-
+   MODFLOW way in. The first to build, and it needs only round A's clock and an optional surface slot.
+2. **SWMM + MODFLOW 6.** A campus's infiltration and pond seepage as recharge, without a basin model. Comes with round
+   A once the first is built.
+3. **SWMM + users (the node port, round B).** A user's returns into its own site's drainage. Built when a campus study
+   needs it.
+
+Not built as goals: SWMM alone, MODFLOW 6 alone and users alone. epaswmm-bmi, modflowapi and Water Ledger already run
+each one, and Basin Ledger adds only its ledger and rules. If round A makes them work at no cost, they're tested, not
+featured.
+
+Timing: none of it while the Rappahannock study is running. Its pinned commits would keep it safe, but the driver is
+what the study runs on and the attention goes there first.
+
+## Still open, for when it's built
 
 1. A surface model whose start differs from `[run] start`: refused (proposed), or offset with a warning as MODFLOW 6
    is now.
-2. Rules acting on model inputs (round C): agreed in principle, limited to inputs the wrappers declare as settable.
-3. Users alone, with no hydrologic model: worth having (proposed: it costs little once round A is done, and it tests
-   the utility chain alone), or left out as Water Ledger's job.
-4. The SWMM site branch (`swmm-site`): pushed and merged as it is, with round A changing only how it registers
-   (proposed), or held until round A.
+2. Rules acting on model inputs (round C), limited to inputs the wrappers declare as settable: whether, and when.
