@@ -2,7 +2,7 @@
 
 Status: direction agreed (Andrew, Dec 1, 2026). Round A, a universal driver with the surface model optional, is
 built on the `universal-driver` branch and held from merging until it makes sense against the Rappahannock study
-(Andrew, Dec 1). Rounds B and C aren't built. Build the combinations that make sense for a study, not every subset for
+(Andrew, Dec 1). Rounds B, C and D (each model at its own step, section 7) aren't built. Build the combinations that make sense for a study, not every subset for
 its own sake (Which combinations, below). The SWMM site (`[[sites]]`, design.md) is built to today's structure and carries
 over; only how it registers changes.
 
@@ -181,6 +181,56 @@ taken on the first day). So:
 
 The site's own pair needs nothing new, since external inflow is already one of its inflows.
 
+### 7. Each model at its own step (round D; Andrew, Dec 1, 2026)
+
+The run's clock becomes a nest of steps, so each model runs as it was built and calibrated and its outputs keep their
+own time density, instead of every model being cut to one day.
+
+**Already nested below the day.** A SWMM site runs at its own routing steps to midnight, and a water user steps hourly;
+each hands up the day's volumes and masses as it summed them. Round D extends this upward.
+
+**Each model at its own step:**
+
+- MODFLOW 6 at its own stress periods and time steps (monthly, seasonal), read from its TDIS. Today
+  `coupling/timesteps.py` rewrites every model to one-day steps. Stepping a model as it was built fits principle 4
+  (models stay whole) and the extend-an-existing-MODFLOW way in better. The outer steps come from TDIS, not a fixed 30
+  days, since calendar months differ.
+- SWAT+ (or a NextGen replay) daily.
+- SWMM sites and water users at their own steps inside the day, as now.
+
+**Each link exchanges at the coarser of its two ends' steps:**
+
+- **Up (fine to coarse): volumes summed.** A month of SWAT+'s recharge goes to MODFLOW 6 as the month's volume, set
+  as the month's rate. Volume is kept exactly; timing inside the month is lost, which a monthly MODFLOW 6 model can't
+  represent anyway.
+- **Down (coarse to fine): state held.** SWAT+, the rules and the users see MODFLOW 6's heads from the end of its last
+  step until its next.
+- **The ledger books each pair over its link's interval.** A monthly transfer is entered on the interval's last day,
+  and its pair is checked then. Daily accounts stay daily.
+
+**One-way links coarsen cleanly:** recharge into MODFLOW 6, users' pumping, a site's outfall into SWAT+. **Feedback
+links don't:** the stream-aquifer exchange, groundwater into the soil, lakes, and rules reading heads all act on a
+state a whole outer step old. A losing reach could be asked for more than its channel carried in a dry week, and an
+explicit coupling with a long lag can overshoot. These links stay daily unless a config coarsens one on purpose. The
+supply limit is still held against each day's flow, and the start-up says what was coarsened.
+
+**Outputs at each model's own step.** Besides the daily series, each model's series is recorded at its own step
+(SWMM's outfall hydrograph at its reporting step, MODFLOW 6's heads at its steps), so the time density the nesting
+keeps is in the results.
+
+**The first case:** an existing monthly MODFLOW 6 model under daily SWAT+ with one-way links only. That is a
+consultant's own model run as they calibrated it, and an early Basinworks example.
+
+**Kept safe:** with every model on daily steps, the reference runs (`tests/test_golden.py`) stay identical to the
+byte. New tests:
+
+- a monthly model's month equals the sum of its days' transfers;
+- a monthly MODFLOW 6 run against the same model cut to days, which differ in heads, as they should, but each closes;
+- a feedback link refused at a coarse step unless the config asks for it.
+
+**Not here:** SWMM exchanging with SWAT+ below the day needs SWAT+ sub-daily through swatplus-bmi, which isn't
+there.
+
 ## How it's built and kept safe
 
 **Round A: the hub made optional (no new links).** Run-owned clock; `self.swat` and `self.sw` optional; the router,
@@ -190,6 +240,9 @@ run with no surface model take constant inputs only until round C: their hourly 
 stations or NextGen's forcing today (`Basin._forcing`).
 
 **Round B: into SWMM.** The node port, site state for rules and outputs, and the tests below for SWMM + users.
+
+**Round D: each model at its own step** (section 7). On the universal driver (Andrew, Dec 1, 2026); after round A,
+and held from merging with the rest.
 
 **Round C: model controls.** Rules setting declared model inputs; the run's one forcing into SWMM's rain
 (`rain_gage_water__precipitation_leq-volume_flux`) and into users without a surface model, so every model in a study runs on the

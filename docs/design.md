@@ -1822,7 +1822,8 @@ recharge precision bound, what the Clam basin study ran on.
 Built Dec 1, 2026, on the `universal-driver` branch and held from merging until it makes sense against the
 Rappahannock study: the surface model optional, the run's own clock, and runs of MODFLOW 6 with users, SWMM alone or
 over MODFLOW 6, and users alone (`components-and-links.md`, round A). Rounds B (water into SWMM) and C (rules on
-model inputs, the study's forcing into SWMM and users) aren't built.
+model inputs, the study's forcing into SWMM and users) and D (each model at its own step, MODFLOW 6 monthly under
+daily SWAT+, each link exchanging at the coarser step) aren't built.
 
 Next:
 
