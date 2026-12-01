@@ -328,7 +328,9 @@ pins to it, only when that makes sense against the Rappahannock study.
   router refuses `swat:` routes without a surface model and `well:` routes without MODFLOW 6; a rule reading a
   channel or a cell is refused at start-up without the model it reads.
 - Sections that need a surface model (`[exchange]`, `[rivers]`, `[transport]`, `[weather]`,
-  `[groundwater_to_soil]`, `[irrigation]`, `[[lakes]]`) are refused in the config. `[recharge]` without one names
+  `[groundwater_to_soil]`, `[irrigation]`, `[[lakes]]`, and since the merge of 0.24.0 `[salt]`, `[transfers]`,
+  `[[land]]`, `[soil_cover]`, `[riparian_et]` and `[replay]`) are refused in the config. `[[ground]]` returns need
+  only MODFLOW 6. `[recharge]` without one names
   only the package the sites' recharge goes to (`package`, `add`).
 - MODFLOW 6 with no surface model keeps its own recharge (and UZF), booked as water from outside, as a start-up note.
   A site's recharge goes through `recharge.SitesRecharge`: every entry of its package must be on a site's cell
@@ -356,7 +358,8 @@ pins to it, only when that makes sense against the Rappahannock study.
   day: what was sent equals what was received plus the change in what's held
   (`recharge:sent_to_groundwater`).
 - Refused with own steps: the exchange, rivers, transport, groundwater into the soil, irrigation, lakes,
-  multi-aquifer wells, restarts and saving. Rules reading heads need
+  multi-aquifer wells, restarts and saving, and since the merge of 0.24.0 `[[ground]]` returns, `[riparian_et]`,
+  `[budget]` areas, `[salt]` and `[replay]` (each exchanges with MODFLOW 6 daily, or reads its daily budget). Rules reading heads need
   `rules_on_step_heads = true`.
 - Heads in the outputs are on each period's last day, and empty between: no number is made up for days the model
   didn't solve. MODFLOW 6's closure is checked on each of its steps, and the period books the worst.
