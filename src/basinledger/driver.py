@@ -297,6 +297,10 @@ class Basin:
                                 time_units=cfg.mf6_time_units)
             if not self.mf6.si:
                 warnings.warn(f"MODFLOW 6 in {self.mf6.units_summary()}", EX.TakeoverNote, stacklevel=2)
+            if cfg.mf6_closure_rtol != 1e-6:  # a model taken as given closes to its own solver's settings (decided Dec 1)
+                warnings.warn(f"MODFLOW 6's budget held to close within {cfg.mf6_closure_rtol:g} of its gross flow "
+                              "([modflow6] closure_rtol; Basin Ledger's default is 1e-6): the model's solver kept as "
+                              "given, its residual booked, not corrected", EX.TakeoverNote, stacklevel=2)
             if several:
                 try:
                     self.mf6 = Models(self.mf6, cfg.mf6_models)
@@ -1580,6 +1584,7 @@ class Basin:
             "start": self.start.isoformat(), "days": self.ledger.days,
             "totals": {k: v for k, v in self.ledger.totals().items() if not math.isnan(v)},
             "in_transit": self.due,
+            **({"modflow6_closure_rtol": self.cfg.mf6_closure_rtol} if self.cfg.mf6_closure_rtol != 1e-6 else {}),
         }
         if self.weather:
             summary["weather"] = {k: {"from": w["from"].isoformat(), "to": w["to"].isoformat(), "gages": w["series"].gages}

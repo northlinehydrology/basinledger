@@ -55,6 +55,9 @@ def test_as_given_is_modflow_6s_own(as_given, libmf6):
     from basinledger.coupling.modflow6 import Modflow6
     b, heads = as_given
     assert b.mf6_steps[:4] == [1, 31, 29, 31] and b.ledger.days == DAYS
+    import json
+    summary = json.loads((b.write_outputs(RUNS / "pleasant-outputs") / "summary.json").read_text())
+    assert summary["modflow6_closure_rtol"] == 1e-4               # the looser closure, stated
     t = b.ledger.table()
     assert np.nonzero(~np.isnan(t["groundwater:storage_release"]))[0].tolist() == [0, 31, 60, 91]
     ws = RUNS / "pleasant-alone"

@@ -363,7 +363,9 @@ pins to it, only when that makes sense against the Rappahannock study.
 - `[modflow6] closure_rtol` (default 1e-6): a model taken as given closes to its own solver's settings, so an example
   may loosen the closure check, saying why. Pleasant Lake closes its heads to 1 cm (IMS `OUTER_DVCLOSE 0.01`); its
   inset's first day leaves 0.137 m3 of about 9,000 m3 unbalanced (1.5e-5), the same as MODFLOW 6's own listing, so its
-  example sets 1e-4. Basin Ledger books the model's residual; it doesn't correct it.
+  example sets 1e-4. Basin Ledger books the model's residual; it doesn't correct it. **Decided (Andrew, Dec 1,
+  2026): a model taken as given keeps its own solver settings, and the looser tolerance is stated, not tightened
+  away.** The start-up notes it and the run's summary records it (`modflow6_closure_rtol`).
 - Checked (`tests/test_own_steps.py`, `examples/synthetic/monthly.toml`): over 90 days, three monthly steps take
   the same recharge and pumping as the daily run, month by month and in total, with nothing left held. SWAT+'s side is
   identical to the daily run's. MODFLOW 6's budget closes on each step. The daily path stays byte-identical to the
