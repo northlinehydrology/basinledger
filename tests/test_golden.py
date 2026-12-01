@@ -26,7 +26,7 @@ def test_identical_to_the_reference(name, request, tmp_path):
     if ref is None:
         pytest.skip(f"no reference for {name} on {golden.platform_key()}: uv run python tests/golden.py save {name}")
     want, meta = ref
-    differs = golden.differences(meta["fingerprint"], golden.fingerprint())
+    differs = golden.differences(golden.fingerprint_of(name, meta), golden.fingerprint())
     if differs:
         pytest.skip(f"the references were recorded on other builds ({'; '.join(differs)}): record them again on "
                     "this machine to compare to the byte")

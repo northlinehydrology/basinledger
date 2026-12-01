@@ -42,6 +42,9 @@ EXAMPLES = {
     "lakes": ("swatplus",),
     "lakes_sfr": ("swatplus",),
     "transport": ("swatplus",),
+    "nitrate": ("swatplus",),
+    "salt": ("swatplus",),
+    "town": ("swatplus",),
     "site": ("swatplus", "swmm"),
     "groundwater": ("libmf6",),
     "site_alone": ("swmm",),
@@ -89,12 +92,31 @@ def fingerprint() -> dict:
     return {"platform": platform_key(), "libmf6": _sha256(libmf6), "swatplus": _sha256(swat), "packages": versions}
 
 
+# what an example's numbers depend on, by what it needs: binaries and packages
+DEPENDS = {"swatplus": (("swatplus",), ("swatplus-bmi",)), "libmf6": (("libmf6",), ("modflowapi", "flopy")),
+           "swmm": ((), ("epaswmm-bmi", "swmm-toolkit"))}
+
+
+def relevant(fp: dict, needs: tuple[str, ...]) -> dict:
+    """The part of a fingerprint an example with ``needs`` depends on (SWAT+ runs need libmf6 too)."""
+    needs = set(needs) | ({"libmf6"} if "swatplus" in needs else set())
+    keys = {"platform"} | {k for n in needs for k in DEPENDS[n][0]}
+    pkgs = {"numpy"} | {p for n in needs for p in DEPENDS[n][1]}
+    return {**{k: fp.get(k) for k in sorted(keys)},
+            "packages": {p: fp.get("packages", {}).get(p) for p in sorted(pkgs)}}
+
+
+def fingerprint_of(name: str, meta: dict) -> dict:
+    """The fingerprint ``name``'s reference was recorded with: its own, or the folder's (older records)."""
+    return meta.get("fingerprints", {}).get(name) or relevant(meta["fingerprint"], EXAMPLES[name])
+
+
 def differences(saved: dict, now: dict) -> list[str]:
-    """What differs between a reference's fingerprint and this machine's, for what an example needs."""
+    """What differs between a reference's fingerprint and this machine's, in what the reference records."""
     out = [f"{k}: {saved.get(k)} here {now.get(k)}" for k in ("platform", "libmf6", "swatplus")
-           if saved.get(k) != now.get(k)]
-    for p in PACKAGES:
-        a, b = saved.get("packages", {}).get(p), now["packages"].get(p)
+           if k in saved and saved.get(k) != now.get(k)]
+    for p, a in saved.get("packages", {}).items():
+        b = now["packages"].get(p)
         if a != b:
             out.append(f"{p} {a}, here {b}")
     return out
@@ -160,9 +182,6 @@ def save(names: list[str], days: int = DAYS, runs: Path | None = None):
     meta_file = d / "meta.json"
     meta = json.loads(meta_file.read_text()) if meta_file.exists() else {}
     fp = fingerprint()
-    if meta and differences(meta["fingerprint"], fp) and set(names) != set(EXAMPLES):
-        raise SystemExit("this machine's builds differ from the references' (" + "; ".join(
-            differences(meta["fingerprint"], fp)) + "): record every example again, not some")
     commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True,
                             text=True).stdout.strip()
     with tempfile.TemporaryDirectory() as tmp:
@@ -170,7 +189,8 @@ def save(names: list[str], days: int = DAYS, runs: Path | None = None):
             data = run(name, LONGER.get(name, days), runs or Path(tmp))
             np.savez_compressed(d / f"{name}.npz", **{k: v for k, v in data.items()})
             print(f"{name}: saved {len(data)} columns", flush=True)
-    meta.update({"fingerprint": fp, "days": days, "recorded_at": commit})
+    meta.update({"days": days, "recorded_at": commit})
+    meta.setdefault("fingerprints", {}).update({n: relevant(fp, EXAMPLES[n]) for n in names})
     meta.setdefault("days_of", {}).update({n: LONGER[n] for n in names if n in LONGER})
     meta.setdefault("examples", {}).update({n: commit for n in names})
     meta_file.write_text(json.dumps(meta, indent=2) + "\n")
@@ -193,6 +213,10 @@ def main():
             ref = load(name)
             if ref is None:
                 print(f"{name}: no reference on {platform_key()}")
+                continue
+            stale = differences(fingerprint_of(name, ref[1]), fingerprint())
+            if stale:
+                print(f"{name}: recorded on other builds ({'; '.join(stale)})")
                 continue
             diff = compare(ref[0], run(name, days_of(name, ref[1]), Path(tmp)))
             bad += bool(diff)
