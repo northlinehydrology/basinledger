@@ -1,0 +1,33 @@
+{
+  "fingerprint": {
+    "platform": "darwin-arm64",
+    "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
+    "swatplus": "a7252c8377e967139c8564cc31f8a494bcf5072c45298888894c97935a48ccea",
+    "packages": {
+      "numpy": "2.4.6",
+      "swatplus-bmi": "0.13.1",
+      "modflowapi": "1.0.1",
+      "epaswmm-bmi": "0.1.0",
+      "swmm-toolkit": "0.17.0",
+      "flopy": "3.11.0"
+    }
+  },
+  "days": 15,
+  "recorded_at": "9d08a6a",
+  "examples": {
+    "basin": "9d08a6a",
+    "surface": "9d08a6a",
+    "two_way": "9d08a6a",
+    "disv": "9d08a6a",
+    "existing": "9d08a6a",
+    "sfr": "9d08a6a",
+    "lakes": "9d08a6a",
+    "lakes_sfr": "9d08a6a",
+    "transport": "9d08a6a",
+    "site": "9d08a6a",
+    "groundwater": "9d08a6a",
+    "site_alone": "9d08a6a",
+    "site_groundwater": "9d08a6a",
+    "users_alone": "9d08a6a"
+  }
+}
