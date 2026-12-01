@@ -1,0 +1,30 @@
+name = "central-sands-pleasant-user"
+description = """pleasant.toml with a water user: the synthetic user (about 520 m3 a day) pumping from a new well in the
+inset, east of Pleasant Lake, in layer 3, its return to a ledger-only outfall. The model otherwise as published, at
+its own steps: the user's pumping is held each day and taken at each month's end as the month's mean rate. For the
+engine's tests: the user is made up."""
+
+[run]
+folder = "../../runs/central-sands"
+start = 2012-01-01
+days = 92
+
+[modflow6]
+workspace = "{cache}/central-sands/pleasant/final_model_files"
+models = ["plsnt_lgr_parent", "plsnt_lgr_inset"]
+steps = "own"
+closure_rtol = 1e-4       # as in pleasant.toml: the model closes to its own solver's settings
+
+[[wells]]
+name = "pw1"
+package = "wel_user"
+model = "plsnt_lgr_inset"
+cell = [2, 20, 100]
+add = true
+
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticUser"
+config = "../synthetic/user.toml"
+withdrawal = "well:pw1"
+return = "outfall:plant"
