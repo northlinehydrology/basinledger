@@ -24,7 +24,12 @@
   step's mean rates at the step's end, with what's held booked so every pair closes daily. Over 90 days the synthetic
   monthly model (`monthly.toml`) takes the same recharge and pumping as the daily run. Links that feed back each day
   are refused at own steps, and rules reading heads must say they accept heads held from the last step. The default
-  stays `"daily"`, and every existing example is byte-identical.
+  stays `"daily"`, and every existing example is byte-identical. Links exchange at MODFLOW 6's stress periods, and
+  MODFLOW 6 takes its own steps inside each, growing steps and several coupled models (LGR) included. Pleasant Lake, a
+  published USGS model, runs as given this way with heads identical to the byte to MODFLOW 6 alone
+  (`examples/central-sands/pleasant.toml`).
+- `[modflow6] closure_rtol` (default 1e-6): how closely MODFLOW 6's budget must close each day or step, for a model
+  taken as given that closes to its own solver's settings, set by an example that says why.
 - Reference runs (`tests/golden.py`, `tests/test_golden.py`): every synthetic example's ledger and series for 15 days,
   identical to the byte to the reference for the platform (`tests/golden/darwin-arm64/`). A reference carries the
   libmf6 and SWAT+ binaries' hashes and the computing packages' versions, and the test skips, naming what differs, on

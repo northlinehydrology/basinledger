@@ -341,27 +341,42 @@ pins to it, only when that makes sense against the Rappahannock study.
 
 ## Round D as built (Dec 1, 2026, `universal-driver`)
 
-- `[modflow6] steps = "own"` (default `"daily"`, as before). `timesteps.own_steps` reads each step's length in whole
-  days from TDIS. Periods that aren't whole days end on the nearest day, as `daily_steps` does, and the run's copy
-  says so. A period whose steps don't fall on whole days, or adaptive time stepping, is refused.
+- `[modflow6] steps = "own"` (default `"daily"`, as before). Links exchange at MODFLOW 6's **stress periods**, over
+  which a model's inputs are constant anyway. Inside a period MODFLOW 6 takes its own time steps, however many and
+  however they grow (Pleasant Lake: five steps a month growing by 1.2). `timesteps.own_steps` reads each period's
+  length in whole days from TDIS. Periods that aren't whole days end on the nearest day, as `daily_steps` does, and the
+  run's copy says so. Adaptive time stepping is refused. (The first build exchanged at time steps and refused steps
+  that weren't whole days; Pleasant Lake, the first real model tried, showed that was the wrong unit.)
 - Each day the recharge (the surface model's and the sites') and the wells' requests are booked and held
-  (`RechargeLink.hold`, `Router.hold_wells`). On the step's last day MODFLOW 6 is prepared for the step, the held
-  volumes are set as the step's mean rates, and the step is solved. `Modflow6.step_days` makes its flows read as the
-  step's volumes.
+  (`RechargeLink.hold`, `Router.hold_wells`). On the period's last day each of MODFLOW 6's steps is prepared, the held
+  volumes are set as the period's mean rates (after the prepare, which reads the period's own input), and the step is
+  solved. `Modflow6.step_days` makes its flows read as the step's volumes, and the period books their sum. Several
+  groundwater models coupled together (an LGR inset and its parent) take the step's length on every view.
 - What's held is its own account (`recharge:held_change`, `route:well:<n>:held_change`), so every pair closes every
   day: what was sent equals what was received plus the change in what's held
   (`recharge:sent_to_groundwater`).
-- Refused with own steps: the exchange, rivers, transport, groundwater into the soil, irrigation, lakes, several
-  groundwater models, multi-aquifer wells, restarts and saving. Rules reading heads need
+- Refused with own steps: the exchange, rivers, transport, groundwater into the soil, irrigation, lakes,
+  multi-aquifer wells, restarts and saving. Rules reading heads need
   `rules_on_step_heads = true`.
-- Heads in the outputs are on each step's last day, and empty between: no number is made up for days the model
-  didn't solve.
+- Heads in the outputs are on each period's last day, and empty between: no number is made up for days the model
+  didn't solve. MODFLOW 6's closure is checked on each of its steps, and the period books the worst.
+- `[modflow6] closure_rtol` (default 1e-6): a model taken as given closes to its own solver's settings, so an example
+  may loosen the closure check, saying why. Pleasant Lake closes its heads to 1 cm (IMS `OUTER_DVCLOSE 0.01`); its
+  inset's first day leaves 0.137 m3 of about 9,000 m3 unbalanced (1.5e-5), the same as MODFLOW 6's own listing, so its
+  example sets 1e-4. Basin Ledger books the model's residual; it doesn't correct it.
 - Checked (`tests/test_own_steps.py`, `examples/synthetic/monthly.toml`): over 90 days, three monthly steps take
   the same recharge and pumping as the daily run, month by month and in total, with nothing left held. SWAT+'s side is
   identical to the daily run's. MODFLOW 6's budget closes on each step. The daily path stays byte-identical to the
   reference runs, and the monthly run has a reference of its own.
+- Checked on a published model (`tests/test_pleasant_own_steps.py`, `examples/central-sands/pleasant.toml`):
+  Pleasant Lake as given, parent and LGR inset, a steady day and three months of its own growing steps (16 time steps,
+  19 s), gives heads identical to the byte to MODFLOW 6 run alone through the same steps. With a made-up user pumping a
+  new well in the inset (`pleasant_user.toml`), the well delivers each month what the user asked, and the heads draw
+  down around it. A SWMM site over the synthetic monthly model keeps its own accounts identical to the daily run's,
+  and MODFLOW 6 receives its recharge whole, month by month.
 - Not yet: outputs at each model's own step beyond heads (SWMM's reporting step), feedback links at a coarse step on
-  purpose, and a real study's monthly model.
+  purpose, and a surface model over a real monthly model (Pleasant Lake has no SWAT+ project; building one is a
+  study's work, not Basin Ledger's).
 
 ## Still open, for when it's built
 
