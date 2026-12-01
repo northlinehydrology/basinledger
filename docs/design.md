@@ -404,13 +404,35 @@ note on the coupling is `docs/basinledger-coupling.md` there.
   evaporation, infiltration, seepage, snow removed, outflow, flooding, the change in storage, the water between
   SWMM's runoff and routing clocks at midnight, and SWMM's own continuity error (`site:<name>:swmm_residual`). The pair
   closes by construction; SWMM's error is what it is, recorded, not corrected.
+- **The footprint (built Dec 1, 2026).** The site's land is SWMM's, so SWAT+ mustn't count it too. A study names,
+  for each SWAT+ HRU the site sits on, the area of it under the site (`footprint`, a CSV of hru and area_m2), or says
+  the land is outside SWAT+'s project (`footprint = "outside"`: cut out of its delineation, or above an inlet). With
+  SWAT+ as the surface model a site must say one or the other. Basin Ledger then hands the land over in the run's copy
+  (`swatplus.replace_land`):
+  - each HRU keeps its area, parameters and calibration, so SWAT+ computes it per area as before. Its routing unit
+    adds up its output times `frac x unit area / HRU area` (`ru_control.f90`), so the HRU's share (`rout_unit.ele`
+    frac) is set to make that factor the part outside the site;
+  - each aquifer the routing unit recharges loses the land routed to it (`aquifer.con` area), so its recharge per area
+    and its day stay as before;
+  - shrinking the HRU's own area was tried and refused: SWAT+ takes an HRU's channel length from its area
+    (`time_conc_init.f90`, `0.5 x sqrt(area / 2)`), so a smaller HRU also drains faster, and is no longer less of the
+    same land;
+  - the footprint's total is held to SWMM's subcatchments' area (`area_rtol`), and on the HRU recharge path each HRU's
+    source area is its routed part, so the study's map must leave the site's ground out;
+  - what the land does in SWAT+'s terms is booked beside what SWMM does with it, for comparison
+    (`site:<name>:swat_land:percolation` and `:et`, m3): SWAT+ still computes it, and routes none of it.
+
+  Checked on Osu_1hru with 3.25 of its 10 ha handed over, a year of SWAT+: the HRU's percolation and ET identical to the
+  byte every day, the aquifer's recharge per area within SWAT+'s float32, the channel's inflow 0.70 of the whole on
+  every day with flow, while rain on the channel itself, rightly, doesn't scale. Refused for now with a footprint:
+  `[groundwater_to_soil]`, `[irrigation]`, `[[land]]`, `[riparian_et]` and the whole-basin and recirculation outputs,
+  which read whole HRUs; and HRUs routed other than through a routing unit.
 - **Checks at start-up:** SWMM starts on the run's first day at 00:00 and runs long enough; every outfall has a route
   and every routed outfall exists; flooded water has a route or ponds; the map's areas match; the mapped cells are in
-  the recharge package.
+  the recharge package; the footprint's area matches SWMM's.
 - **Not built yet:**
-  - the footprint taken out of the surface model: a site sits beside SWAT+, so its area is added to the basin's (in
-    SWAT+, a routing unit of its own removed from the run's copy; under a replay, the footprint's share of its
-    catchment's output taken off afterward);
+  - the footprint under a NextGen replay (the footprint's share of its catchment's output taken off afterward: an
+    approximation, undecided);
   - sites under a NextGen replay;
   - outfall loads into SWAT+'s point sources (swatplus-bmi takes nitrate and soluble phosphorus; the mapping from
     SWMM's pollutants is a study's choice);

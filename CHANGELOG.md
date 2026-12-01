@@ -9,6 +9,12 @@
   as its own account. Start-up refuses an outfall without a route, flooded water with nowhere to go, a map whose areas
   differ from SWMM's, and a SWMM aquifer under a coupled MODFLOW 6. The synthetic example's `site.toml` couples a small
   campus to Osu_1hru and the synthetic aquifer. The footprint isn't taken out of the surface model yet.
+- A site's footprint (`[[sites]] footprint`, a CSV of SWAT+ HRUs and the area of each under the site, or "outside"):
+  the land is handed from SWAT+ to SWMM in the run's copy. Each HRU keeps its area, parameters and calibration; its
+  routing share (`rout_unit.ele`) and its aquifer's area (`aquifer.con`) are lowered by the site's land, so SWAT+
+  computes the same per area and routes only the land outside the site. With SWAT+ as the surface model a site must
+  state its footprint. `site.toml`'s campus now sits on 3.25 of Osu_1hru's 10 ha. The land's percolation and ET in
+  SWAT+'s terms are booked beside SWMM's (`site:<name>:swat_land:*`).
 - `recharge:received` is now paired with every sender (the surface model and each site), declared after the sites.
 - The surface model is optional (docs/components-and-links.md, round A). A run gives its own clock (`[run] start`
   and `days`) and can be MODFLOW 6 with users, a SWMM site alone, a site over MODFLOW 6 (its recharge through a

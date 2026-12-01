@@ -309,7 +309,9 @@ What holds from stage to stage, and is tested that way:
   Only a link that feeds back (the stream-aquifer exchange, groundwater into the soil, a user's rule) changes the
   models it feeds, and the ledger shows by how much.
 - **No land or water counted twice.** Every stage's areas add up: a site's footprint leaves the surface model when
-  the surface model is added (design.md's not-built list for sites), and the check at start-up refuses overlap.
+  the surface model is added (built Dec 1, 2026: design.md, "The footprint"; the user's SWAT+ project as calibrated,
+  its HRUs under the site keeping their area and parameters, their routing shares lowered in the run's copy), and the
+  start-up holds the footprint to SWMM's area.
 - **Each stage keeps its own record.** A stage is a config and its run; the next stage's config adds blocks to it.
   Comparing two stages is comparing two ledgers.
 

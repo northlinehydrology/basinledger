@@ -130,7 +130,9 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 - a nested SWMM site (`[[sites]]`, `basinledger[swmm]`): each outfall's water on a route into its channel the same day
   (its loads booked beside it), flooded water on a route, infiltration and pond seepage into MODFLOW 6's recharge on
   the cells under them, and SWMM's own balance booked term by term, its error as its own account. Every outfall must
-  have a route, and the site's area in the map is held to SWMM's. CSDMS's BMI conformance tests (bmi-tester) run on
+  have a route, and the site's area in the map is held to SWMM's. The site's land is handed from SWAT+ to SWMM in the
+  run's copy (`footprint`): the HRUs under it keep their area and calibration, and their routing units pass on only
+  the part outside the site, so no land is counted twice. CSDMS's BMI conformance tests (bmi-tester) run on
   the Python components Basin Ledger couples: the synthetic user, `CoolingWaterBmi` and `SwmmBmi`;
 - any of these models alone or with the others, the surface model optional (`[run] start` and `days` give the
   run's clock without one): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone. A study can be
@@ -156,8 +158,7 @@ Still to come ([docs/design.md](docs/design.md)):
 - SWAT+ built on the NextGen hydrofabric, for water quality on the same catchments;
 - AORC forcing;
 - USGS groundwater levels as observations;
-- for nested SWMM sites: the footprint taken out of the surface model (today a site sits beside it), sites under a
-  NextGen replay, outfall loads into SWAT+'s point sources, restarts, and SWMM's own aquifer linked to MODFLOW 6.
+- for nested SWMM sites: sites under a NextGen replay, outfall loads into SWAT+'s point sources, restarts, and SWMM's own aquifer linked to MODFLOW 6.
 
 ## How it works
 
