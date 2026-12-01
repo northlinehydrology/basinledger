@@ -190,7 +190,7 @@ class Basin:
                                     f"(uv run swatplus-bmi build --jobs 2)") from e
             if wrap_surface is not None:
                 self.swat = wrap_surface(self.swat)
-        else:
+        elif cfg.surface == "nextgen":
             from .coupling.nextgen import NgenReplay
             if ex or cfg.places_of_use or cfg.point_sources:
                 raise ValueError("a replayed NextGen run takes no surface routes or two-way exchange")
@@ -198,13 +198,24 @@ class Basin:
             self.swat.initialize(str(cfg.nextgen_run))
             channels = list(self.swat.ids)
             ex_channels = []
-        self.sw = S.Swat(self.swat)
-        units = self.swat.get_time_units()  # days since YYYY-MM-DD hh:mm:ss
-        self.start = dt.date.fromisoformat(units.split(" since ")[1].split()[0])
-        self.days = days or cfg.days or int(self.swat.get_end_time() - self.swat.get_start_time())
+        else:  # no surface model: the run's clock is [run] start and days (config.py refuses the links needing one)
+            self.swat = None
+            channels, ex_channels = [], []
+        self.sw = S.Swat(self.swat) if self.swat is not None else None
+        if self.swat is not None:
+            units = self.swat.get_time_units()  # days since YYYY-MM-DD hh:mm:ss
+            self.start = dt.date.fromisoformat(units.split(" since ")[1].split()[0])
+            if cfg.start is not None and cfg.start != self.start:
+                raise ValueError(f"[run] start is {cfg.start} and the surface model starts {self.start}: they must "
+                                 "agree (or leave [run] start out to take the surface model's)")
+            self.days = days or cfg.days or int(self.swat.get_end_time() - self.swat.get_start_time())
+        else:
+            self.start = cfg.start
+            self.days = days or cfg.days
         self.day = 0
         if saved:
-            self.swat.load_state(str(Path(restart) / "surface"))
+            if self.swat is not None:
+                self.swat.load_state(str(Path(restart) / "surface"))
             self.day = saved["day"]
         # weather into SWAT+'s gage records, from the first day it hasn't read (weather.py): a fresh run's first days
         # are already in its files; a restart keeps the warm-up's records up to then. A change is on the project's
@@ -256,8 +267,10 @@ class Basin:
                                   "state; [modflow6] storage gives it specific yield and storage",
                                   EX.TakeoverNote, stacklevel=2)
             if cfg.recharge_add:  # a model without recharge: a package of Basin Ledger's own on the map's cells,
-                # in each coupled model the map has cells in
-                for model, cells in self._map_cells(cfg).items():
+                # in each coupled model the map has cells in (without a surface model, the sites' maps' cells)
+                maps = ([cfg.recharge_map] if cfg.surface else
+                        [str(s.recharge_map) for s in cfg.sites if s.recharge_map is not None])
+                for model, cells in self._map_cells(cfg, maps).items():
                     for note in EX.add_recharge(ws, model, cfg.recharge_package, cells):
                         warnings.warn(f"{model}: {note}" if several else note, EX.TakeoverNote, stacklevel=2)
             if saved and not cfg.mf6_builder:
@@ -322,7 +335,8 @@ class Basin:
         self.aquifer_check = None
         self.gw_soil = None
         self.recharge = None
-        if self.mf6 is not None:
+        self._recharge_senders = []
+        if self.mf6 is not None and self.swat is not None:
             self._part("[recharge]", lambda: self._recharge(cfg, swat_dir, saved))
         wells = {}
         self._wells_left_out = set()  # a check's wells with a problem: listed once, not again by the users on them
@@ -516,12 +530,17 @@ class Basin:
         L.pair(k + "outflow", [k + f"outfall:{o}" for o in site.outfalls] + [k + "outflow_elsewhere"])
         L.zero(k + "outflow_elsewhere", atol=1e-6)
         if s.recharge_map is not None:
+            if self.mf6 is not None and self.swat is None and self.recharge is None:
+                self.recharge = RC.SitesRecharge(self.mf6, self.cfg.recharge_package)  # the sites' recharge alone
             if self.mf6 is None or self.recharge is None:
                 raise ValueError(f"site {s.name}: a recharge_map needs MODFLOW 6 and its [recharge] package")
             site.map_cells(self.mf6.node, self.mf6.cell_area)
+            if isinstance(self.recharge, RC.SitesRecharge):
+                self.recharge.add_site(site.map)
             nodes = set(self.mf6.package_nodes(self.cfg.recharge_package).tolist())
             off = sorted(set(site.map.node.tolist()) - nodes)
-            if off:
+            # a list package (RCH, not RCHA) has its entries only once its period is read: checked on the first day
+            if off and nodes:
                 raise ValueError(f"site {s.name}: {len(off)} mapped cells have no entry in MODFLOW 6's "
                                  f"{self.cfg.recharge_package} package")
             L.pair(k + "recharge:made", k + "recharge:sent")
@@ -562,6 +581,11 @@ class Basin:
         need = {"curtailment": "limit", "drawdown_limit": "limit", "dry_mode": "dry_mode"}.get(r["kind"])
         if users and need and need not in users_by_name[settings["user"]].control_vars:
             raise KeyError(f"rule {r.get('name')}: user {settings['user']!r} takes no {need!r} input")
+        if "channel" in settings and self.swat is None:
+            raise ValueError(f"rule {r.get('name', r['kind'])}: reads channel {settings['channel']!r}, and the run "
+                             "has no surface model")
+        if "cell" in settings and self.mf6 is None:
+            raise ValueError(f"rule {r.get('name', r['kind'])}: reads a cell's head, and the run has no [modflow6]")
         if "cell" in settings and self.mf6 is not None:
             self.mf6.node(*settings["cell"])  # the cell is checked now, not on the first day it's read
         self.rules.append(R.Rule(r.get("name", r["kind"]), fn, settings))
@@ -713,8 +737,9 @@ class Basin:
                 from .forcing import swatplus_inputs
                 series = swatplus_inputs(self.folder / "swatplus", u.forcing["station"], start, self.weather)
             else:
-                raise NotImplementedError(f"user {u.name}: forcing from {src!r} with a {self.cfg.surface} surface "
-                                          "model (nextgen with NextGen, swatplus with SWAT+; AORC is planned)")
+                raise NotImplementedError(f"user {u.name}: forcing from {src!r} with "
+                                          f"{f'a {self.cfg.surface}' if self.cfg.surface else 'no'} surface model "
+                                          "(nextgen with NextGen, swatplus with SWAT+; AORC is planned)")
             out.update({k: v for k, v in series.items() if k in takes})
         for k, v in (u.inputs or {}).items():
             if k not in takes:
@@ -723,26 +748,28 @@ class Basin:
         return out
 
     @staticmethod
-    def _map_cells(cfg: C.ExampleConfig) -> dict[str, list[tuple[int, ...]]]:
-        """The recharge map's cells, 0-based, in the grid's form, by model (a row's ``model``, or the first), for a
-        recharge package Basin Ledger adds."""
+    def _map_cells(cfg: C.ExampleConfig, maps: list[str] | None = None) -> dict[str, list[tuple[int, ...]]]:
+        """The recharge map's cells (or each of ``maps``'), 0-based, in the grid's form, by model (a row's ``model``,
+        or the first), for a recharge package Basin Ledger adds."""
         import csv
-        if cfg.recharge_map.startswith("all:") or not cfg.recharge_map:
+        maps = [cfg.recharge_map] if maps is None else maps
+        if not maps or any(m.startswith("all:") or not m for m in maps):
             raise ValueError("[recharge] add = true needs a map of cells (a CSV), not \"all:\"")
         coupled = [m.lower() for m in (cfg.mf6_models or [cfg.mf6_model])]
         out: dict[str, list[tuple[int, ...]]] = {}
-        with open(cfg.folder / cfg.recharge_map, newline="") as f:
-            for r in csv.DictReader(f):
-                model = ((r.get("model") or "").strip() or coupled[0]).lower()
-                if model not in coupled:
-                    raise ValueError(f"{cfg.recharge_map}: a row of model {model!r}, which isn't coupled")
-                if (r.get("row") or "").strip():
-                    cell = (int(r["layer"]), int(r["row"]), int(r["col"]))
-                elif (r.get("icell2d") or "").strip():
-                    cell = (int(r["layer"]), int(r["icell2d"]))
-                else:
-                    raise ValueError(f"{cfg.recharge_map}: [recharge] add = true needs cells, not nodes")
-                out.setdefault(model, []).append(cell)
+        for rows in maps:
+            with open(cfg.folder / rows, newline="") as f:
+                for r in csv.DictReader(f):
+                    model = ((r.get("model") or "").strip() or coupled[0]).lower()
+                    if model not in coupled:
+                        raise ValueError(f"{rows}: a row of model {model!r}, which isn't coupled")
+                    if (r.get("row") or "").strip():
+                        cell = (int(r["layer"]), int(r["row"]), int(r["col"]))
+                    elif (r.get("icell2d") or "").strip():
+                        cell = (int(r["layer"]), int(r["icell2d"]))
+                    else:
+                        raise ValueError(f"{rows}: [recharge] add = true needs cells, not nodes")
+                    out.setdefault(model, []).append(cell)  # add_recharge keeps each cell once
         return out
 
     def _area_map(self, spec: str, aquifers: list[str]) -> AreaMap:
@@ -872,7 +899,7 @@ class Basin:
 
     # ---------- one day ----------
     def _state(self) -> R.State:
-        q = self.sw.get(S.QOUT)
+        q = self.sw.get(S.QOUT) if self.sw is not None else np.zeros(0)
         heads = self.mf6.head() if self.mf6 is not None else None
 
         def head_at(c):
@@ -880,7 +907,8 @@ class Basin:
                 raise ValueError("a drawdown rule needs a [modflow6] model")
             return float(heads[self.mf6.node(*c)])
 
-        return R.State(day=self.day, flows=dict(zip(self.sw.names(S.QOUT), q)), head_at=head_at,
+        flows = dict(zip(self.sw.names(S.QOUT), q)) if self.sw is not None else {}
+        return R.State(day=self.day, flows=flows, head_at=head_at,
                        memory=self.rule_memory)
 
     def step(self):
@@ -942,7 +970,29 @@ class Basin:
         for site in self.sites:
             self._site_day(site, L, rt)
 
-        # 4. the surface model (SWAT+ live, or the next day of a NextGen run)
+        # 4. the surface model (SWAT+ live, or the next day of a NextGen run), where the run has one
+        if self.swat is not None:
+            self._surface_day(L, rt)
+
+        # 5. MODFLOW 6
+        if self.mf6 is not None:
+            self._modflow_day(L, rt)
+        rt.close_day()
+
+        # 6. outputs and checks
+        q = self.sw.get(S.QOUT) if self._ch_index or self._nexus else None  # a project of HRUs only has no channels
+        for c, i in self._ch_index.items():
+            self.series[f"flow:{c}"].append(float(q[i]))
+        for nx, idx in self._nexus.items():
+            self.series[f"flow:{nx}"].append(float(q[idx].sum()))
+        if self.out_heads:
+            h = self.mf6.head()
+            for n, node in self.out_heads:
+                self.series[f"head:{n}"].append(float(h[node]))
+        L.close_day()
+        self.day += 1
+
+    def _surface_day(self, L, rt):
         rt.apply_swat()
         gw_soil = getattr(self, "gw_soil", None)
         if gw_soil is not None:  # yesterday's groundwater, into the soil layers today
@@ -964,24 +1014,6 @@ class Basin:
             got = dict(zip(self.sw.names(S.GW_EXCHANGE), self.sw.get(S.GW_EXCHANGE) * DAY))
             self._exchanged = {c: got[c] for c in self.due}
 
-        # 5. MODFLOW 6
-        if self.mf6 is not None:
-            self._modflow_day(L, rt)
-        rt.close_day()
-
-        # 6. outputs and checks
-        q = self.sw.get(S.QOUT) if self._ch_index or self._nexus else None  # a project of HRUs only has no channels
-        for c, i in self._ch_index.items():
-            self.series[f"flow:{c}"].append(float(q[i]))
-        for nx, idx in self._nexus.items():
-            self.series[f"flow:{nx}"].append(float(q[idx].sum()))
-        if self.out_heads:
-            h = self.mf6.head()
-            for n, node in self.out_heads:
-                self.series[f"head:{n}"].append(float(h[node]))
-        L.close_day()
-        self.day += 1
-
     def _modflow_day(self, L, rt):
         self.mf6.prepare_day()
         if self.cfg.exchange and self.exchange is None:
@@ -997,10 +1029,12 @@ class Basin:
             rates = site.cell_rates(d, len(self.mf6.cell_area), self.mf6.cell_area)
             L.enter(f"site:{site.name}:recharge:sent", float(np.sum(rates * self.mf6.cell_area)))
             extra = rates if extra is None else extra + rates
-        sent = self.recharge.transfer(extra)
-        L.enter("recharge:sent", sent)
-        L.enter("recharge:made", self.recharge.made)
-        L.enter("recharge:by_the_map", sent - self.recharge.made)
+        if self.recharge is not None:
+            sent = self.recharge.transfer(extra)
+        if self.swat is not None and self.recharge is not None:  # the surface model's recharge
+            L.enter("recharge:sent", sent)
+            L.enter("recharge:made", self.recharge.made)
+            L.enter("recharge:by_the_map", sent - self.recharge.made)
         if self.aquifer_check is not None:
             L.enter("recharge:swat_aquifers", float(np.sum(self.sw.get(RC.RECHARGE) * DAY * self.aquifer_check)))
             L.enter("recharge:precision", float(np.sum(np.abs(self.sw.get(RC.PERCOLATION)) * DAY * self.aquifer_bound)))
@@ -1045,8 +1079,9 @@ class Basin:
                 for c, d in self.exchange.lake_lowered.items():
                     L.enter(f"exchange:{c}:lake_stage_lowered_m", d)
             self.exchange.end_day()
-        L.enter("recharge:received", self.recharge.received())
-        if isinstance(self.mf6, Models):  # each coupled model's share
+        if self.recharge is not None:
+            L.enter("recharge:received", self.recharge.received())
+        if isinstance(self.mf6, Models) and self.recharge is not None:  # each coupled model's share
             for v in self.mf6.views:
                 if v.has_package(self.cfg.recharge_package):
                     L.enter(f"recharge:received:{v.model.lower()}", float(v.simvals(self.cfg.recharge_package).sum()))
@@ -1193,7 +1228,7 @@ class Basin:
                     links.append(what)
 
             if p == self.cfg.recharge_package.upper() and self.recharge is not None:
-                take(np.ones(n, bool), "recharge from SWAT+")
+                take(np.ones(n, bool), "recharge from SWAT+" if self.swat is not None else "recharge from SWMM sites")
             for part in (getattr(ex, "parts", [ex]) if ex is not None else []):
                 if part.mf6 is mf and p == part.package.upper():
                     modes = [m for m, _ in part.modes.values()]
@@ -1273,7 +1308,8 @@ class Basin:
                         n = v.package_nodes(name)
                         cover[r.package] = EX.recharge_cover(share, np.where(n >= 0, n + off, n),
                                                              v.entry_multipliers(name), self.mf6.cell_area)
-        bad, notes = EX.problems(self.takeover, self.gw_soil is not None, cover)
+        bad, notes = EX.problems(self.takeover, self.gw_soil is not None, cover, surface=self.swat is not None,
+                                 linked=self.recharge is not None)
         # other groundwater models of the simulation: what crosses to one not coupled is water from or to outside;
         # between coupled models it stays inside the groundwater
         for v in views:
@@ -1387,7 +1423,8 @@ class Basin:
         if folder.exists():
             shutil.rmtree(folder)
         folder.mkdir(parents=True)
-        self.swat.save_state(str(folder / "surface"))
+        if self.swat is not None:
+            self.swat.save_state(str(folder / "surface"))
         if self.mf6 is not None:
             np.save(folder / "heads.npy", self.mf6.head())
             state = self.mf6.package_state()  # lakes' stages, multi-aquifer wells' heads (Modflow6.PACKAGE_STATE)
@@ -1453,7 +1490,8 @@ class Basin:
             site.finalize()
         if self.mf6 is not None:
             self.mf6.finalize()
-        self.swat.finalize()
+        if self.swat is not None:
+            self.swat.finalize()
 
     @classmethod
     def check(cls, cfg: C.ExampleConfig, users: bool = True, run: str = "check", prepare=None,

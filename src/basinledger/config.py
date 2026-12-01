@@ -9,6 +9,10 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     [run]
     folder = "../../runs/synthetic"     # each run copies the models here
     days = 0                            # 0: the SWAT+ project's whole period
+    # start = 2010-01-01                # the run's first day; with a surface model, its start (and the default)
+
+    The surface model is optional (docs/components-and-links.md): a run of MODFLOW 6, SWMM sites or water users
+    without one gives [run] start and days, and the links that need a surface model are refused.
 
     [swatplus]                          # the surface model: SWAT+, stepped live through swatplus-bmi
     project = "{swatplus_refdata}/Osu_1hru"
@@ -159,6 +163,7 @@ or ``~/repos/nextgen-michigan``).
 
 from __future__ import annotations
 
+import datetime as dt
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -285,10 +290,14 @@ class ExampleConfig:
     irrigation: dict[str, list[tuple[str, float]]] | None = None  # HRU -> its wells and shares (coupling/irrigation.py)
     lakes: list = field(default_factory=list)  # LakeConfig: a SWAT+ reservoir coupled to a LAK lake (coupling/lakes.py)
     sites: list = field(default_factory=list)  # SiteConfig: a nested SWMM site (coupling/swmm.py)
+    start: dt.date | None = None  # [run] start: the run's first day (the surface model's start if not given)
 
     @property
-    def surface(self) -> str:
-        return "nextgen" if self.nextgen_run else "swatplus"
+    def surface(self) -> str | None:
+        """The surface model, "swatplus" or "nextgen", or None for a run without one."""
+        if self.nextgen_run:
+            return "nextgen"
+        return "swatplus" if self.swat_project else None
 
     @property
     def has_modflow6(self) -> bool:
@@ -297,7 +306,7 @@ class ExampleConfig:
     @property
     def models(self) -> list[str]:
         """The hydrologic models a run of this example uses, for its calibration status."""
-        return [self.surface] + (["modflow6"] if self.has_modflow6 else [])
+        return ([self.surface] if self.surface else []) + (["modflow6"] if self.has_modflow6 else [])
 
     @property
     def folder(self) -> Path:
@@ -344,8 +353,28 @@ def load(path: str | Path) -> ExampleConfig:
     for key, known in (("length_units", METERS), ("time_units", DAYS)):
         if key in mf and mf[key] not in known:
             raise ValueError(f"{path}: [modflow6] {key} = {mf[key]!r}; one of {', '.join(known)}")
-    if ("swatplus" in c) == ("nextgen" in c):
-        raise ValueError(f"{path}: needs one surface model, [swatplus] or [nextgen]")
+    if "swatplus" in c and "nextgen" in c:
+        raise ValueError(f"{path}: one surface model, [swatplus] or [nextgen], not both")
+    run = c.get("run", {})
+    start = run.get("start")
+    if start is not None:
+        if isinstance(start, dt.datetime) or not isinstance(start, dt.date):
+            raise ValueError(f"{path}: [run] start is a date (start = 2010-01-01); got {start!r}")
+    if "swatplus" not in c and "nextgen" not in c:
+        # no surface model: the run's clock is its own, and every link to a surface model is refused here
+        if start is None or not int(run.get("days", 0)) > 0:
+            raise ValueError(f"{path}: a run without a surface model gives [run] start and days")
+        needs = [s for s in ("exchange", "rivers", "transport", "weather", "groundwater_to_soil", "irrigation", "lakes")
+                 if s in c]
+        if needs:
+            raise ValueError(f"{path}: {', '.join(f'[{s}]' for s in needs)} need a surface model ([swatplus] or "
+                             "[nextgen]); this run has none")
+        rch_left = set(c.get("recharge", {})) - {"package", "add"}
+        if rch_left:
+            raise ValueError(f"{path}: without a surface model, [recharge] names only the package the sites' recharge "
+                             f"goes to (package, add); {sorted(rch_left)} map a surface model's recharge")
+        if "recharge" in c and not c.get("sites"):
+            raise ValueError(f"{path}: [recharge] without a surface model is for [[sites]]' recharge; this run has none")
     sw = c.get("swatplus", {})
     rch = c.get("recharge", {})
     if rch.get("source", "aquifer") not in ("aquifer", "hru"):
@@ -440,6 +469,7 @@ def load(path: str | Path) -> ExampleConfig:
         path=path, name=c["name"], description=c.get("description", ""),
         run_folder=_path(base, c.get("run", {}).get("folder", f"runs/{c['name']}")),
         days=int(c.get("run", {}).get("days", 0)),
+        start=start,
         swat_project=_path(base, sw["project"]) if sw else None,
         mf6_builder=mf.get("builder"),
         mf6_workspace=_path(base, mf["workspace"]) if mf.get("workspace") else None,

@@ -114,16 +114,39 @@ def recharge_cover(share: np.ndarray, nodes: np.ndarray, mult: np.ndarray,
 
 
 def problems(rows: list[PackageRole], groundwater_to_soil: bool,
-             cover: dict[str, tuple[int, int, int]] | None = None) -> tuple[list[str], list[str]]:
+             cover: dict[str, tuple[int, int, int]] | None = None, surface: bool = True,
+             linked: bool = True) -> tuple[list[str], list[str]]:
     """What the model's own packages would count twice (problems), and what a reviewer should know (notes).
     ``cover``: for each recharge package left as the model's, ``recharge_cover``'s (entries, cells over, cells
     shared, area recharged twice). On ground SWAT+'s recharge doesn't cover (a catchment outside SWAT+'s project) the
     package's recharge is the model's, booked as water from outside, and on a cell SWAT+ covers in part it may stand
     for the rest (its auxiliary multiplier the rest's share); where SWAT+'s share and its own add up to more than the
     cell, that ground is recharged twice, which is refused. Without ``cover`` (no recharge link) a recharge package
-    left as the model's is refused, as SWAT+'s recharge can't be told apart."""
+    left as the model's is refused, as SWAT+'s recharge can't be told apart.
+
+    A run without a surface model (``surface=False``, docs/components-and-links.md): its recharge link, if any, is the
+    SWMM sites' (``cover`` against their maps), and with none (``linked=False``) the model's own recharge and UZF are
+    simply the model's, booked as water from outside."""
     bad, notes = [], []
     cover = cover or {}
+    if not surface:
+        src = "the sites' recharge"
+        for r in rows:
+            if r.taken:
+                continue
+            if r.type in ("rch", "uzf") and r.package in cover and cover[r.package][1] > 0:
+                _, over, _, twice = cover[r.package]
+                bad.append(f"{r.package}: the model's own recharge on {over} cells {src} also covers "
+                           f"({twice:.0f} m2 recharged twice); leave it off the sites' cells in the run's copy")
+            elif r.type == "uzf" and linked:
+                bad.append(f"{r.package}: UZF takes infiltration of its own, and {src} is added to it; leave UZF off "
+                           "the sites' cells")
+            elif r.type in ("rch", "uzf"):
+                notes.append(f"{r.package}: recharge left as the model's"
+                             f"{' off ' + src if linked else ''}, booked as water from outside")
+            elif r.type == "evt":
+                notes.append(f"{r.package}: groundwater ET stays the model's (EVT)")
+        return bad, notes
     for r in rows:
         if r.taken:
             continue

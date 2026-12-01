@@ -40,13 +40,17 @@ def kind(route: str) -> tuple[str, str]:
 class Router:
     def __init__(self, swat: S.Swat, mf6, wells: dict[str, tuple[str, int]], ledger):
         self.swat, self.mf6, self.wells, self.ledger = swat, mf6, wells, ledger
-        self.places = swat.names(S.DEMAND) if swat.has(S.DEMAND) else []
-        self.points = swat.names(S.POINT) if swat.has(S.POINT) else []
+        self.places = swat.names(S.DEMAND) if swat is not None and swat.has(S.DEMAND) else []
+        self.points = swat.names(S.POINT) if swat is not None and swat.has(S.POINT) else []
         self.req: dict[str, float] = defaultdict(float)
         self.used: set[str] = set()
 
     def check(self, route: str):
         k, name = kind(route)
+        if k.startswith("swat:") and self.swat is None:
+            raise ValueError(f"route {route!r} needs a surface model ([swatplus]); this run has none")
+        if k == "well" and self.mf6 is None:
+            raise ValueError(f"route {route!r} needs a [modflow6] model; this run has none")
         known = {"well": self.wells, "swat:place_of_use": self.places, "swat:point_source": self.points}.get(k)
         if known is not None and name not in known:
             raise KeyError(f"route {route!r}: no {k} named {name!r}")

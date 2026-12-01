@@ -86,3 +86,56 @@ class RechargeLink:
     def received(self) -> float:
         """Volume the recharge package took in on the day just solved, m3."""
         return float(self.mf6.simvals(self.package).sum())
+
+
+class SitesRecharge:
+    """Recharge from nested SWMM sites alone, for a run with MODFLOW 6 and no surface model (docs/components-and-links.md).
+
+    Basin Ledger sets the whole package it's given, so every entry of that package must be on a site's mapped cell:
+    a package of the model's own with entries elsewhere would have them set to zero. A package of the sites' own
+    (``[recharge] add = true``, on the sites' cells) is the usual way. ``map`` is every site's map together, for the
+    start-up's check that none of the model's own recharge falls on the same cells (coupling/existing.py)."""
+
+    def __init__(self, mf6: Modflow6, package: str):
+        self.mf6, self.package = mf6, package
+        self.made = 0.0
+        self.map: AreaMap | None = None
+
+    def add_site(self, amap: AreaMap):
+        if self.map is None:
+            self.map = AreaMap(list(amap.objects), amap.obj.copy(), amap.node.copy(), amap.area.copy())
+        else:
+            m = self.map
+            self.map = AreaMap(m.objects + list(amap.objects), np.concatenate([m.obj, amap.obj + len(m.objects)]),
+                               np.concatenate([m.node, amap.node]), np.concatenate([m.area, amap.area]))
+
+    def transfer(self, extra: np.ndarray | None = None) -> float:
+        """Set the sites' recharge (m d-1 per cell) for the day. Nothing comes from a surface model: returns 0."""
+        if not getattr(self, "_checked", False):
+            self.check_package()
+            self._checked = True
+        cells = np.zeros(len(self.mf6.cell_area)) if extra is None else extra
+        self.mf6.set_recharge(self.package, cells)
+        return 0.0
+
+    def check_package(self):
+        nodes = self.mf6.package_nodes(self.package)
+        nodes = nodes[nodes >= 0]
+        unmapped = np.setdiff1d(np.unique(self.map.node), nodes)
+        if len(unmapped):
+            raise ValueError(f"{len(unmapped)} of the sites' mapped cells have no entry in MODFLOW 6's {self.package} "
+                             "package")
+        off = np.setdiff1d(nodes, self.map.node)
+        if len(off):
+            raise ValueError(f"MODFLOW 6's {self.package} package has {len(off)} entries off the sites' mapped cells, "
+                             "which Basin Ledger would set to zero: give the sites a package of their own "
+                             "([recharge] add = true)")
+        if len(np.unique(nodes)) != len(nodes):
+            raise ValueError(f"MODFLOW 6's {self.package} package has cells with more than one entry; Basin Ledger "
+                             "sets one rate per cell")
+        if self.mf6.aux_multiplier(self.package):
+            raise ValueError(f"MODFLOW 6's {self.package} package has an auxiliary multiplier; Basin Ledger sets "
+                             "the rate itself")
+
+    def received(self) -> float:
+        return float(self.mf6.simvals(self.package).sum())
