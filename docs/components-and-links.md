@@ -2,7 +2,8 @@
 
 Status: direction agreed (Andrew, Dec 1, 2026). Round A, a universal driver with the surface model optional, is
 built on the `universal-driver` branch and held from merging until it makes sense against the Rappahannock study
-(Andrew, Dec 1). Rounds B, C and D (each model at its own step, section 7) aren't built. Build the combinations that make sense for a study, not every subset for
+(Andrew, Dec 1). Round D's first case (MODFLOW 6 at its own steps under daily SWAT+, one-way links) is built on
+the same branch (Round D as built, below). Rounds B and C aren't built. Build the combinations that make sense for a study, not every subset for
 its own sake (Which combinations, below). The SWMM site (`[[sites]]`, design.md) is built to today's structure and carries
 over; only how it registers changes.
 
@@ -337,6 +338,30 @@ pins to it, only when that makes sense against the Rappahannock study.
 - Checked: every synthetic example's ledger and series identical to before, to the byte (15 days each), now a repo
   test against recorded references (`tests/test_golden.py`, testing.md tier 2a); the four new examples; the site's own
   accounts identical alone, over MODFLOW 6 and beside SWAT+.
+
+## Round D as built (Dec 1, 2026, `universal-driver`)
+
+- `[modflow6] steps = "own"` (default `"daily"`, as before). `timesteps.own_steps` reads each step's length in whole
+  days from TDIS. Periods that aren't whole days end on the nearest day, as `daily_steps` does, and the run's copy
+  says so. A period whose steps don't fall on whole days, or adaptive time stepping, is refused.
+- Each day the recharge (the surface model's and the sites') and the wells' requests are booked and held
+  (`RechargeLink.hold`, `Router.hold_wells`). On the step's last day MODFLOW 6 is prepared for the step, the held
+  volumes are set as the step's mean rates, and the step is solved. `Modflow6.step_days` makes its flows read as the
+  step's volumes.
+- What's held is its own account (`recharge:held_change`, `route:well:<n>:held_change`), so every pair closes every
+  day: what was sent equals what was received plus the change in what's held
+  (`recharge:sent_to_groundwater`).
+- Refused with own steps: the exchange, rivers, transport, groundwater into the soil, irrigation, lakes, several
+  groundwater models, multi-aquifer wells, restarts and saving. Rules reading heads need
+  `rules_on_step_heads = true`.
+- Heads in the outputs are on each step's last day, and empty between: no number is made up for days the model
+  didn't solve.
+- Checked (`tests/test_own_steps.py`, `examples/synthetic/monthly.toml`): over 90 days, three monthly steps take
+  the same recharge and pumping as the daily run, month by month and in total, with nothing left held. SWAT+'s side is
+  identical to the daily run's. MODFLOW 6's budget closes on each step. The daily path stays byte-identical to the
+  reference runs, and the monthly run has a reference of its own.
+- Not yet: outputs at each model's own step beyond heads (SWMM's reporting step), feedback links at a coarse step on
+  purpose, and a real study's monthly model.
 
 ## Still open, for when it's built
 

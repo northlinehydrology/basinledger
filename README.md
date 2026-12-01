@@ -78,6 +78,8 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   run's clock without one): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone. A study can be
   built piece by piece, each stage a run that works, and a one-way link leaves the model upstream of it unchanged
   ([docs/components-and-links.md](docs/components-and-links.md));
+- MODFLOW 6 at its own steps (monthly, say) under daily SWAT+ (`[modflow6] steps = "own"`): recharge and pumping held
+  each day and handed over at the step's end, the ledger closing every day;
 - calibration parameters written into a run's copy of the models' files: SWAT+ through its own `calibration.cal`
   (swatplus-bmi 0.9.0), MODFLOW 6 as multipliers on package values everywhere, by layer or by zone; and PEST++ IES
   files with Basin Ledger's forward model as the model command;

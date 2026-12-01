@@ -19,6 +19,12 @@
   series are identical to before, and the site's own accounts are identical alone, over MODFLOW 6 and beside SWAT+
   (`tests/test_components.py`). New synthetic examples: `groundwater.toml`, `site_alone.toml`,
   `site_groundwater.toml`, `users_alone.toml`.
+- MODFLOW 6 at its own steps (`[modflow6] steps = "own"`; docs/components-and-links.md, round D): a monthly or
+  seasonal model runs as it was built, under daily SWAT+. Its recharge and wells are held each day and set as the
+  step's mean rates at the step's end, with what's held booked so every pair closes daily. Over 90 days the synthetic
+  monthly model (`monthly.toml`) takes the same recharge and pumping as the daily run. Links that feed back each day
+  are refused at own steps, and rules reading heads must say they accept heads held from the last step. The default
+  stays `"daily"`, and every existing example is byte-identical.
 - Reference runs (`tests/golden.py`, `tests/test_golden.py`): every synthetic example's ledger and series for 15 days,
   identical to the byte to the reference for the platform (`tests/golden/darwin-arm64/`). A reference carries the
   libmf6 and SWAT+ binaries' hashes and the computing packages' versions, and the test skips, naming what differs, on
