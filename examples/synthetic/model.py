@@ -64,31 +64,42 @@ LAKE_CONDUCTANCE = 10.0  # m2 d-1 per cell [A]
 
 def build_small(workspace: str | Path, days: int, start: dt.date, drain_elevation: float | None = None,
                 transport: dict | None = None, top: float = 100.0, soil: str | None = None,
-                soil_conductance: float = 10.0, lake_stage: float | None = None) -> Path:
+                soil_conductance: float = 10.0, lake_stage: float | None = None,
+                weathering: dict | None = None, stream_sources: bool = False, upper: float | None = None,
+                newton: bool = False, strt: float = RIVER_STAGE) -> Path:
     """A 10 ha aquifer under Osu_1hru for the two-way exchange: 10 x 10 cells, the river along the west edge.
     Thinner and less permeable than the large grid so the river can lose water when the well pumps hard.
     ``drain_elevation``: seepage cells (a drain) along the second column at that elevation, for the coupled drains'
-    tests. ``transport``: species -> ``add_transport`` settings (porosity, dispersivity, strt, sorption), a transport
-    model per species with recharge and the river as its sources. ``top`` and ``soil``: land surface (m) and a
+    tests. ``transport``: species -> ``add_transport`` settings (porosity, dispersivity, strt, sorption, decay), a
+    transport model per species with recharge and the river as its sources; ``stream_side = true`` adds the mass
+    sources on the river's, drains' and lake's cells the stream side puts a loss's mass back through. ``top`` and ``soil``: land surface (m) and a
     package named "soil" on every cell for groundwater up into the soil, a drain ("drn", conductance
     ``soil_conductance`` m2 d-1 [A], elevation set by Basin Ledger each day) or a well ("wel", gwflow's rule).
     ``lake_stage``: a lake on LAKE_CELLS at that fixed surface (m), a RIV package named "lakes", for the coupled
-    lakes' tests."""
+    lakes' tests. ``weathering``: species -> kg per m3 of aquifer a year, a mass source in every cell of its transport
+    model (salt.add_weathering) [A]. ``stream_sources``: each transport model's source for the river's losses, for
+    [salt] (salt.add_stream_sources). ``upper``: a second layer below a thin convertible top one whose bottom is at
+    that elevation (m), so the top layer is dry where the water table is below it (the river then in the second
+    layer); ``newton``: the Newton-Raphson
+    formulation, which keeps dry cells active with no water (as the Virginia study's model has them), for weathering's
+    tests in dry cells. ``strt``: the starting head (m), the river's stage unless given."""
     ws = Path(workspace)
     sim = flopy.mf6.MFSimulation(sim_name="synthetic_small", sim_ws=ws, exe_name="mf6")
     flopy.mf6.ModflowTdis(sim, time_units="days", start_date_time=start.isoformat(),
                           nper=1, perioddata=[(float(days), days, 1.0)])
     flopy.mf6.ModflowIms(sim, complexity="simple", outer_dvclose=1e-8, inner_dvclose=1e-10,
-                         rcloserecord=[1e-8, "strict"])
-    gwf = flopy.mf6.ModflowGwf(sim, modelname="gwf", save_flows=True)
-    flopy.mf6.ModflowGwfdis(gwf, length_units="meters", nlay=1, nrow=10, ncol=10, delr=SMALL_CELL, delc=SMALL_CELL,
-                            top=top, botm=70.0)
-    flopy.mf6.ModflowGwfnpf(gwf, icelltype=0, k=2.0)
+                         rcloserecord=[1e-8, "strict"], **({"linear_acceleration": "bicgstab"} if newton else {}))
+    gwf = flopy.mf6.ModflowGwf(sim, modelname="gwf", save_flows=True, **({"newtonoptions": "newton"} if newton else {}))
+    nlay = 1 if upper is None else 2
+    flopy.mf6.ModflowGwfdis(gwf, length_units="meters", nlay=nlay, nrow=10, ncol=10, delr=SMALL_CELL,
+                            delc=SMALL_CELL, top=top, botm=70.0 if upper is None else [upper, 70.0])
+    flopy.mf6.ModflowGwfnpf(gwf, icelltype=0 if upper is None else [1, 0], k=2.0)
     flopy.mf6.ModflowGwfsto(gwf, iconvert=1, sy=0.15, ss=1e-5, transient={0: True})
-    flopy.mf6.ModflowGwfic(gwf, strt=RIVER_STAGE)
+    flopy.mf6.ModflowGwfic(gwf, strt=strt)
     flopy.mf6.ModflowGwfrcha(gwf, recharge=0.0, pname="rch")
     flopy.mf6.ModflowGwfwel(gwf, stress_period_data={0: [(SMALL_WELL, 0.0)]}, pname="wel")
-    flopy.mf6.ModflowGwfriv(gwf, stress_period_data={0: [((0, r, 0), RIVER_STAGE, 20.0, RIVER_STAGE - 2.0)
+    river = 0 if upper is None else 1  # below a top layer that's dry at the river's stage
+    flopy.mf6.ModflowGwfriv(gwf, stress_period_data={0: [((river, r, 0), RIVER_STAGE, 20.0, RIVER_STAGE - 2.0)
                                                          for r in range(10)]}, pname="riv")
     if drain_elevation is not None:
         flopy.mf6.ModflowGwfdrn(gwf, stress_period_data={0: [((0, r, 1), drain_elevation, 5.0) for r in range(10)]},
@@ -108,8 +119,63 @@ def build_small(workspace: str | Path, days: int, start: dt.date, drain_elevatio
                            saverecord=[("HEAD", "ALL"), ("BUDGET", "ALL")], printrecord=[("BUDGET", "ALL")])
     if transport:
         from basinledger.coupling.transport import add_transport
+        from basinledger.salt import add_stream_sources, add_weathering
         for species, settings in transport.items():
-            add_transport(sim, gwf, species, sources=[("rch", species), ("riv", species)], **settings)
+            settings = dict(settings)
+            if settings.pop("stream_side", False):  # mass sources on the river's cells (stage 2)
+                settings["stream_mass"] = (["riv"] + (["drn"] if drain_elevation is not None else [])
+                                           + (["lakes"] if lake_stage is not None else []))
+            gwt = add_transport(sim, gwf, species, sources=[("rch", species), ("riv", species)], **settings)
+            if (weathering or {}).get(species):
+                add_weathering(gwt, weathering[species])
+            if stream_sources:
+                add_stream_sources(gwt, gwf, ["riv"] + (["lakes"] if lake_stage is not None else []))
+    sim.write_simulation(silent=True)
+    return ws
+
+
+COLUMN_CELL = 100_000.0 ** 0.5  # m: one cell of 10 ha, Osu_1hru's HRU
+
+
+def build_column(workspace: str | Path, days: int, start: dt.date, top: float, stages: list[float],
+                 conductance: float = 1e5, river_conductance: float = 1.0, soil_conductance: float = 1e4,
+                 thickness: float = 20.0, stages_from: str | dt.date | None = None) -> Path:
+    """One cell under Osu_1hru's one HRU, for the water-table link's single-column tests: ``top`` is the soil
+    profile's bottom (the HRU's land surface less its profile depth), a drain named "soil" on it at ``top``
+    (conductance ``soil_conductance`` m2 d-1 [A]), and the head driven by a general head boundary whose stage
+    follows ``stages`` (m, one per day, linear between them; conductance m2 d-1 [A]). A river at the cell, at the
+    first stage with a small conductance, for the two-way exchange the link needs; recharge and a well as the
+    driver sets them. ``stages_from``: the date of ``stages[0]``, so a model built for a restart's days takes up the
+    series on its own first day (the run's start unless given)."""
+    ws = Path(workspace)
+    river_stage = stages[0]  # the series' first stage, a restart's model too
+    if stages_from is not None:
+        stages = stages[(start - dt.date.fromisoformat(str(stages_from))).days:]
+    sim = flopy.mf6.MFSimulation(sim_name="column", sim_ws=ws, exe_name="mf6")
+    flopy.mf6.ModflowTdis(sim, time_units="days", start_date_time=start.isoformat(),
+                          nper=1, perioddata=[(float(days), days, 1.0)])
+    # one cell, flows of thousands of m3 a day at heads near 350 m: closed to 1e-6 m and 1e-4 m3 d-1 [A]
+    flopy.mf6.ModflowIms(sim, complexity="simple", outer_dvclose=1e-6, inner_dvclose=1e-8,
+                         rcloserecord=[1e-4, "strict"])
+    gwf = flopy.mf6.ModflowGwf(sim, modelname="gwf", save_flows=True)
+    flopy.mf6.ModflowGwfdis(gwf, length_units="meters", nlay=1, nrow=1, ncol=1, delr=COLUMN_CELL,
+                            delc=COLUMN_CELL, top=top, botm=top - thickness)
+    flopy.mf6.ModflowGwfnpf(gwf, icelltype=0, k=2.0)
+    flopy.mf6.ModflowGwfsto(gwf, iconvert=1, sy=0.15, ss=1e-5, transient={0: True})
+    flopy.mf6.ModflowGwfic(gwf, strt=stages[0])
+    flopy.mf6.ModflowGwfrcha(gwf, recharge=0.0, pname="rch")
+    flopy.mf6.ModflowGwfwel(gwf, stress_period_data={0: [((0, 0, 0), 0.0)]}, pname="wel")
+    flopy.mf6.ModflowGwfriv(gwf, stress_period_data={0: [((0, 0, 0), river_stage, river_conductance,
+                                                          top - thickness + 1.0)]}, pname="riv")
+    ghb = flopy.mf6.ModflowGwfghb(gwf, stress_period_data={0: [((0, 0, 0), "stage", conductance)]}, pname="ghb",
+                                  filename="gwf.ghb")
+    ghb.ts.initialize(filename="gwf.ghb.ts", time_series_namerecord="stage", interpolation_methodrecord="linear",
+                      timeseries=[(float(d), float(v)) for d, v in enumerate(stages)]
+                      + [(float(days), float(stages[-1]))] * (len(stages) <= days))
+    flopy.mf6.ModflowGwfdrn(gwf, stress_period_data={0: [((0, 0, 0), top, soil_conductance)]}, pname="soil",
+                            filename="gwf.soil.drn")
+    flopy.mf6.ModflowGwfoc(gwf, budget_filerecord="gwf.cbc", head_filerecord="gwf.hds",
+                           saverecord=[("HEAD", "ALL"), ("BUDGET", "ALL")], printrecord=[("BUDGET", "ALL")])
     sim.write_simulation(silent=True)
     return ws
 
@@ -200,11 +266,12 @@ def small_disv_well(refine: bool = True) -> tuple[int, int]:
 
 
 def build_small_disv(workspace: str | Path, days: int, start: dt.date, refine: bool = True,
-                     transport: dict | None = None) -> Path:
+                     transport: dict | None = None, weathering: dict | None = None,
+                     stream_sources: bool = False) -> Path:
     """``build_small`` on a vertex grid (DISV, ``small_disv_grid``), for the coupling's tests on refined grids: the
     same aquifer, area, river stage and bottom, the river's conductance per metre of river (20 m2 d-1 per 31.6 m
     cell) and the well in ``small_disv_well``. With ``refine = False`` it is ``build_small``'s grid cell for cell.
-    ``transport`` as in ``build_small``."""
+    ``transport``, ``weathering`` and ``stream_sources`` as in ``build_small``."""
     ws = Path(workspace)
     cells = small_disv_grid(refine)
     points = sorted({v for c in cells for v in c["vertices"]})
@@ -231,8 +298,16 @@ def build_small_disv(workspace: str | Path, days: int, start: dt.date, refine: b
                            saverecord=[("HEAD", "ALL"), ("BUDGET", "ALL")], printrecord=[("BUDGET", "ALL")])
     if transport:
         from basinledger.coupling.transport import add_transport
+        from basinledger.salt import add_stream_sources, add_weathering
         for species, settings in transport.items():
-            add_transport(sim, gwf, species, sources=[("rch", species), ("riv", species)], **settings)
+            settings = dict(settings)
+            if settings.pop("stream_side", False):  # mass sources on the river's cells (stage 2)
+                settings["stream_mass"] = ["riv"]
+            gwt = add_transport(sim, gwf, species, sources=[("rch", species), ("riv", species)], **settings)
+            if (weathering or {}).get(species):
+                add_weathering(gwt, weathering[species])
+            if stream_sources:
+                add_stream_sources(gwt, gwf, ["riv"])
     sim.write_simulation(silent=True)
     return ws
 

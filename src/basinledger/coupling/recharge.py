@@ -54,16 +54,18 @@ class RechargeLink:
 
     def transfer(self, extra: np.ndarray | None = None) -> float:
         """Read the day's recharge from SWAT+ (after its update) and set it in MODFLOW 6 (after prepare_day).
-        ``extra``: more recharge on the same cells, m d-1 per cell (a nested site's infiltration, coupling/swmm.py),
-        set with it; the driver books it as its own sender. Returns the volume sent from the surface model, m3."""
+        Returns the volume sent, m3. ``extra``: m3 per cell added to the cells' recharge, and not in what's returned
+        (groundwater SWAT+'s soil didn't take, under ``[groundwater_to_soil] rule = "water_table"``; a nested site's
+        infiltration and seepage, coupling/swmm.py); the driver books each as its own sender."""
         self.swat.get_value(self.var, self._buf)
         rate = self._buf.astype(np.float64) * DAY  # m d-1 per aquifer
+        self.rate = rate  # kept for the mass that goes with it (coupling/surface_mass.py)
         if not getattr(self, "_checked", False):
             self.check_package()
             self._checked = True
         cells = self.map.to_cells(rate, self.mf6.cell_area)
         if extra is not None:
-            cells = cells + extra
+            cells = cells + np.asarray(extra, float) / self.mf6.cell_area
         self.mf6.set_recharge(self.package, cells)
         self.made = float(np.sum(rate * self.source_area))  # what the surface model made, one day
         return self.map.volume(rate)  # one day
@@ -73,9 +75,10 @@ class RechargeLink:
         ``release``. Returns the volume sent from the surface model, m3, as ``transfer`` does."""
         self.swat.get_value(self.var, self._buf)
         rate = self._buf.astype(np.float64) * DAY
+        self.rate = rate
         cells = self.map.to_cells(rate, self.mf6.cell_area)
         if extra is not None:
-            cells = cells + extra
+            cells = cells + np.asarray(extra, float) / self.mf6.cell_area
         self.held = cells if getattr(self, "held", None) is None else self.held + cells
         self.made = float(np.sum(rate * self.source_area))
         return self.map.volume(rate)
@@ -136,16 +139,18 @@ class SitesRecharge:
                                np.concatenate([m.node, amap.node]), np.concatenate([m.area, amap.area]))
 
     def transfer(self, extra: np.ndarray | None = None) -> float:
-        """Set the sites' recharge (m d-1 per cell) for the day. Nothing comes from a surface model: returns 0."""
+        """Set the sites' recharge (``extra``, m3 per cell) for the day. Nothing comes from a surface model: returns 0."""
         if not getattr(self, "_checked", False):
             self.check_package()
             self._checked = True
-        cells = np.zeros(len(self.mf6.cell_area)) if extra is None else extra
+        cells = (np.zeros(len(self.mf6.cell_area)) if extra is None
+                 else np.asarray(extra, float) / self.mf6.cell_area)
         self.mf6.set_recharge(self.package, cells)
         return 0.0
 
     def hold(self, extra: np.ndarray | None = None) -> float:
-        cells = np.zeros(len(self.mf6.cell_area)) if extra is None else extra
+        cells = (np.zeros(len(self.mf6.cell_area)) if extra is None
+                 else np.asarray(extra, float) / self.mf6.cell_area)
         self.held = cells if getattr(self, "held", None) is None else self.held + cells
         return 0.0
 

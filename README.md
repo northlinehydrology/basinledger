@@ -30,40 +30,98 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.10.1).** Built and tested:
+**Status: early (0.24.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
-- routes: MODFLOW 6 wells, SWAT+ water allocation intakes and point sources, outfalls, water from and to outside the
-  basin;
-- the utility chain: sources, losses, sewer, plant outfall;
+- routes: MODFLOW 6 wells, SWAT+ water allocation intakes (on any channel or reservoir, several to one served senior
+  first, with swatplus-bmi 0.14.0; a user drawing from one returns only what it got, the next day) and point sources,
+  outfalls, returns to the ground (an aquifer cell: septic drainfields, leaks), water from and to outside the basin;
+- water systems (towns as systems): sources by share or priority (reuse of a plant's effluent among them), customers
+  by class with daily or monthly demand, losses and leaks, sewer, septic and consumption, the plant's outfall, a
+  shortfall scaling the day and returns the next day;
 - feedback rules: curtailment, dry mode, drawdown limit;
 - SWAT+ recharge into MODFLOW 6 (one-way), per aquifer or HRU by HRU (each HRU's percolation on the cells under its
   ground, from swatplus-bmi 0.6.0), and the two-way stream-aquifer exchange through MODFLOW 6's river, drain or
   streamflow routing (SFR) packages, with SFR's reaches built from SWAT+'s channel lines, and lakes at a fixed stage
-  coupled through their outlet channels;
+  coupled through their outlet channels; a floor under a river stage set from SWAT+'s depth, cell by cell from a
+  column of the rivers' map (`[rivers] stage_floor`), for main stems whose bottom sits below the surveyed surface;
 - MODFLOW 6 on a structured grid (DIS) or a vertex grid (DISV, such as a quadtree refined around a site): maps, wells,
-  head outputs and rules name cells as `layer, row, col` or `layer, icell2d`;
+  head outputs and rules name cells as `layer, row, col` or `layer, icell2d`; every solve checked for non-finite
+  heads, a run stopping at the first with the day, the iteration and the solver settings that usually fix it;
 - an existing MODFLOW 6 model taken as given (docs/design.md, "Extending an existing MODFLOW 6 model"): what Basin
   Ledger takes over listed at start-up, maps onto its grid, its own units and stress periods, an SFR network a study
   brought lined up with SWAT+'s channels and its mover cut, users' wells added or on its MAW wells, storage for a
   model handed over steady, several of a simulation's models coupled together, LAK lakes on SWAT+'s reservoirs and
-  irrigation pumped from its wells (both swatplus-bmi 0.11.0);
+  irrigation pumped from its wells (both swatplus-bmi 0.11.0), and SWAT+'s own irrigation from its channels and
+  reservoirs booked by source, the whole-basin balance closing with it (swatplus-bmi 0.14.0);
 - groundwater up into SWAT+'s soil layers where MODFLOW 6's water table rises into the profile, by a drain at the
   profile's bottom (chosen) or SWAT+ gwflow's rule, with or without a cap at the layers' room (none chosen;
-  swatplus-bmi 0.7.0);
+  swatplus-bmi 0.7.0), and its recirculation: gross and net recharge in the balance and the summary, and each HRU's
+  water over the run split by land use or HRU (`[outputs] recirculation`, `balance.recirculation`);
+- the soil cover SWAT+'s soil evaporation sees, on the HRUs a study names by HRU or land use: a tree's leaves and
+  residue, not its wood (`[soil_cover] rule = "leaves"`; swatplus-bmi 0.16.0);
+- a water-table link (`rule = "water_table"`, built Nov 27, 2026, on swatplus-bmi 0.17.0's held soil layers): SWAT+'s
+  layers below MODFLOW 6's water table held, filled from a drain at the profile's bottom (MODFLOW 6's top, checked per
+  cell or per HRU), rain on a full profile spilling as saturation excess, and drain water the held layers can't take
+  returned as recharge, or with `cap = "room"` the drain cut each day to the held layers' room; optionally each HRU's
+  piece of a cell with its own land surface, its own table (a `land_surface` file per map row); or, with
+  `modflow6_top = "land_surface"`, the same held layers on a model whose top stays at the land surface, the `drain`
+  rule's layout and drain, with the soil band's storage in both models reported each day (`gw_soil:overlap`);
+- a soil drain per HRU piece (`drains = "piece"`, opt-in, on `rule = "drain"` or the water-table link at the land
+  surface): each HRU's piece of a cell its own drain at its own land surface less its profile, the soil package
+  rewritten in the run's copy, each drain's water to its own piece, and each piece's water reported
+  (`outputs/gw_soil_pieces.csv`);
+- a groundwater budget by area every day, from MODFLOW 6's flows in memory (no budget file): areas named as cells or
+  as SWAT+ channels and reservoirs (the columns under their HRUs, by majority), and the increments between gages; for
+  each area its recharge, storage (specific yield and specific storage), rivers, drains, soil drains, lakes, wells and
+  users' wells, and the flow across its sides from FLOW-JA-FACE, from each neighbouring area, each area closing every
+  day (`[budget] areas`, `basinledger increments`);
+- riparian groundwater ET at stream cells (`[riparian_et]`, opt-in): an EVT package of Basin Ledger's own on the
+  stream cells, its surface the stream bed's top, its daily rate the riparian strip's share of the unmet demand
+  SWAT+'s HRUs left (max(0, PET - ET)), beside the groundwater-to-soil link without counting a plant's demand twice;
+- swatplus-bmi's fix for SWAT+'s daily Muskingum routing passed through (`[swatplus] routing_fix =
+  "muskingum_daily"`; swatplus-bmi 0.18.0), off unless set;
 - conservation across every link: recharge kept on each aquifer's own area, water from outside the models booked as
   its own account, a channel's loss limited to what it carries, and the coupling's settings checked at start-up;
 - a start consistent with the coupling (`Basin.spin_up`), and warnings for a start whose soils can drift;
 - the whole-basin balance, the capture of pumping (from storage, the streams and the boundary), and depletion against
   Glover and Balmer (1954);
 - scenarios from a shared warm-up, and restarts from a saved day that match unbroken runs bit for bit;
+- scenarios of water users on the existing system. Users are added, scaled or removed, and a
+  system's sources changed, and a user grows in dated phases. The runner reports each scenario's and all
+  together's effect on flow, low flows (7Q10) and the flow duration curve, heads, capture and water, and whether
+  the effects add up. It runs the cases in parallel processes and is restartable (`basinledger scenarios`);
+- operating rules for systems and reservoirs: pumped storage, releases and staged drought restrictions,
+  with transfers from an intake to a point source, now into a reservoir too;
 - weather written into SWAT+'s gage records from a run's first day (swatplus-bmi 0.7.0): a
   series per gage from a CSV, gridded data mapped to gages, and a scenario's change (wetter, drier, warmer; monthly
   factors and shifts);
 - stream temperature as a reach heat balance, with groundwater inflow and users' returns at their own temperatures;
 - groundwater transport (MODFLOW 6 GWT): each species' mass in the ledger every day, and a user's intake
-  concentration from the aquifer at its well;
+  concentration from the aquifer at its well; nitrate and soluble phosphorus carried with the water through every
+  link between SWAT+ and MODFLOW 6 (SWAT+'s leached mass into the aquifer HRU by HRU, the aquifer's concentration
+  back to the channels with gains, drains and the soil link, the channel's own with its losses), first-order decay
+  (denitrification) and linear sorption (phosphorus) in the ledger, a steady-state start
+  (`Basin.transport_steady_state`), and dispersion with or without XT3D's cross terms, or none
+  (`add_transport(..., xt3d=False)`);
+- salt (`[salt.<species>]`): conservative species (chloride, weathering's ions) through every water path of a
+  coupled run, each day, each one's mass closed: a store per HRU (deposition, road salt by rate or by an annual
+  amount per calendar year over its snow and ice days, land sources such as septic and potash by HRU, land use or
+  year, groundwater up into the soil; out with runoff, lateral flow and percolation), the recharge's mass placed on
+  the cells as its water is, GWT in the aquifer with weathering by zone, and a mass balance for every channel and
+  reservoir upstream first; input groups scaled by multipliers a calibration can fit; specific conductance as a
+  linear combination of the species, for scoring;
+- mass through the human-system routes: returns to the ground (septic water, leaks) and wells over several cells
+  carry their concentrations; a water system's sources mixed by what each delivered and each class's returns at a
+  stated septic or plant effluent concentration (a DMR's months); the plants' and users' loads on SWAT+'s point
+  sources for nitrate and soluble P; septic counted once beside salt's land sources; all of it in a replay;
+- reported irrigation on SWAT+'s fields (`land:` routes; swatplus-bmi 0.15.0): an irrigator's water put
+  on its HRUs by weight the day after it is withdrawn, with its mass (nitrate and soluble P into the top layer,
+  chloride into salt's land);
+- replay (`[replay] record`, `--replay`): a coupled run's flow side recorded once, compactly, and the salt run again
+  from it as often as a calibration needs, with MODFLOW 6's flow model left unsolved and no SWAT+: bit for bit from a
+  float64 record, to float32's rounding from the default; anything that would change the flow refused;
 - NextGen as the surface model: a finished NGIAB run replayed day by day, with users on its own hourly forcing;
 - MODFLOW 6 recharge from NextGen (CFE's percolation), used as interim recharge in the Plaster Creek example;
 - the ledger and the command line, with `check`: every problem an example's start-up finds, without running a day
@@ -95,7 +153,6 @@ Examples:
 
 Still to come ([docs/design.md](docs/design.md)):
 
-- water quality through SWAT+'s streams (stage 2), on swatplus-bmi 0.5.0's species variables;
 - SWAT+ built on the NextGen hydrofabric, for water quality on the same catchments;
 - AORC forcing;
 - USGS groundwater levels as observations;
@@ -165,7 +222,7 @@ pip install "basinledger[users,nextgen]"      # or: uv add "basinledger[users,ne
 On Windows x86-64, Linux x86-64 (glibc 2.34 or later: Ubuntu 22.04, RHEL 9 and newer) and macOS 15 or later on Apple
 silicon, that's all (0.10.0). Both models come with it, nothing to compile or fetch:
 
-- **SWAT+**, built with the exchange mode, inside swatplus-bmi's wheel (swatplus-bmi 0.13.1 or later);
+- **SWAT+**, built with the exchange mode, inside swatplus-bmi's wheel (swatplus-bmi 0.18.0 or later);
 - **MODFLOW 6's shared library** (`libmf6`), USGS's release unchanged (6.8.2), inside Basin Ledger's own wheel
   (`basinledger/_lib/`, with a note on its source and license).
 
@@ -218,7 +275,16 @@ uv run python -m basinledger run examples/synthetic/two_way.toml --restart runs/
 uv run python -m basinledger status examples/synthetic/surface.toml           # calibrated, or a screening run
 uv run python -m basinledger check examples/synthetic/sfr.toml                # every problem the start-up finds
 uv run python -m basinledger forward basin.toml parameters.csv observations.csv simulated.csv --run-folder runs
+uv run python -m basinledger run examples/synthetic/salt.toml --replay runs/flow-record   # the salt alone, from a record
+uv run python -m basinledger increments TxtInOut lower=cha1029 upper=cha0295 --out areas.csv  # areas between gages
 ```
+
+With `[budget] areas = "areas.csv"` in the config, the ledger gets each area's groundwater budget every day,
+`budget:<area>:<term>` in m3 (docs/design.md, Groundwater budgets by area).
+
+A run with `[replay] record = "runs/flow-record"` in its config records its flow side; `--replay` (on `run` and
+`forward`) then runs only the salt from it, with the salt's settings and parameters changed and nothing else
+(docs/design.md, Replay).
 
 `forward` is the forward model PEST++ runs. `calibration.write_pest_files(basin.toml, parameters.csv,
 observations.csv, folder)` writes the control file, the template and the instructions that call it.
@@ -239,6 +305,7 @@ An example's config (abridged; the full schema is in `src/basinledger/config.py`
 ```toml
 [swatplus]
 project = "{swatplus_refdata}/Osu_1hru"
+# routing_fix = "muskingum_daily"  # optional: swatplus-bmi's fix for SWAT+'s daily Muskingum (rte_cha 1); off unset
 
 [modflow6]
 builder = "model:build"        # model.py writes the MODFLOW 6 simulation for the run's days
@@ -275,9 +342,33 @@ precipitation = "weather/pcp.csv"
 change = {temperature = 2.0}   # a scenario's change, on the series or the project's own records
 
 [groundwater_to_soil]          # optional: MODFLOW 6's water up into SWAT+'s soil layers (needs [recharge] source =
-rule = "drain"                 #   "hru" and [exchange]); rule ("drain" or "gwflow") and cap ("none" or "room") have
-cap = "none"                   #   no default
+rule = "drain"                 #   "hru" and [exchange]); rule ("drain", "gwflow" or "water_table") and cap ("none"
+cap = "none"                   #   or "room"; with water_table, "room" cuts the drain to the held layers' room) have
+                               #   no default
 package = "soil"               # a DRN package with one entry on each mapped cell
+# held_lateral = "none"        # water_table only: "none" or "swatplus" (lateral flow from held layers); how far
+# top_tolerance = 1.0          #   (m) MODFLOW 6's top may sit from the profile's bottom; each cell's land surface
+# land_surface = "land.csv"    #   (land_m, and the cell as a map table gives it), else hru.con's elev per HRU;
+                               #   or per map row (object and cell as [recharge] map has them, in its order),
+# cell_land_surface = "cells.csv"  #   with each cell's whole land surface for the top check (partly covered cells)
+# modflow6_top = "profile_bottom"  # water_table only: or "land_surface" (the drain rule's layout, no top check,
+                               #   none of the three above)
+# drains = "cell"              # or "piece": a drain per HRU piece at its own profile bottom (drain, or water_table
+                               #   at the land surface), with land_surface per map row; the package keeps one entry
+                               #   per cell, Basin Ledger writes the pieces' into the run's copy
+
+[budget]                       # optional: each area's groundwater budget every day, in the ledger
+areas = "areas.csv"            #   area, channel (SWAT+'s channels and reservoirs) or area, layer, row, col (cells;
+                               #   area, row, col a column); or a list of files
+
+[riparian_et]                  # optional: groundwater ET at stream cells (EVT, Basin Ledger's own package)
+cells = "riparian.csv"         #   layer, row, col (or layer, icell2d), surface_m (the stream bed's top), length_m
+width_m = 30.0                 #   the strip a side: its share 2 x width_m x length_m / cell area, held to HRU ground
+extinction_depth = 3.0         #   m below the bed; the rate each day the share x max(0, PET - ET) of SWAT+'s HRUs
+
+[soil_cover]                   # optional: the soil cover SWAT+'s soil evaporation sees on the HRUs named
+rule = "leaves"                #   "leaves" (leaves + residue) or "swat" (SWAT+'s own, set back: a check)
+land_uses = ["frst_lum"]       #   and/or hrus = ["hru0001"]
 ```
 
 A scenario changes the weather from a shared warm-up:
@@ -292,6 +383,14 @@ dry = run_case(cfg, state, "dry", change=lambda c: setattr(c, "weather", {"chang
 dry.finalize()
 ```
 
+Scenarios of water users are a TOML file beside the example: each scenario's users and changes, run alone and
+together, and compared with the baseline in tables for a paper (`examples/synthetic/scenarios/data_centers.toml`;
+docs/design.md, "Scenarios of water users"):
+
+```bash
+basinledger scenarios examples/synthetic/scenarios/data_centers.toml --workers 2
+```
+
 ![Drawdown in the synthetic example](https://raw.githubusercontent.com/northlinehydrology/basinledger/main/docs/figures/synthetic-drawdown.png)
 
 *The synthetic example: SWAT+'s Osu_1hru recharge drives a small MODFLOW 6 aquifer, and a synthetic user pumps one
@@ -303,7 +402,8 @@ Any BMI component that reports its withdrawal, consumption and return can be a w
 constituent loads, return temperature and electricity are optional. A component that uses its own variable names is
 mapped role by role in the config. The engine checks each user's balance every step:
 withdrawal + gain = consumption + return + change in storage. It then integrates the hourly rates into the daily
-volumes the hydrologic models take. See [docs/design.md](docs/design.md#water-users).
+volumes the hydrologic models take. A user drawing from a SWAT+ intake that falls short uses only the share it got,
+and returns that share the next day. See [docs/design.md](docs/design.md#water-users).
 
 ## What the tests check
 
@@ -314,13 +414,17 @@ volumes the hydrologic models take. See [docs/design.md](docs/design.md#water-us
 | Any component plugs in | a renamed component with other units, and `CoolingWaterBmi`, mapped by role |
 | Area maps | volume kept exactly; over-covered cells and mismatched areas refused |
 | Vertex grids | maps, wells, heads and rules by `layer, icell2d`; a cell in the other grid's form, outside the grid or inactive refused; a refined grid's budget closes every day and matches the ledger, with transport's mass closing; a uniform DISV grid gives the structured grid's run |
-| MODFLOW 6 control | values set between prepare and solve are the ones MODFLOW 6 uses; daily steps enforced |
+| MODFLOW 6 control | values set between prepare and solve are the ones MODFLOW 6 uses; daily steps enforced; a solve that returns non-finite heads stops the run at once |
 | Recharge | sent = received every day, against MODFLOW 6's budget file and SWAT+'s own printed recharge |
 | Recharge by HRU | pixels split exactly among cells; each HRU's percolation × its SWAT+ area reaches its own cells and no other, every day; the total equals SWAT+'s own aquifer recharge every day |
 | Wells | pumped = requested = the user's withdrawal, every day |
 | MODFLOW 6's budget | closes every day to 1e-7 of the gross flow, with and without pumping |
 | Physics | pumping draws down most at the well, and depletes the river by less than it pumps, more over time |
 | Surface routes | SWAT+ takes what was asked (or reports the shortfall); the channel's flow changes the same day by what the users put in and took out |
+| Intakes | several on one channel, through the file's second point of diversion: the senior gets its demand or the day's outflow, the junior its demand of the rest; the route pairs close, nothing overdrawn, and the channel loses exactly what they took. On a reservoir, its daily balance closes with what they took. A short intake's user returns its delivered share the next day, never more than it got |
+| Returns to the ground | a house pumping its well and returning 80% to a drainfield: the field gets exactly the return each day, MODFLOW 6's budget closes, and against the same house returning offsite, the capture analysis puts the difference in the returns with no residual |
+| Water systems | a town drawing from an intake up to its capacity, then a well: customers by month, septic and leaks to the ground, a data center on it, and a second system reusing its plant's effluent; each day scaled by the share its sources delivered, returns the next day, every pair closing |
+| Irrigation from streams | SWAT+'s own irrigation from its channel: what the channel gave = what the HRU took = what reached the field + the loss, every day; the whole-basin balance's channels close with it |
 | Utility chain | production = delivery + losses = the sum of its sources; sewer = plant outfall |
 | Rules | act on exactly the days after the trigger; a curtailed user takes nothing; dry mode uses less water and more electricity |
 | Two-way exchange | SWAT+'s aquifer returns nothing and stores exactly its recharge; each day's river exchange reaches SWAT+ the next day, whole |
@@ -329,13 +433,25 @@ volumes the hydrologic models take. See [docs/design.md](docs/design.md#water-us
 | Lakes at a fixed stage | the lake gains and loses; MODFLOW 6's lake term is the ledger's every day and reaches SWAT+ the next day in its outlet channel's exchange; the whole basin closes; no more taken than the channel has, with RIV and with SFR; refusals at start-up; a lake that exchanges nothing leaves the plain run bit for bit; restarts bit for bit |
 | Through SFR | a channel's water in at its top reach; no reach loses more than it carries; MODFLOW 6's budget closes and its SFR term is the exchange; reaches between channels, other units and storage refused; restarts bit for bit |
 | Groundwater transport | each species' mass closes every day; uniform recharge concentration reaches every cell at steady state; a column matches Ogata and Banks (1961) within 1% of C0; a well's user takes in the aquifer's concentration a day later |
+| Nitrate and phosphorus across links | with SWAT+ two-way, mass closes every day with decay and with sorption; the sorbed store's change is the ledger's sorbed release; each link's mass as sent and received, every day: recharge is SWAT+'s leached mass (and, for nitrate, its own aquifer recharge mass), placed on the cells its water goes to in the same shares; a gain's mass arrives in the channel; a loss takes the channel's own concentration and its mass reaches the aquifer; the soil link's mass is what left the cells; SWAT+'s aquifers send no nitrate or P; the steady start matches the transport model's own long run; restarts bit for bit |
 | Conservation across links | recharge keeps the surface model's volume; a channel never loses more than it carries; water from outside and the release from storage booked; wrong coupling settings refused at start-up |
 | The whole basin | SWAT+'s land, channel and lake budgets, the links and MODFLOW 6's close together over a run |
 | Capture | a well's pumping equals the extra release from storage, the water the streams lose and the extra boundary inflow, every day |
 | Depletion | MODFLOW 6 through the coupling within 2% of Glover and Balmer (1954) for a well beside a straight river |
 | Stream temperature | each reach's heat balance closes; a return mixes at its own temperature |
+| Salt | for each of two species, the land's store, every water body and the whole system (with GWT's storage) close every day; conductance from both species; each calendar year's road salt and each source's amount applied whole, on its days; multipliers scale an input group's mass; land to streams, recharge to GWT, the streams' losses to the aquifer's source and the soil link sent = received; the precipitation's concentration (raised by evapotranspiration, as the chloride mass balance has it) and a uniform inflow concentration reached at steady state; recharge mass placed on the cells as the water is; a pulse of road salt arrives in the stream and the rest stays in the land and the aquifer, the difference from a run without it adding to the pulse every day; gains reach the stream the next day; lakes at a fixed stage carry it; restarts bit for bit |
+| Replay | from a float64 record, the coupled run's concentrations, salt, transport and user lines bit for bit every day (dry cells too); from float32, within 1e-6; a salt multiplier changes only the salt; porosity and weathering may change; a SWAT+ or MODFLOW 6 parameter, the flow model's files, the users, starting heads or too many days refused; restarts bit for bit, from a replay's state or a full run's; a recording run restarted carries its record on day for day; the forward model replays |
 | Weather | a series equal to the files' records gives the files' run bit for bit; a run's first days are written into its files, other columns kept; a change reaches SWAT+'s records from the run's first day; a case from a warm-up takes its own weather from the first day that can be set; users read the series; a series that ends early stops the run |
 | Groundwater into the soil | for each rule and cap, what leaves MODFLOW 6's cells is what SWAT+'s layers receive the next day; the whole basin closes; a restart carries what is due; a water table below every profile changes nothing, bit for bit |
+| Recirculation | net recharge is gross less what came up; the groups add up and the split follows the soil's water; each HRU's sums agree with the ledger; the ledger is the same to the bit with the table on; a restart carries the sums |
+| Stage floor | a floor that never binds gives the same run to the bit; a floor above the stage holds cell by cell as the ledger and the CSV say; the basin closes; bad settings refused |
+| Soil cover | SWAT+'s own cover set back gives the same run to the bit; leaves and residue on a forest raise soil evaporation and the water balance still closes; HRUs by name and land use; refused without swatplus-bmi 0.16.0 |
+| Water-table link | layers held below the table from the bottom up and released below their bottom; the drain fills them, rain on a full profile spills as saturation excess, and what the held layers can't take goes back as recharge, never above the table; with `cap = "room"` a full profile draws nothing from MODFLOW 6 and room opens the drain again, without flapping; each piece of a cell on its own land surface; recirculation counted once; the basin closes; a restart bit for bit |
+| Water-table link, top at the land surface | the drain at the share-weighted profile bottom and each piece's table; held layers fill and hold, every layer held gives no lateral flow, a full profile spills, a released layer drains as recharge; soil and MODFLOW 6's storage close every day; the overlap each day matches Sy x the table in the band x the ground; recirculation below the `drain` rule's; nothing held is the `drain` run bit for bit; a head the drain can move doesn't flap, with either cap; a restart bit for bit; the top check made only without the setting |
+| Soil drain per HRU piece | pieces at one profile bottom share a drain and a whole cell keeps the `drain` rule's; the soil package rewritten in the run's copy, every period, and what it can't carry refused; a bottom below layer 1 clipped and counted; the low piece takes water first and the high one once the head passes its bottom; each piece's water is its drain's in MODFLOW 6's budget and they add to what was sent; the column closes every day; pieces at the cell's land surface are the run as built bit for bit (`drain` and `water_table`); a restart bit for bit with the pieces' totals |
+| Budgets by area | on a two-layer model alone and in coupled runs: each area's budget closes every day, its closure MODFLOW 6's own residual in its cells; a shared face's flow is equal and opposite in the two areas; the areas' terms add up to the model's; the sides are the budget file's face flows; cells in no area are outside; a column of cells, inactive cells left out; overlaps, bad names and forms refused. Channel areas: a column to the area holding more than half of its HRU ground, through routing units and reservoirs; a gage's increment its upstream less the gages above it |
+| Riparian ET | share 0 is the run without it, bit for bit; the take never above the strip's area times SWAT+'s PET - ET, all of it with the head above the bed, none below the extinction depth; libmf6 solves with the rate, surface and depth set in memory; beside the soil drain both flow on the same days, each booked once, the drain sending less up; the column and the whole basin close; an area's budget has it as its own term; a restart bit for bit; the model's own EVT refused on a riparian cell or with the link |
+| Routing fix | the setting reaches swatplus-bmi's start file and SWAT+ routes a Muskingum channel differently; unset, no start file; refused before swatplus-bmi 0.18.0; a restart against another setting refused, with the same one bit for bit |
 | Restarts and scenarios | saved after a warm-up and carried on, runs match unbroken runs bit for bit; a case with no change matches the baseline |
 | Start-up warnings | soils that start empty, and a warm-up whose soils haven't settled, are warned of, not stopped |
 | Command line, calibration | outputs and status written; statistics on known values; the forward model writes simulated values at observations |

@@ -47,8 +47,18 @@ def test_routes_deliver_what_was_asked(with_users):
     assert t[r + "delivered"].sum() > 0
     assert (t[r + "delivered"] <= t[r + "requested"] * (1 + 1e-6) + 1e-6).all()
     np.testing.assert_allclose(t[r + "requested"], t["user:mill:withdrawal"], rtol=0)
-    np.testing.assert_allclose(t["route:swat:point_source:mill_outfall:delivered"], t["user:mill:return"],
-                               rtol=1e-6, atol=1e-6)
+    # the mill's day scales by the share its intake delivered, and its return leaves the next day: no return of
+    # water the channel didn't give (0.13.0)
+    share = t["user:mill:delivered_share"]
+    assert (share <= 1).all()
+    np.testing.assert_allclose(t["user:mill:delivered"], t[r + "delivered"], rtol=1e-6, atol=1e-9)
+    np.testing.assert_allclose(t["user:mill:unmet"], t[r + "shortfall"], rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(t["user:mill:return_due"], share * t["user:mill:return"], rtol=1e-12)
+    sent = t["route:swat:point_source:mill_outfall:delivered"]
+    assert sent[0] == 0
+    np.testing.assert_allclose(sent[1:], t["user:mill:return_due"][:-1], rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(t["user:mill:return_sent"][1:], t["user:mill:return_due"][:-1], rtol=1e-12)
+    assert (sent <= np.r_[0.0, t[r + "delivered"][:-1]] + 1e-6).all()  # never more than the intake gave
 
 
 def test_the_channel_carries_the_users_water(with_users, baseline):
@@ -66,8 +76,11 @@ def test_the_utility_balances(with_users):
     np.testing.assert_allclose(t["route:well:pw1:delivered"], t["utility:city:produced"], rtol=1e-12)
     existing = 0.002 * DAY
     np.testing.assert_allclose(t["utility:city:produced"], (existing + t["user:plant:withdrawal"]) / 0.9, rtol=1e-12)
+    # the well delivers all it's asked, so the system's share is 1, and the plant sends yesterday's sewer (0.15.0)
+    np.testing.assert_allclose(t["utility:city:share"], 1.0, rtol=1e-12)
     sewer = existing * 0.8 + t["user:plant:return"] + 0.0001 * DAY
-    np.testing.assert_allclose(t["route:swat:point_source:wwtp:requested"], sewer, rtol=1e-12)
+    np.testing.assert_allclose(t["utility:city:sewer"], sewer, rtol=1e-12)
+    np.testing.assert_allclose(t["route:swat:point_source:wwtp:requested"], np.r_[0.0, sewer[:-1]], rtol=1e-12)
 
 
 def test_rules_act_on_yesterday(with_users):

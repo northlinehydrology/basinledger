@@ -65,7 +65,7 @@ L, A, V, Q, LT, C, MT, ONE = (1, 0), (2, 0), (3, 0), (3, -1), (1, -1), (-3, 0), 
 # means different things in different packages, and ("gwt", name) in a transport model (mass taken as kg)
 DIMENSION = {
     "X": L, "TOP": L, "BOT": L, "AREA": A, "K": LT, "K22": LT, "K33": LT, "SY": ONE, "SS": (-1, 0),
-    "STRGSS": Q, "STRGSY": Q, "SIMVALS": Q, "Q": Q, "COND": (2, -1), "RECHARGE": LT,
+    "STRGSS": Q, "STRGSY": Q, "SIMVALS": Q, "FLOWJA": Q, "Q": Q, "COND": (2, -1), "RECHARGE": LT,
     "STAGE": L, "RBOT": L, "ELEV": L, "BHEAD": L, "HEAD": L, "SURFACE": L, "DEPTH": L,
     "INFLOW": Q, "RUNOFF": Q, "QOUTFLOW": Q, "QEXTOUTFLOW": Q, "QEXTINFLOW": Q, "QFROMMVR": Q, "QTOMVR": Q,
     "RAIN": LT, "EVAP": LT, "STRTOP": L, "SSTAGE": L, "LENGTH": L, "WIDTH": L, "USTRF": ONE, "SLOPE": ONE,
@@ -74,7 +74,10 @@ DIMENSION = {
     ("lak", "TELEV"): L, ("lak", "BELEV"): L, ("lak", "SAREA"): A, ("lak", "LAKEBOT"): L, ("lak", "LAKETOP"): L,
     ("lak", "STRT"): L, ("maw", "QSTO"): Q,
     ("gwt", "X"): C, ("gwt", "SIMVALS"): MT, ("gwt", "FLOW"): Q, ("gwt", "AUXVAR"): C,
-    ("gwt", "RATESTO"): MT, ("gwt", "RATESRB"): MT,
+    ("gwt", "RATESTO"): MT, ("gwt", "RATESRB"): MT, ("gwt", "RATEDCY"): MT, ("gwt", "RATEDCYS"): MT,
+    ("gwt", "SMASSRATE"): MT, ("gwt", "GWFFLOWJA"): Q, ("gwt", "GWFSAT"): ONE, ("gwt", "AREA"): A, ("gwt", "TOP"): L,
+    ("gwt", "BOT"): L, ("gwt", "POROSITY"): ONE, ("gwt", "BULK_DENSITY"): (-3, 0), ("gwt", "DISTCOEF"): (3, 0),
+    ("gwt", "DECAY"): (0, -1), ("gwt", "DECAY_SORBED"): (0, -1), ("gwt", "GWFHEAD"): L,
 }
 
 
@@ -134,7 +137,10 @@ class Modflow6:
         reduced = self._try("NODEREDUCED", self.model, "DIS")
         # NODEREDUCED is only allocated (to the user node count) when IDOMAIN removes cells
         nuser = int(np.prod(self.shape))
-        self._reduced = reduced.astype(int) if reduced is not None and len(reduced) == nuser else None
+        # (on a one-cell grid it is allocated to 1 either way: as many nodes as cells removes none, the numbering the
+        # identity)
+        self._reduced = (reduced.astype(int) if reduced is not None and len(reduced) == nuser and self.nodes < nuser
+                         else None)
         self._rows: dict[str, np.ndarray] = {}
 
     def view(self, model: str) -> Modflow6:
@@ -282,6 +288,39 @@ class Modflow6:
             raise ValueError(f"cell {cell} is inactive")
         return n - 1
 
+    def user_nodes(self) -> np.ndarray:
+        """Each reduced node's user node (0-based, the cell numbered across the whole grid, IDOMAIN's removed cells
+        too)."""
+        if self._reduced is None:
+            return np.arange(self.nodes)
+        user = np.flatnonzero(self._reduced > 0)
+        return user[np.argsort(self._reduced[user])]
+
+    def columns(self) -> tuple[np.ndarray, np.ndarray]:
+        """Each reduced node's layer and column (0-based): its cell in the layer, ``row * ncol + col`` on a DIS grid,
+        ``icell2d`` on a DISV grid. An unstructured grid (DISU) has no layers, and is refused."""
+        if self.grid == "disu":
+            raise ValueError("an unstructured grid (DISU) has no layers, so no columns of cells")
+        ncpl = int(np.prod(self.shape[1:]))
+        user = self.user_nodes()
+        return user // ncpl, user % ncpl
+
+    def connections(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The grid's connections as MODFLOW 6 holds them (its CON, compressed rows): ``ia`` (nodes + 1), ``ja`` (the
+        node at each position, the row's own node first), 0-based, and whether each position's face is horizontal
+        (IHC > 0) or vertical (IHC 0), from IHC per connection through JAS. FLOWJA has a value at each position."""
+        ia = self.get_model_units("IA", self.model, "CON").astype(int) - 1
+        ja = self.get_model_units("JA", self.model, "CON").astype(int) - 1
+        jas = self.get_model_units("JAS", self.model, "CON").astype(int) - 1
+        ihc = self.get_model_units("IHC", self.model, "CON").astype(int)
+        return ia, ja, ihc[jas] > 0
+
+    def flowja(self) -> np.ndarray:
+        """The day's flow at each connection position (FLOWJA, m3 d-1): at a row's own node's position the cell's
+        residual, at each other the flow across the face into the row's node, so a face's two positions are equal and
+        opposite."""
+        return self.get("FLOWJA", self.model, "").astype(float)
+
     def package_nodes(self, package: str) -> np.ndarray:
         """0-based reduced node of each entry in a boundary package, in its order."""
         return self.get("NODELIST", self.model, package.upper()).astype(int)[: self.nbound(package)] - 1
@@ -393,6 +432,7 @@ class Modflow6:
         flow's: ``do_time_step`` solves them all, and with a callback they are solved here once the flow is done."""
         if callback is None:
             self.api.do_time_step()
+            self._check_finite("the day's solve")
         else:
             mx = self.outer_maximum(1)
             self.api.prepare_solve(1)
@@ -403,6 +443,7 @@ class Modflow6:
                                        f"outer_maximum ({mx} outer iterations)")
                 converged = self.api.solve(1)
                 iterations += 1
+                self._check_finite(f"outer iteration {iterations}")
                 changed = moving and callback()
                 if converged and not changed:
                     break
@@ -415,6 +456,17 @@ class Modflow6:
                 self._solve(sol)
         self.api.finalize_time_step()
         self.day += 1
+
+    def _check_finite(self, where: str):
+        """Stop at the first non-finite head. A linear solver that breaks down (a modified ILU preconditioner, IMS
+        RELAXATION_FACTOR near 1, on a stiff matrix) can return NaN for every head and still report the iteration as
+        converged, and the NaN would otherwise surface later in whatever link reads the heads."""
+        h = self.head()
+        if not np.isfinite(h).all():
+            raise FloatingPointError(
+                f"MODFLOW 6 returned {int((~np.isfinite(h)).sum()):,} non-finite heads on day {self.day} ({where}): "
+                "its linear solver broke down. A modified ILU (IMS RELAXATION_FACTOR near 1, as COMPLEXITY MODERATE "
+                "sets) can do this on a stiff matrix; RELAXATION_FACTOR 0 or COMPLEXITY COMPLEX usually solves it")
 
     def outer_maximum(self, sol: int) -> int:
         """Solution ``sol``'s outer_maximum (IMS), the most outer iterations MODFLOW 6 takes in a time step."""
@@ -604,6 +656,10 @@ class Models:
     def entry_values(self, var: str, package: str) -> np.ndarray:
         """A per-entry variable of a package named alike in several models, their entries one after the other."""
         return np.concatenate([v.entry_values(var, package) for v, _ in self._parts(package)])
+
+    def entry_multipliers(self, package: str) -> np.ndarray:
+        """Each entry's multiplier, the models' entries one after the other."""
+        return np.concatenate([v.entry_multipliers(package) for v, _ in self._parts(package)])
 
     def set_entries(self, var: str, package: str, values: np.ndarray):
         """A per-entry variable of a package named alike in several models, split back to each."""

@@ -50,6 +50,8 @@ def groundwater_terms(t: dict) -> dict[str, np.ndarray]:
         "to_streams": _sum(t, "exchange:", ":to_stream"),
         "pumping": _sum(t, "route:well:", ":delivered"),
         "to_soil": _sum(t, "gw_soil:sent"),
+        "riparian_et": _sum(t, "riparian_et:taken"),  # [riparian_et]: groundwater ET at the stream cells
+        "returns": _sum(t, "route:ground:", ":delivered"),  # users' returns to the ground
     }
 
 
@@ -57,7 +59,8 @@ def capture(base: dict, case: dict) -> dict:
     """Where a case's extra pumping came from, against a baseline over the same days. Returns daily arrays (m3) and
     totals: ``pumping`` (extra), ``from_storage``, ``from_streams`` (less discharge and more leakage),
     ``from_boundary``, ``from_recharge``, ``from_soil`` (less water up into the soil, where the water table rises
-    into it) and ``residual`` (pumping less the rest), and each part's share."""
+    into it), ``from_riparian_et`` (less riparian groundwater ET, ``[riparian_et]``), ``from_returns`` (more returned
+    to the ground, a drainfield's) and ``residual`` (pumping less the rest), and each part's share."""
     b, c = groundwater_terms(base), groundwater_terms(case)
     if len(b["pumping"]) != len(c["pumping"]):
         raise ValueError("the runs cover different days")
@@ -68,6 +71,8 @@ def capture(base: dict, case: dict) -> dict:
         "from_boundary": c["boundary"] - b["boundary"],
         "from_recharge": c["recharge"] - b["recharge"],
         "from_soil": b["to_soil"] - c["to_soil"],
+        "from_riparian_et": b["riparian_et"] - c["riparian_et"],
+        "from_returns": c["returns"] - b["returns"],
     }
     parts["residual"] = parts["pumping"] - sum(v for k, v in parts.items() if k.startswith("from_"))
     total = {k: float(np.sum(v)) for k, v in parts.items()}
