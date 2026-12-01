@@ -356,13 +356,11 @@ class Modflow6:
             raise ValueError(f"MODFLOW 6 time step is {dt} days; Basin Ledger steps one day at a time (a run "
                              f"rewrites the model's time discretization to daily steps: timesteps.daily_steps)")
 
-    def prepare_step(self, days: int):
-        """Prepare MODFLOW 6's own next step, which must be ``days`` days long (``timesteps.own_steps``)."""
-        self.api.prepare_time_step(float(days))
-        dt = self.api.get_time_step() * self.days
-        if abs(dt - days) > 1e-9:
-            raise ValueError(f"MODFLOW 6's time step is {dt} days; its time discretization gave {days}")
-        self.step_days = float(days)
+    def prepare_step(self) -> float:
+        """Prepare MODFLOW 6's own next time step, as its TDIS gives it, and return its length in days."""
+        self.api.prepare_time_step(0.0)
+        self.step_days = float(self.api.get_time_step() * self.days)
+        return self.step_days
 
     def set_recharge(self, package: str, rate_per_node: np.ndarray):
         """Recharge as a depth rate per node (m d-1); entries of the package take their node's rate."""
@@ -542,6 +540,14 @@ class Models:
         if name == "first":
             raise AttributeError(name)
         return getattr(self.first, name)
+
+    def prepare_step(self) -> float:
+        """The simulation's next own step (the first model's), its length on every view, so each reads its flows as
+        the step's volumes."""
+        dt = self.first.prepare_step()
+        for v in self.views[1:]:
+            v.step_days = dt
+        return dt
 
     @property
     def names(self) -> list[str]:

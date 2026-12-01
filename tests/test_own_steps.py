@@ -31,11 +31,12 @@ def tdis(tmp_path, rows, options=""):
 
 
 # ---------- the steps ----------
-def test_steps_read(tmp_path):
-    ws = tdis(tmp_path, [(31.0, 1, 1.0), (28.0, 1, 1.0), (30.0, 3, 1.0)])
-    steps, notes = own_steps(ws)
-    assert steps == [31, 28, 10, 10, 10]
-    assert "5 steps over 89 days" in notes[0] and len(notes) == 1
+def test_periods_read(tmp_path):
+    """Links exchange at the periods; inside one, MODFLOW 6's own steps, however many and however they grow."""
+    ws = tdis(tmp_path, [(1.0, 1, 1.0), (31.0, 5, 1.2), (28.0, 1, 1.0), (30.0, 3, 1.0)])
+    periods, notes = own_steps(ws)
+    assert periods == [1, 31, 28, 30]
+    assert "4 stress periods of 1 to 31 days over 90 days (10 time steps of its own)" in notes[0] and len(notes) == 1
     assert "Basin Ledger" not in (ws / "sim.tdis").read_text()       # whole days: TDIS untouched
 
 
@@ -48,8 +49,7 @@ def test_fractional_months_end_on_days(tmp_path):
 
 
 @pytest.mark.parametrize("rows, options, match", [
-    ([(30.0, 4, 1.0)], "", "don't fall on whole days"),
-    ([(30.0, 3, 1.2)], "", "don't fall on whole days"),
+    ([(0.25, 1, 1.0)], "", "too short to keep a whole day"),
     ([(30.0, 1, 1.0)], "  ATS6  FILEIN sim.ats\n", "adaptive time stepping"),
 ])
 def test_steps_refused(tmp_path, rows, options, match):
@@ -151,3 +151,38 @@ def test_monthly_save_refused(swatplus):
             b.save(RUNS / "own-save-state")
     finally:
         b.finalize()
+
+
+# ---------- a SWMM site over a monthly MODFLOW 6 ----------
+def test_site_over_monthly_groundwater(libmf6):
+    """The site's recharge is held each day and taken at each month's end; the site itself doesn't change."""
+    pytest.importorskip("epaswmm_bmi")
+    from basinledger.driver import Basin
+
+    def go(name, **changes):
+        cfg = C.load(EX / f"{name}.toml")
+        cfg.run_folder = RUNS
+        for k, v in changes.items():
+            setattr(cfg, k, v)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            b = Basin(cfg, run=f"own-{name}-{len(changes)}")
+            try:
+                b.run()
+            finally:
+                b.finalize()
+        return b
+
+    daily = go("site_groundwater")
+    monthly = go("site_groundwater", mf6_steps="own", mf6_builder_args={"recharge": False, "monthly": True})
+    assert monthly.mf6_steps == [31, 28, 1]                  # 60 days: January, February, a day of March
+    td, tm = daily.ledger.table(), monthly.ledger.table()
+    own = [k for k in td if k.startswith("site:campus:") and ":recharge:" not in k]
+    for k in own:
+        np.testing.assert_array_equal(td[k], tm[k], err_msg=k)
+    sent = tm["site:campus:recharge:sent"]
+    np.testing.assert_array_equal(sent, td["site:campus:recharge:sent"])
+    for month in (slice(0, 31), slice(31, 59), slice(59, 60)):
+        assert np.nansum(tm["recharge:received"][month]) == pytest.approx(np.sum(sent[month]), rel=1e-9, abs=1e-6)
+    assert np.nansum(tm["recharge:received"]) == pytest.approx(np.nansum(td["recharge:received"]), rel=1e-9)
+    assert abs(np.nansum(tm["recharge:held_change"])) < 1e-6

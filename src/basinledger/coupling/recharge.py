@@ -81,15 +81,18 @@ class RechargeLink:
         return self.map.volume(rate)
 
     def release(self, days: int):
-        """Set the step's held recharge as its mean rate over the step's ``days`` (prepared), and start the next."""
+        """Set the period's held recharge as its mean rate over the period's ``days``, after each of its steps is
+        prepared (a period's first step reads its own input, which this replaces). ``let_go`` empties the hold."""
         if not getattr(self, "_checked", False):
             self.check_package()
             self._checked = True
-        self.mf6.set_recharge(self.package, self.held / days)
-        self.held = None
+        self.mf6.set_recharge(self.package, self.held / days)  # set after each of the period's steps is prepared
 
     def held_volume(self) -> float:
         return 0.0 if getattr(self, "held", None) is None else float(np.sum(self.held * self.mf6.cell_area))
+
+    def let_go(self):
+        self.held = None
 
     def check_package(self):
         """The recharge package Basin Ledger sets must give each cell one entry with no auxiliary multiplier: an
@@ -150,11 +153,13 @@ class SitesRecharge:
         if not getattr(self, "_checked", False):
             self.check_package()
             self._checked = True
-        self.mf6.set_recharge(self.package, self.held / days)
-        self.held = None
+        self.mf6.set_recharge(self.package, self.held / days)  # set after each of the period's steps is prepared
 
     def held_volume(self) -> float:
         return 0.0 if getattr(self, "held", None) is None else float(np.sum(self.held * self.mf6.cell_area))
+
+    def let_go(self):
+        self.held = None
 
     def check_package(self):
         nodes = self.mf6.package_nodes(self.package)

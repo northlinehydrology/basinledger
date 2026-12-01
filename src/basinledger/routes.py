@@ -152,17 +152,24 @@ class Router:
                 self.held[r] += q
 
     def release_wells(self, days: int):
-        """At the step's end (prepared): each well pumps its held volume at the step's mean rate."""
+        """After each of MODFLOW 6's own steps is prepared: each well pumps its period's held volume at the period's
+        mean rate (``days``, the period's length)."""
         self._entries = {name: (pkg, self.mf6.entry(pkg, node)) for name, (pkg, node) in self.wells.items()}
         for name, (pkg, i) in self._entries.items():
             self.mf6.set_well(pkg, i, -self.held.get(f"well:{name}", 0.0) / days)
 
-    def read_held_wells(self):
-        """After the step's solve: what each well pumped over the step, and its held volume let go."""
+    def read_step_wells(self):
+        """After each of MODFLOW 6's own steps in the period: what each well pumped over it (added up for the day)."""
         for name, (pkg, i) in self._entries.items():
             r = f"well:{name}"
             if r in self.used:
                 self.ledger.enter(f"route:{r}:delivered", -self.mf6.simvals(pkg)[i])
+
+    def let_go_wells(self):
+        """At the period's end, after its steps: each well's held volume let go."""
+        for name in self.wells:
+            r = f"well:{name}"
+            if r in self.used:
                 self.ledger.enter(f"route:{r}:held_change", -self.held.get(r, 0.0))
         self.held = defaultdict(float)
 

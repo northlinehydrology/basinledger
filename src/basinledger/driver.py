@@ -1040,22 +1040,60 @@ class Basin:
         days = self.mf6_steps[self._mf6_k]
         if self._mf6_in_step < days:
             return
-        self.mf6.prepare_step(days)
-        if not hasattr(self, "_gw_packages"):
-            self._start_takeover()
+        # the period's last day: MODFLOW 6 takes its own steps through the period, each at the period's mean rates
+        done, totals, worst = 0.0, {}, {}
+        while done < days - 1e-9:
+            dt = self.mf6.prepare_step()
+            if not hasattr(self, "_gw_packages"):
+                self._start_takeover()
+            if self.recharge is not None:
+                self.recharge.release(days)
+            rt.release_wells(days)
+            self.mf6.solve_day()
+            done += dt
+            if self.recharge is not None:
+                L.enter("recharge:received", self.recharge.received())
+            rt.read_step_wells()
+            for k, v in self._groundwater_step().items():
+                if k.endswith("closure_share"):     # each step's closure; the period books its worst
+                    if abs(v) >= abs(worst.get(k, 0.0)):
+                        worst[k] = v
+                else:
+                    totals[k] = totals.get(k, 0.0) + v
+        if abs(done - days) > 1e-6:
+            raise ValueError(f"MODFLOW 6's steps in period {self._mf6_k + 1} add up to {done} days; the period is "
+                             f"{days} days (its TDIS)")
         if self.recharge is not None:
-            held = self.recharge.held_volume()
-            self.recharge.release(days)
-        rt.release_wells(days)
-        self.mf6.solve_day()
-        if self.recharge is not None:
-            L.enter("recharge:received", self.recharge.received())
-            L.enter("recharge:held_change", -held)
-        rt.read_held_wells()
-        self._groundwater_accounts(L)
+            L.enter("recharge:held_change", -self.recharge.held_volume())
+            self.recharge.let_go()
+        rt.let_go_wells()
+        self._declare_closure(L)
+        for k, v in {**totals, **worst}.items():
+            L.enter(k, v)
         self._mf6_k += 1
         self._mf6_in_step = 0
         self._mf6_solved = True
+
+    def _groundwater_step(self) -> dict[str, float]:
+        """One of MODFLOW 6's own steps' groundwater accounts (``_groundwater_accounts``), m3 over the step."""
+        from .ledger import Ledger
+        tmp = Ledger()
+        declared = getattr(self, "_closure_declared", False)
+        self._closure_declared = True                  # declared on the run's ledger, not this one
+        try:
+            self._groundwater_accounts(tmp)
+        finally:
+            self._closure_declared = declared
+        return {k: tmp.today(k) for k in tmp.rows}
+
+    def _declare_closure(self, L):
+        if not getattr(self, "_closure_declared", False):
+            tol = self.cfg.mf6_closure_rtol
+            L.zero("groundwater:closure_share", atol=tol)
+            if len(self._gw_packages) > 1:
+                for v, _ in self._gw_packages:
+                    L.zero(f"groundwater:{v.model.lower()}:closure_share", atol=tol)
+            self._closure_declared = True
 
     def _surface_day(self, L, rt):
         rt.apply_swat()
@@ -1412,10 +1450,11 @@ class Basin:
         several = len(self._gw_packages) > 1
         coupled_names = {v.model for v, _ in self._gw_packages}
         if not getattr(self, "_closure_declared", False):
-            L.zero("groundwater:closure_share", atol=1e-6)
+            tol = self.cfg.mf6_closure_rtol
+            L.zero("groundwater:closure_share", atol=tol)
             if several:
                 for v, _ in self._gw_packages:
-                    L.zero(f"groundwater:{v.model.lower()}:closure_share", atol=1e-6)
+                    L.zero(f"groundwater:{v.model.lower()}:closure_share", atol=tol)
             self._closure_declared = True
         net_all = gross_all = sto_all = 0.0
         for mf, pkgs in self._gw_packages:
@@ -1586,7 +1625,7 @@ class Basin:
                 b = None
             if b is not None:
                 try:
-                    first = ((lambda: b.mf6.prepare_step(b.mf6_steps[0]) or True) if getattr(b, "mf6_steps", None)
+                    first = ((lambda: b.mf6.prepare_step() or True) if getattr(b, "mf6_steps", None)
                              else (lambda: b.mf6.prepare_day() or True))
                     if b.mf6 is not None and b._part("MODFLOW 6's first day", first):
                         if cfg.exchange:

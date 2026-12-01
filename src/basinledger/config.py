@@ -34,6 +34,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   as the step's mean rates at its end; links that feed back each day are
                                         #   refused (docs/components-and-links.md, section 7)
     # rules_on_step_heads = true        # with steps = "own": rules may read heads held from its last step
+    # closure_rtol = 1e-6               # how closely MODFLOW 6's budget must close each day, as a share of its gross
+                                        #   flow (default 1e-6); a model taken as given closes to its own solver's
+                                        #   settings, so an example may set it, saying why
     # storage = {sy = 0.15, ss = 1e-5}  # for a model handed over steady: Basin Ledger adds a storage package to the
                                         #   run's copy (or makes the model's own transient, with storage = {}); sy a
                                         #   fraction, ss per meter, the study's values [A] (existing.add_storage)
@@ -215,6 +218,13 @@ class WellConfig:
     well: int | None = None   # a multi-aquifer well (MAW): its number in the package, 1-based, in place of a cell
 
 
+def _closure_rtol(path: Path, v) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v <= 1e-3:
+        raise ValueError(f"{path}: [modflow6] closure_rtol is a share of the gross flow, above 0 and at most 1e-3; "
+                         f"got {v!r}")
+    return float(v)
+
+
 def _flag(path: Path, where: str, v) -> bool:
     if not isinstance(v, bool):
         raise ValueError(f"{path}: {where} must be true or false; got {v!r}")
@@ -298,6 +308,7 @@ class ExampleConfig:
     start: dt.date | None = None  # [run] start: the run's first day (the surface model's start if not given)
     mf6_steps: str = "daily"   # "daily": cut into one-day steps; "own": MODFLOW 6 at its own steps (round D)
     mf6_rules_on_step_heads: bool = False  # rules may read heads held from MODFLOW 6's last step (steps = "own")
+    mf6_closure_rtol: float = 1e-6  # MODFLOW 6's daily (or step's) closure, as a share of its gross flow
 
     @property
     def surface(self) -> str | None:
@@ -371,8 +382,6 @@ def load(path: str | Path) -> ExampleConfig:
         if daily_only:
             raise ValueError(f"{path}: {', '.join(f'[{s}]' for s in daily_only)} exchange with MODFLOW 6 every day; "
                              "with [modflow6] steps = \"own\" only one-way links (recharge, wells) step with it")
-        if "models" in mf and len(models) > 1:
-            raise ValueError(f"{path}: [modflow6] steps = \"own\" with several groundwater models isn't built")
         heads = [r.get("name", r.get("kind")) for r in c.get("rules", []) if r.get("kind") == "drawdown_limit"]
         if heads and not mf.get("rules_on_step_heads", False):
             raise ValueError(f"{path}: rules {heads} read heads, which with [modflow6] steps = \"own\" are held from "
@@ -498,6 +507,7 @@ def load(path: str | Path) -> ExampleConfig:
         start=start,
         mf6_steps=steps,
         mf6_rules_on_step_heads=_flag(path, "[modflow6] rules_on_step_heads", mf.get("rules_on_step_heads", False)),
+        mf6_closure_rtol=_closure_rtol(path, mf.get("closure_rtol", 1e-6)),
         swat_project=_path(base, sw["project"]) if sw else None,
         mf6_builder=mf.get("builder"),
         mf6_workspace=_path(base, mf["workspace"]) if mf.get("workspace") else None,
