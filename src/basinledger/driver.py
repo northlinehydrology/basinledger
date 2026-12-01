@@ -102,6 +102,9 @@ class Basin:
         for _, wu in getattr(self, "users", None) or []:
             with contextlib.suppress(Exception):
                 wu.finalize()
+        for site in getattr(self, "sites", None) or []:
+            with contextlib.suppress(Exception):
+                site.finalize()
         for name in ("mf6", "swat"):
             model = getattr(self, name, None)
             if model is not None:
@@ -364,6 +367,17 @@ class Basin:
         if users:
             for u in cfg.users:
                 self._part(f"user {u.name}", lambda u=u: self._add_user(u, L))
+        # nested SWMM sites (coupling/swmm.py)
+        self.sites = []
+        if cfg.sites:
+            if saved:
+                raise NotImplementedError("a restart with a [[sites]] SWMM model: SWMM's state isn't saved yet")
+            if len(cfg.sites) > 1:
+                self._problem(ValueError("one [[sites]] SWMM model per run: swmm-toolkit holds one model per process"))
+            for s in cfg.sites[:1]:
+                self._part(f"site {s.name}", lambda s=s: self._add_site(s, L))
+        if self.recharge is not None:
+            L.pair("recharge:received", self._recharge_senders)
         # intakes from the aquifer: each user on a configured well, for each species its component takes
         self.intakes = []  # (user, WaterUser, input variable, species, node)
         for u, wu in self.users:
@@ -468,7 +482,7 @@ class Basin:
             self.gw_soil = GroundwaterToSoil(self.sw, self.ground_map, source, gs["rule"], gs["cap"],
                                              gs["package"], saved.get("gw_soil_due") if saved else None)
             L.pair("gw_soil:due", "gw_soil:received", rtol=FLOAT32)
-        L.pair("recharge:sent", "recharge:received")
+        self._recharge_senders = ["recharge:sent"]  # with the sites' (_add_site); the pair is declared after them
         # what the surface model made, and what the map added to it (+) or couldn't place (-): water from outside
         L.pair("recharge:sent", ["recharge:made", "recharge:by_the_map"])
 
@@ -488,6 +502,57 @@ class Basin:
         self.users.append((u, wu))
         k = f"user:{u.name}:"
         L.pair(k + "withdrawal", [k + "consumption", k + "return", k + "storage_less_gain"])
+
+    def _add_site(self, s, L):
+        from .coupling.swmm import INFLOWS, OUTFLOWS, SwmmSite
+        site = SwmmSite(s, self.start, self.days, self.folder, modflow=self.mf6 is not None)
+        self.sites.append(site)
+        for route in set(s.outfalls.values()) | ({s.flooding} if s.flooding else set()):
+            self.router.check(route)
+        k = f"site:{s.name}:"
+        # the site's own balance, every day: in = where it went (SWMM's own error included, as its own account)
+        L.pair(k + "in", [k + t for t in OUTFLOWS])
+        # all of SWMM's outflow leaves through the outfalls the config routes; none at a junction with no outlet
+        L.pair(k + "outflow", [k + f"outfall:{o}" for o in site.outfalls] + [k + "outflow_elsewhere"])
+        L.zero(k + "outflow_elsewhere", atol=1e-6)
+        if s.recharge_map is not None:
+            if self.mf6 is None or self.recharge is None:
+                raise ValueError(f"site {s.name}: a recharge_map needs MODFLOW 6 and its [recharge] package")
+            site.map_cells(self.mf6.node, self.mf6.cell_area)
+            nodes = set(self.mf6.package_nodes(self.cfg.recharge_package).tolist())
+            off = sorted(set(site.map.node.tolist()) - nodes)
+            if off:
+                raise ValueError(f"site {s.name}: {len(off)} mapped cells have no entry in MODFLOW 6's "
+                                 f"{self.cfg.recharge_package} package")
+            L.pair(k + "recharge:made", k + "recharge:sent")
+            self._recharge_senders.append(k + "recharge:sent")
+        elif self.mf6 is not None:
+            raise ValueError(f"site {s.name}: MODFLOW 6 is coupled, so the site's infiltration goes to it: give the "
+                             "site a recharge_map")
+        site.declared = (INFLOWS, OUTFLOWS)
+
+    def _site_day(self, site, L, rt):
+        """Run a site to the day's end and book it: outfalls and flooding on their routes, the rest in the ledger."""
+        d = site.advance_day(self.day)
+        s = site.cfg
+        k = f"site:{site.name}:"
+        inflows, outflows = site.declared
+        L.enter(k + "in", sum(d.terms[t] for t in inflows))
+        for t in inflows + outflows:
+            L.enter(k + t, d.terms[t])
+        for o, v in d.outfalls.items():
+            L.enter(k + f"outfall:{o}", v)
+            rt.request(s.outfalls[o], v)
+        L.enter(k + "outflow_elsewhere", d.terms["outflow"] - sum(d.outfalls.values()))
+        for (o, p), kg in d.loads.items():
+            L.enter(k + f"outfall:{o}:{p}:kg", kg)
+        if d.terms["flooding"]:
+            if s.flooding is None:
+                raise AssertionError(f"site {site.name}: {d.terms['flooding']:.3f} m3 flooded with no route")
+            rt.request(s.flooding, d.terms["flooding"])
+        if site.map is not None:
+            L.enter(k + "recharge:made", float(d.recharge.sum()))
+            self._site_recharge.append((site, d))
 
     def _add_rule(self, r, users, users_by_name):
         settings = {k: v for k, v in r.items() if k not in ("name", "kind")}
@@ -872,6 +937,10 @@ class Basin:
         if not self.direct_exchange:
             for route, vol in exchange_requests(self.due).items():
                 rt.request(route, vol)
+        # nested sites: SWMM to the day's end, its water onto routes before the surface model's day
+        self._site_recharge = []
+        for site in self.sites:
+            self._site_day(site, L, rt)
 
         # 4. the surface model (SWAT+ live, or the next day of a NextGen run)
         rt.apply_swat()
@@ -923,7 +992,12 @@ class Basin:
             self._start_takeover()
         if self.transport:
             self._transport_day()
-        sent = self.recharge.transfer()
+        extra = None
+        for site, d in getattr(self, "_site_recharge", []):
+            rates = site.cell_rates(d, len(self.mf6.cell_area), self.mf6.cell_area)
+            L.enter(f"site:{site.name}:recharge:sent", float(np.sum(rates * self.mf6.cell_area)))
+            extra = rates if extra is None else extra + rates
+        sent = self.recharge.transfer(extra)
         L.enter("recharge:sent", sent)
         L.enter("recharge:made", self.recharge.made)
         L.enter("recharge:by_the_map", sent - self.recharge.made)
@@ -1307,6 +1381,8 @@ class Basin:
     # ---------- restarts ----------
     def save(self, folder: str | Path):
         """The state at the pause after the last day run, for ``Basin(..., restart=folder)``."""
+        if self.sites:
+            raise NotImplementedError("saving a run with a [[sites]] SWMM model: SWMM's state isn't saved yet")
         folder = Path(folder)
         if folder.exists():
             shutil.rmtree(folder)
@@ -1373,6 +1449,8 @@ class Basin:
     def finalize(self):
         for _, wu in self.users:
             wu.finalize()
+        for site in self.sites:
+            site.finalize()
         if self.mf6 is not None:
             self.mf6.finalize()
         self.swat.finalize()
