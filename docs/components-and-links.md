@@ -229,6 +229,10 @@ existing SWMM model, say, then a SWAT+ area built around it, then MODFLOW 6 atta
 step of that is something to open, run, check and show, and a consultant or an academic will want to see their own
 model in it first, before anything is added. So round A's single-model runs are supported and tested as stages.
 
+Single models may be among Basinworks' first proof of value (Andrew, Dec 1, 2026): a modeler opens their own SWMM or
+MODFLOW 6 model with no code and gets its daily balance checked, SI outputs, scenarios from one warm-up, rules as
+operating procedures and calibration, before any coupling is asked of them.
+
 This doesn't add parts; it asks more of the same ones (Andrew: not more scope, a higher density of it). The clock, the
 slots, the links and their checks are what round A builds either way. Piece-by-piece builds mean each of them has to
 hold in every state a study passes through, so the tests cover the stages, not only the finished combinations.
