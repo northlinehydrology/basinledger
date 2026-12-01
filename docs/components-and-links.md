@@ -223,9 +223,36 @@ how often a study would ask for it:
 3. **SWMM + users (the node port, round B).** A user's returns into its own site's drainage. Built when a campus study
    needs it.
 
-Not built as goals: SWMM alone, MODFLOW 6 alone and users alone. epaswmm-bmi, modflowapi and Water Ledger already run
-each one, and Basin Ledger adds only its ledger and rules. If round A makes them work at no cost, they're tested, not
-featured.
+**One model alone is a real stage, not a curiosity** (Andrew, Dec 1, 2026). epaswmm-bmi, modflowapi and Water
+Ledger already run each model by itself, but a modeler building piece by piece starts from one model: their own
+existing SWMM model, say, then a SWAT+ area built around it, then MODFLOW 6 attached under both. In Basinworks every
+step of that is something to open, run, check and show, and a consultant or an academic will want to see their own
+model in it first, before anything is added. So round A's single-model runs are supported and tested as stages.
+
+## Built piece by piece
+
+A study grows by adding models to a run that already works. Each stage is a config that runs on its own:
+
+1. **One model as given:** SWMM, SWAT+ or MODFLOW 6, the modeler's own, on the run's clock, its balance in the ledger,
+   its outputs, and rules where it takes controls.
+2. **A second model linked to it:** a SWAT+ area around the SWMM site (the site's outfalls into its channels, the
+   site's footprint taken out of SWAT+'s copy), or MODFLOW 6 under it (the site's infiltration as recharge).
+3. **The third, and users:** MODFLOW 6 under both, wells and returns for the users.
+
+What holds from stage to stage, and is tested that way:
+
+- **Adding a model changes nothing upstream of a new link.** A one-way link (SWMM's outfall into SWAT+, recharge into
+  MODFLOW 6) leaves the sender's results identical: the SWMM site's ledger at stage 2 equals stage 1's to the byte.
+  Only a link that feeds back (the stream-aquifer exchange, groundwater into the soil, a user's rule) changes the
+  models it feeds, and the ledger shows by how much.
+- **No land or water counted twice.** Every stage's areas add up: a site's footprint leaves the surface model when
+  the surface model is added (design.md's not-built list for sites), and the check at start-up refuses overlap.
+- **Each stage keeps its own record.** A stage is a config and its run; the next stage's config adds blocks to it.
+  Comparing two stages is comparing two ledgers.
+
+Building the models themselves (the SWAT+ area around a site, the MODFLOW 6 grid under it) stays out of Basin Ledger
+(principle 8): QSWAT+, flopy and the study's tools build them, and Basinworks is where a guided, possibly AI-assisted,
+build would live. Basin Ledger's part is that each stage runs, links and balances.
 
 Timing: none of it while the Rappahannock study is running. Its pinned commits would keep it safe, but the driver is
 what the study runs on and the attention goes there first.
