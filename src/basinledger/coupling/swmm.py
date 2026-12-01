@@ -1,0 +1,257 @@
+"""A nested site: an EPA SWMM 5 model of a campus (or any site) inside the basin, through epaswmm-bmi.
+
+SWMM steps at its own routing step (seconds to minutes) up to each day's end. Each day the driver books what SWMM
+booked, as volumes and masses since the day's start (epaswmm-bmi's ``*_since_mark`` variables), never rates times a
+day:
+
+- each outfall's volume goes on a route (``swat:point_source:<name>`` into the channel it drains to the same day,
+  ``outfall:<name>`` or ``offsite:<name>``), and its pollutant loads are booked beside it;
+- flooded water goes on a route too, unless SWMM ponds it (``ALLOW_PONDING YES``), so it never just leaves;
+- infiltration under each subcatchment, and seepage from each storage unit, go to MODFLOW 6's recharge on the cells
+  a map gives them, added to the basin's own recharge;
+- SWMM's own water balance is booked term by term, with its own error, so the site closes in the ledger every day.
+
+The config, one ``[[sites]]`` table per site::
+
+    [[sites]]
+    name = "campus"
+    inp = "site/campus.inp"
+    outfalls = {OUT1 = "swat:point_source:campus"}   # every SWMM outfall, each to a route
+    flooding = "swat:point_source:campus"            # where flooded water goes (unless SWMM ponds it)
+    recharge_map = "maps/campus_recharge.csv"        # subcatchments and storage units -> cells, with area_m2
+    # area_rtol = 1e-6                               # each subcatchment's mapped area against SWMM's
+
+What isn't built yet (docs/design.md, "A nested site"): taking the footprint out of the surface model, sites under a
+NextGen replay, outfall loads into SWAT+'s point sources (they are booked, not sent), SWMM's own aquifer under a
+coupled MODFLOW 6 (refused: one owner per process), and restarts with a site.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from ..mapping import AreaMap
+from ..units import DAY
+
+DISCHARGE_ROUTES = ("swat:point_source:", "outfall:", "offsite:")
+
+
+@dataclass
+class SiteConfig:
+    name: str
+    inp: Path
+    outfalls: dict[str, str]
+    flooding: str | None = None
+    recharge_map: Path | None = None
+    area_rtol: float | None = 1e-6
+
+
+def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
+    """A [[sites]] entry. ``resolve(base, p)`` turns a configured path into a full one (config._path)."""
+    known = {"name", "inp", "outfalls", "flooding", "recharge_map", "area_rtol", "area_check"}
+    where = f"{path}: site {s.get('name')!r}"
+    if set(s) - known:
+        raise ValueError(f"{where}: unknown keys {sorted(set(s) - known)}")
+    for k in ("name", "inp", "outfalls"):
+        if k not in s:
+            raise ValueError(f"{where}: needs {k}")
+    if not isinstance(s["outfalls"], dict) or not s["outfalls"]:
+        raise ValueError(f"{where}: outfalls is a table of SWMM outfall = route")
+    for o, route in list(s["outfalls"].items()) + ([("flooding", s["flooding"])] if "flooding" in s else []):
+        if not isinstance(route, str) or not route.startswith(DISCHARGE_ROUTES):
+            raise ValueError(f"{where}: {o} goes to {route!r}; a site's water goes to "
+                             f"{', '.join(r + '<name>' for r in DISCHARGE_ROUTES)}")
+    rtol = None if s.get("area_check", True) is False else float(s.get("area_rtol", 1e-6))
+    return SiteConfig(s["name"], resolve(base, s["inp"]), dict(s["outfalls"]), s.get("flooding"),
+                      resolve(base, s["recharge_map"]) if s.get("recharge_map") else None, rtol)
+
+
+@dataclass
+class SiteDay:
+    """One day of a site, m3 (and kg), as SWMM booked it."""
+    outfalls: dict[str, float]
+    loads: dict[tuple[str, str], float]          # (outfall, pollutant) -> kg (or counts)
+    terms: dict[str, float]                       # the site's balance, below
+    recharge: np.ndarray = field(default_factory=lambda: np.zeros(0))  # m3 per mapped object
+
+
+# the site's balance, all m3 for the day: what comes in, and where it goes
+INFLOWS = ("precipitation", "dry_weather_inflow", "groundwater_inflow", "rdii_inflow", "external_inflow")
+OUTFLOWS = ("evaporation", "infiltration", "exfiltration", "snow_removed", "outflow", "flooding", "storage_change",
+            "between_surface_and_drainage", "swmm_residual")
+
+
+class SwmmSite:
+    """One SWMM model, stepped a day at a time by the driver."""
+
+    def __init__(self, cfg: SiteConfig, start: dt.date, days: int, folder: Path, modflow: bool):
+        try:
+            from epaswmm_bmi import SwmmBmi
+            from epaswmm_bmi.inp import read_sections
+        except ImportError as e:
+            raise ImportError("a [[sites]] SWMM model needs epaswmm-bmi: pip install 'basinledger[swmm]'") from e
+        self.cfg, self.name = cfg, cfg.name
+        if not cfg.inp.is_file():
+            raise FileNotFoundError(f"site {cfg.name}: no SWMM input at {cfg.inp}")
+        sections = read_sections(cfg.inp)
+        options = {t[0].upper(): t[1].upper() for t in sections.get("OPTIONS", []) if len(t) >= 2}
+        self.ponding = options.get("ALLOW_PONDING", "NO") == "YES"
+        # SWMM keeps node, outfall and storage statistics only from the report's start (stats.c); before it, flooding,
+        # seepage and outfall loads would be missing from the ledger
+        report = (options.get("REPORT_START_DATE"), options.get("REPORT_START_TIME", "00:00:00"))
+        begin = (options.get("START_DATE"), options.get("START_TIME", "00:00:00"))
+        if report[0] is not None and report != begin:
+            raise ValueError(f"site {cfg.name}: SWMM's report starts {' '.join(report)}, after its start "
+                             f"{' '.join(str(x) for x in begin)}; SWMM keeps the statistics the ledger needs only from "
+                             "the report's start, so set REPORT_START_DATE and REPORT_START_TIME to the start")
+        if modflow and sections.get("GROUNDWATER"):
+            raise ValueError(f"site {cfg.name}: its subcatchments have SWMM aquifers ([GROUNDWATER]) and MODFLOW 6 is "
+                             "coupled; one model owns the groundwater (design.md, one owner per process): remove "
+                             "them, and the site's infiltration goes to MODFLOW 6")
+        run_dir = folder / "sites" / cfg.name
+        run_dir.mkdir(parents=True, exist_ok=True)
+        toml = run_dir / "site.toml"
+        toml.write_text(f"inp = '{cfg.inp.resolve()}'\nrun_dir = '{run_dir.resolve()}'\nlast_update = false\n")
+        self.bmi = SwmmBmi(last_update=False)
+        self.bmi.initialize(str(toml))
+        try:
+            self._check(start, days)
+        except BaseException:
+            self.finalize()
+            raise
+        self.map: AreaMap | None = None
+        self._prev = self._cumulative_residuals()
+
+    def _check(self, start: dt.date, days: int):
+        b, cfg = self.bmi, self.cfg
+        begin = dt.datetime.combine(start, dt.time())
+        if b.start_datetime != begin:
+            raise ValueError(f"site {cfg.name}: SWMM starts {b.start_datetime}; the run starts {begin} (START_DATE "
+                             "and START_TIME must be the run's first day at 00:00)")
+        if b.get_end_time() < days * DAY - 1e-6:
+            raise ValueError(f"site {cfg.name}: SWMM runs {b.get_end_time() / DAY:g} days; the run needs {days}")
+        outfalls = b.object_ids(2)
+        missing = [o for o in outfalls if o not in cfg.outfalls]
+        unknown = [o for o in cfg.outfalls if o not in outfalls]
+        if missing:
+            raise ValueError(f"site {cfg.name}: SWMM outfalls with no route: {missing} (every outfall's water goes "
+                             "somewhere in the ledger)")
+        if unknown:
+            raise ValueError(f"site {cfg.name}: outfalls {unknown} aren't SWMM outfalls ({outfalls})")
+        if cfg.flooding is None and not self.ponding:
+            raise ValueError(f"site {cfg.name}: SWMM drops flooded water (ALLOW_PONDING NO); give the site a flooding "
+                             "route, or let SWMM pond it")
+        self.outfalls = outfalls
+        self.pollutants = list(b.pollutants)
+        self.subcatchments = b.object_ids(0) if b.get_grid_size(0) else []
+        self.storages = b.object_ids(3) if b.get_grid_size(3) else []
+
+    # ---------- recharge ----------
+    def map_cells(self, node_of, cell_area: np.ndarray):
+        """The recharge map: subcatchments (infiltration) and storage units (seepage) onto MODFLOW 6's cells.
+        Each subcatchment's mapped area is held to SWMM's (``area_rtol``); a storage unit's cells share its seepage
+        by their areas. The map is scaled to place each object's own volume, never more or less."""
+        objects = self.subcatchments + self.storages
+        if len(set(objects)) != len(objects):
+            raise ValueError(f"site {self.name}: a subcatchment and a storage unit share a name; the map can't tell "
+                             "them apart")
+        amap = AreaMap.from_csv(self.cfg.recharge_map, objects, node_of)
+        mapped = amap.mapped_area()
+        area = self._area()
+        source = np.concatenate([area, mapped[len(self.subcatchments):]])
+        amap.check(cell_area, source if self.cfg.area_rtol is not None else None, self.cfg.area_rtol)
+        unmapped = [o for o, m in zip(objects, mapped) if m <= 0]
+        if unmapped:
+            raise ValueError(f"site {self.name}: no cells in the recharge map for {unmapped}")
+        self.map = amap.conserving(source)
+        self._source = source
+
+    def _area(self) -> np.ndarray:
+        if not self.subcatchments:
+            return np.zeros(0)
+        return self._value("subcatchment__area")
+
+    def cell_rates(self, day: SiteDay, n_cells: int, cell_area: np.ndarray) -> np.ndarray:
+        """The day's recharge from the site, m d-1 per cell."""
+        rate = np.divide(day.recharge, self._source, out=np.zeros_like(day.recharge), where=self._source > 0)
+        return self.map.to_cells(rate, cell_area)
+
+    # ---------- the day ----------
+    def _value(self, name: str) -> np.ndarray:
+        b = self.bmi
+        if name not in b.get_output_var_names():
+            return np.zeros(0)
+        out = np.empty(b.get_grid_size(b.get_var_grid(name)))
+        return b.get_value(name, out)
+
+    def _sum(self, name: str) -> float:
+        return float(self._value(name).sum())
+
+    def _cumulative_residuals(self) -> float:
+        c = self.bmi.continuity()
+        return c["land_surface"]["residual"] + c["drainage_system"]["residual"]
+
+    def advance_day(self, day: int) -> SiteDay:
+        """Run SWMM to the end of day ``day`` (0-based) and return the day as SWMM booked it."""
+        b = self.bmi
+        b.mark()
+        storage0 = self._storage()
+        b.update_until(min((day + 1) * DAY, b.get_end_time()))
+        m = "_since_mark"
+        out = dict(zip(self.outfalls, self._value("outfall_water__outflow_volume" + m)))
+        loads = {}
+        for p in self.pollutants:
+            v = self._value(f"outfall_water_{_slug(p)}__outflow_mass" + m)
+            for o, kg in zip(self.outfalls, v):
+                loads[(o, p)] = float(kg)
+        infil = self._value("subcatchment_water__infiltration_volume" + m) if self.subcatchments else np.zeros(0)
+        exfil = self._value("storage_water__exfiltration_volume" + m) if self.storages else np.zeros(0)
+        # seepage as each unit lost it, step by step: what left the ponds, and what MODFLOW 6 gets. SWMM's system
+        # total integrates the same losses across steps of different lengths and, with a variable routing step,
+        # can differ by a few percent; that difference goes to SWMM's own error, not out of the ledger
+        exfil_system = self._sum("drainage_system_water__exfiltration_volume" + m)
+        infil_system = self._sum("land_surface_water__infiltration_volume" + m)
+        land = "land_surface_water__"
+        drain = "drainage_system_water__"
+        res = self._cumulative_residuals()
+        t = {
+            "precipitation": self._sum(land + "precipitation_volume" + m),
+            "dry_weather_inflow": self._sum(drain + "dry_weather_inflow_volume" + m),
+            "groundwater_inflow": self._sum(drain + "groundwater_inflow_volume" + m),
+            "rdii_inflow": self._sum(drain + "rdii_inflow_volume" + m),
+            "external_inflow": self._sum(drain + "external_inflow_volume" + m),
+            "evaporation": self._sum(land + "evaporation_volume" + m) + self._sum(drain + "evaporation_volume" + m),
+            "infiltration": float(infil.sum()) if self.subcatchments else infil_system,
+            "exfiltration": float(exfil.sum()) if self.storages else exfil_system,
+            "snow_removed": self._sum(land + "snow_removal_volume" + m),
+            "outflow": self._sum(drain + "outflow_volume" + m),
+            "flooding": self._sum(drain + "flooding_volume" + m),
+            "storage_change": self._storage() - storage0,
+            # runoff (and LID drains) on SWMM's runoff clock, less what reached the drainage system on its routing
+            # clock, less runon between subcatchments: water between the two parts of SWMM at midnight
+            "between_surface_and_drainage": (self._sum(land + "runoff_volume" + m) + self._sum(land + "lid_drain_volume" + m)
+                                             - self._sum(land + "runon_volume" + m)
+                                             - self._sum(drain + "wet_weather_inflow_volume" + m)),
+            "swmm_residual": res - self._prev,
+        }
+        # the system's own terms where the units' differ, so the site still closes on SWMM's error
+        t["swmm_residual"] += (exfil_system - t["exfiltration"]) + (infil_system - t["infiltration"])
+        self._prev = res
+        recharge = np.concatenate([infil, exfil])
+        return SiteDay(out, loads, t, recharge)
+
+    def _storage(self) -> float:
+        return sum(self._sum(v) for v in ("drainage_system_water__stored_volume", "land_surface_water__stored_volume",
+                                          "land_surface_snow__stored_water_volume"))
+
+    def finalize(self):
+        self.bmi.finalize()
+
+
+def _slug(name: str) -> str:
+    import re
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")

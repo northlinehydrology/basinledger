@@ -143,6 +143,13 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # inputs = {water_user_intake_water_chloride__mass_concentration = 0.012}   constant inputs [A]
     # report = {unremoved_heat_MWh = "data_center__unremoved_heat_power"}      booked as user:<name>:<key> daily
 
+    [[sites]]                           # optional: a nested SWMM site (coupling/swmm.py; needs basinledger[swmm])
+    name = "campus"
+    inp = "site/campus.inp"             # starts on the run's first day at 00:00
+    outfalls = {OUT1 = "swat:point_source:campus"}   # every SWMM outfall, each to a route
+    flooding = "swat:point_source:campus"            # where flooded water goes, unless SWMM ponds it
+    recharge_map = "maps/campus.csv"    # subcatchments and storage units -> cells (area_m2), for MODFLOW 6
+
 Routes also include ``offsite:<name>``: water from or to somewhere outside the basin (a Great Lakes intake, a plant on
 another river), entered in the ledger only.
 
@@ -277,6 +284,7 @@ class ExampleConfig:
     mf6_storage: dict | None = None  # sy, ss (per meter), iconvert: storage for a model handed over steady
     irrigation: dict[str, list[tuple[str, float]]] | None = None  # HRU -> its wells and shares (coupling/irrigation.py)
     lakes: list = field(default_factory=list)  # LakeConfig: a SWAT+ reservoir coupled to a LAK lake (coupling/lakes.py)
+    sites: list = field(default_factory=list)  # SiteConfig: a nested SWMM site (coupling/swmm.py)
 
     @property
     def surface(self) -> str:
@@ -318,7 +326,7 @@ def load(path: str | Path) -> ExampleConfig:
     base = path.parent
     known = {"name", "description", "run", "swatplus", "modflow6", "recharge", "wells", "users", "calibration",
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
-             "groundwater_to_soil", "irrigation", "lakes"}
+             "groundwater_to_soil", "irrigation", "lakes", "sites"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
     mf = c.get("modflow6", {})
@@ -416,6 +424,10 @@ def load(path: str | Path) -> ExampleConfig:
     for r in c.get("rules", []):
         if r.get("kind") == "drawdown_limit":
             _cell(path, f"rule {r.get('name', r['kind'])!r}", r.get("cell"))
+    from .coupling.swmm import site_config
+    sites = [site_config(path, base, s, _path) for s in c.get("sites", [])]
+    if len({s.name for s in sites}) != len(sites):
+        raise ValueError(f"{path}: [[sites]] names must differ")
     users = []
     for u in c.get("users", []):
         users.append(UserConfig(
@@ -462,4 +474,5 @@ def load(path: str | Path) -> ExampleConfig:
         groundwater_to_soil=dict(gs) if gs is not None else None,
         irrigation=irrigation,
         lakes=lakes,
+        sites=sites,
     )
