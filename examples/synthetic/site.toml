@@ -2,7 +2,8 @@ name = "synthetic-site"
 description = """The synthetic example with a nested SWMM site: a small campus (three subcatchments and a pond, 3.25 ha)
 whose outfall drains to cha01 as a SWAT+ point source the same day, and whose infiltration and pond seepage recharge
 the synthetic aquifer's cells under it. For the engine's tests only: the places and numbers mean nothing. The campus
-sits beside Osu_1hru, not cut out of it (taking a footprint out of the surface model isn't built yet)."""
+sits on 3.25 of Osu_1hru's 10 ha: its footprint hands that land from SWAT+ to SWMM in the run's copy (the HRU's
+routing share and the aquifer's area lowered by it), so no land is counted twice."""
 
 [run]
 folder = "../../runs/synthetic-site"
@@ -27,3 +28,4 @@ inp = "site/campus.inp"
 outfalls = {OUT1 = "swat:point_source:campus"}
 flooding = "swat:point_source:campus"     # flooded water runs off to the same channel [A]
 recharge_map = "maps/campus_recharge.csv"
+footprint = "maps/campus_footprint.csv"   # the campus's 3.25 ha are SWAT+'s Osu_1hru's hru0001 land: SWMM's now

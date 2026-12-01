@@ -49,9 +49,10 @@ def run(cfg, name):
 
 
 def site_accounts(b, own_only=True):
-    """The site's own accounts: what SWMM booked, apart from where its recharge went."""
+    """The site's own accounts: what SWMM booked, apart from where its recharge went and what its land did in SWAT+."""
     t = b.ledger.table()
-    return {k: v for k, v in t.items() if k.startswith("site:campus:") and not (own_only and ":recharge:" in k)}
+    return {k: v for k, v in t.items()
+            if k.startswith("site:campus:") and not (own_only and (":recharge:" in k or ":swat_land:" in k))}
 
 
 # ---------- the config ----------

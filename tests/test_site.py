@@ -201,3 +201,127 @@ def test_site_coupled(swatplus):
     assert np.all(np.abs(t[k + "swmm_residual"]) <= 0.02 * np.maximum(gross, 1.0))
     assert abs(t[k + "swmm_residual"].sum()) <= 0.001 * t[k + "in"].sum()
     assert np.all(t[k + "outflow_elsewhere"] == pytest.approx(0.0, abs=1e-6))
+
+
+# ---------- the footprint: the site's land handed from SWAT+ to SWMM ----------
+def _write(folder, name, text):
+    (folder / name).write_text(text)
+
+
+def _project(folder):
+    """A routing unit of two HRUs (6 and 4 ha, shares 0.6 and 0.4), recharging one 20 ha aquifer, and a second
+    routing unit holding a whole 5 ha HRU."""
+    _write(folder, "hru.con", "hru.con: test\n      id  name  gis_id  area  lat  lon  elev  hru  wst  cst  ovfl  rule  out_tot\n"
+           "       1  hru1  1  6.0  0 0 0  1  w  0 0 0  0\n       2  hru2  1  4.0  0 0 0  2  w  0 0 0  0\n"
+           "       3  hru3  2  5.0  0 0 0  3  w  0 0 0  0\n")
+    _write(folder, "rout_unit.con", "rout_unit.con: test\n      id  name  gis_id  area  lat  lon  elev  rtu  wst  cst  ovfl  "
+           "rule  out_tot  obj_typ  obj_id  hyd_typ  frac\n"
+           "       1  rtu1  1  10.0  0 0 0  1  w  0 0 0  2  sdc  1  tot  1.0  aqu  1  rhg  1.0\n"
+           "       2  rtu2  2  5.0  0 0 0  2  w  0 0 0  2  sdc  1  tot  1.0  aqu  1  rhg  1.0\n")
+    _write(folder, "rout_unit.def", "rout_unit.def: test\n      id  name  elem_tot  elements\n       1  rtu1  2  1  -2\n"
+           "       2  rtu2  1  3\n")
+    _write(folder, "rout_unit.ele", "rout_unit.ele: test\n      id  name  obj_typ  obj_id  frac  dlr\n"
+           "       1  hru1  hru  1  0.6  0\n       2  hru2  hru  2  0.4  0\n       3  hru3  hru  3  1  0\n")
+    _write(folder, "aquifer.con", "aquifer.con: test\n      id  name  gis_id  area  lat  lon  elev  aqu  wst  cst  ovfl  "
+           "rule  out_tot  obj_typ  obj_id  hyd_typ  frac\n       1  aqu1  1  20.0  0 0 0  1  w  0 0 0  1  sdc  1  tot  1.0\n")
+
+
+def _column(path, name, col):
+    from basinledger.coupling.swatplus import _table
+    lines, head, k = _table(path)
+    for ln in lines[k + 1:]:
+        w = ln.split()
+        if w and w[1] == name:
+            return float(w[head.index(col)])
+
+
+def test_replace_land_keeps_the_hru_and_lowers_its_share(tmp_path):
+    from basinledger.coupling.swatplus import replace_land
+    _project(tmp_path)
+    kept, taken, notes = replace_land(tmp_path, {"hru1": 3e4, "hru3": 5e4})
+    assert kept == pytest.approx({"hru1": 0.5, "hru3": 0.0})
+    # SWAT+'s factor frac * unit area / HRU area becomes the kept share: 0.3 * 10 / 6 = 0.5; a whole HRU, 0
+    assert _column(tmp_path / "rout_unit.ele", "hru1", "frac") == pytest.approx(0.3, rel=1e-9)
+    assert _column(tmp_path / "rout_unit.ele", "hru2", "frac") == pytest.approx(0.4)
+    assert _column(tmp_path / "rout_unit.ele", "hru3", "frac") == pytest.approx(0.0, abs=1e-12)
+    assert _column(tmp_path / "hru.con", "hru1", "area") == 6.0                # the HRU itself unchanged
+    assert taken == pytest.approx({"aqu1": 8e4})
+    assert _column(tmp_path / "aquifer.con", "aqu1", "area") == pytest.approx(12.0, rel=1e-9)
+
+
+@pytest.mark.parametrize("land, match", [
+    ({"hru9": 1.0}, "no HRU hru9"),
+    ({"hru1": 6.1e4}, "is 60,000.0 m2"),
+])
+def test_replace_land_refusals(tmp_path, land, match):
+    from basinledger.coupling.swatplus import replace_land
+    _project(tmp_path)
+    with pytest.raises(ValueError, match=match):
+        replace_land(tmp_path, land)
+
+
+def test_replace_land_refuses_hrus_routed_on_their_own(tmp_path):
+    from basinledger.coupling.swatplus import replace_land
+    _project(tmp_path)
+    text = (tmp_path / "hru.con").read_text().replace("1  w  0 0 0  0\n       2", "1  w  0 0 0  1\n       2")
+    (tmp_path / "hru.con").write_text(text)
+    with pytest.raises(ValueError, match="outflows of its own"):
+        replace_land(tmp_path, {"hru1": 1e4})
+
+
+def test_land_handed_over_leaves_swat_per_area_as_it_was(swatplus, tmp_path):
+    """Osu_1hru with 3.25 of its 10 ha handed to a site: a year of SWAT+, per area, as it was every day (the HRU's
+    percolation and ET to the byte; the aquifer's recharge per its area to SWAT+'s float32), so only the routed
+    volumes shrink."""
+    from basinledger.config import swatplus_refdata
+    from basinledger.coupling import swatplus as S
+    from basinledger.coupling.recharge import PERCOLATION, RECHARGE
+    from basinledger.coupling.riparian import ET
+    from swatplus_bmi import SwatPlusBmi
+
+    def year(folder):
+        m = SwatPlusBmi()
+        m.initialize(str(folder))
+        try:
+            got = {v: [] for v in (PERCOLATION, RECHARGE, ET)}
+            for _ in range(365):
+                m.update()
+                for v in got:
+                    got[v].append(m.get_value(v, np.empty(1, np.float32)).copy())
+            return {v: np.concatenate(x) for v, x in got.items()}
+        finally:
+            m.finalize()
+
+    whole, part = tmp_path / "whole", tmp_path / "part"
+    shutil.copytree(swatplus_refdata() / "Osu_1hru", whole)
+    shutil.copytree(swatplus_refdata() / "Osu_1hru", part)
+    kept, taken, _ = S.replace_land(part, {"hru0001": 32500.0})
+    assert kept == pytest.approx({"hru0001": 0.675}) and S.aquifer_areas(part)["aqu001"] == pytest.approx(67500.0)
+    a, b = year(whole), year(part)
+    np.testing.assert_array_equal(a[PERCOLATION], b[PERCOLATION])         # the HRU, to the byte
+    np.testing.assert_array_equal(a[ET], b[ET])
+    # the aquifer's recharge per its area: 0.675 of the volume over 0.675 of the area, in SWAT+'s 4-byte reals
+    np.testing.assert_allclose(a[RECHARGE], b[RECHARGE], rtol=1e-6, atol=0)
+    assert a[RECHARGE].sum() > 0 and a[PERCOLATION].sum() > 0
+
+
+def test_footprint_must_be_stated_beside_swatplus(swatplus):
+    from basinledger.driver import Basin
+    cfg = C.load(SITE)
+    cfg.run_folder = RUNS
+    cfg.sites[0].footprint = None
+    with pytest.raises(ValueError, match="say where the site's land is"):
+        Basin(cfg, run="site-no-footprint")
+
+
+def test_footprint_area_held_to_swmms(swatplus, tmp_path):
+    from basinledger.driver import Basin
+    bad = tmp_path / "footprint.csv"
+    bad.write_text("hru,area_m2\nhru0001,30000\n")
+    cfg = C.load(SITE)
+    cfg.run_folder = RUNS
+    cfg.sites[0].footprint = bad
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(ValueError, match="the same land, so the same area"):
+            Basin(cfg, run="site-footprint-area")
