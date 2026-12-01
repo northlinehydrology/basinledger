@@ -202,6 +202,7 @@ class Basin:
             if ex:
                 S.aquifer_pass_through(swat_dir)
                 S.no_transmission_loss(swat_dir)
+            self._footprints(cfg, swat_dir)  # nested sites' land handed from SWAT+ to SWMM, in the run's copy
             from .temperature import print_daily
             if cfg.outputs.get("temperature"):  # the reach heat balance reads the routing units' daily water
                 print_daily(swat_dir, ["lsunit_wb", "channel_sd"])
@@ -692,8 +693,8 @@ class Basin:
                              "(swatplus-bmi 0.6.0 for HRU percolation)")
         objects = self.sw.names(var)
         self.map = self._area_map(cfg.recharge_map, objects)
-        if cfg.recharge_source == "hru":
-            areas = S.hru_areas(swat_dir)
+        if cfg.recharge_source == "hru":  # each HRU's area SWAT+ still routes (a site's land is SWMM's)
+            areas = {h: a * getattr(self, "hru_kept", {}).get(h, 1.0) for h, a in S.hru_areas(swat_dir).items()}
         else:
             areas = S.aquifer_areas(swat_dir) if swat_dir else self.swat.areas
         source = np.array([areas[a] for a in objects])
@@ -796,6 +797,45 @@ class Basin:
                 self._held[u.name] = self._held_saved.get(u.name) or {"vol": 0.0, "kg": {}, "heat": None}
                 L.pair(k + "return_due", [k + "return_sent", k + "return_held_gain"])
 
+    def _footprints(self, cfg, swat_dir):
+        """Each nested site's land, taken from SWAT+'s routing in the run's copy (swatplus.replace_land): its HRUs'
+        shares and its aquifers' areas. ``self.site_land``: site -> {HRU: m2}; ``self.hru_kept``: HRU -> the share
+        of it SWAT+ still routes."""
+        from .coupling.swmm import read_footprint
+        self.site_land, self.hru_kept = {}, {}
+        land: dict[str, float] = {}
+        for s in cfg.sites:
+            if s.footprint is None:
+                self._problem(ValueError(f"site {s.name}: SWAT+ is the surface model, so say where the site's land is: "
+                                         "footprint = a CSV of the SWAT+ HRUs under it (hru, area_m2), or \"outside\" "
+                                         "where SWAT+'s project doesn't cover it"))
+            elif s.footprint != "outside":
+                own = read_footprint(s.footprint)
+                self.site_land[s.name] = own
+                for h, a in own.items():
+                    land[h] = land.get(h, 0.0) + a
+        if not land:
+            return
+        busy = [what for what, on in (("[groundwater_to_soil]", cfg.groundwater_to_soil), ("[irrigation]", cfg.irrigation),
+                                      ("[[land]]", cfg.land), ("[riparian_et]", cfg.riparian_et),
+                                      ("[outputs] balance", cfg.outputs.get("balance")),
+                                      ("[outputs] recirculation", cfg.outputs.get("recirculation"))) if on]
+        if busy:
+            self._problem(ValueError(f"a site's footprint with {', '.join(busy)}: each reads whole HRUs; not built"))
+        self.hru_kept, taken, notes = S.replace_land(swat_dir, land)
+        for n in notes:
+            warnings.warn(n, S.StartWarning, stacklevel=3)
+
+    def _footprint_day(self, L):
+        """What the sites' land did in SWAT+'s terms today, booked beside what SWMM did with it: the percolation and
+        the ET SWAT+ computed on it (per area, as on the rest of its HRUs), no longer routed. For comparison only."""
+        for name, land in self.site_land.items():
+            k = f"site:{name}:swat_land:"
+            for var, acct in ((RC.PERCOLATION, "percolation"), (RP.ET, "et")):
+                if self.sw.has(var):
+                    rate = dict(zip(self.sw.names(var), self.sw.get(var)))
+                    L.enter(k + acct, float(sum(rate[h] * DAY * a for h, a in land.items())))
+
     def _add_site(self, s, L):
         from .coupling.swmm import INFLOWS, OUTFLOWS, SwmmSite
         site = SwmmSite(s, self.start, self.days, self.folder, modflow=self.mf6 is not None)
@@ -803,6 +843,14 @@ class Basin:
         for route in set(s.outfalls.values()) | ({s.flooding} if s.flooding else set()):
             self.router.check(route)
         k = f"site:{s.name}:"
+        land = getattr(self, "site_land", {}).get(s.name)
+        if land is not None and s.area_rtol is not None:
+            swmm, mine = float(np.sum(site._area())), sum(land.values())
+            if abs(mine - swmm) > s.area_rtol * swmm:
+                raise ValueError(f"site {s.name}: its footprint in SWAT+ is {mine:,.1f} m2 and its SWMM subcatchments "
+                                 f"{swmm:,.1f} m2 (area_rtol {s.area_rtol:g}): the same land, so the same area")
+        if self.swat is None and s.footprint not in (None, "outside"):
+            raise ValueError(f"site {s.name}: a footprint names SWAT+ HRUs, and the run has no surface model")
         # the site's own balance, every day: in = where it went (SWMM's own error included, as its own account)
         L.pair(k + "in", [k + t for t in OUTFLOWS])
         # all of SWMM's outflow leaves through the outfalls the config routes; none at a junction with no outlet
@@ -2194,6 +2242,8 @@ class Basin:
         # 4. the surface model (SWAT+ live, or the next day of a NextGen run), where the run has one
         if self.swat is not None:
             self._surface_day(L, rt, d)
+            if getattr(self, "site_land", None):
+                self._footprint_day(L)
 
         # 5. MODFLOW 6, every day or at its own steps
         self._mf6_solved = False

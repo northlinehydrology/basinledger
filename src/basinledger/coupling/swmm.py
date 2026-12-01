@@ -19,10 +19,19 @@ The config, one ``[[sites]]`` table per site::
     outfalls = {OUT1 = "swat:point_source:campus"}   # every SWMM outfall, each to a route
     flooding = "swat:point_source:campus"            # where flooded water goes (unless SWMM ponds it)
     recharge_map = "maps/campus_recharge.csv"        # subcatchments and storage units -> cells, with area_m2
+    footprint = "maps/campus_footprint.csv"          # the site's land in SWAT+: HRU, area_m2 (or "outside")
     # area_rtol = 1e-6                               # each subcatchment's mapped area against SWMM's
 
-What isn't built yet (docs/design.md, "A nested site"): taking the footprint out of the surface model, sites under a
-NextGen replay, outfall loads into SWAT+'s point sources (they are booked, not sent), SWMM's own aquifer under a
+**The footprint.** The site's land is SWMM's, so SWAT+ mustn't count it too. ``footprint`` names, for each SWAT+ HRU
+the site sits on, the area of it under the site (m2). Basin Ledger then lowers that HRU's share in its routing unit, in
+the run's copy, so the routing unit passes on only the part outside the site, and lowers the area of each aquifer
+the routing unit recharges by the site's land over it (``swatplus.replace_land``). The HRU itself, its area, its
+parameters and its calibration are untouched: per area it computes as it did, and only its routed water shrinks. The
+footprint's total must equal SWMM's subcatchments' area (``area_rtol``). ``footprint = "outside"`` says the site's
+land isn't in SWAT+'s project (cut out of its delineation, or upstream of an inlet). A site beside a SWAT+ surface
+model must say one or the other.
+
+What isn't built yet (docs/design.md, "A nested site"): sites under a NextGen replay, outfall loads into SWAT+'s point sources (they are booked, not sent), SWMM's own aquifer under a
 coupled MODFLOW 6 (refused: one owner per process), and restarts with a site.
 """
 
@@ -48,11 +57,12 @@ class SiteConfig:
     flooding: str | None = None
     recharge_map: Path | None = None
     area_rtol: float | None = 1e-6
+    footprint: Path | str | None = None   # a CSV of HRU, area_m2; "outside"; or None (no surface model)
 
 
 def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     """A [[sites]] entry. ``resolve(base, p)`` turns a configured path into a full one (config._path)."""
-    known = {"name", "inp", "outfalls", "flooding", "recharge_map", "area_rtol", "area_check"}
+    known = {"name", "inp", "outfalls", "flooding", "recharge_map", "area_rtol", "area_check", "footprint"}
     where = f"{path}: site {s.get('name')!r}"
     if set(s) - known:
         raise ValueError(f"{where}: unknown keys {sorted(set(s) - known)}")
@@ -66,8 +76,28 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
             raise ValueError(f"{where}: {o} goes to {route!r}; a site's water goes to "
                              f"{', '.join(r + '<name>' for r in DISCHARGE_ROUTES)}")
     rtol = None if s.get("area_check", True) is False else float(s.get("area_rtol", 1e-6))
+    fp = s.get("footprint")
+    if fp is not None and not isinstance(fp, str):
+        raise ValueError(f"{where}: footprint is a CSV of the site's land in SWAT+'s HRUs, or \"outside\"")
     return SiteConfig(s["name"], resolve(base, s["inp"]), dict(s["outfalls"]), s.get("flooding"),
-                      resolve(base, s["recharge_map"]) if s.get("recharge_map") else None, rtol)
+                      resolve(base, s["recharge_map"]) if s.get("recharge_map") else None, rtol,
+                      fp if fp in (None, "outside") else resolve(base, fp))
+
+
+def read_footprint(path: Path) -> dict[str, float]:
+    """A footprint CSV: columns hru and area_m2, an HRU on several rows summed. Returns HRU -> m2."""
+    import csv
+    out: dict[str, float] = {}
+    with open(path, newline="") as f:
+        rows = list(csv.DictReader(f))
+    if not rows or not {"hru", "area_m2"} <= set(rows[0]):
+        raise ValueError(f"{path}: a footprint has columns hru and area_m2")
+    for r in rows:
+        a = float(r["area_m2"])
+        if not a > 0:
+            raise ValueError(f"{path}: {r['hru']}: area_m2 must be above 0; got {a}")
+        out[r["hru"].strip()] = out.get(r["hru"].strip(), 0.0) + a
+    return out
 
 
 @dataclass

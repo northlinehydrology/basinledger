@@ -518,3 +518,130 @@ class Swat:
 
     def set(self, var, values: np.ndarray):
         self.bmi.set_value(var, np.asarray(values, np.float32))
+
+
+# ---------- a nested site's land, handed from SWAT+ to SWMM (coupling/swmm.py, footprint) ----------
+def _table(path: Path) -> tuple[list[str], list[str], int]:
+    """A SWAT+ table's lines, its header's words, and the header's line number."""
+    lines = path.read_text().splitlines()
+    for k, ln in enumerate(lines[:3]):
+        w = ln.split()
+        if w and w[0] == "id":
+            return lines, w, k
+    raise ValueError(f"{path.name}: no header line")
+
+
+def _set_word(line: str, k: int, value: str) -> str:
+    """The line with its k-th word replaced, the columns around it kept where the value fits."""
+    import re
+    a, b = [m.span() for m in re.finditer(r"\S+", line)][k]
+    return line[:a] + value.rjust(b - a) + line[b:]
+
+
+def _elements(project: Path) -> dict[int, str]:
+    """rout_unit.def: each element id -> its routing unit's name (a negative id closes a range)."""
+    lines = (Path(project) / "rout_unit.def").read_text().splitlines()
+    out: dict[int, str] = {}
+    for ln in lines[2:]:
+        w = ln.split()
+        if len(w) < 4:
+            continue
+        name, ids, prev = w[1], [int(x) for x in w[3:]], None
+        for x in ids:
+            if x < 0 and prev is not None:
+                for e in range(prev + 1, -x + 1):
+                    out[e] = name
+            else:
+                out[x] = name
+            prev = abs(x)
+    return out
+
+
+def replace_land(project: Path, land: dict[str, float]) -> tuple[dict[str, float], dict[str, float], list[str]]:
+    """Hand ``land`` (HRU name -> m2 under a nested site) from SWAT+ to the site, in a run's copy of the project.
+
+    Each HRU keeps its area, its parameters and its day: SWAT+ computes it per area as before. What changes is how
+    much of it its routing unit takes. A routing unit adds up an HRU's output times ``frac * unit area / HRU area``
+    (``ru_control.f90``; with frac 1 or more, the HRU's whole output), so each of the HRU's elements gets the frac
+    that makes that factor the kept share of before, ``1 - land / HRU area``. Each aquifer the routing unit recharges
+    loses the land routed to it (its area times the unit's recharge fraction to it), so the aquifer's recharge per
+    area, and with it its day, stays as before.
+
+    Refused: an HRU SWAT+ doesn't have, land over the HRU's area, an HRU connected other than through a routing unit
+    (its own outflows in hru.con), and an aquifer left with no area. Returns (HRU -> kept share, aquifer -> m2 taken,
+    notes)."""
+    project = Path(project)
+    lines, head, k = _table(project / "hru.con")
+    rows = [ln.split() for ln in lines[k + 1:] if ln.split()]
+    hrus = {r[head.index("name")]: (int(r[head.index("id")]), float(r[head.index("area")]) * 1e4,
+                                    int(r[head.index("out_tot")])) for r in rows}
+    unknown = sorted(set(land) - set(hrus))
+    if unknown:
+        raise ValueError(f"footprint: SWAT+ has no HRU {', '.join(unknown)}")
+    kept = {}
+    for h, a in land.items():
+        hid, area, out_tot = hrus[h]
+        if a > area * (1 + 1e-9):
+            raise ValueError(f"footprint: {h} is {area:,.1f} m2; the site's land on it is {a:,.1f} m2")
+        if out_tot:
+            raise ValueError(f"footprint: {h} has outflows of its own in hru.con; only HRUs routed through a routing "
+                             "unit are handed to a site")
+        kept[h] = max(1.0 - a / area, 0.0)
+    by_id = {hrus[h][0]: h for h in land}
+
+    ru_lines, ru_head, rk = _table(project / "rout_unit.con")
+    ru = {}
+    for i in range(rk + 1, len(ru_lines)):
+        w = ru_lines[i].split()
+        if not w:
+            continue
+        n = int(w[ru_head.index("out_tot")])
+        base = ru_head.index("obj_typ")
+        outs = [(w[base + 4 * j], int(w[base + 4 * j + 1]), w[base + 4 * j + 2], float(w[base + 4 * j + 3]))
+                for j in range(n)]
+        ru[w[ru_head.index("name")]] = (float(w[ru_head.index("area")]) * 1e4, outs)
+    owner = _elements(project)
+
+    el_lines, el_head, ek = _table(project / "rout_unit.ele")
+    taken_aqu: dict[int, float] = {}
+    seen = set()
+    for i in range(ek + 1, len(el_lines)):
+        w = el_lines[i].split()
+        if not w or w[el_head.index("obj_typ")] != "hru" or int(w[el_head.index("obj_id")]) not in by_id:
+            continue
+        h = by_id[int(w[el_head.index("obj_id")])]
+        unit = owner.get(int(w[el_head.index("id")]))
+        if unit is None:
+            raise ValueError(f"footprint: {h}'s element {w[0]} isn't in any routing unit (rout_unit.def)")
+        ru_area, outs = ru[unit]
+        area = hrus[h][1]
+        frac = float(w[el_head.index("frac")])
+        ef = frac if frac >= 0.99999 else frac * ru_area / area      # ru_control.f90's expansion factor
+        ef_new = ef * kept[h]
+        frac_new = ef_new if ef_new >= 0.99999 else ef_new * area / ru_area
+        el_lines[i] = _set_word(el_lines[i], el_head.index("frac"), f"{frac_new:.9g}")
+        for typ, oid, hyd, f in outs:                                # the land's recharge, to each aquifer
+            if typ == "aqu" and hyd == "rhg":
+                taken_aqu[oid] = taken_aqu.get(oid, 0.0) + land[h] * ef / max(1.0, ef) * f
+        seen.add(h)
+    missing = sorted(set(land) - seen)
+    if missing:
+        raise ValueError(f"footprint: {', '.join(missing)} in no routing unit (rout_unit.ele)")
+    (project / "rout_unit.ele").write_text("\n".join(el_lines) + "\n")
+
+    aq_lines, aq_head, ak = _table(project / "aquifer.con")
+    taken = {}
+    for i in range(ak + 1, len(aq_lines)):
+        w = aq_lines[i].split()
+        if not w or int(w[aq_head.index("id")]) not in taken_aqu:
+            continue
+        name, area = w[aq_head.index("name")], float(w[aq_head.index("area")]) * 1e4
+        new = area - taken_aqu[int(w[0])]
+        if new <= 0:
+            raise ValueError(f"footprint: aquifer {name} ({area:,.1f} m2) would be left with {new:,.1f} m2")
+        aq_lines[i] = _set_word(aq_lines[i], aq_head.index("area"), f"{new / 1e4:.9g}")
+        taken[name] = taken_aqu[int(w[0])]
+    (project / "aquifer.con").write_text("\n".join(aq_lines) + "\n")
+    notes = [f"site land taken from SWAT+ in the run's copy: {sum(land.values()):,.0f} m2 of {len(land)} HRUs "
+             f"(their routing shares lowered), {sum(taken.values()):,.0f} m2 of {len(taken)} aquifers"]
+    return kept, taken, notes
