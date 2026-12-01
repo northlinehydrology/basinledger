@@ -1,0 +1,29 @@
+name = "synthetic-site"
+description = """The synthetic example with a nested SWMM site: a small campus (three subcatchments and a pond, 3.25 ha)
+whose outfall drains to cha01 as a SWAT+ point source the same day, and whose infiltration and pond seepage recharge
+the synthetic aquifer's cells under it. For the engine's tests only: the places and numbers mean nothing. The campus
+sits beside Osu_1hru, not cut out of it (taking a footprint out of the surface model isn't built yet)."""
+
+[run]
+folder = "../../runs/synthetic-site"
+days = 60
+
+[swatplus]
+project = "{swatplus_refdata}/Osu_1hru"
+point_sources = [{name = "campus", channel = "cha01"}]
+
+[modflow6]
+builder = "model:build"
+model = "gwf"
+
+[recharge]
+package = "rch"
+map = "all:aqu001"
+area_check = false        # as in basin.toml: Osu_1hru's 10 ha aquifer spread over the whole grid, on purpose
+
+[[sites]]
+name = "campus"
+inp = "site/campus.inp"
+outfalls = {OUT1 = "swat:point_source:campus"}
+flooding = "swat:point_source:campus"     # flooded water runs off to the same channel [A]
+recharge_map = "maps/campus_recharge.csv"
