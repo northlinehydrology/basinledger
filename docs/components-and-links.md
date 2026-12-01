@@ -281,8 +281,9 @@ pins to it, only when that makes sense against the Rappahannock study.
   (usually a package Basin Ledger adds, `[recharge] add = true`), and the model's own recharge on the same cells is
   refused (`existing.problems(surface=False)`).
 - Users without a surface model take constant inputs; hourly weather waits for round C.
-- Checked: every synthetic example's ledger and series identical to before, to the byte (15 days each); the four new
-  examples; the site's own accounts identical alone, over MODFLOW 6 and beside SWAT+.
+- Checked: every synthetic example's ledger and series identical to before, to the byte (15 days each), now a repo
+  test against recorded references (`tests/test_golden.py`, testing.md tier 2a); the four new examples; the site's own
+  accounts identical alone, over MODFLOW 6 and beside SWAT+.
 
 ## Still open, for when it's built
 

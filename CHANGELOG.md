@@ -19,6 +19,11 @@
   series are identical to before, and the site's own accounts are identical alone, over MODFLOW 6 and beside SWAT+
   (`tests/test_components.py`). New synthetic examples: `groundwater.toml`, `site_alone.toml`,
   `site_groundwater.toml`, `users_alone.toml`.
+- Reference runs (`tests/golden.py`, `tests/test_golden.py`): every synthetic example's ledger and series for 15 days,
+  identical to the byte to the reference for the platform (`tests/golden/darwin-arm64/`). A reference carries the
+  libmf6 and SWAT+ binaries' hashes and the computing packages' versions, and the test skips, naming what differs, on
+  other builds. The references were recorded after the surface model became optional, and the ten examples that
+  existed before match the run recorded before that change.
 - CSDMS's BMI conformance tests run on the Python components Basin Ledger couples (`tests/test_bmi_conformance.py`):
   the synthetic user, `CoolingWaterBmi` and `SwmmBmi`.
 
