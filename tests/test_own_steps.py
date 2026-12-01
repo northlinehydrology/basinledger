@@ -1,0 +1,153 @@
+"""MODFLOW 6 at its own steps (docs/components-and-links.md, section 7, round D).
+
+A monthly model under daily SWAT+: each day the recharge and the pumping are booked and held, and at the month's end
+MODFLOW 6 takes the month's volumes as the month's mean rates and solves the month. The ledger's pairs close every
+day with what's held as its own account; over a run that ends at a step's end, MODFLOW 6 received exactly what was
+sent, the same water as the run cut into days. Heads differ, as they should: a month's step isn't 30 days' steps.
+"""
+
+from __future__ import annotations
+
+import math
+import warnings
+
+import numpy as np
+import pytest
+
+from basinledger import config as C
+from basinledger.coupling.timesteps import own_steps
+from conftest import ROOT, RUNS
+
+EX = ROOT / "examples" / "synthetic"
+
+
+def tdis(tmp_path, rows, options=""):
+    (tmp_path / "mfsim.nam").write_text("BEGIN timing\n  TDIS6  sim.tdis\nEND timing\n")
+    body = "\n".join(f"  {p} {n} {m}" for p, n, m in rows)
+    (tmp_path / "sim.tdis").write_text(f"BEGIN options\n  TIME_UNITS days\n{options}END options\n"
+                                       f"BEGIN dimensions\n  NPER {len(rows)}\nEND dimensions\n"
+                                       f"BEGIN perioddata\n{body}\nEND perioddata\n")
+    return tmp_path
+
+
+# ---------- the steps ----------
+def test_steps_read(tmp_path):
+    ws = tdis(tmp_path, [(31.0, 1, 1.0), (28.0, 1, 1.0), (30.0, 3, 1.0)])
+    steps, notes = own_steps(ws)
+    assert steps == [31, 28, 10, 10, 10]
+    assert "5 steps over 89 days" in notes[0] and len(notes) == 1
+    assert "Basin Ledger" not in (ws / "sim.tdis").read_text()       # whole days: TDIS untouched
+
+
+def test_fractional_months_end_on_days(tmp_path):
+    ws = tdis(tmp_path, [(30.4375, 1, 1.0)] * 4)
+    steps, notes = own_steps(ws)
+    assert steps == [30, 31, 30, 31] and sum(steps) == round(4 * 30.4375)
+    assert "period ends moved" in notes[1]
+    assert own_steps(ws)[0] == steps                                  # the rewritten file reads the same
+
+
+@pytest.mark.parametrize("rows, options, match", [
+    ([(30.0, 4, 1.0)], "", "don't fall on whole days"),
+    ([(30.0, 3, 1.2)], "", "don't fall on whole days"),
+    ([(30.0, 1, 1.0)], "  ATS6  FILEIN sim.ats\n", "adaptive time stepping"),
+])
+def test_steps_refused(tmp_path, rows, options, match):
+    with pytest.raises(ValueError, match=match):
+        own_steps(tdis(tmp_path, rows, options))
+
+
+# ---------- the config ----------
+BASE = """name = "x"
+[run]
+start = 2010-01-01
+days = 30
+[modflow6]
+builder = "model:build"
+steps = "own"
+"""
+
+
+@pytest.mark.parametrize("extra, match", [
+    ("[[rules]]\nname = \"low\"\nkind = \"drawdown_limit\"\nuser = \"p\"\ncell = [0, 1, 1]\nhead_min = 1.0\n",
+     "rules_on_step_heads = true"),
+    ("rules_on_step_heads = 1\n", "must be true or false"),
+])
+def test_config_refusals(tmp_path, extra, match):
+    p = tmp_path / "x.toml"
+    p.write_text(BASE + extra)
+    with pytest.raises(ValueError, match=match):
+        C.load(p)
+
+
+def test_feedback_links_stay_daily(tmp_path):
+    p = tmp_path / "x.toml"
+    p.write_text(BASE + "[swatplus]\nproject = \"x\"\n[exchange]\npackage = \"riv\"\n")
+    with pytest.raises(ValueError, match="exchange with MODFLOW 6 every day"):
+        C.load(p)
+    p.write_text(BASE.replace('steps = "own"\n', 'steps = "daily"\nrules_on_step_heads = true\n'))
+    with pytest.raises(ValueError, match="is for steps"):
+        C.load(p)
+
+
+# ---------- monthly MODFLOW 6 under daily SWAT+ ----------
+def run(name, days=90):
+    from basinledger.driver import Basin
+    cfg = C.load(EX / f"{name}.toml")
+    cfg.run_folder = RUNS
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        b = Basin(cfg, run=f"own-{name}", days=days)
+        try:
+            b.run()
+        finally:
+            b.finalize()
+    return b
+
+
+def test_monthly_under_daily(swatplus):
+    m = run("monthly")
+    d = run("basin")
+    tm, td = m.ledger.table(), d.ledger.table()
+    assert m.mf6_steps == [31, 28, 31]
+    # SWAT+ is the same each day: one-way links don't reach back into it
+    np.testing.assert_array_equal(tm["recharge:sent"], td["recharge:sent"])
+    # MODFLOW 6 solved on each month's last day, and took that month's water
+    solved = np.nonzero(~np.isnan(tm["groundwater:storage_release"]))[0]
+    assert solved.tolist() == [30, 58, 89]
+    starts = [0, 31, 59, 90]
+    for k, end in enumerate(solved):
+        month = slice(starts[k], starts[k + 1])
+        assert np.nansum(tm["recharge:received"][month]) == pytest.approx(np.sum(tm["recharge:sent"][month]),
+                                                                           rel=1e-9, abs=1e-6)
+        assert np.nansum(tm["route:well:pw1:delivered"][month]) == pytest.approx(
+            np.sum(tm["route:well:pw1:requested"][month]), rel=1e-9)
+    # over the run, the same water as the daily run, and nothing left held
+    assert np.nansum(tm["recharge:received"]) == pytest.approx(np.nansum(td["recharge:received"]), rel=1e-9, abs=1e-6)
+    assert np.nansum(tm["route:well:pw1:delivered"]) == pytest.approx(np.nansum(td["route:well:pw1:delivered"]),
+                                                                       rel=1e-9)
+    assert abs(np.nansum(tm["recharge:held_change"])) < 1e-6
+    assert abs(np.nansum(tm["route:well:pw1:held_change"])) < 1e-6
+    # held water grows through a month and is let go at its end
+    held = np.cumsum(np.nan_to_num(tm["route:well:pw1:held_change"]))
+    assert held[29] > 0 and held[30] == pytest.approx(0.0, abs=1e-6)
+    # MODFLOW 6's budget closed on every step it solved
+    assert np.all(np.abs(tm["groundwater:closure_share"][solved]) < 1e-6)
+    # heads at the step's end, none between; and not the daily run's (a month isn't 30 one-day steps)
+    h = np.array(m.series["head:pw1"])
+    assert np.isnan(h).sum() == 87 and not any(math.isnan(x) for x in h[solved])
+
+
+def test_monthly_save_refused(swatplus):
+    from basinledger.driver import Basin
+    cfg = C.load(EX / "monthly.toml")
+    cfg.run_folder = RUNS
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        b = Basin(cfg, run="own-save", days=31)
+    try:
+        b.run()
+        with pytest.raises(NotImplementedError, match="steps"):
+            b.save(RUNS / "own-save-state")
+    finally:
+        b.finalize()

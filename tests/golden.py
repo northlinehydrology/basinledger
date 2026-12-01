@@ -47,7 +47,10 @@ EXAMPLES = {
     "site_alone": ("swmm",),
     "site_groundwater": ("libmf6", "swmm"),
     "users_alone": (),
+    "monthly": ("swatplus",),
 }
+# examples that need longer than DAYS to show what they test (monthly: three monthly steps)
+LONGER = {"monthly": 90}
 PACKAGES = ("numpy", "swatplus-bmi", "modflowapi", "epaswmm-bmi", "swmm-toolkit", "flopy")
 
 
@@ -143,6 +146,13 @@ def load(name: str) -> tuple[dict, dict] | None:
     return data, json.loads(meta.read_text())
 
 
+def days_of(name: str, meta: dict | None = None) -> int:
+    """How many days ``name``'s reference runs."""
+    if meta is not None:
+        return meta.get("days_of", {}).get(name, meta["days"])
+    return LONGER.get(name, DAYS)
+
+
 def save(names: list[str], days: int = DAYS, runs: Path | None = None):
     import tempfile
     d = folder()
@@ -157,10 +167,11 @@ def save(names: list[str], days: int = DAYS, runs: Path | None = None):
                             text=True).stdout.strip()
     with tempfile.TemporaryDirectory() as tmp:
         for name in names:
-            data = run(name, days, runs or Path(tmp))
+            data = run(name, LONGER.get(name, days), runs or Path(tmp))
             np.savez_compressed(d / f"{name}.npz", **{k: v for k, v in data.items()})
             print(f"{name}: saved {len(data)} columns", flush=True)
     meta.update({"fingerprint": fp, "days": days, "recorded_at": commit})
+    meta.setdefault("days_of", {}).update({n: LONGER[n] for n in names if n in LONGER})
     meta.setdefault("examples", {}).update({n: commit for n in names})
     meta_file.write_text(json.dumps(meta, indent=2) + "\n")
 
@@ -183,7 +194,7 @@ def main():
             if ref is None:
                 print(f"{name}: no reference on {platform_key()}")
                 continue
-            diff = compare(ref[0], run(name, ref[1]["days"], Path(tmp)))
+            diff = compare(ref[0], run(name, days_of(name, ref[1]), Path(tmp)))
             bad += bool(diff)
             print(f"{name}: " + ("identical" if not diff else "DIFFERS\n  " + "\n  ".join(diff[:10])), flush=True)
     sys.exit(1 if bad else 0)

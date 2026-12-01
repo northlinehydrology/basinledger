@@ -30,6 +30,6 @@ def test_identical_to_the_reference(name, request, tmp_path):
     if differs:
         pytest.skip(f"the references were recorded on other builds ({'; '.join(differs)}): record them again on "
                     "this machine to compare to the byte")
-    diff = golden.compare(want, golden.run(name, meta["days"], tmp_path))
+    diff = golden.compare(want, golden.run(name, golden.days_of(name, meta), tmp_path))
     assert not diff, f"{name} differs from its reference (recorded at {meta['examples'].get(name)}):\n  " + \
         "\n  ".join(diff[:20])

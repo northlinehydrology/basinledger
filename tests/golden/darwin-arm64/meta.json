@@ -13,7 +13,7 @@
     }
   },
   "days": 15,
-  "recorded_at": "9d08a6a",
+  "recorded_at": "90379ee",
   "examples": {
     "basin": "9d08a6a",
     "surface": "9d08a6a",
@@ -28,6 +28,10 @@
     "groundwater": "9d08a6a",
     "site_alone": "9d08a6a",
     "site_groundwater": "9d08a6a",
-    "users_alone": "9d08a6a"
+    "users_alone": "9d08a6a",
+    "monthly": "90379ee"
+  },
+  "days_of": {
+    "monthly": 90
   }
 }
