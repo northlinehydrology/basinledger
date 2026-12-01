@@ -1,0 +1,219 @@
+# Components and links: any model alone or with others (proposed Dec 1, 2026)
+
+Status: proposed, for Andrew to agree. Nothing here is built. The SWMM site (`[[sites]]`, design.md) is built to
+today's structure and carries over; only how it registers changes.
+
+## The aim
+
+A study picks the models it needs and Basin Ledger links them:
+
+- SWAT+ (or a NextGen replay), MODFLOW 6, water users (Water Ledger's components from `waterledger-models`, or any
+  component behind the water-user interface) and SWMM sites, in any combination of two or more;
+- any one of them alone, with Basin Ledger around it as the controller: the run's clock, the ledger and its daily
+  checks, the rules, the outputs, scenarios and calibration.
+
+Adding a model to a run adds its links to the models already there and changes nothing else. Leaving one out removes
+its links and nothing else.
+
+## Where it stands
+
+The models are optional on top of a hub, and the hub isn't optional:
+
+- **The surface model is required.** `Basin._start` starts SWAT+ or a NextGen replay first, takes the run's start
+  date from its time units (`days since YYYY-MM-DD`) and its length from its end time, and the driver reads it in 49
+  places (`self.swat`, `self.sw`): the day's step, the router, the rules' state, the outputs, the recharge link, the
+  exchange, lakes, irrigation, groundwater into the soil, weather and save.
+- **The router assumes it.** `Router(self.sw, self.mf6, ...)` reads SWAT+'s places of use and point sources at
+  construction. `outfall:` and `offsite:` are the only routes that need no model.
+- **The rules assume it.** `rules.State.flows` is SWAT+'s channel flow; a rule naming a channel fails on day 0, not
+  at start-up.
+- **Everything else is already optional:** MODFLOW 6, wells, users, utilities, rules, lakes, irrigation, the
+  exchange, sites. Each is refused at start-up when a model it needs is missing ("wells, rivers, the two-way exchange,
+  transport and head outputs need a [modflow6] model").
+- **No route into SWMM.** A site sends water (outfalls, flooding, recharge) but nothing can send water to it.
+
+So for the four the question names:
+
+| Run | Today | After this note |
+|---|---|---|
+| SWAT+ alone | yes | yes |
+| MODFLOW 6 alone | no | yes |
+| SWMM alone | no | yes |
+| water users alone (ledger-only routes, utilities) | no | yes |
+| SWAT+ + MODFLOW 6 | yes | yes |
+| SWAT+ + users | yes | yes |
+| SWAT+ + SWMM | yes | yes |
+| MODFLOW 6 + users | no | yes |
+| MODFLOW 6 + SWMM | no | yes |
+| SWMM + users (a user's return into a SWMM node) | no | yes (round B) |
+| SWAT+ + MODFLOW 6 + users | yes | yes |
+| SWAT+ + MODFLOW 6 + SWMM | yes | yes |
+| SWAT+ + users + SWMM | partly: no route into SWMM | yes (round B) |
+| MODFLOW 6 + users + SWMM | no | yes (round B for returns into SWMM) |
+| all four | partly: no route into SWMM | yes (round B) |
+
+NextGen replay stands where SWAT+ does, with fewer links: it sends (channel flow, CFE's percolation as recharge) and
+receives nothing.
+
+## The design
+
+### 1. The run owns the clock
+
+`[run] start` and `[run] days` set the run's first day and length. Every component checks that it covers them, at
+start-up, the way the SWMM site does now:
+
+- SWAT+ and NextGen: their start must equal the run's (a mismatch is refused, not offset), and their end must reach
+  the run's last day.
+- MODFLOW 6: as now. Its first day is the run's, with the existing note where TDIS's `START_DATE_TIME` differs, and
+  its simulation must be long enough.
+- SWMM: as now (start at 00:00 on the run's first day, `END` far enough, the report starting with the run).
+- Users: their forcing must cover the run.
+
+Where `[run] start` is left out and a surface model is present, the start comes from the surface model, as today, so
+existing configs don't change. A run with no surface model must give `[run] start` and `[run] days`.
+
+### 2. Each model is a component in a slot
+
+Four slots, each holding zero or one model, except users, which hold any number:
+
+| Slot | Models | Config block |
+|---|---|---|
+| surface | SWAT+ (live, swatplus-bmi) or a NextGen replay | `[swatplus]` or `[nextgen]` |
+| groundwater | MODFLOW 6 (one model, or several coupled in one simulation) | `[modflow6]` |
+| sites | SWMM through epaswmm-bmi (one per process) | `[[sites]]` |
+| users | any water-user BMI component | `[[users]]` |
+
+Utilities stay accounting (`chain.py`), not a model. The driver keeps `self.swat`, `self.sw` and `self.mf6`, any of
+which may be `None`. This isn't a plug-in framework: the four slots and their order are fixed in the driver, which is
+where each link's timing is written and tested (principle 8, the links, not the models).
+
+### 3. The day's order stays fixed
+
+The order is today's, with absent components skipped:
+
+1. rules;
+2. users;
+3. utilities;
+4. yesterday's exchange as routes;
+5. sites;
+6. the surface model;
+7. MODFLOW 6;
+8. outputs;
+9. the ledger's checks.
+
+A link's lag (the exchange applied the next day, groundwater into the soil the next day) is a property of this order.
+Keeping it fixed means each lag is written once in design.md and doesn't depend on which models a run has.
+
+### 4. Ports and links
+
+A port is something a component can send, receive or be read for. A link connects a sender's port to a receiver's,
+and exists only when both components are in the run. The routes stay the addresses, and existing route strings keep
+their meaning.
+
+| Port | Component | Direction | Route or link |
+|---|---|---|---|
+| channel withdrawal | SWAT+ | receives a request, reports what it supplied | `swat:place_of_use:<n>` |
+| channel discharge | SWAT+ | receives | `swat:point_source:<n>` |
+| channel flow, depth | SWAT+, NextGen | read | rules, outputs, the exchange's limit |
+| recharge (aquifer or HRU) | SWAT+, NextGen | sends | recharge link |
+| groundwater exchange, soil, reservoirs, HRU irrigation | SWAT+ | both | exchange, groundwater to soil, lakes, irrigation |
+| well | MODFLOW 6 | receives a request, reports what it pumped | `well:<n>` |
+| recharge | MODFLOW 6 | receives | recharge link (from the surface model and sites) |
+| heads | MODFLOW 6 | read | rules, outputs |
+| river, SFR, LAK, drains | MODFLOW 6 | both | exchange, lakes, groundwater to soil |
+| outfall, flooding | SWMM site | sends | to any discharge route |
+| infiltration and seepage | SWMM site | sends | recharge link |
+| node inflow | SWMM site | receives | `swmm:<site>:<node>` (new, round B) |
+| site state: outfall flow, storage depth, flooding | SWMM site | read | rules, outputs (round B) |
+| withdrawal, return | user | sends a request, sends | any withdrawal or discharge route |
+| limit, dry mode | user | receives a control | rules |
+| ledger only | none | both | `outfall:<n>`, `offsite:<n>` |
+
+The router is built from the components present (`Router(surface, groundwater, sites, wells, ledger)`, each possibly
+`None`). `Router.check` refuses a route whose component isn't in the run, by name: "route swat:point_source:campus
+needs a surface model; this run has none". A link needing two components (the exchange, lakes, irrigation,
+groundwater into the soil, the whole-basin balance) is refused the same way when one is missing. `basinledger check`
+lists every such refusal, as it lists problems now.
+
+**What each link does without its partner.** Where a sender's water has no receiver in the run, the config must say
+where it goes, and the ledger books it there; nothing leaves silently:
+
+- MODFLOW 6 with no surface model keeps its own recharge package as its files give it. No recharge link is made, and
+  `recharge:received` isn't declared.
+- A SWMM site with no MODFLOW 6 books infiltration and seepage as leaving the modeled system (`site:<n>:infiltration`
+  and `:exfiltration`, today's accounts). Its outfalls must go to `outfall:` or `offsite:` routes, or to a SWAT+
+  point source when SWAT+ is in the run.
+- A user with no surface model and no MODFLOW 6 withdraws from `offsite:` or `utility:` and returns to `outfall:`,
+  `offsite:`, `utility:` or a SWMM node.
+
+### 5. One model alone: what Basin Ledger adds
+
+With one component, Basin Ledger is the controller around it, through the model's BMI and nothing else (principle 4,
+models stay whole):
+
+- **the clock:** the run's days, stepped to each midnight;
+- **the ledger:** each day's volumes and masses as the model reports them, its own balance checked daily (SWMM's
+  `site:<n>:in` pair now, MODFLOW 6's budget through `_groundwater_accounts`, SWAT+'s through `balance.py`);
+- **rules:** decisions at the pause between days, from the model's state, applied to the coming day;
+- **outputs, scenarios from a shared warm-up, calibration's forward model, `basinledger check`.**
+
+Rules set controls only on inputs a component declares through BMI. Today those are users' `limit` and `dry_mode`.
+Round C adds model inputs the wrappers already declare as settable (a SWMM node's inflow, a well's rate, a SWAT+
+place of use's demand), so a rule set can act as an operating procedure for built and natural systems: monitoring
+points, triggers from standards, operating responses. Each response is booked in the ledger like any other transfer.
+
+### 6. The SWMM node port (round B)
+
+A route `swmm:<site>:<node>` sets epaswmm-bmi's `node_water__external_inflow_volume_flow_rate` (m3 s-1) at that node to
+the day's request divided by 86,400 s, before the site's day. Every pair still closes, with one thing to book: SWMM
+steps a set inflow in as a trapezoid from the rate before. The first routing step after a change carries half a step
+at the old rate (epaswmm-bmi's `test_set_inflow_is_the_same_water_in_every_unit`: 864 m3 asked, 864 − 0.01 × 30 / 2
+taken on the first day). So:
+
+- `route:swmm:<site>:<node>:delivered` is SWMM's own external inflow volume since the mark, at that node;
+- `route:swmm:<site>:<node>:carried` is requested − delivered: what is still on its way at midnight, at most
+  |q_today − q_yesterday| × Δt / 2;
+- the pair is requested = delivered + carried, and `carried` is held to that bound every day. Its sum over the run is
+  the half step at the last rate, which the run's end books.
+
+The site's own pair needs nothing new, since external inflow is already one of its inflows.
+
+## How it's built and kept safe
+
+**Round A: the hub made optional (no new links).** Run-owned clock; `self.swat` and `self.sw` optional; the router,
+rules' state, outputs, save and check built from what's present; uniform refusals. New runs that come out of this
+with no new physics: MODFLOW 6 alone, MODFLOW 6 + users, SWMM alone, SWMM + MODFLOW 6, users alone. Users in a
+run with no surface model take constant inputs only until round C: their hourly weather comes from SWAT+'s
+stations or NextGen's forcing today (`Basin._forcing`).
+
+**Round B: into SWMM.** The node port, site state for rules and outputs, and the tests below for SWMM + users.
+
+**Round C: model controls.** Rules setting declared model inputs; the run's one forcing into SWMM's rain
+(`rain_gage_water__precipitation_leq-volume_flux`) and into users without a surface model, so every model in a study runs on the
+study's weather.
+
+**Tests:**
+
+- **Unchanged runs stay identical.** Every config in `examples/synthetic/` is run on main and on the branch, and each
+  ledger CSV and output series is compared exactly. A round doesn't merge with one byte different.
+- **One test per new combination,** each on the synthetic models: MODFLOW 6 alone with a pumping user and a drawdown
+  rule (its capture held to Glover and Balmer, as now); SWMM alone against epaswmm-bmi run on its own; users alone
+  through a utility chain; MODFLOW 6 + SWMM (the site's recharge received); SWMM + a user returning to a node
+  (`carried` within its bound every day, zero over a run that ends at zero).
+- **Each refusal,** by component and by link, listed by `basinledger check`.
+- **Conformance** (`test_bmi_conformance.py`) unchanged.
+
+**The Rappahannock.** Its calibration runs from pinned commits
+(`/Users/andrew/.cache/basinledger/virginia-basin-study/rappahannock/pins/`), so main can move without touching the
+run in progress. A study takes the refactor when it moves its pin, and the identical-runs test is what makes that
+safe. Test runs stay small and niced while it calibrates.
+
+## For Andrew to decide
+
+1. A surface model whose start differs from `[run] start`: refused (proposed), or offset with a warning as MODFLOW 6
+   is now.
+2. Rules acting on model inputs (round C): agreed in principle, limited to inputs the wrappers declare as settable.
+3. Users alone, with no hydrologic model: worth having (proposed: it costs little once round A is done, and it tests
+   the utility chain alone), or left out as Water Ledger's job.
+4. The SWMM site branch (`swmm-site`): pushed and merged as it is, with round A changing only how it registers
+   (proposed), or held until round A.
