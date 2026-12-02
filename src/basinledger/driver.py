@@ -1751,8 +1751,16 @@ class Basin:
                 from .forcing import swatplus_inputs
                 series = swatplus_inputs(self.folder / "swatplus", u.forcing["station"], start, self.weather)
             elif src == "forcing" and self.cfg.surface is None:
-                from .forcing import hourly_inputs
-                series = hourly_inputs(self._hourly(u.forcing["place"]), start)
+                from .forcing import HUMIDITY, TEMPERATURE, hourly_inputs
+                table = self._hourly(u.forcing["place"])
+                series = hourly_inputs(table, start)
+                # a weather input the component takes and the place doesn't have would run on the component's own
+                # default, silently; a constant in the user's inputs is a stated choice
+                for name, column in ((TEMPERATURE, "temperature"), (HUMIDITY, "humidity")):
+                    if name in takes and name not in series and name not in (u.inputs or {}):
+                        raise ValueError(f"user {u.name}: {u.component} takes {column}, and [forcing] place "
+                                         f"{u.forcing['place']!r} ({table.path.name}) has no {column} column; add "
+                                         f"it, or give a constant in the user's inputs ({name})")
             else:
                 raise NotImplementedError(f"user {u.name}: forcing from {src!r} with "
                                           f"{f'a {self.cfg.surface}' if self.cfg.surface else 'no'} surface model "

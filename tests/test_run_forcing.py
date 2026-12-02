@@ -292,6 +292,26 @@ def test_a_user_takes_a_places_weather():
     np.testing.assert_allclose(seen[:24 * 30], temperature)
 
 
+def test_a_place_without_the_weather_a_user_takes_is_refused(tmp_path):
+    """A component's weather input missing from the place would run on its own default, silently: refused, unless the
+    user's inputs give a constant."""
+    from basinledger.driver import Basin
+    from basinledger.forcing import TEMPERATURE
+    rain = tmp_path / "rain.csv"
+    rows = [f"{(dt.datetime(2010, 1, 1) + dt.timedelta(hours=h)).isoformat()},0" for h in range(24 * 40)]
+    rain.write_text("time,precipitation\n" + "\n".join(rows) + "\n")
+    cfg = load("users_alone", forcing={"campus": rain})
+    cfg.users[0].component = "test_run_forcing:WeatherUser"
+    cfg.users[0].forcing = {"source": "forcing", "place": "campus"}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(ValueError, match="takes temperature, and \\[forcing\\] place 'campus' \\(rain.csv\\) "
+                                             "has no temperature column"):
+            Basin(cfg, run="forcing-no-temperature").finalize()
+        cfg.users[0].inputs = {TEMPERATURE: 12.0}
+        Basin(cfg, run="forcing-constant-temperature").finalize()
+
+
 def test_a_user_with_a_surface_model_takes_its_weather(tmp_path):
     p = tmp_path / "x.toml"
     p.write_text(f"""name = "x"
