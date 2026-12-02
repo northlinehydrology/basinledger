@@ -1,5 +1,85 @@
 # Changelog
 
+## Unreleased
+
+- Nested sites: an EPA SWMM 5 model of a campus or any site, through epaswmm-bmi (`[[sites]]`, `coupling/swmm.py`,
+  `basinledger[swmm]`). Each day it runs to midnight at its own steps. Its outfalls' water goes on routes into their
+  channels the same day, with their loads booked, and flooded water too. Its infiltration and pond seepage go to MODFLOW
+  6's recharge on the cells under them, added to the basin's. Its own balance is booked term by term, with SWMM's error
+  as its own account. Start-up refuses an outfall without a route, flooded water with nowhere to go, a map whose areas
+  differ from SWMM's, and a SWMM aquifer under a coupled MODFLOW 6. The synthetic example's `site.toml` couples a small
+  campus to Osu_1hru and the synthetic aquifer. The footprint isn't taken out of the surface model yet.
+- A site's footprint (`[[sites]] footprint`, a CSV of SWAT+ HRUs and the area of each under the site, or "outside"):
+  the land is handed from SWAT+ to SWMM in the run's copy. Each HRU keeps its area, parameters and calibration; its
+  routing share (`rout_unit.ele`) and its aquifer's area (`aquifer.con`) are lowered by the site's land, so SWAT+
+  computes the same per area and routes only the land outside the site. With SWAT+ as the surface model a site must
+  state its footprint. `site.toml`'s campus now sits on 3.25 of Osu_1hru's 10 ha. The land's percolation and ET in
+  SWAT+'s terms are booked beside SWMM's (`site:<name>:swat_land:*`). Tested on a project with real routing units
+  too (`tests/test_footprint_projects.py`, set `BASINLEDGER_SWATPLUS_PROJECT` to a SWAT+ TxtInOut): every HRU as
+  before to the byte, and each aquifer's recharge and each unit's channel inflow lower by exactly the site's water,
+  every day.
+- Water into a SWMM site's nodes (docs/components-and-links.md, round B): a route `swmm:<site>:<node>` (a user's
+  return, a utility's outfall) sets the node's inflow for the day and books what SWMM took and what its ramp left on
+  the way at midnight (`carried`, held to half a routing step times the change of rate). Several routes into one site
+  need a fixed routing step; the .inp's own external inflows beside routes are refused. Rules read a site's outfall
+  volumes, flooding and storage depths (`State.site`), and storage depths go to the outputs. New example
+  `site_user.toml`.
+- The run's one forcing (docs/components-and-links.md, round C). `[forcing]` gives hourly weather by place (a CSV of
+  time, precipitation, temperature, humidity). A SWMM site's gages take their rain from a place or from SWAT+'s rain on
+  the site's land (`[[sites]] rain`), written into the run's copy of the .inp as hourly series; beside SWAT+ the
+  place's daily rain is held to SWAT+'s on the land (`rain_atol`), a scenario's change to precipitation reaches SWMM
+  too, and a site keeping the .inp's own rain is refused. The rain set is booked (`site:<n>:rain:set`) and held each
+  day to SWMM's precipitation and to SWAT+'s (`site:<n>:swat_land:precipitation`). A user in a run without a surface
+  model takes temperature and humidity from a place (`forcing = {source = "forcing", place = ...}`). The synthetic
+  campus now takes Osu_1hru's rain, hourly (`examples/synthetic/weather/campus.csv`), in place of its .inp's storm.
+- `recharge:received` is now paired with every sender (the surface model and each site), declared after the sites.
+- The surface model is optional (docs/components-and-links.md, round A). A run gives its own clock (`[run] start`
+  and `days`) and can be MODFLOW 6 with users, a SWMM site alone, a site over MODFLOW 6 (its recharge through a
+  package Basin Ledger adds on the site's cells), or users alone on ledger-only routes. With a surface model,
+  `[run] start` is optional and must agree with it. A route, rule or section that needs a model the run doesn't have
+  is refused by name at start-up. Without a surface model, MODFLOW 6's own recharge and UZF are the model's, booked as
+  water from outside, and recharge the sites' recharge also covers is refused. Every synthetic example's ledger and
+  series are identical to before, and the site's own accounts are identical alone, over MODFLOW 6 and beside SWAT+
+  (`tests/test_components.py`). New synthetic examples: `groundwater.toml`, `site_alone.toml`,
+  `site_groundwater.toml`, `users_alone.toml`.
+- MODFLOW 6 at its own steps (`[modflow6] steps = "own"`; docs/components-and-links.md, round D): a monthly or
+  seasonal model runs as it was built, under daily SWAT+. Its recharge and wells are held each day and set as the
+  step's mean rates at the step's end, with what's held booked so every pair closes daily. Over 90 days the synthetic
+  monthly model (`monthly.toml`) takes the same recharge and pumping as the daily run. Links that feed back each day
+  are refused at own steps, and rules reading heads must say they accept heads held from the last step. The default
+  stays `"daily"`, and every existing example is byte-identical. Links exchange at MODFLOW 6's stress periods, and
+  MODFLOW 6 takes its own steps inside each, growing steps and several coupled models (LGR) included. Pleasant Lake, a
+  published USGS model, runs as given this way with heads identical to the byte to MODFLOW 6 alone
+  (`examples/central-sands/pleasant.toml`).
+- `[modflow6] closure_rtol` (default 1e-6): how closely MODFLOW 6's budget must close each day or step, for a model
+  taken as given that closes to its own solver's settings, set by an example that says why.
+- Reference runs (`tests/golden.py`, `tests/test_golden.py`): every synthetic example's ledger and series for 15 days
+  (the monthly one 90), identical to the byte to the reference for the platform (`tests/golden/darwin-arm64/`). Each
+  reference carries the fingerprint of what its example depends on (the libmf6 and SWAT+ binaries' hashes, the
+  computing packages' versions), and the test skips, naming what differs, on other builds. The references of the
+  examples on 0.24.0 were recorded on 0.24.0 itself, before the surface model became optional, and this branch
+  matches them.
+- CSDMS's BMI conformance tests run on the Python components Basin Ledger couples (`tests/test_bmi_conformance.py`):
+  the synthetic user, `CoolingWaterBmi` and `SwmmBmi`.
+- Hardening before release, each with a test:
+  - A SWMM site needs epaswmm-bmi 0.2. It refuses a negative inflow and, on Windows, a run folder outside ASCII,
+    which SWMM opens by the system code page (0.1 gave SWMM's `ERROR 305: cannot open report file`).
+  - At `[modflow6] steps = "own"`, a run must end on a stress period's end. One ending inside a period left its
+    water held, and one past the last period stopped short; both are refused at start-up with the periods' ends.
+  - A user's temperature or humidity input that a `[forcing]` place lacks is refused, unless the user's inputs give
+    a constant. It ran on the component's own default without a word.
+  - The hourly forcing CSV: refusals name the file and line (empty, header only, a time with a zone, a repeated
+    column, a short row, an unreadable time or value, the first gap). A CSV saved by Excel (byte-order mark, CRLF,
+    blank lines) is read.
+  - SWMM sites: the report start is compared as a date and time, not as text. `[EVAPORATION] FILE` is left as
+    written. Files SWMM saves go to the run's folder, so runs of one .inp side by side don't share them. A FILE name
+    keeps a Windows path's backslashes, bytes outside UTF-8 survive the run's copy, and `site.toml` reads back for
+    any path.
+  - Misspelt `[run]` and `[modflow6]` settings are refused (`step = "own"` ran daily), and `[run] days` is a whole
+    number of 1 or more.
+  - `Basin.finalize` finalizes every model on its own, then raises the first error. A user's failing finalize left
+    the SWMM site open, and the next run in the process was refused.
+
 ## 0.24.0 (2026-11-29)
 
 - **Riparian groundwater ET at stream cells** (`[riparian_et]`, opt-in; asked Nov 29, 2026, for the Virginia study's

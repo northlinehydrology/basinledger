@@ -143,6 +143,7 @@ tests/                 unit tests, and the one-way coupling run on the synthetic
 docs/
   design.md            this note
   prior-art.md         earlier SWAT/SWAT+ and MODFLOW couplings
+  components-and-links.md   models with or without a surface model: the run's clock, slots, ports and links (round A built)
   requests.md          changes asked of waterledger-models and swatplus-bmi
 ```
 
@@ -378,6 +379,72 @@ share, the rest consumed).
 A study can add its own rule as a function in its example folder. When rules disagree, the strictest control wins.
 The ledger records each rule's decision every day. A rule asking a user for a control the component doesn't take is
 refused when the run starts.
+
+## A nested site: EPA SWMM 5 (first step built Nov 30, 2026)
+
+A campus, or any site, modeled in SWMM at its own time step inside the basin's day, through
+[epaswmm-bmi](https://github.com/northlinehydrology/epaswmm-bmi) (`coupling/swmm.py`, `[[sites]]`). epaswmm-bmi's own
+note on the coupling is `docs/basinledger-coupling.md` there.
+
+- **The day.** After the users and the utility chains, before the surface model, each site marks the day's start and
+  runs to midnight (`update_until`, SWMM's last routing step cut to land on it). The driver books what SWMM booked,
+  volumes and masses since the mark, never a rate times a day: SWMM integrates its drainage volumes as trapezoids and
+  its outfall loads as rectangles, and epaswmm-bmi passes both on as SWMM summed them.
+- **Where its water goes.** Each outfall's volume is requested on its route, a SWAT+ point source on the channel it
+  drains to (delivered the same day), or `outfall:` or `offsite:`; its loads are booked beside it
+  (`site:<name>:outfall:<o>:<pollutant>:kg`). Flooded water goes on a route too, unless SWMM ponds it. All of SWMM's
+  outflow must leave through the outfalls the config routes (`site:<name>:outflow_elsewhere` must be zero).
+- **Recharge.** Infiltration under each subcatchment and seepage from each storage unit go to MODFLOW 6's recharge on
+  the cells a map gives them, added to the basin's recharge on those cells. Each subcatchment's mapped area is held to
+  SWMM's (`area_rtol`), and the map places each object's own volume (`AreaMap.conserving`); the ledger pairs
+  `recharge:received` with every sender. A SWMM aquifer (`[GROUNDWATER]`) under a coupled MODFLOW 6 is refused: one
+  owner per process. Infiltration is the upper bound on recharge, since SWMM without an aquifer has no soil
+  evaporation (epaswmm-bmi's `docs/groundwater-hooks.md` has the way to the better link).
+- **The site's own balance**, each day: precipitation, dry-weather, groundwater, RDII and external inflow, against
+  evaporation, infiltration, seepage, snow removed, outflow, flooding, the change in storage, the water between
+  SWMM's runoff and routing clocks at midnight, and SWMM's own continuity error (`site:<name>:swmm_residual`). The pair
+  closes by construction; SWMM's error is what it is, recorded, not corrected.
+- **The footprint (built Dec 1, 2026).** The site's land is SWMM's, so SWAT+ mustn't count it too. A study names,
+  for each SWAT+ HRU the site sits on, the area of it under the site (`footprint`, a CSV of hru and area_m2), or says
+  the land is outside SWAT+'s project (`footprint = "outside"`: cut out of its delineation, or above an inlet). With
+  SWAT+ as the surface model a site must say one or the other. Basin Ledger then hands the land over in the run's copy
+  (`swatplus.replace_land`):
+  - each HRU keeps its area, parameters and calibration, so SWAT+ computes it per area as before. Its routing unit
+    adds up its output times `frac x unit area / HRU area` (`ru_control.f90`), so the HRU's share (`rout_unit.ele`
+    frac) is set to make that factor the part outside the site;
+  - each aquifer the routing unit recharges loses the land routed to it (`aquifer.con` area), so its recharge falls
+    by the site's percolation and is spread over the ground still feeding it. Where the unit is one HRU its recharge
+    per area stays as before; where the unit has several, it becomes the rest of the unit's average, as it should;
+  - shrinking the HRU's own area was tried and refused: SWAT+ takes an HRU's channel length from its area
+    (`time_conc_init.f90`, `0.5 x sqrt(area / 2)`), so a smaller HRU also drains faster, and is no longer less of the
+    same land;
+  - the footprint's total is held to SWMM's subcatchments' area (`area_rtol`), and on the HRU recharge path each HRU's
+    source area is its routed part, so the study's map must leave the site's ground out;
+  - what the land does in SWAT+'s terms is booked beside what SWMM does with it, for comparison
+    (`site:<name>:swat_land:percolation` and `:et`, m3): SWAT+ still computes it, and routes none of it.
+
+  Checked on Osu_1hru with 3.25 of its 10 ha handed over, a year of SWAT+: the HRU's percolation and ET identical to the
+  byte every day, the aquifer's recharge per area within SWAT+'s float32, the channel's inflow 0.70 of the whole on
+  every day with flow, while rain on the channel itself, rightly, doesn't scale. Checked on a project with real
+  routing units (`tests/test_footprint_projects.py`, any SWAT+ project named by `BASINLEDGER_SWATPLUS_PROJECT`; run
+  on a 2,371-HRU, 35-unit project, two headwater units of 54 and 69 HRUs, half of one HRU, a whole one and 30% of a
+  third handed over, a year): every HRU identical to the byte; each aquifer's recharge lower by the site's
+  percolation, and each unit's channel inflow lower by the site's runoff, lateral and tile flow and the aquifer's
+  lower outflow, every day, to SWAT+'s float32; every other aquifer, and every channel not downstream, identical to
+  the byte. Refused for now with a footprint:
+  `[groundwater_to_soil]`, `[irrigation]`, `[[land]]`, `[riparian_et]` and the whole-basin and recirculation outputs,
+  which read whole HRUs; and HRUs routed other than through a routing unit.
+- **Checks at start-up:** SWMM starts on the run's first day at 00:00 and runs long enough; every outfall has a route
+  and every routed outfall exists; flooded water has a route or ponds; the map's areas match; the mapped cells are in
+  the recharge package; the footprint's area matches SWMM's.
+- **Not built yet:**
+  - the footprint under a NextGen replay (the footprint's share of its catchment's output taken off afterward: an
+    approximation, undecided);
+  - sites under a NextGen replay;
+  - outfall loads into SWAT+'s point sources (swatplus-bmi takes nitrate and soluble phosphorus; the mapping from
+    SWMM's pollutants is a study's choice);
+  - restarts with a site (SWMM's state isn't saved);
+  - more than one site in a run: swmm-toolkit holds one model per process, so a second needs a process of its own.
 
 ## NextGen geography
 
@@ -4267,6 +4334,12 @@ line-up rule and the mover, restarts of a model with several stress periods, wel
 to the run's copy, MAW wells, several models coupled together, LAK lakes on SWAT+'s reservoirs and irrigation from
 wells (swatplus-bmi 0.11.0); and lakes at a fixed stage through their outlet channels, check's start-up hooks and the
 recharge precision bound, what the Clam basin study ran on.
+
+Built Dec 1, 2026, on the `universal-driver` branch and held from merging until it makes sense against the
+Rappahannock study: the surface model optional, the run's own clock, and runs of MODFLOW 6 with users, SWMM alone or
+over MODFLOW 6, and users alone (`components-and-links.md`, round A). Rounds B (water into SWMM) and C (rules on
+model inputs, the study's forcing into SWMM and users) aren't built. Round D's first case is built on the same
+branch: MODFLOW 6 at its own steps (monthly, say) under daily SWAT+, its one-way links exchanging at its steps.
 
 Next:
 

@@ -1,0 +1,37 @@
+name = "synthetic-groundwater"
+description = """MODFLOW 6 and a water user, with no surface model: the synthetic aquifer as its builder makes it (its
+own recharge package, at zero, left as the model's), a well the user pumps, a drawdown rule on the well's cell and its
+head as an output. The run's clock is its own ([run] start and days). For the engine's tests only: the places and
+numbers mean nothing."""
+
+[run]
+folder = "../../runs/synthetic-groundwater"
+start = 2010-01-01
+days = 60
+
+[modflow6]
+builder = "model:build"
+model = "gwf"
+
+[[wells]]
+name = "pw1"
+package = "wel"
+cell = [0, 20, 28]
+
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticUser"
+config = "user.toml"
+withdrawal = "well:pw1"
+return = "outfall:creek"
+
+[[rules]]
+name = "plant well limit"
+kind = "drawdown_limit"
+user = "plant"
+cell = [0, 20, 28]
+head_min = 88.3           # m
+limit = 0.002             # m3 s-1
+
+[outputs]
+heads = [{name = "pw1", cell = [0, 20, 28]}]

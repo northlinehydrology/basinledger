@@ -291,3 +291,61 @@ def hru_points(project: str | Path, kind: str) -> dict[str, tuple]:
             continue
         out.setdefault(gage, []).append((float(h["lon"]), float(h["lat"]), float(h["area"]) * 1e4))
     return {g: tuple(np.array(c) for c in zip(*rows)) for g, rows in out.items()}
+
+
+# ---------- SWAT+'s rain on a nested site's land ----------
+
+def hru_gages(project: str | Path, kind: str = "pcp") -> dict[str, str]:
+    """Each HRU's gage file of a kind, through its station (hru.con's wst, weather-sta.cli); "sim" where SWAT+
+    generates it."""
+    project = Path(project)
+    lines = (project / "weather-sta.cli").read_text().splitlines()
+    head = lines[1].split()
+    station = {r[0]: dict(zip(head, r)) for r in (ln.split() for ln in lines[2:]) if r}
+    lines = (project / "hru.con").read_text().splitlines()
+    head = [h.lower() for h in lines[1].split()]
+    out = {}
+    for r in (ln.split() for ln in lines[2:]):
+        if r:
+            h = dict(zip(head, r))
+            out[h["name"]] = station[h["wst"]].get(kind, "sim")
+    return out
+
+
+def _lapse(project: Path) -> bool:
+    lines = (Path(project) / "codes.bsn").read_text().splitlines()
+    head, row = lines[1].split(), lines[2].split()
+    return "lapse" in head and row[head.index("lapse")] not in ("0", "n")
+
+
+def land_precipitation(project: str | Path, spec: dict | None, land: dict[str, float], first: dt.date,
+                       last: dt.date) -> np.ndarray:
+    """SWAT+'s daily precipitation (mm) on a site's land, the area-weighted mean over the HRUs under it (``land``:
+    HRU -> m2), from first to last: each HRU's gage, from the project's records or the ``[weather]`` series, with the
+    scenario's change, as SWAT+ reads it. Refused where SWAT+ doesn't take a gage's rain as it is: a generated gage,
+    missing days, or rain adjusted by elevation (codes.bsn lapse)."""
+    project = Path(project)
+    if _lapse(project):
+        raise ValueError("SWAT+ adjusts each HRU's rain by its elevation (codes.bsn lapse = 1), so an HRU's rain isn't "
+                         "its gage's; a site's rain from SWAT+ with lapse isn't built")
+    gage_of = hru_gages(project)
+    unknown = sorted(set(land) - set(gage_of))
+    if unknown:
+        raise KeyError(f"no HRUs {unknown} in hru.con")
+    sim = sorted(h for h in land if gage_of[h] in ("sim", "null"))
+    if sim:
+        raise ValueError(f"HRUs {sim}: SWAT+ generates their rain (no gage file), so it can't be given to a site")
+    gages = sorted({gage_of[h] for h in land})
+    s = _series(project, spec or {}, "precipitation", gages).between(first, last)
+    _no_gaps("precipitation", s)
+    total = sum(land.values())
+    return sum(s.values[:, gages.index(gage_of[h])] * a for h, a in land.items()) / total
+
+
+def precipitation_factor(spec: dict | None, dates: list[dt.date]) -> np.ndarray:
+    """The scenario's change to precipitation on each date (1 where there is none), for weather a model other than
+    SWAT+ takes, so it has the scenario too."""
+    change = (spec or {}).get("change", {})
+    if "precipitation" not in change:
+        return np.ones(len(dates))
+    return _monthly(change["precipitation"], dates)

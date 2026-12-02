@@ -13,8 +13,24 @@ Sources:
   hourly [A]: air temperature on a cosine between the day's minimum at 03:00 and maximum at 15:00 (so the day's mean
   is SWAT+'s), relative humidity the day's value all day (SWAT+ keeps it as a fraction; here in percent).
 
+- ``forcing``: a place in the run's ``[forcing]`` table, an hourly CSV (``Hourly``), for a run without a surface
+  model: the run's one forcing, which its SWMM sites' rain comes from too.
+
 Relative humidity is the ratio of vapor pressure, e = q p / (0.622 + 0.378 q), to saturation vapor pressure over
 water, es = 611.2 exp(17.67 T / (T + 243.5)) Pa with T in degC (Bolton 1980), capped at 100%.
+
+**The run's hourly forcing** (``[forcing]``; docs/components-and-links.md, round C). One CSV per place::
+
+    [forcing]
+    campus = "weather/campus_hourly.csv"
+
+    time,precipitation,temperature,humidity
+    2010-01-01T00:00,0.0,-1.2,85.0          # the hour's start on the run's clock; mm in the hour, degC, percent
+
+Any of the three columns; every hour, in order, from the run's first midnight to its last. A SWMM site's gage takes
+the precipitation (``[[sites]] rain = {RG1 = "forcing:campus"}``) and a user in a run without a surface model the
+temperature and humidity (``forcing = {source = "forcing", place = "campus"}``). Beside SWAT+ the place's daily totals
+are held to SWAT+'s rain on the site's land (driver ``_site_rain``), so both models have the same water.
 """
 
 from __future__ import annotations
@@ -125,4 +141,79 @@ def swatplus_inputs(project: Path, station: str, run_start: dt.datetime,
     out = {TEMPERATURE: DailyToHourly(tmp, run_start, temperature)}
     if hmd is not None:
         out[HUMIDITY] = DailyToHourly(hmd, run_start, lambda r, hour: min(100.0 * r[0], 100.0))
+    return out
+
+
+class Hourly:
+    """A place's hourly forcing (``[forcing]``): a ``time`` column (the hour's start, ISO, on the run's clock), then
+    any of ``precipitation`` (mm in the hour), ``temperature`` (degC) and ``humidity`` (percent), every hour in
+    order."""
+
+    COLUMNS = ("precipitation", "temperature", "humidity")
+
+    def __init__(self, path: Path):
+        import csv
+        self.path = Path(path)
+        with open(self.path, newline="", encoding="utf-8-sig") as f:    # -sig: Excel's "CSV UTF-8" starts with a BOM
+            rows = [r for r in csv.reader(f) if any(x.strip() for x in r)]
+        if len(rows) < 2:
+            raise ValueError(f"{self.path}: {'no header' if not rows else 'a header and no hours'}; an hourly forcing "
+                             "has a time column and a row for every hour")
+        head = [h.strip() for h in rows[0]]
+        if head[0] != "time":
+            raise ValueError(f"{self.path}: the first column is time (the hour's start), not {head[0]!r}")
+        unknown = [h for h in head[1:] if h not in self.COLUMNS]
+        if unknown or not head[1:]:
+            raise ValueError(f"{self.path}: columns {unknown or 'none'}; an hourly forcing has any of "
+                             f"{', '.join(self.COLUMNS)}")
+        repeated = sorted({h for h in head[1:] if head[1:].count(h) > 1})
+        if repeated:
+            raise ValueError(f"{self.path}: column {', '.join(repeated)} given more than once")
+        self.times, values = [], []
+        for n, r in enumerate(rows[1:], start=2):
+            if len(r) != len(head):
+                raise ValueError(f"{self.path}, line {n}: {len(r)} values for {len(head)} columns")
+            try:
+                t = dt.datetime.fromisoformat(r[0].strip())
+                values.append([float(x) for x in r[1:]])
+            except ValueError as e:
+                raise ValueError(f"{self.path}, line {n}: {e}") from None
+            if t.tzinfo is not None:   # the run's clock has no zone: a zone would shift every hour silently
+                raise ValueError(f"{self.path}, line {n}: {r[0].strip()} has a time zone; give times on the run's "
+                                 "clock, without an offset")
+            self.times.append(t)
+        if any((b - a) != dt.timedelta(hours=1) for a, b in zip(self.times, self.times[1:])):
+            k = next(i for i, (a, b) in enumerate(zip(self.times, self.times[1:])) if b - a != dt.timedelta(hours=1))
+            raise ValueError(f"{self.path}: the times must be every hour, in order; {self.times[k]} is followed by "
+                             f"{self.times[k + 1]} (line {k + 3})")
+        values = np.array(values, dtype=float)
+        if not np.all(np.isfinite(values)):
+            raise ValueError(f"{self.path}: missing or non-finite values")
+        self.columns = {h: values[:, i] for i, h in enumerate(head[1:])}
+        if "precipitation" in self.columns and np.any(self.columns["precipitation"] < 0):
+            raise ValueError(f"{self.path}: precipitation can't be negative")
+
+    def hours(self, column: str, start: dt.date, days: int) -> np.ndarray:
+        """A column's values for the run's days, (days, 24)."""
+        if column not in self.columns:
+            raise KeyError(f"{self.path}: no {column} column")
+        first = dt.datetime.combine(start, dt.time())
+        i = (first - self.times[0]) // dt.timedelta(hours=1) if self.times else -1
+        if i < 0 or (first - self.times[0]) % dt.timedelta(hours=1) or i + 24 * days > len(self.times):
+            end = first + dt.timedelta(days=days)
+            raise ValueError(f"{self.path}: runs {self.times[0]} to {self.times[-1]}; the run needs every hour from "
+                             f"{first} to {end - dt.timedelta(hours=1)}")
+        return self.columns[column][i:i + 24 * days].reshape(days, 24)
+
+    def series(self, column: str, run_start: dt.datetime) -> HourlySeries:
+        epoch = np.array([t.replace(tzinfo=dt.timezone.utc).timestamp() for t in self.times])
+        return HourlySeries(epoch, self.columns[column], run_start)
+
+
+def hourly_inputs(table: Hourly, run_start: dt.datetime) -> dict[str, HourlySeries]:
+    """Hourly temperature and humidity for a user from a ``[forcing]`` place, where it has them."""
+    out = {}
+    for column, name in (("temperature", TEMPERATURE), ("humidity", HUMIDITY)):
+        if column in table.columns:
+            out[name] = table.series(column, run_start)
     return out

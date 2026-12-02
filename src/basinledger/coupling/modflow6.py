@@ -109,6 +109,9 @@ class Modflow6:
         self.api = ModflowApi(str(find_library(library)), working_directory=str(self.ws))
         self.api.initialize()
         self.day = 0
+        # the step just solved, days: 1 when every step is a day; at its own steps (round D) what simvals and the
+        # exchanges' flows are multiplied by, so they read as the step's volumes
+        self.step_days = 1.0
         self.meters = self.days = 1.0  # nothing converted while the units are read
         self._types: dict[tuple[str, str], str] = {}
         try:
@@ -392,6 +395,12 @@ class Modflow6:
             raise ValueError(f"MODFLOW 6 time step is {dt} days; Basin Ledger steps one day at a time (a run "
                              f"rewrites the model's time discretization to daily steps: timesteps.daily_steps)")
 
+    def prepare_step(self) -> float:
+        """Prepare MODFLOW 6's own next time step, as its TDIS gives it, and return its length in days."""
+        self.api.prepare_time_step(0.0)
+        self.step_days = float(self.api.get_time_step() * self.days)
+        return self.step_days
+
     def set_recharge(self, package: str, rate_per_node: np.ndarray):
         """Recharge as a depth rate per node (m d-1); entries of the package take their node's rate."""
         nodes = self.package_nodes(package)
@@ -477,8 +486,10 @@ class Modflow6:
         self.api.finalize_solve(sol)
 
     def simvals(self, package: str) -> np.ndarray:
-        """Each entry's simulated flow for the last day, m3 d-1, positive into the aquifer."""
-        return self.get("SIMVALS", self.model, package.upper())[: self.nbound(package)].astype(float)
+        """Each entry's simulated flow for the last day, m3 d-1, positive into the aquifer; at its own steps, for the
+        last step, m3 over the step (``step_days``)."""
+        q = self.get("SIMVALS", self.model, package.upper())[: self.nbound(package)].astype(float)
+        return q * self.step_days if self.step_days != 1.0 else q
 
     # what an advanced package carries from day to day, by its type, for a restart: a lake's stage; a multi-aquifer
     # well's head and its wellbore's storage head
@@ -538,7 +549,8 @@ class Modflow6:
     def exchange_flow(self, name: str, sign: int) -> np.ndarray:
         """A GWF-GWF exchange's flow for the last day across each of its connections, m3 d-1, positive into the
         coupled model (libmf6's SIMVALS are positive into the exchange's first model)."""
-        return sign * self.api.get_value(f"{name}/SIMVALS").astype(float) * self.factor(Q)
+        q = sign * self.api.get_value(f"{name}/SIMVALS").astype(float) * self.factor(Q)
+        return q * self.step_days if self.step_days != 1.0 else q
 
     @property
     def period(self) -> int:
@@ -580,6 +592,14 @@ class Models:
         if name == "first":
             raise AttributeError(name)
         return getattr(self.first, name)
+
+    def prepare_step(self) -> float:
+        """The simulation's next own step (the first model's), its length on every view, so each reads its flows as
+        the step's volumes."""
+        dt = self.first.prepare_step()
+        for v in self.views[1:]:
+            v.step_days = dt
+        return dt
 
     @property
     def names(self) -> list[str]:

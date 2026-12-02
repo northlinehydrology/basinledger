@@ -130,6 +130,9 @@ class Basin:
         for _, wu in getattr(self, "users", None) or []:
             with contextlib.suppress(Exception):
                 wu.finalize()
+        for site in getattr(self, "sites", None) or []:
+            with contextlib.suppress(Exception):
+                site.finalize()
         for name in ("mf6", "swat"):
             model = getattr(self, name, None)
             if model is not None:
@@ -199,6 +202,7 @@ class Basin:
             if ex:
                 S.aquifer_pass_through(swat_dir)
                 S.no_transmission_loss(swat_dir)
+            self._footprints(cfg, swat_dir)  # nested sites' land handed from SWAT+ to SWMM, in the run's copy
             from .temperature import print_daily
             if cfg.outputs.get("temperature"):  # the reach heat balance reads the routing units' daily water
                 print_daily(swat_dir, ["lsunit_wb", "channel_sd"])
@@ -255,7 +259,7 @@ class Basin:
                     self._problem(e)
             if wrap_surface is not None:
                 self.swat = wrap_surface(self.swat)
-        else:
+        elif cfg.surface == "nextgen":
             from .coupling.nextgen import NgenReplay
             if ex or cfg.places_of_use or cfg.point_sources:
                 raise ValueError("a replayed NextGen run takes no surface routes or two-way exchange")
@@ -263,13 +267,24 @@ class Basin:
             self.swat.initialize(str(cfg.nextgen_run))
             channels = list(self.swat.ids)
             ex_channels = []
-        self.sw = S.Swat(self.swat)
-        units = self.swat.get_time_units()  # days since YYYY-MM-DD hh:mm:ss
-        self.start = dt.date.fromisoformat(units.split(" since ")[1].split()[0])
-        self.days = days or cfg.days or int(self.swat.get_end_time() - self.swat.get_start_time())
+        else:  # no surface model: the run's clock is [run] start and days (config.py refuses the links needing one)
+            self.swat = None
+            channels, ex_channels = [], []
+        self.sw = S.Swat(self.swat) if self.swat is not None else None
+        if self.swat is not None:
+            units = self.swat.get_time_units()  # days since YYYY-MM-DD hh:mm:ss
+            self.start = dt.date.fromisoformat(units.split(" since ")[1].split()[0])
+            if cfg.start is not None and cfg.start != self.start:
+                raise ValueError(f"[run] start is {cfg.start} and the surface model starts {self.start}: they must "
+                                 "agree (or leave [run] start out to take the surface model's)")
+            self.days = days or cfg.days or int(self.swat.get_end_time() - self.swat.get_start_time())
+        else:
+            self.start = cfg.start
+            self.days = days or cfg.days
         self.day = 0
         if saved:
-            self.swat.load_state(str(Path(restart) / "surface"))
+            if self.swat is not None:
+                self.swat.load_state(str(Path(restart) / "surface"))
             self.day = saved["day"]
         # weather into SWAT+'s gage records, from the first day it hasn't read (weather.py): a fresh run's first days
         # are already in its files; a restart keeps the warm-up's records up to then. A change is on the project's
@@ -294,8 +309,26 @@ class Basin:
                                                                  **cfg.mf6_builder_args)
             else:
                 shutil.copytree(cfg.mf6_workspace, ws)
-            # every step one day, each stress period kept (coupling/timesteps.py), then a restart's days cut off
-            for note in daily_steps(ws, cfg.mf6_time_units):
+            # every step one day, each stress period kept (coupling/timesteps.py), then a restart's days cut off; or
+            # the model at its own steps, its one-way links exchanging at them (round D)
+            self.mf6_steps = None
+            if cfg.mf6_steps == "own":
+                if saved:
+                    raise NotImplementedError("a restart with [modflow6] steps = \"own\" isn't built")
+                from .coupling.timesteps import own_steps
+                self.mf6_steps, notes = own_steps(ws, cfg.mf6_time_units)
+                ends = np.cumsum(self.mf6_steps)
+                n = self.days - self.day
+                if n not in ends:   # links exchange at period ends: a run ending inside one would leave water held
+                    k = int(np.searchsorted(ends, n))
+                    where = (f"inside stress period {k + 1} (days {int(ends[k - 1]) + 1 if k else 1}-{int(ends[k])})"
+                             if k < len(ends) else f"after its last stress period (day {int(ends[-1])})")
+                    raise ValueError(f"the run's {n} days end {where}; at [modflow6] steps = \"own\" a run ends on a "
+                                     f"period's end: {', '.join(str(int(e)) for e in ends[:8])}"
+                                     f"{', ...' if len(ends) > 8 else ''} days")
+            else:
+                notes = daily_steps(ws, cfg.mf6_time_units)
+            for note in notes:
                 warnings.warn(note, EX.TakeoverNote, stacklevel=2)
             several = len(cfg.mf6_models) > 1  # several groundwater models coupled together (modflow6.Models)
             if several:
@@ -316,8 +349,10 @@ class Basin:
                                   "state; [modflow6] storage gives it specific yield and storage",
                                   EX.TakeoverNote, stacklevel=2)
             if cfg.recharge_add:  # a model without recharge: a package of Basin Ledger's own on the map's cells,
-                # in each coupled model the map has cells in
-                for model, cells in self._map_cells(cfg).items():
+                # in each coupled model the map has cells in (without a surface model, the sites' maps' cells)
+                maps = ([cfg.recharge_map] if cfg.surface else
+                        [str(s.recharge_map) for s in cfg.sites if s.recharge_map is not None])
+                for model, cells in self._map_cells(cfg, maps).items():
                     for note in EX.add_recharge(ws, model, cfg.recharge_package, cells):
                         warnings.warn(f"{model}: {note}" if several else note, EX.TakeoverNote, stacklevel=2)
             gs = cfg.groundwater_to_soil
@@ -346,6 +381,10 @@ class Basin:
                                 time_units=cfg.mf6_time_units)
             if not self.mf6.si:
                 warnings.warn(f"MODFLOW 6 in {self.mf6.units_summary()}", EX.TakeoverNote, stacklevel=2)
+            if cfg.mf6_closure_rtol != 1e-6:  # a model taken as given closes to its own solver's settings (decided Dec 1)
+                warnings.warn(f"MODFLOW 6's budget held to close within {cfg.mf6_closure_rtol:g} of its gross flow "
+                              "([modflow6] closure_rtol; Basin Ledger's default is 1e-6): the model's solver kept as "
+                              "given, its residual booked, not corrected", EX.TakeoverNote, stacklevel=2)
             if several:
                 try:
                     self.mf6 = Models(self.mf6, cfg.mf6_models)
@@ -406,7 +445,8 @@ class Basin:
         self.riparian = None  # [riparian_et]: riparian groundwater ET at stream cells (coupling/riparian.py)
         self.hru_water = None  # [outputs] recirculation: each HRU's water over the run (balance.HruWater)
         self.recharge = None
-        if self.mf6 is not None:
+        self._recharge_senders = []
+        if self.mf6 is not None and self.swat is not None:
             self._part("[recharge]", lambda: self._recharge(cfg, swat_dir, saved))
             if cfg.riparian_et and getattr(self, "ground_map", None) is not None:
                 self._part("[riparian_et]", lambda: self._riparian(cfg))
@@ -450,6 +490,11 @@ class Basin:
             self._part("[[land]]", lambda: lands.update(self._lands(cfg, swat_dir)))
         self.router = Router(self.sw, self.mf6, wells, L, grounds, lands)
         self.router.groups = groups
+        if getattr(self, "mf6_steps", None):
+            self.router.stepped = True
+            self._mf6_k = self._mf6_in_step = 0
+            if any(isinstance(node, tuple) for _, node in wells.values()):
+                self._problem(ValueError("multi-aquifer wells with [modflow6] steps = \"own\" aren't built"))
 
         # irrigation pumped from MODFLOW 6's wells (coupling/irrigation.py): the HRUs mapped and their wells
         self.irrigation = None
@@ -504,6 +549,24 @@ class Basin:
         if users:
             for u in cfg.users:
                 self._part(f"user {u.name}", lambda u=u: self._add_user(u, L))
+        # nested SWMM sites (coupling/swmm.py)
+        self.sites = []
+        if cfg.sites:
+            if saved:
+                raise NotImplementedError("a restart with a [[sites]] SWMM model: SWMM's state isn't saved yet")
+            if len(cfg.sites) > 1:
+                self._problem(ValueError("one [[sites]] SWMM model per run: swmm-toolkit holds one model per process"))
+            for s in cfg.sites[:1]:
+                self._part(f"site {s.name}", lambda s=s: self._add_site(s, L))
+        # water into the sites' nodes (routes.py, swmm:<site>:<node>), checked once the sites exist
+        self.router.sites = {site.name: site for site in self.sites}
+        self._site_state = {site.name: site.state() for site in self.sites}
+        self._part("routes into SWMM", self.router.check_swmm)
+        if self.recharge is not None and getattr(self, "mf6_steps", None):
+            # what the senders sent today is received at the step's end or held till then
+            L.pair("recharge:sent_to_groundwater", ["recharge:received", "recharge:held_change"])
+        elif self.recharge is not None:
+            L.pair("recharge:received", self._recharge_senders)
         # intakes from the aquifer: each user on a configured well, for each species its component takes
         self.intakes = []  # (user, WaterUser, input variable, species, well)
         self._well_c = {}  # species -> well -> the concentration of the water it gave on the day just solved
@@ -643,8 +706,8 @@ class Basin:
                              "(swatplus-bmi 0.6.0 for HRU percolation)")
         objects = self.sw.names(var)
         self.map = self._area_map(cfg.recharge_map, objects)
-        if cfg.recharge_source == "hru":
-            areas = S.hru_areas(swat_dir)
+        if cfg.recharge_source == "hru":  # each HRU's area SWAT+ still routes (a site's land is SWMM's)
+            areas = {h: a * getattr(self, "hru_kept", {}).get(h, 1.0) for h, a in S.hru_areas(swat_dir).items()}
         else:
             areas = S.aquifer_areas(swat_dir) if swat_dir else self.swat.areas
         source = np.array([areas[a] for a in objects])
@@ -700,10 +763,11 @@ class Basin:
                 L.pair("gw_soil:not_taken", "gw_soil:returned")
             else:
                 L.pair("gw_soil:due", "gw_soil:received", rtol=FLOAT32)
+        # recharge:received is paired with every sender once the sites are added (_add_site): the surface model's,
+        # groundwater SWAT+'s soil didn't take, and each site's
+        self._recharge_senders = ["recharge:sent"]
         if self.gw_soil is not None and self.gw_soil.rule == "water_table":
-            L.pair("recharge:received", ["recharge:sent", "gw_soil:returned"])
-        else:
-            L.pair("recharge:sent", "recharge:received")
+            self._recharge_senders.append("gw_soil:returned")
         # what the surface model made, and what the map added to it (+) or couldn't place (-): water from outside
         L.pair("recharge:sent", ["recharge:made", "recharge:by_the_map"])
 
@@ -719,6 +783,9 @@ class Basin:
                        variables=u.variables or None, constituents=u.constituents,
                        report=u.report or None)
         wu.inputs = self._forcing(u, comp)  # after initialize, when a component's inputs are known
+        if kind(u.withdrawal)[0] == "swmm":
+            raise ValueError(f"user {u.name}: withdrawal from {u.withdrawal}: a SWMM node takes water in (a return); "
+                             "drawing from one isn't built")
         for route in (u.withdrawal, u.returns):
             k, name = kind(route)
             if k == "utility":
@@ -745,6 +812,181 @@ class Basin:
             if not (supply == "utility" and back == "utility"):
                 self._held[u.name] = self._held_saved.get(u.name) or {"vol": 0.0, "kg": {}, "heat": None}
                 L.pair(k + "return_due", [k + "return_sent", k + "return_held_gain"])
+
+    def _footprints(self, cfg, swat_dir):
+        """Each nested site's land, taken from SWAT+'s routing in the run's copy (swatplus.replace_land): its HRUs'
+        shares and its aquifers' areas. ``self.site_land``: site -> {HRU: m2}; ``self.hru_kept``: HRU -> the share
+        of it SWAT+ still routes."""
+        from .coupling.swmm import read_footprint
+        self.site_land, self.hru_kept = {}, {}
+        land: dict[str, float] = {}
+        for s in cfg.sites:
+            if s.footprint is None:
+                self._problem(ValueError(f"site {s.name}: SWAT+ is the surface model, so say where the site's land is: "
+                                         "footprint = a CSV of the SWAT+ HRUs under it (hru, area_m2), or \"outside\" "
+                                         "where SWAT+'s project doesn't cover it"))
+            elif s.footprint != "outside":
+                own = read_footprint(s.footprint)
+                self.site_land[s.name] = own
+                for h, a in own.items():
+                    land[h] = land.get(h, 0.0) + a
+        if not land:
+            return
+        busy = [what for what, on in (("[groundwater_to_soil]", cfg.groundwater_to_soil), ("[irrigation]", cfg.irrigation),
+                                      ("[[land]]", cfg.land), ("[riparian_et]", cfg.riparian_et),
+                                      ("[outputs] balance", cfg.outputs.get("balance")),
+                                      ("[outputs] recirculation", cfg.outputs.get("recirculation"))) if on]
+        if busy:
+            self._problem(ValueError(f"a site's footprint with {', '.join(busy)}: each reads whole HRUs; not built"))
+        from . import weather as W
+        self._land_gage = W.hru_gages(swat_dir)
+        self.hru_kept, taken, notes = S.replace_land(swat_dir, land)
+        for n in notes:
+            warnings.warn(n, S.StartWarning, stacklevel=3)
+
+    def _footprint_day(self, L):
+        """What the sites' land did in SWAT+'s terms today, booked beside what SWMM did with it: the percolation and
+        the ET SWAT+ computed on it (per area, as on the rest of its HRUs), no longer routed. For comparison only."""
+        for name, land in self.site_land.items():
+            k = f"site:{name}:swat_land:"
+            for var, acct in ((RC.PERCOLATION, "percolation"), (RP.ET, "et")):
+                if self.sw.has(var):
+                    rate = dict(zip(self.sw.names(var), self.sw.get(var)))
+                    L.enter(k + acct, float(sum(rate[h] * DAY * a for h, a in land.items())))
+            from .weather import PCP
+            if self.sw.has(PCP):  # on the gages: each HRU's, as SWAT+ read it today
+                rate = dict(zip(self.sw.names(PCP), self.sw.get(PCP)))
+                L.enter(k + "precipitation", float(sum(rate.get(self._land_gage[h], 0.0) * DAY * a
+                                                       for h, a in land.items())))
+
+    def _add_site(self, s, L):
+        from .coupling.swmm import INFLOWS, OUTFLOWS, SwmmSite
+        rain, rain_bound = self._site_rain(s)
+        site = SwmmSite(s, self.start, self.days, self.folder, modflow=self.mf6 is not None, rain=rain)
+        self.sites.append(site)
+        for route in set(s.outfalls.values()) | ({s.flooding} if s.flooding else set()):
+            self.router.check(route)
+        k = f"site:{s.name}:"
+        land = getattr(self, "site_land", {}).get(s.name)
+        if land is not None and s.area_rtol is not None:
+            swmm, mine = float(np.sum(site._area())), sum(land.values())
+            if abs(mine - swmm) > s.area_rtol * swmm:
+                raise ValueError(f"site {s.name}: its footprint in SWAT+ is {mine:,.1f} m2 and its SWMM subcatchments "
+                                 f"{swmm:,.1f} m2 (area_rtol {s.area_rtol:g}): the same land, so the same area")
+        if self.swat is None and s.footprint not in (None, "outside"):
+            raise ValueError(f"site {s.name}: a footprint names SWAT+ HRUs, and the run has no surface model")
+        # the site's own balance, every day: in = where it went (SWMM's own error included, as its own account)
+        L.pair(k + "in", [k + t for t in OUTFLOWS])
+        # all of SWMM's outflow leaves through the outfalls the config routes; none at a junction with no outlet
+        L.pair(k + "outflow", [k + f"outfall:{o}" for o in site.outfalls] + [k + "outflow_elsewhere"])
+        L.zero(k + "outflow_elsewhere", atol=1e-6)
+        if s.recharge_map is not None:
+            if self.mf6 is not None and self.swat is None and self.recharge is None:
+                self.recharge = RC.SitesRecharge(self.mf6, self.cfg.recharge_package)  # the sites' recharge alone
+            if self.mf6 is None or self.recharge is None:
+                raise ValueError(f"site {s.name}: a recharge_map needs MODFLOW 6 and its [recharge] package")
+            site.map_cells(self.mf6.node, self.mf6.cell_area)
+            if isinstance(self.recharge, RC.SitesRecharge):
+                self.recharge.add_site(site.map)
+            nodes = set(self.mf6.package_nodes(self.cfg.recharge_package).tolist())
+            off = sorted(set(site.map.node.tolist()) - nodes)
+            # a list package (RCH, not RCHA) has its entries only once its period is read: checked on the first day
+            if off and nodes:
+                raise ValueError(f"site {s.name}: {len(off)} mapped cells have no entry in MODFLOW 6's "
+                                 f"{self.cfg.recharge_package} package")
+            L.pair(k + "recharge:made", k + "recharge:sent")
+            self._recharge_senders.append(k + "recharge:sent")
+        elif self.mf6 is not None:
+            raise ValueError(f"site {s.name}: MODFLOW 6 is coupled, so the site's infiltration goes to it: give the "
+                             "site a recharge_map")
+        site.declared = (INFLOWS, OUTFLOWS)
+        site.rain_bound = None
+        if rain:
+            L.pair(k + "rain:set", k + "precipitation")
+            if rain_bound is not None:
+                # the same rain on the same land: a place's rain may differ from SWAT+'s by rain_atol a day, and
+                # SWMM's area from the footprint's by what the area check allowed
+                swmm, mine = float(np.sum(site._area())), sum(land.values())
+                site.rain_bound = (rain_bound / 1000.0 * mine, abs(swmm - mine) / mine)
+                L.pair(k + "rain:set", k + "swat_land:precipitation", rtol=FLOAT32, bound=k + "rain:bound")
+        elif self.cfg.surface is not None and site.gages:
+            raise ValueError(f"site {s.name}: gages {site.gages} would keep the .inp's own rain, and the run has a "
+                             "surface model with its own: every model runs on the run's one forcing, so give "
+                             "rain = {<gage> = \"swatplus\"} or \"forcing:<place>\" ([forcing])")
+
+    def _site_rain(self, s) -> tuple[dict[str, np.ndarray], float | None]:
+        """A site's rain from the run's one forcing (coupling/swmm.py, "The rain"): each gage's hourly rates, m s-1
+        (days, 24), for SWMM to take as its gages' series; and, beside SWAT+, the mm a day the rain may differ from
+        SWAT+'s on the site's land (``rain_atol`` for a place, 0 for SWAT+'s own), else None."""
+        from . import weather as W
+        if not s.rain:
+            return {}, None
+        land = getattr(self, "site_land", {}).get(s.name)
+        swat = self.cfg.surface == "swatplus"
+        dates = [self.start + dt.timedelta(days=i) for i in range(self.days)]
+        depth = None                                    # SWAT+'s rain on the site's land, mm a day
+        if swat and land:
+            # from the project's own records, as [weather] reads them: the run's copy already holds the changed
+            # first days (weather.write_first_days)
+            depth = W.land_precipitation(self.cfg.swat_project, self.cfg.weather, land, dates[0], dates[-1])
+        factor = W.precipitation_factor(self.cfg.weather, dates)[:, None] if swat else 1.0
+        rates, atol = {}, 0.0
+        for g, src in s.rain.items():
+            if src == "swatplus":
+                if depth is None:
+                    raise ValueError(f"site {s.name} gage {g}: rain from SWAT+ is SWAT+'s rain on the site's land, so "
+                                     "the site needs a footprint of SWAT+ HRUs (not \"outside\")")
+                mm = np.repeat(depth[:, None] / 24.0, 24, axis=1)
+                warnings.warn(f"site {s.name}: gage {g}'s rain is SWAT+'s daily rain on the site's land, spread evenly "
+                              "over each day [A]: a storm's peak is lost; an hourly [forcing] place keeps it",
+                              S.StartWarning, stacklevel=3)
+            else:
+                place = src[len("forcing:"):]
+                mm = self._hourly(place).hours("precipitation", self.start, self.days) * factor
+                atol = s.rain_atol
+                if depth is not None:
+                    bad = np.nonzero(np.abs(mm.sum(axis=1) - depth) > s.rain_atol)[0]
+                    if bad.size:
+                        i = int(bad[0])
+                        raise ValueError(f"site {s.name} gage {g}: [forcing] {place} has {mm[i].sum():.3f} mm on "
+                                         f"{dates[i]}, and SWAT+ {depth[i]:.3f} mm on the site's land ({bad.size} days "
+                                         f"differ by more than rain_atol {s.rain_atol:g} mm): one forcing, so the "
+                                         "same rain")
+            rates[g] = mm / 1000.0 / 3600.0
+        return rates, (atol if depth is not None else None)
+
+    def _site_day(self, site, L, rt):
+        """Run a site to the day's end and book it: outfalls and flooding on their routes, the rest in the ledger."""
+        rt.apply_swmm(site)
+        d = site.advance_day(self.day)
+        rt.read_swmm(site, d.terms["external_inflow"])
+        self._site_state[site.name] = site.state(d)
+        for st in site.storages:  # each storage unit's depth at the day's end, for the outputs
+            self.series.setdefault(f"site:{site.name}:depth:{st}", []).append(
+                self._site_state[site.name][f"storage:{st}"])
+        s = site.cfg
+        k = f"site:{site.name}:"
+        inflows, outflows = site.declared
+        L.enter(k + "in", sum(d.terms[t] for t in inflows))
+        for t in inflows + outflows:
+            L.enter(k + t, d.terms[t])
+        for o, v in d.outfalls.items():
+            L.enter(k + f"outfall:{o}", v)
+            rt.request(s.outfalls[o], v)
+        L.enter(k + "outflow_elsewhere", d.terms["outflow"] - sum(d.outfalls.values()))
+        if site.rain:
+            L.enter(k + "rain:set", d.rain_set)
+            if site.rain_bound is not None:
+                L.enter(k + "rain:bound", site.rain_bound[0] + site.rain_bound[1] * d.rain_set)
+        for (o, p), kg in d.loads.items():
+            L.enter(k + f"outfall:{o}:{p}:kg", kg)
+        if d.terms["flooding"]:
+            if s.flooding is None:
+                raise AssertionError(f"site {site.name}: {d.terms['flooding']:.3f} m3 flooded with no route")
+            rt.request(s.flooding, d.terms["flooding"])
+        if site.map is not None:
+            L.enter(k + "recharge:made", float(d.recharge.sum()))
+            self._site_recharge.append((site, d))
 
     def _add_rule(self, r, users, users_by_name):
         settings = {k: v for k, v in r.items() if k not in ("name", "kind")}
@@ -776,6 +1018,11 @@ class Basin:
         need = {"curtailment": "limit", "drawdown_limit": "limit", "dry_mode": "dry_mode"}.get(r["kind"])
         if users and need and need not in users_by_name[settings["user"]].control_vars:
             raise KeyError(f"rule {r.get('name')}: user {settings['user']!r} takes no {need!r} input")
+        if "channel" in settings and self.swat is None:
+            raise ValueError(f"rule {r.get('name', r['kind'])}: reads channel {settings['channel']!r}, and the run "
+                             "has no surface model")
+        if "cell" in settings and self.mf6 is None:
+            raise ValueError(f"rule {r.get('name', r['kind'])}: reads a cell's head, and the run has no [modflow6]")
         if "cell" in settings and self.mf6 is not None:
             self.mf6.node(*settings["cell"])  # the cell is checked now, not on the first day it's read
         self.rules.append(R.Rule(r.get("name", r["kind"]), fn, settings))
@@ -1479,6 +1726,16 @@ class Basin:
         for c, v in base.items():
             self.series[f"baseflow:{c}"].append(v / DAY)
 
+    def _hourly(self, place: str):
+        """A ``[forcing]`` place's hourly table, read once (forcing.py)."""
+        from .forcing import Hourly
+        cache = self.__dict__.setdefault("_hourly_tables", {})
+        if place not in cache:
+            if place not in self.cfg.forcing:
+                raise KeyError(f"no [forcing] place {place!r}")
+            cache[place] = Hourly(self.cfg.forcing[place])
+        return cache[place]
+
     def _forcing(self, u: C.UserConfig, comp) -> dict:
         """Hourly weather inputs for a user, from its forcing source, for the inputs its component takes, and its
         constant inputs."""
@@ -1493,9 +1750,21 @@ class Basin:
             elif src == "swatplus" and self.cfg.surface == "swatplus":
                 from .forcing import swatplus_inputs
                 series = swatplus_inputs(self.folder / "swatplus", u.forcing["station"], start, self.weather)
+            elif src == "forcing" and self.cfg.surface is None:
+                from .forcing import HUMIDITY, TEMPERATURE, hourly_inputs
+                table = self._hourly(u.forcing["place"])
+                series = hourly_inputs(table, start)
+                # a weather input the component takes and the place doesn't have would run on the component's own
+                # default, silently; a constant in the user's inputs is a stated choice
+                for name, column in ((TEMPERATURE, "temperature"), (HUMIDITY, "humidity")):
+                    if name in takes and name not in series and name not in (u.inputs or {}):
+                        raise ValueError(f"user {u.name}: {u.component} takes {column}, and [forcing] place "
+                                         f"{u.forcing['place']!r} ({table.path.name}) has no {column} column; add "
+                                         f"it, or give a constant in the user's inputs ({name})")
             else:
-                raise NotImplementedError(f"user {u.name}: forcing from {src!r} with a {self.cfg.surface} surface "
-                                          "model (nextgen with NextGen, swatplus with SWAT+; AORC is planned)")
+                raise NotImplementedError(f"user {u.name}: forcing from {src!r} with "
+                                          f"{f'a {self.cfg.surface}' if self.cfg.surface else 'no'} surface model "
+                                          "(nextgen with NextGen, swatplus with SWAT+, a [forcing] place with neither)")
             out.update({k: v for k, v in series.items() if k in takes})
         for k, v in (u.inputs or {}).items():
             if k not in takes:
@@ -1504,26 +1773,28 @@ class Basin:
         return out
 
     @staticmethod
-    def _map_cells(cfg: C.ExampleConfig) -> dict[str, list[tuple[int, ...]]]:
-        """The recharge map's cells, 0-based, in the grid's form, by model (a row's ``model``, or the first), for a
-        recharge package Basin Ledger adds."""
+    def _map_cells(cfg: C.ExampleConfig, maps: list[str] | None = None) -> dict[str, list[tuple[int, ...]]]:
+        """The recharge map's cells (or each of ``maps``'), 0-based, in the grid's form, by model (a row's ``model``,
+        or the first), for a recharge package Basin Ledger adds."""
         import csv
-        if cfg.recharge_map.startswith("all:") or not cfg.recharge_map:
+        maps = [cfg.recharge_map] if maps is None else maps
+        if not maps or any(m.startswith("all:") or not m for m in maps):
             raise ValueError("[recharge] add = true needs a map of cells (a CSV), not \"all:\"")
         coupled = [m.lower() for m in (cfg.mf6_models or [cfg.mf6_model])]
         out: dict[str, list[tuple[int, ...]]] = {}
-        with open(cfg.folder / cfg.recharge_map, newline="") as f:
-            for r in csv.DictReader(f):
-                model = ((r.get("model") or "").strip() or coupled[0]).lower()
-                if model not in coupled:
-                    raise ValueError(f"{cfg.recharge_map}: a row of model {model!r}, which isn't coupled")
-                if (r.get("row") or "").strip():
-                    cell = (int(r["layer"]), int(r["row"]), int(r["col"]))
-                elif (r.get("icell2d") or "").strip():
-                    cell = (int(r["layer"]), int(r["icell2d"]))
-                else:
-                    raise ValueError(f"{cfg.recharge_map}: [recharge] add = true needs cells, not nodes")
-                out.setdefault(model, []).append(cell)
+        for rows in maps:
+            with open(cfg.folder / rows, newline="") as f:
+                for r in csv.DictReader(f):
+                    model = ((r.get("model") or "").strip() or coupled[0]).lower()
+                    if model not in coupled:
+                        raise ValueError(f"{rows}: a row of model {model!r}, which isn't coupled")
+                    if (r.get("row") or "").strip():
+                        cell = (int(r["layer"]), int(r["row"]), int(r["col"]))
+                    elif (r.get("icell2d") or "").strip():
+                        cell = (int(r["layer"]), int(r["icell2d"]))
+                    else:
+                        raise ValueError(f"{rows}: [recharge] add = true needs cells, not nodes")
+                    out.setdefault(model, []).append(cell)  # add_recharge keeps each cell once
         return out
 
     def _piece_package(self, cfg: C.ExampleConfig, ws: Path) -> str:
@@ -1941,7 +2212,7 @@ class Basin:
 
     # ---------- one day ----------
     def _state(self) -> R.State:
-        q = self.sw.get(S.QOUT)
+        q = self.sw.get(S.QOUT) if self.sw is not None else np.zeros(0)
         heads = self.mf6.head() if self.mf6 is not None else None
 
         def head_at(c):
@@ -1950,11 +2221,13 @@ class Basin:
             return float(heads[self.mf6.node(*c)])
 
         volumes = {}
-        if self.pools and self.sw.has(LK.VOLUME):
+        if self.pools and self.sw is not None and self.sw.has(LK.VOLUME):
             volumes = dict(zip(self.sw.names(LK.VOLUME), self.sw.get(LK.VOLUME)))
-        return R.State(day=self.day, flows=dict(zip(self.sw.names(S.QOUT), q)), head_at=head_at,
+        flows = dict(zip(self.sw.names(S.QOUT), q)) if self.sw is not None else {}
+        sites = {f"{name}:{k}": v for name, st in getattr(self, "_site_state", {}).items() for k, v in st.items()}
+        return R.State(day=self.day, flows=flows, head_at=head_at,
                        memory=self.rule_memory, volumes=volumes, pools=self.pools,
-                       capacities={n: t.capacity for n, t in self.transfers.items()})
+                       capacities={n: t.capacity for n, t in self.transfers.items()}, sites=sites)
 
     def step(self):
         d = self.day
@@ -2071,8 +2344,139 @@ class Basin:
         if not self.direct_exchange:
             for route, vol in exchange_requests(self.due).items():
                 rt.request(route, vol)
+        # nested sites: SWMM to the day's end, its water onto routes before the surface model's day
+        self._site_recharge = []
+        for site in self.sites:
+            self._site_day(site, L, rt)
 
-        # 4. the surface model (SWAT+ live, or the next day of a NextGen run)
+        # 4. the surface model (SWAT+ live, or the next day of a NextGen run), where the run has one
+        if self.swat is not None:
+            self._surface_day(L, rt, d)
+            if getattr(self, "site_land", None):
+                self._footprint_day(L)
+
+        # 5. MODFLOW 6, every day or at its own steps
+        self._mf6_solved = False
+        if self.mf6 is not None and getattr(self, "mf6_steps", None):
+            self._modflow_own_day(L, rt)
+        elif self.mf6 is not None:
+            self._modflow_day(L, rt)
+            self._mf6_solved = True
+        rt.close_day()
+        if self._land_cfg:
+            self._land_after_modflow(L)
+        if self.utilities:
+            self._systems_after(L)
+        if self._land_cfg and self.transport:
+            self._land_hold(L)
+
+        # 6. outputs and checks
+        q = self.sw.get(S.QOUT) if self._ch_index or self._nexus else None  # a project of HRUs only has no channels
+        for c, i in self._ch_index.items():
+            self.series[f"flow:{c}"].append(float(q[i]))
+        for nx, idx in self._nexus.items():
+            self.series[f"flow:{nx}"].append(float(q[idx].sum()))
+        if self.out_heads:  # at MODFLOW 6's own steps, a head on the day its period ends, else none
+            h = self.mf6.head() if self._mf6_solved else None
+            for n, node in self.out_heads:
+                self.series[f"head:{n}"].append(float(h[node]) if h is not None else math.nan)
+        if self.salt:
+            from .salt import conductance
+            sc = self.cfg.salt_conductance
+            for c in self.out_channels:
+                mg_l = {sp: s.concentration(c) * 1000.0 for sp, s in self.salt.items()}
+                for sp, v in mg_l.items():
+                    self.series[f"{sp}_mg_l:{c}"].append(v)
+                if sc is not None:
+                    self.series[f"conductance_us_cm:{c}"].append(conductance(sc["base"], sc["slopes"], mg_l))
+        if self.recorder is not None:  # the day's flow side, for replays (replay.py)
+            self.recorder.day(self)
+        L.close_day()
+        self.day += 1
+
+    def _modflow_own_day(self, L, rt):
+        """MODFLOW 6 at its own steps (round D): each day the one-way links' water is booked and held; on the step's
+        last day it's set as the step's mean rates and the step is solved. Held water is its own account, so every
+        pair closes each day: sent = received + the change in what's held."""
+        to_gw = 0.0
+        extra = None
+        for site, d in getattr(self, "_site_recharge", []):
+            v = site.cell_rates(d, len(self.mf6.cell_area), self.mf6.cell_area) * self.mf6.cell_area
+            L.enter(f"site:{site.name}:recharge:sent", float(np.sum(v)))
+            to_gw += float(np.sum(v))
+            extra = v if extra is None else extra + v
+        if self.recharge is not None:
+            before = self.recharge.held_volume()
+            sent = self.recharge.hold(extra)
+            if self.swat is not None:
+                L.enter("recharge:sent", sent)
+                L.enter("recharge:made", self.recharge.made)
+                L.enter("recharge:by_the_map", sent - self.recharge.made)
+                to_gw += sent
+            L.enter("recharge:sent_to_groundwater", to_gw)
+            L.enter("recharge:held_change", self.recharge.held_volume() - before)
+        rt.hold_wells()
+        self._mf6_in_step += 1
+        days = self.mf6_steps[self._mf6_k]
+        if self._mf6_in_step < days:
+            return
+        # the period's last day: MODFLOW 6 takes its own steps through the period, each at the period's mean rates
+        done, totals, worst = 0.0, {}, {}
+        while done < days - 1e-9:
+            dt = self.mf6.prepare_step()
+            if not hasattr(self, "_gw_packages"):
+                self._start_takeover()
+            if self.recharge is not None:
+                self.recharge.release(days)
+            rt.release_wells(days)
+            self.mf6.solve_day()
+            done += dt
+            if self.recharge is not None:
+                L.enter("recharge:received", self.recharge.received())
+            rt.read_step_wells()
+            for k, v in self._groundwater_step().items():
+                if k.endswith("closure_share"):     # each step's closure; the period books its worst
+                    if abs(v) >= abs(worst.get(k, 0.0)):
+                        worst[k] = v
+                else:
+                    totals[k] = totals.get(k, 0.0) + v
+        if abs(done - days) > 1e-6:
+            raise ValueError(f"MODFLOW 6's steps in period {self._mf6_k + 1} add up to {done} days; the period is "
+                             f"{days} days (its TDIS)")
+        if self.recharge is not None:
+            L.enter("recharge:held_change", -self.recharge.held_volume())
+            self.recharge.let_go()
+        rt.let_go_wells()
+        self._declare_closure(L)
+        for k, v in {**totals, **worst}.items():
+            L.enter(k, v)
+        self._mf6_k += 1
+        self._mf6_in_step = 0
+        self._mf6_solved = True
+
+    def _groundwater_step(self) -> dict[str, float]:
+        """One of MODFLOW 6's own steps' groundwater accounts (``_groundwater_accounts``), m3 over the step."""
+        from .ledger import Ledger
+        tmp = Ledger()
+        declared = getattr(self, "_closure_declared", False)
+        self._closure_declared = True                  # declared on the run's ledger, not this one
+        try:
+            self._groundwater_accounts(tmp)
+        finally:
+            self._closure_declared = declared
+        return {k: tmp.today(k) for k in tmp.rows}
+
+    def _declare_closure(self, L):
+        if not getattr(self, "_closure_declared", False):
+            tol = self.cfg.mf6_closure_rtol
+            L.zero("groundwater:closure_share", atol=tol)
+            if len(self._gw_packages) > 1:
+                for v, _ in self._gw_packages:
+                    L.zero(f"groundwater:{v.model.lower()}:closure_share", atol=tol)
+            self._closure_declared = True
+
+    def _surface_day(self, L, rt, d):
+        """The surface model's day, and what reads it the same day: steps 4 of ``step``."""
         if self._ps_species:
             self._point_source_loads(L)
         rt.apply_swat()
@@ -2131,41 +2535,6 @@ class Basin:
         if self.transfers:
             self._transfers_after(L)
 
-        # 5. MODFLOW 6
-        if self.mf6 is not None:
-            self._modflow_day(L, rt)
-        rt.close_day()
-        if self._land_cfg:
-            self._land_after_modflow(L)
-        if self.utilities:
-            self._systems_after(L)
-        if self._land_cfg and self.transport:
-            self._land_hold(L)
-
-        # 6. outputs and checks
-        q = self.sw.get(S.QOUT) if self._ch_index or self._nexus else None  # a project of HRUs only has no channels
-        for c, i in self._ch_index.items():
-            self.series[f"flow:{c}"].append(float(q[i]))
-        for nx, idx in self._nexus.items():
-            self.series[f"flow:{nx}"].append(float(q[idx].sum()))
-        if self.out_heads:
-            h = self.mf6.head()
-            for n, node in self.out_heads:
-                self.series[f"head:{n}"].append(float(h[node]))
-        if self.salt:
-            from .salt import conductance
-            sc = self.cfg.salt_conductance
-            for c in self.out_channels:
-                mg_l = {sp: s.concentration(c) * 1000.0 for sp, s in self.salt.items()}
-                for sp, v in mg_l.items():
-                    self.series[f"{sp}_mg_l:{c}"].append(v)
-                if sc is not None:
-                    self.series[f"conductance_us_cm:{c}"].append(conductance(sc["base"], sc["slopes"], mg_l))
-        if self.recorder is not None:  # the day's flow side, for replays (replay.py)
-            self.recorder.day(self)
-        L.close_day()
-        self.day += 1
-
     def _riparian(self, cfg):
         """``[riparian_et]``: SWAT+'s side now, MODFLOW 6's on the first day (coupling/riparian.py). The package's
         cells were read when it was written into the run's copy."""
@@ -2195,10 +2564,17 @@ class Basin:
         if self.gw_soil is not None and self.gw_soil.rule == "water_table":
             back = self.gw_soil.returned  # the groundwater SWAT+'s soil didn't take today, on its cells
             L.enter("gw_soil:returned", 0.0 if back is None else float(np.sum(back)))
-        sent = self.recharge.transfer(back)
-        L.enter("recharge:sent", sent)
-        L.enter("recharge:made", self.recharge.made)
-        L.enter("recharge:by_the_map", sent - self.recharge.made)
+        for site, day in getattr(self, "_site_recharge", []):  # nested sites' recharge, m3 per cell
+            rates = site.cell_rates(day, len(self.mf6.cell_area), self.mf6.cell_area)
+            v = rates * self.mf6.cell_area
+            L.enter(f"site:{site.name}:recharge:sent", float(np.sum(v)))
+            back = v if back is None else back + v
+        if self.recharge is not None:
+            sent = self.recharge.transfer(back)
+        if self.swat is not None and self.recharge is not None:  # the surface model's recharge
+            L.enter("recharge:sent", sent)
+            L.enter("recharge:made", self.recharge.made)
+            L.enter("recharge:by_the_map", sent - self.recharge.made)
         if self.aquifer_check is not None:
             L.enter("recharge:swat_aquifers", float(np.sum(self.sw.get(RC.RECHARGE) * DAY * self.aquifer_check)))
             L.enter("recharge:precision", float(np.sum(np.abs(self.sw.get(RC.PERCOLATION)) * DAY * self.aquifer_bound)))
@@ -2249,8 +2625,9 @@ class Basin:
                 for c, d in self.exchange.lake_lowered.items():
                     L.enter(f"exchange:{c}:lake_stage_lowered_m", d)
             self.exchange.end_day()
-        L.enter("recharge:received", self.recharge.received())
-        if isinstance(self.mf6, Models):  # each coupled model's share
+        if self.recharge is not None:
+            L.enter("recharge:received", self.recharge.received())
+        if isinstance(self.mf6, Models) and self.recharge is not None:  # each coupled model's share
             for v in self.mf6.views:
                 if v.has_package(self.cfg.recharge_package):
                     L.enter(f"recharge:received:{v.model.lower()}", float(v.simvals(self.cfg.recharge_package).sum()))
@@ -2409,7 +2786,7 @@ class Basin:
                     links.append(what)
 
             if p == self.cfg.recharge_package.upper() and self.recharge is not None:
-                take(np.ones(n, bool), "recharge from SWAT+")
+                take(np.ones(n, bool), "recharge from SWAT+" if self.swat is not None else "recharge from SWMM sites")
             for part in (getattr(ex, "parts", [ex]) if ex is not None else []):
                 if part.mf6 is mf and p == part.package.upper():
                     modes = [m for m, _ in part.modes.values()]
@@ -2500,7 +2877,8 @@ class Basin:
                         n = v.package_nodes(name)
                         cover[r.package] = EX.recharge_cover(share, np.where(n >= 0, n + off, n),
                                                              v.entry_multipliers(name), self.mf6.cell_area)
-        bad, notes = EX.problems(self.takeover, self.gw_soil is not None, cover)
+        bad, notes = EX.problems(self.takeover, self.gw_soil is not None, cover, surface=self.swat is not None,
+                                 linked=self.recharge is not None)
         if self.riparian is not None and self.riparian.mf6 is not None:  # a model's own EVT on a riparian cell
             bad += EX.riparian_problems(self.takeover, self.mf6, self.riparian.nodes, self.riparian.package)
         # other groundwater models of the simulation: what crosses to one not coupled is water from or to outside;
@@ -2609,10 +2987,11 @@ class Basin:
         several = len(self._gw_packages) > 1
         coupled_names = {v.model for v, _ in self._gw_packages}
         if not getattr(self, "_closure_declared", False):
-            L.zero("groundwater:closure_share", atol=1e-6)
+            tol = self.cfg.mf6_closure_rtol
+            L.zero("groundwater:closure_share", atol=tol)
             if several:
                 for v, _ in self._gw_packages:
-                    L.zero(f"groundwater:{v.model.lower()}:closure_share", atol=1e-6)
+                    L.zero(f"groundwater:{v.model.lower()}:closure_share", atol=tol)
             self._closure_declared = True
         net_all = gross_all = sto_all = 0.0
         for mf, pkgs in self._gw_packages:
@@ -2637,7 +3016,7 @@ class Basin:
                     x = mf.get(v, mf.model, "STO")
                 except Exception:  # noqa: BLE001, S112  (a steady model has no storage)
                     continue
-                sto += float(np.sum(x))
+                sto += float(np.sum(x)) * (mf.step_days if mf.step_days != 1.0 else 1.0)
             if several:
                 L.enter(f"groundwater:{mf.model.lower()}:storage_release", sto)
                 L.enter(f"groundwater:{mf.model.lower()}:closure_share", (net + sto) / max(gross + abs(sto), 1.0))
@@ -2679,11 +3058,16 @@ class Basin:
     # ---------- restarts ----------
     def save(self, folder: str | Path):
         """The state at the pause after the last day run, for ``Basin(..., restart=folder)``."""
+        if self.sites:
+            raise NotImplementedError("saving a run with a [[sites]] SWMM model: SWMM's state isn't saved yet")
+        if getattr(self, "mf6_steps", None):
+            raise NotImplementedError("saving a run with [modflow6] steps = \"own\" isn't built")
         folder = Path(folder)
         if folder.exists():
             shutil.rmtree(folder)
         folder.mkdir(parents=True)
-        self.swat.save_state(str(folder / "surface"))
+        if self.swat is not None:
+            self.swat.save_state(str(folder / "surface"))
         if self.mf6 is not None:
             np.save(folder / "heads.npy", self.mf6.head())
             state = self.mf6.package_state()  # lakes' stages, multi-aquifer wells' heads (Modflow6.PACKAGE_STATE)
@@ -2745,6 +3129,7 @@ class Basin:
             "start": self.start.isoformat(), "days": self.ledger.days,
             "totals": {k: v for k, v in self.ledger.totals().items() if not math.isnan(v)},
             "in_transit": self.due,
+            **({"modflow6_closure_rtol": self.cfg.mf6_closure_rtol} if self.cfg.mf6_closure_rtol != 1e-6 else {}),
         }
         if self.cfg.routing_fix is not None:
             summary["routing_fix"] = self.cfg.routing_fix
@@ -2812,13 +3197,21 @@ class Basin:
                             f"{float(fl['floor'][j])!r},{int(fl['days'][j])},{float(fl['raise'][j])!r}\n")
 
     def finalize(self):
+        """Every model finalized, each on its own: one that raises doesn't leave the others open (a SWMM site left open
+        refuses the next run's in the same process); the first error is raised after all have been tried."""
+        steps = []
         if getattr(self, "recorder", None) is not None:
-            self.recorder.close()
-        for _, wu in self.users:
-            wu.finalize()
-        if self.mf6 is not None:
-            self.mf6.finalize()
-        self.swat.finalize()
+            steps.append(self.recorder.close)
+        steps += [wu.finalize for _, wu in self.users] + [site.finalize for site in self.sites]
+        steps += [m.finalize for m in (self.mf6, self.swat) if m is not None]
+        first = None
+        for step in steps:
+            try:
+                step()
+            except Exception as e:      # noqa: PERF203
+                first = first or e
+        if first is not None:
+            raise first
 
     @classmethod
     def check(cls, cfg: C.ExampleConfig, users: bool = True, run: str = "check", prepare=None,
@@ -2846,7 +3239,9 @@ class Basin:
                 b = None
             if b is not None:
                 try:
-                    if b.mf6 is not None and b._part("MODFLOW 6's first day", lambda: b.mf6.prepare_day() or True):
+                    first = ((lambda: b.mf6.prepare_step() or True) if getattr(b, "mf6_steps", None)
+                             else (lambda: b.mf6.prepare_day() or True))
+                    if b.mf6 is not None and b._part("MODFLOW 6's first day", first):
                         if cfg.exchange:
                             b._part("[exchange]", b._build_exchange)
                         if cfg.rivers:

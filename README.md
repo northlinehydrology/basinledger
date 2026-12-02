@@ -21,7 +21,10 @@ steps them together one day at a time with one Python driver:
   [modflowapi](https://github.com/MODFLOW-ORG/modflowapi);
 - **water users** as BMI components from
   [waterledger-models](https://github.com/northlinehydrology/waterledger), starting with data center cooling
-  (`CoolingWaterBmi`).
+  (`CoolingWaterBmi`);
+- **nested sites**: an EPA SWMM 5 model of a campus or any site, through
+  [epaswmm-bmi](https://github.com/northlinehydrology/epaswmm-bmi)
+  ([doi:10.5281/zenodo.24705699](https://doi.org/10.5281/zenodo.24705699)), stepped at its own minutes to each day's end.
 
 Every volume and mass that moves between models is entered in a ledger twice, as sent and as received. A day where
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
@@ -124,13 +127,33 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 - the ledger and the command line, with `check`: every problem an example's start-up finds, without running a day
   (with a run's start-up hooks);
 - calibration records per model. An example is a screening run unless every model it runs is calibrated;
+- a nested SWMM site (`[[sites]]`, `basinledger[swmm]`): each outfall's water on a route into its channel the same day
+  (its loads booked beside it), flooded water on a route, infiltration and pond seepage into MODFLOW 6's recharge on
+  the cells under them, and SWMM's own balance booked term by term, its error as its own account. Every outfall must
+  have a route, and the site's area in the map is held to SWMM's. The site's land is handed from SWAT+ to SWMM in the
+  run's copy (`footprint`): the HRUs under it keep their area and calibration, and their routing units pass on only
+  the part outside the site, so no land is counted twice. The site's rain is the run's one forcing (`rain`): an
+  hourly `[forcing]` place, or SWAT+'s rain on its land, written into the run's copy of its .inp and held each day to
+  SWMM's precipitation and to SWAT+'s. Water goes into its nodes on a route (`swmm:<site>:<node>`: a user's return,
+  a utility's outfall), booked as SWMM took it with what its ramp left on the way at midnight, and rules read its
+  outfalls, flooding and storage depths. CSDMS's BMI conformance tests (bmi-tester) run on
+  the Python components Basin Ledger couples: the synthetic user, `CoolingWaterBmi` and `SwmmBmi`;
+- any of these models alone or with the others, the surface model optional (`[run] start` and `days` give the
+  run's clock without one): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone (their weather
+  from a `[forcing]` place). A study can be
+  built piece by piece, each stage a run that works, and a one-way link leaves the model upstream of it unchanged
+  ([docs/components-and-links.md](docs/components-and-links.md));
+- MODFLOW 6 at its own steps (monthly, say) under daily SWAT+ (`[modflow6] steps = "own"`): recharge and pumping held
+  each day and handed over at the step's end, the ledger closing every day;
 - calibration parameters written into a run's copy of the models' files: SWAT+ through its own `calibration.cal`
   (swatplus-bmi 0.9.0), MODFLOW 6 as multipliers on package values everywhere, by layer or by zone; and PEST++ IES
   files with Basin Ledger's forward model as the model command;
 
 Examples:
 
-- **synthetic:** SWAT+'s Osu_1hru with small MODFLOW 6 models, for the tests;
+- **synthetic:** SWAT+'s Osu_1hru with small MODFLOW 6 models, for the tests; `site.toml` adds a small SWMM campus;
+  `groundwater.toml`, `site_alone.toml`, `site_groundwater.toml`, `site_user.toml` (a user returning into the
+  campus's drainage, and a rule reading the campus) and `users_alone.toml` run without a surface model;
 - **[Plaster Creek](examples/plaster-creek/), Michigan:** the worked example below;
 - **[Michigan cold-stream screen](examples/michigan-cold-streams/):** a script that scores Michigan's gaged basins for
   a cold-stream study from public data. A worked example on the Dowagiac River, a groundwater-fed trout stream in
@@ -140,7 +163,8 @@ Still to come ([docs/design.md](docs/design.md)):
 
 - SWAT+ built on the NextGen hydrofabric, for water quality on the same catchments;
 - AORC forcing;
-- USGS groundwater levels as observations.
+- USGS groundwater levels as observations;
+- for nested SWMM sites: sites under a NextGen replay, outfall loads into SWAT+'s point sources, restarts, and SWMM's own aquifer linked to MODFLOW 6.
 
 ## How it works
 

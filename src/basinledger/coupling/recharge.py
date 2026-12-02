@@ -55,7 +55,8 @@ class RechargeLink:
     def transfer(self, extra: np.ndarray | None = None) -> float:
         """Read the day's recharge from SWAT+ (after its update) and set it in MODFLOW 6 (after prepare_day).
         Returns the volume sent, m3. ``extra``: m3 per cell added to the cells' recharge, and not in what's returned
-        (groundwater SWAT+'s soil didn't take, under ``[groundwater_to_soil] rule = "water_table"``)."""
+        (groundwater SWAT+'s soil didn't take, under ``[groundwater_to_soil] rule = "water_table"``; a nested site's
+        infiltration and seepage, coupling/swmm.py); the driver books each as its own sender."""
         self.swat.get_value(self.var, self._buf)
         rate = self._buf.astype(np.float64) * DAY  # m d-1 per aquifer
         self.rate = rate  # kept for the mass that goes with it (coupling/surface_mass.py)
@@ -68,6 +69,33 @@ class RechargeLink:
         self.mf6.set_recharge(self.package, cells)
         self.made = float(np.sum(rate * self.source_area))  # what the surface model made, one day
         return self.map.volume(rate)  # one day
+
+    def hold(self, extra: np.ndarray | None = None) -> float:
+        """At MODFLOW 6's own steps (round D): read the day's recharge and add it to the step's, held until
+        ``release``. Returns the volume sent from the surface model, m3, as ``transfer`` does."""
+        self.swat.get_value(self.var, self._buf)
+        rate = self._buf.astype(np.float64) * DAY
+        self.rate = rate
+        cells = self.map.to_cells(rate, self.mf6.cell_area)
+        if extra is not None:
+            cells = cells + np.asarray(extra, float) / self.mf6.cell_area
+        self.held = cells if getattr(self, "held", None) is None else self.held + cells
+        self.made = float(np.sum(rate * self.source_area))
+        return self.map.volume(rate)
+
+    def release(self, days: int):
+        """Set the period's held recharge as its mean rate over the period's ``days``, after each of its steps is
+        prepared (a period's first step reads its own input, which this replaces). ``let_go`` empties the hold."""
+        if not getattr(self, "_checked", False):
+            self.check_package()
+            self._checked = True
+        self.mf6.set_recharge(self.package, self.held / days)  # set after each of the period's steps is prepared
+
+    def held_volume(self) -> float:
+        return 0.0 if getattr(self, "held", None) is None else float(np.sum(self.held * self.mf6.cell_area))
+
+    def let_go(self):
+        self.held = None
 
     def check_package(self):
         """The recharge package Basin Ledger sets must give each cell one entry with no auxiliary multiplier: an
@@ -86,4 +114,76 @@ class RechargeLink:
 
     def received(self) -> float:
         """Volume the recharge package took in on the day just solved, m3."""
+        return float(self.mf6.simvals(self.package).sum())
+
+
+class SitesRecharge:
+    """Recharge from nested SWMM sites alone, for a run with MODFLOW 6 and no surface model (docs/components-and-links.md).
+
+    Basin Ledger sets the whole package it's given, so every entry of that package must be on a site's mapped cell:
+    a package of the model's own with entries elsewhere would have them set to zero. A package of the sites' own
+    (``[recharge] add = true``, on the sites' cells) is the usual way. ``map`` is every site's map together, for the
+    start-up's check that none of the model's own recharge falls on the same cells (coupling/existing.py)."""
+
+    def __init__(self, mf6: Modflow6, package: str):
+        self.mf6, self.package = mf6, package
+        self.made = 0.0
+        self.map: AreaMap | None = None
+
+    def add_site(self, amap: AreaMap):
+        if self.map is None:
+            self.map = AreaMap(list(amap.objects), amap.obj.copy(), amap.node.copy(), amap.area.copy())
+        else:
+            m = self.map
+            self.map = AreaMap(m.objects + list(amap.objects), np.concatenate([m.obj, amap.obj + len(m.objects)]),
+                               np.concatenate([m.node, amap.node]), np.concatenate([m.area, amap.area]))
+
+    def transfer(self, extra: np.ndarray | None = None) -> float:
+        """Set the sites' recharge (``extra``, m3 per cell) for the day. Nothing comes from a surface model: returns 0."""
+        if not getattr(self, "_checked", False):
+            self.check_package()
+            self._checked = True
+        cells = (np.zeros(len(self.mf6.cell_area)) if extra is None
+                 else np.asarray(extra, float) / self.mf6.cell_area)
+        self.mf6.set_recharge(self.package, cells)
+        return 0.0
+
+    def hold(self, extra: np.ndarray | None = None) -> float:
+        cells = (np.zeros(len(self.mf6.cell_area)) if extra is None
+                 else np.asarray(extra, float) / self.mf6.cell_area)
+        self.held = cells if getattr(self, "held", None) is None else self.held + cells
+        return 0.0
+
+    def release(self, days: int):
+        if not getattr(self, "_checked", False):
+            self.check_package()
+            self._checked = True
+        self.mf6.set_recharge(self.package, self.held / days)  # set after each of the period's steps is prepared
+
+    def held_volume(self) -> float:
+        return 0.0 if getattr(self, "held", None) is None else float(np.sum(self.held * self.mf6.cell_area))
+
+    def let_go(self):
+        self.held = None
+
+    def check_package(self):
+        nodes = self.mf6.package_nodes(self.package)
+        nodes = nodes[nodes >= 0]
+        unmapped = np.setdiff1d(np.unique(self.map.node), nodes)
+        if len(unmapped):
+            raise ValueError(f"{len(unmapped)} of the sites' mapped cells have no entry in MODFLOW 6's {self.package} "
+                             "package")
+        off = np.setdiff1d(nodes, self.map.node)
+        if len(off):
+            raise ValueError(f"MODFLOW 6's {self.package} package has {len(off)} entries off the sites' mapped cells, "
+                             "which Basin Ledger would set to zero: give the sites a package of their own "
+                             "([recharge] add = true)")
+        if len(np.unique(nodes)) != len(nodes):
+            raise ValueError(f"MODFLOW 6's {self.package} package has cells with more than one entry; Basin Ledger "
+                             "sets one rate per cell")
+        if self.mf6.aux_multiplier(self.package):
+            raise ValueError(f"MODFLOW 6's {self.package} package has an auxiliary multiplier; Basin Ledger sets "
+                             "the rate itself")
+
+    def received(self) -> float:
         return float(self.mf6.simvals(self.package).sum())

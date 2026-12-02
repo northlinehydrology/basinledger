@@ -9,6 +9,10 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     [run]
     folder = "../../runs/synthetic"     # each run copies the models here
     days = 0                            # 0: the SWAT+ project's whole period
+    # start = 2010-01-01                # the run's first day; with a surface model, its start (and the default)
+
+    The surface model is optional (docs/components-and-links.md): a run of MODFLOW 6, SWMM sites or water users
+    without one gives [run] start and days, and the links that need a surface model are refused.
 
     [swatplus]                          # the surface model: SWAT+, stepped live through swatplus-bmi
     project = "{swatplus_refdata}/Osu_1hru"
@@ -30,6 +34,14 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # length_units = "feet"             # the model's, only where its DIS leaves LENGTH_UNITS undefined
     # time_units = "days"               # the model's, only where its TDIS leaves TIME_UNITS undefined
     model = "gwf"
+    # steps = "daily"                   # "daily" (default): every step cut to one day; "own": the model's own steps
+                                        #   (monthly, say), its one-way links (recharge, wells) held each day and set
+                                        #   as the step's mean rates at its end; links that feed back each day are
+                                        #   refused (docs/components-and-links.md, section 7)
+    # rules_on_step_heads = true        # with steps = "own": rules may read heads held from its last step
+    # closure_rtol = 1e-6               # how closely MODFLOW 6's budget must close each day, as a share of its gross
+                                        #   flow (default 1e-6); a model taken as given closes to its own solver's
+                                        #   settings, so an example may set it, saying why
     # storage = {sy = 0.15, ss = 1e-5}  # for a model handed over steady: Basin Ledger adds a storage package to the
                                         #   run's copy (or makes the model's own transient, with storage = {}); sy a
                                         #   fraction, ss per meter, the study's values [A] (existing.add_storage)
@@ -253,11 +265,23 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # variables = {withdrawal = "...", gain = "..."}   for components without the common names
     # forcing = {source = "nextgen", catchment = "cat-652059"}   hourly weather inputs (forcing.py)
     # forcing = {source = "swatplus", station = "sta035"}         or from a SWAT+ station's daily files
+    # forcing = {source = "forcing", place = "campus"}            or, with no surface model, a [forcing] place
     # inputs = {water_user_intake_water_chloride__mass_concentration = 0.012}   constant inputs [A]
     # report = {unremoved_heat_MWh = "data_center__unremoved_heat_power"}      booked as user:<name>:<key> daily
     # phases = [{from = "2027-01-01", mw = 60}, {from = "2030-01-01", mw = 300}]  its size on a dated schedule, off
     #                                   before the first: mw (CoolingWaterBmi's it_capacity_mw), config = {key = value}
     #                                   (the component's config for the phase) or multiplier (phases.py)
+
+    [[sites]]                           # optional: a nested SWMM site (coupling/swmm.py; needs basinledger[swmm])
+    name = "campus"
+    inp = "site/campus.inp"             # starts on the run's first day at 00:00
+    outfalls = {OUT1 = "swat:point_source:campus"}   # every SWMM outfall, each to a route
+    flooding = "swat:point_source:campus"            # where flooded water goes, unless SWMM ponds it
+    recharge_map = "maps/campus.csv"    # subcatchments and storage units -> cells (area_m2), for MODFLOW 6
+    rain = {RG1 = "forcing:campus"}     # each rain gage's rain: a [forcing] place, or "swatplus" (coupling/swmm.py)
+
+    [forcing]                           # optional: the run's hourly forcing, by place (forcing.py): for SWMM sites'
+    campus = "weather/campus.csv"       #   rain, and users' weather in a run without a surface model
 
 Routes also include ``offsite:<name>``: water from or to somewhere outside the basin (a Great Lakes intake, a plant on
 another river), entered in the ledger only.
@@ -269,7 +293,7 @@ or ``~/repos/nextgen-michigan``).
 from __future__ import annotations
 
 import csv
-
+import datetime as dt
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -318,6 +342,13 @@ class WellConfig:
     cells: tuple = ()         # several cells, in place of cell: ((cell, weight), ...), the weights summing to 1
     # [[ground]]: kg m-3 by transport species for the water of users that report none of it [A]
     concentration: dict = field(default_factory=dict)
+
+
+def _closure_rtol(path: Path, v) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v <= 1e-3:
+        raise ValueError(f"{path}: [modflow6] closure_rtol is a share of the gross flow, above 0 and at most 1e-3; "
+                         f"got {v!r}")
+    return float(v)
 
 
 def _flag(path: Path, where: str, v) -> bool:
@@ -511,6 +542,12 @@ class ExampleConfig:
     mf6_storage: dict | None = None  # sy, ss (per meter), iconvert: storage for a model handed over steady
     irrigation: dict[str, list[tuple[str, float]]] | None = None  # HRU -> its wells and shares (coupling/irrigation.py)
     lakes: list = field(default_factory=list)  # LakeConfig: a SWAT+ reservoir coupled to a LAK lake (coupling/lakes.py)
+    sites: list = field(default_factory=list)  # SiteConfig: a nested SWMM site (coupling/swmm.py)
+    forcing: dict = field(default_factory=dict)  # place -> an hourly CSV (forcing.py)
+    start: dt.date | None = None  # [run] start: the run's first day (the surface model's start if not given)
+    mf6_steps: str = "daily"   # "daily": cut into one-day steps; "own": MODFLOW 6 at its own steps (round D)
+    mf6_rules_on_step_heads: bool = False  # rules may read heads held from MODFLOW 6's last step (steps = "own")
+    mf6_closure_rtol: float = 1e-6  # MODFLOW 6's daily (or step's) closure, as a share of its gross flow
     ground: list = field(default_factory=list)  # WellConfig: returns to the ground, into an aquifer cell (route ground:)
     land: list = field(default_factory=list)    # LandConfig: water onto SWAT+'s fields, HRUs by weight (route land:)
     replay_record: Path | None = None   # [replay] record: the folder a run records its flow side into (replay.py)
@@ -521,8 +558,11 @@ class ExampleConfig:
     riparian_et: dict | None = None  # [riparian_et]: cells (a path), width_m, extinction_depth, package (riparian.py)
 
     @property
-    def surface(self) -> str:
-        return "nextgen" if self.nextgen_run else "swatplus"
+    def surface(self) -> str | None:
+        """The surface model, "swatplus" or "nextgen", or None for a run without one."""
+        if self.nextgen_run:
+            return "nextgen"
+        return "swatplus" if self.swat_project else None
 
     @property
     def has_modflow6(self) -> bool:
@@ -531,7 +571,7 @@ class ExampleConfig:
     @property
     def models(self) -> list[str]:
         """The hydrologic models a run of this example uses, for its calibration status."""
-        return [self.surface] + (["modflow6"] if self.has_modflow6 else [])
+        return ([self.surface] if self.surface else []) + (["modflow6"] if self.has_modflow6 else [])
 
     @property
     def folder(self) -> Path:
@@ -603,7 +643,7 @@ def load(path: str | Path) -> ExampleConfig:
     known = {"name", "description", "run", "swatplus", "modflow6", "recharge", "wells", "users", "calibration",
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
              "groundwater_to_soil", "irrigation", "lakes", "salt", "replay", "ground", "transfers", "land",
-             "soil_cover", "budget", "riparian_et"}
+             "soil_cover", "budget", "riparian_et", "sites", "forcing"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
     mf = c.get("modflow6", {})
@@ -621,8 +661,55 @@ def load(path: str | Path) -> ExampleConfig:
     for key, known in (("length_units", METERS), ("time_units", DAYS)):
         if key in mf and mf[key] not in known:
             raise ValueError(f"{path}: [modflow6] {key} = {mf[key]!r}; one of {', '.join(known)}")
-    if ("swatplus" in c) == ("nextgen" in c):
-        raise ValueError(f"{path}: needs one surface model, [swatplus] or [nextgen]")
+    steps = mf.get("steps", "daily")
+    if steps not in ("daily", "own"):
+        raise ValueError(f"{path}: [modflow6] steps is \"daily\" (cut into one-day steps) or \"own\" (the model's "
+                         f"own steps); got {steps!r}")
+    if steps == "own":
+        # links that feed back each day stay daily (docs/components-and-links.md, section 7)
+        daily_only = [s for s in ("exchange", "rivers", "transport", "groundwater_to_soil", "irrigation", "lakes",
+                                  "ground", "riparian_et", "budget", "salt", "replay") if s in c]
+        if daily_only:
+            raise ValueError(f"{path}: {', '.join(f'[{s}]' for s in daily_only)} exchange with MODFLOW 6 every day; "
+                             "with [modflow6] steps = \"own\" only one-way links (recharge, wells) step with it")
+        heads = [r.get("name", r.get("kind")) for r in c.get("rules", []) if r.get("kind") == "drawdown_limit"]
+        if heads and not mf.get("rules_on_step_heads", False):
+            raise ValueError(f"{path}: rules {heads} read heads, which with [modflow6] steps = \"own\" are held from "
+                             "the end of its last step; say so with [modflow6] rules_on_step_heads = true")
+    if "rules_on_step_heads" in mf and steps != "own":
+        raise ValueError(f"{path}: [modflow6] rules_on_step_heads is for steps = \"own\"")
+    if "swatplus" in c and "nextgen" in c:
+        raise ValueError(f"{path}: one surface model, [swatplus] or [nextgen], not both")
+    run = c.get("run", {})
+    # a misspelt setting would be ignored and the run go on without it (step = "own" running daily)
+    for section, keys, given in (("run", {"folder", "start", "days"}, run),
+                                 ("modflow6", {"builder", "builder_args", "workspace", "model", "models", "storage",
+                                               "length_units", "time_units", "steps", "rules_on_step_heads",
+                                               "closure_rtol"}, mf)):
+        if set(given) - keys:
+            raise ValueError(f"{path}: [{section}] unknown settings {sorted(set(given) - keys)} (it takes "
+                             f"{', '.join(sorted(keys))})")
+    if "days" in run and (isinstance(run["days"], bool) or not isinstance(run["days"], int) or run["days"] < 1):
+        raise ValueError(f"{path}: [run] days is a whole number of days, 1 or more; got {run['days']!r}")
+    start = run.get("start")
+    if start is not None:
+        if isinstance(start, dt.datetime) or not isinstance(start, dt.date):
+            raise ValueError(f"{path}: [run] start is a date (start = 2010-01-01); got {start!r}")
+    if "swatplus" not in c and "nextgen" not in c:
+        # no surface model: the run's clock is its own, and every link to a surface model is refused here
+        if start is None or not int(run.get("days", 0)) > 0:
+            raise ValueError(f"{path}: a run without a surface model gives [run] start and days")
+        needs = [s for s in ("exchange", "rivers", "transport", "weather", "groundwater_to_soil", "irrigation", "lakes",
+                             "salt", "transfers", "land", "soil_cover", "riparian_et", "replay") if s in c]
+        if needs:
+            raise ValueError(f"{path}: {', '.join(f'[{s}]' for s in needs)} need a surface model ([swatplus] or "
+                             "[nextgen]); this run has none")
+        rch_left = set(c.get("recharge", {})) - {"package", "add"}
+        if rch_left:
+            raise ValueError(f"{path}: without a surface model, [recharge] names only the package the sites' recharge "
+                             f"goes to (package, add); {sorted(rch_left)} map a surface model's recharge")
+        if "recharge" in c and not c.get("sites"):
+            raise ValueError(f"{path}: [recharge] without a surface model is for [[sites]]' recharge; this run has none")
     sw = c.get("swatplus", {})
     if "routing_fix" in sw:
         from .coupling.swatplus import ROUTING_FIXES
@@ -840,10 +927,36 @@ def load(path: str | Path) -> ExampleConfig:
             raise ValueError(f"{path}: [budget] areas is a CSV file of areas, or a list of them")
     riparian = _riparian(path, base, c)
     users = [_user(path, base, u) for u in c.get("users", [])]
+    from .coupling.swmm import site_config
+    sites = [site_config(path, base, s, _path) for s in c.get("sites", [])]
+    if len({s.name for s in sites}) != len(sites):
+        raise ValueError(f"{path}: [[sites]] names must differ")
+    forcing = c.get("forcing", {})
+    if not isinstance(forcing, dict) or not all(isinstance(v, str) for v in forcing.values()):
+        raise ValueError(f"{path}: [forcing] is a table of place = an hourly CSV")
+    surface = "swatplus" in c or "nextgen" in c
+    for s in sites:
+        for g, src in s.rain.items():
+            if src.startswith("forcing:") and src[8:] not in forcing:
+                raise ValueError(f"{path}: site {s.name!r} gage {g}: no [forcing] place {src[8:]!r}")
+            if src == "swatplus" and "swatplus" not in c:
+                raise ValueError(f"{path}: site {s.name!r} gage {g}: rain from SWAT+ needs [swatplus]")
+    for u in users:
+        f = u.forcing or {}
+        if f.get("source") == "forcing":
+            if surface:
+                raise ValueError(f"{path}: user {u.name!r}: with a surface model a user takes its weather from it "
+                                 "(source = \"swatplus\" or \"nextgen\"), so the run has one forcing")
+            if f.get("place") not in forcing:
+                raise ValueError(f"{path}: user {u.name!r}: no [forcing] place {f.get('place')!r}")
     return ExampleConfig(
         path=path, name=c["name"], description=c.get("description", ""),
         run_folder=_path(base, c.get("run", {}).get("folder", f"runs/{c['name']}")),
         days=int(c.get("run", {}).get("days", 0)),
+        start=start,
+        mf6_steps=steps,
+        mf6_rules_on_step_heads=_flag(path, "[modflow6] rules_on_step_heads", mf.get("rules_on_step_heads", False)),
+        mf6_closure_rtol=_closure_rtol(path, mf.get("closure_rtol", 1e-6)),
         swat_project=_path(base, sw["project"]) if sw else None,
         mf6_builder=mf.get("builder"),
         mf6_workspace=_path(base, mf["workspace"]) if mf.get("workspace") else None,
@@ -891,6 +1004,8 @@ def load(path: str | Path) -> ExampleConfig:
         replay_specific_discharge=_flag(path, "[replay] specific_discharge", rp.get("specific_discharge", True)),
         budget_areas=[_path(base, x) for x in files] if "budget" in c else [],
         riparian_et=riparian,
+        sites=sites,
+        forcing={k: _path(base, v) for k, v in forcing.items()},
     )
 
 

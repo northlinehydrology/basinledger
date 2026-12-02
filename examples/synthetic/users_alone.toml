@@ -1,0 +1,15 @@
+name = "synthetic-users-alone"
+description = """A water user with no hydrologic model: its withdrawal from outside the basin and its return to an
+outfall, both ledger-only, so the run is the user's own daily balance and the ledger. For the engine's tests only."""
+
+[run]
+folder = "../../runs/synthetic-users-alone"
+start = 2010-01-01
+days = 30
+
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticUser"
+config = "user.toml"
+withdrawal = "offsite:supply"
+return = "outfall:creek"
