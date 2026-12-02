@@ -16,15 +16,23 @@ Recording, on a commit whose numbers are the reference (in a commit of its own, 
     uv run python tests/golden.py save groundwater,site_alone                         # some
 
 ``compare`` prints each example's result without pytest.
+
+Before a release, on the machine the references were recorded on, every reference is compared and none may skip:
+    BASINLEDGER_REFERENCES=strict SWATPLUS_EXCHANGE=<the SWAT+ build> uv run pytest tests/test_golden.py
+A skip there (a missing reference, another build, a package version since recorded) fails. In CI, where the
+binaries differ and every reference skips, ``test_references_on_the_locked_packages`` still holds each reference's
+recorded package versions to uv.lock's, so a dependency bump without new references fails on every push.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import platform
 import subprocess
 import sys
+import tomllib
 import warnings
 from importlib import metadata
 from pathlib import Path
@@ -61,6 +69,19 @@ EXAMPLES = {
 # on day 21 and its user's return stopping on day 25)
 LONGER = {"monthly": 90, "site_user": 40}
 PACKAGES = ("numpy", "swatplus-bmi", "modflowapi", "epaswmm-bmi", "swmm-toolkit", "flopy")
+# a release compares every reference: a skip fails (BASINLEDGER_REFERENCES=strict)
+STRICT = os.environ.get("BASINLEDGER_REFERENCES", "").lower() == "strict"
+
+
+def locked_versions(lock: Path = ROOT / "uv.lock") -> dict[str, set[str]]:
+    """The versions uv.lock pins for each package: one, or one per Python or platform where they differ (numpy 2.4
+    for Python 3.11, 2.5 above it, say)."""
+    out: dict[str, set[str]] = {}
+    with open(lock, "rb") as f:
+        for p in tomllib.load(f).get("package", []):
+            if "version" in p:
+                out.setdefault(p["name"], set()).add(p["version"])
+    return out
 
 
 def platform_key() -> str:

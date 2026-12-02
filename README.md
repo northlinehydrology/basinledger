@@ -269,7 +269,12 @@ uv run --group examples marimo edit examples/synthetic/notebook.py
 
 Continuous testing:
 
-- **On every push:** CI runs the whole suite on Ubuntu and macOS (`.github/workflows/test.yml`).
+- **On every push:** CI runs the whole suite on Ubuntu, macOS and Windows (`.github/workflows/test.yml`). The
+  reference runs compare to the byte only on the builds they were recorded with, so in CI they skip, but each
+  reference's recorded package versions are held to uv.lock's there (`test_references_on_the_locked_packages`).
+- **Before a release:** every reference compared on the machine it was recorded on, where a skip fails:
+  `BASINLEDGER_REFERENCES=strict SWATPLUS_EXCHANGE=<the SWAT+ build> uv run pytest tests/test_golden.py`
+  (tests/golden.py says which build).
 - **Every night:** a run checks against the newest releases of swatplus-bmi, waterledger-models, flopy and
   MODFLOW 6 (`nightly.yml`).
 

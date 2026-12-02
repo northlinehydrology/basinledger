@@ -10,6 +10,9 @@
   allowed, and the site books the system's term where a unit's sum isn't what left. `VARIABLE_STEP` now counts only
   under dynamic wave, as in SWMM. The synthetic campus routes at a fixed 15 s; the site examples' references are
   re-recorded.
+- A release compares every reference run: with `BASINLEDGER_REFERENCES=strict` a skipped reference fails, and on every
+  push each reference's recorded package versions must be ones uv.lock pins. 0.25.0's site references were recorded on
+  epaswmm-bmi 0.1.0 and skipped once 0.2.0 was locked; the old campus on 0.2.0 reproduces them to the byte.
 
 ## 0.25.0 (2026-12-02)
 
