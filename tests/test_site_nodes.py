@@ -28,7 +28,7 @@ EX = ROOT / "examples" / "synthetic"
 INP = EX / "site" / "campus.inp"
 R = "route:swmm:campus:J3:"
 DAYS = 40
-STEP = 30.0                     # the campus's ROUTING_STEP, s
+STEP = 15.0                     # the campus's ROUTING_STEP, s (fixed; the variable copy's longest step)
 
 
 def load(**changes):
@@ -45,6 +45,12 @@ def inp(tmp_path, old, new):
     p = tmp_path / "campus.inp"
     p.write_text(text.replace(old, new))
     return p
+
+
+def variable(tmp_path):
+    """The campus with a variable routing step, as SWMM's own .inp files often have it: allowed without MODFLOW 6,
+    where no unit's seepage goes cell by cell."""
+    return inp(tmp_path, "VARIABLE_STEP        0\n", "VARIABLE_STEP        0.75\n")
 
 
 def start(cfg, name):
@@ -66,8 +72,9 @@ def run(cfg, name):
 
 
 @pytest.fixture(scope="module")
-def site_user():
-    return run(load(), "site-user")
+def site_user(tmp_path_factory):
+    return run(load(sites=[dataclasses.replace(load().sites[0], inp=variable(tmp_path_factory.mktemp("variable")))]),
+               "site-user")
 
 
 # ---------- the water in ----------
@@ -84,9 +91,7 @@ def test_what_the_user_returned_is_what_swmm_took_and_what_is_on_the_way(site_us
 
 
 def test_a_fixed_step_carries_exactly_half_a_step(tmp_path):
-    b = run(load(sites=[dataclasses.replace(load().sites[0], inp=inp(tmp_path, "VARIABLE_STEP        0.75",
-                                                                     "VARIABLE_STEP        0"))]),
-            "site-user-fixed")
+    b = run(load(), "site-user-fixed")
     t = b.ledger.table()
     q = t[R + "requested"] / 86400.0
     change = np.diff(np.concatenate([[0.0], q]))
@@ -100,10 +105,11 @@ def test_two_routes_need_a_fixed_step_and_close_on_swmms_total(tmp_path):
     second = dataclasses.replace(cfg.users[0], name="mill", returns="swmm:campus:J1")
     cfg.users = [cfg.users[0], second]
     cfg.rules = []
+    fixed = cfg.sites
+    cfg.sites = [dataclasses.replace(fixed[0], inp=variable(tmp_path))]
     with pytest.raises(ValueError, match="need a fixed routing step"):
         start(cfg, "site-two-routes-variable").finalize()
-    cfg.sites = [dataclasses.replace(cfg.sites[0], inp=inp(tmp_path, "VARIABLE_STEP        0.75",
-                                                           "VARIABLE_STEP        0"))]
+    cfg.sites = fixed
     b = run(cfg, "site-two-routes")
     t = b.ledger.table()
     both = t[R + "delivered"] + t["route:swmm:campus:J1:delivered"]

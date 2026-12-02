@@ -18,8 +18,8 @@ DRY_DAYS             3
 REPORT_STEP          01:00:00
 WET_STEP             00:01:00
 DRY_STEP             00:15:00
-ROUTING_STEP         30
-VARIABLE_STEP        0.75
+ROUTING_STEP         15
+VARIABLE_STEP        0
 MIN_SURFAREA         1.167
 THREADS              1
 

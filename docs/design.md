@@ -405,6 +405,17 @@ note on the coupling is `docs/basinledger-coupling.md` there.
   `recharge:received` with every sender. A SWMM aquifer (`[GROUNDWATER]`) under a coupled MODFLOW 6 is refused: one
   owner per process. Infiltration is the upper bound on recharge, since SWMM without an aquifer has no soil
   evaporation (epaswmm-bmi's `docs/groundwater-hooks.md` has the way to the better link).
+- **A fixed routing step for seeping ponds (Andrew, Dec 2, 2026).** SWMM computes a storage unit's seepage rate once
+  a step and sums it per unit as that rate times the step (node.c), while dynamic wave's volume update takes the mean
+  of the last step's rate and this one's (dynwave.c), as the system's terms do (routing.c). With a variable step the
+  unit's own sum is short of what left: in the synthetic campus, 59.16 m3 by the pond's sum against 61.15 m3 by the
+  system's term over 60 days. A site whose ponds seep to MODFLOW 6 must route with a fixed step (`VARIABLE_STEP 0`),
+  refused at start-up otherwise; then each pond's sum is what left it and what its cells get, for every pond. Fixed
+  steps of 30, 15 and 5 s all give the pond 59.2 m3, so the variable step's extra 2 m3 came from its step-to-step
+  swings, not the physics. The synthetic campus routes at a fixed 15 s (SWMM's routing error 0.000%). A conduit's
+  seepage (`[LOSSES]`) is refused beside MODFLOW 6 until it has cells. Without MODFLOW 6 any step is allowed, and
+  where a unit's sum isn't what left (a variable step with a seeping pond, or a seeping conduit) the site books the
+  system's term.
 - **The site's own balance**, each day: precipitation, dry-weather, groundwater, RDII and external inflow, against
   evaporation, infiltration, seepage, snow removed, outflow, flooding, the change in storage, the water between
   SWMM's runoff and routing clocks at midnight, and SWMM's own continuity error (`site:<name>:swmm_residual`). The pair
