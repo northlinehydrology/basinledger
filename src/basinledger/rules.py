@@ -55,11 +55,20 @@ class State:
     volumes: dict[str, float] = field(default_factory=dict)  # reservoir -> volume, m3, at the end of yesterday
     pools: dict[str, float] = field(default_factory=dict)    # reservoir -> normal pool, m3 (principal spillway)
     capacities: dict[str, float] = field(default_factory=dict)  # transfer -> its capacity, m3 s-1
+    sites: dict[str, float] = field(default_factory=dict)  # "<site>:outfall:<o>", ":flooding" (m3 yesterday),
+    #                                                         ":storage:<unit>" (depth, m, at the end of yesterday)
 
     def flow(self, channel: str, rule: str) -> float:
         if channel not in self.flows:
             raise KeyError(f"{rule}: channel {channel!r} not in SWAT+")
         return self.flows[channel]
+
+    def site(self, key: str, rule: str) -> float:
+        """A SWMM site's state at the end of yesterday: ``"<site>:outfall:<o>"`` and ``"<site>:flooding"`` (m3 over
+        the day), ``"<site>:storage:<unit>"`` (depth, m)."""
+        if key not in self.sites:
+            raise KeyError(f"{rule}: no site state {key!r} (the sites have {sorted(self.sites)})")
+        return self.sites[key]
 
     def volume(self, reservoir: str, rule: str) -> float:
         if reservoir not in self.volumes:

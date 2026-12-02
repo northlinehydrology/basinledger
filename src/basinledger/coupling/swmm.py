@@ -49,6 +49,15 @@ footprint's total must equal SWMM's subcatchments' area (``area_rtol``). ``footp
 land isn't in SWAT+'s project (cut out of its delineation, or upstream of an inlet). A site beside a SWAT+ surface
 model must say one or the other.
 
+**Water into its nodes.** A route ``swmm:<site>:<node>`` (a user's return, a utility's outfall) sets the node's
+external inflow to the day's request over the day; what SWMM took is booked, and what its ramp left on the way at
+midnight (routes.py). The .inp's own external inflows ([INFLOWS]) can't be told apart from the routes' and are refused
+beside them; routes into several nodes need a fixed routing step.
+
+**Its state.** After each day the site's outfall volumes, its flooding and each storage unit's depth are kept for
+the rules (``State.site``, e.g. ``"campus:storage:ST1"``) and each storage unit's depth goes to the outputs
+(``site:<name>:depth:<storage>``, m).
+
 What isn't built yet (docs/design.md, "A nested site"): sites under a NextGen replay, outfall loads into SWAT+'s point sources (they are booked, not sent), SWMM's own aquifer under a
 coupled MODFLOW 6 (refused: one owner per process), and restarts with a site.
 """
@@ -161,6 +170,11 @@ class SwmmSite:
         sections = read_sections(cfg.inp)
         options = {t[0].upper(): t[1].upper() for t in sections.get("OPTIONS", []) if len(t) >= 2}
         self._sub_gage = {t[0]: t[1] for t in sections.get("SUBCATCHMENTS", []) if len(t) >= 2}
+        # for water put into its nodes (routes.py, swmm:<site>:<node>): the routing step, whether it varies, and
+        # whether the .inp has external inflows of its own
+        self.routing_step = _seconds(options.get("ROUTING_STEP", "20"))
+        self.variable_step = float(options.get("VARIABLE_STEP", "0")) > 0
+        self.own_inflows = bool(sections.get("INFLOWS"))
         self.ponding = options.get("ALLOW_PONDING", "NO") == "YES"
         # SWMM keeps node, outfall and storage statistics only from the report's start (stats.c); before it, flooding,
         # seepage and outfall loads would be missing from the ledger
@@ -328,6 +342,17 @@ class SwmmSite:
         recharge = np.concatenate([infil, exfil])
         return SiteDay(out, loads, t, recharge, rain_set)
 
+    def state(self, day: SiteDay | None = None) -> dict[str, float]:
+        """What rules and outputs read at the pause after a day: each outfall's and the flooding's volume that day
+        (m3; zero before the first) and each storage unit's depth at its end (m)."""
+        out = {f"outfall:{o}": (day.outfalls[o] if day else 0.0) for o in self.outfalls}
+        out["flooding"] = day.terms["flooding"] if day else 0.0
+        if self.storages:
+            depth = dict(zip(self.bmi.object_ids(1), self._value("node_water__depth")))
+            for st in self.storages:
+                out[f"storage:{st}"] = float(depth[st])
+        return out
+
     def _storage(self) -> float:
         return sum(self._sum(v) for v in ("drainage_system_water__stored_volume", "land_surface_water__stored_volume",
                                           "land_surface_snow__stored_water_volume"))
@@ -354,6 +379,16 @@ def _absolute_files(raw: str, section: str | None, base: Path) -> str:
         return raw
     words[at] = str((base / words[at]).resolve())
     return " ".join(f'"{w}"' if " " in w else w for w in words) + (sep + comment if sep else "")
+
+
+def _seconds(hms: str) -> float:
+    """SWMM's step options: HH:MM:SS, or seconds."""
+    if ":" in hms:
+        parts = [float(x) for x in hms.split(":")]
+        while len(parts) < 3:
+            parts.append(0.0)
+        return parts[0] * 3600 + parts[1] * 60 + parts[2]
+    return float(hms)
 
 
 US_UNITS = ("CFS", "GPM", "MGD")      # SWMM's rain is in/hr with these flow units, mm/hr with CMS, LPS, MLD

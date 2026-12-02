@@ -18,6 +18,12 @@
   too (`tests/test_footprint_projects.py`, set `BASINLEDGER_SWATPLUS_PROJECT` to a SWAT+ TxtInOut): every HRU as
   before to the byte, and each aquifer's recharge and each unit's channel inflow lower by exactly the site's water,
   every day.
+- Water into a SWMM site's nodes (docs/components-and-links.md, round B): a route `swmm:<site>:<node>` (a user's
+  return, a utility's outfall) sets the node's inflow for the day and books what SWMM took and what its ramp left on
+  the way at midnight (`carried`, held to half a routing step times the change of rate). Several routes into one site
+  need a fixed routing step; the .inp's own external inflows beside routes are refused. Rules read a site's outfall
+  volumes, flooding and storage depths (`State.site`), and storage depths go to the outputs. New example
+  `site_user.toml`.
 - The run's one forcing (docs/components-and-links.md, round C). `[forcing]` gives hourly weather by place (a CSV of
   time, precipitation, temperature, humidity). A SWMM site's gages take their rain from a place or from SWAT+'s rain on
   the site's land (`[[sites]] rain`), written into the run's copy of the .inp as hourly series; beside SWAT+ the

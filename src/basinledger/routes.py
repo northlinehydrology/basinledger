@@ -9,6 +9,8 @@ A route is a string naming a source or sink:
                                   drainfield, a system's leaks ([[ground]])
     land:<name>                   water put on SWAT+'s fields, HRUs by weight, some of it running off ([[land]];
                                   swatplus-bmi 0.15.0's irrigation applied from outside)
+    swmm:<site>:<node>            water into a node of a SWMM site (discharge; docs/components-and-links.md, the
+                                  SWMM node port): a user's return to a storm sewer, a pond, a channel
     outfall:<name>                recorded in the ledger only (discharge)
     offsite:<name>                water from or to outside the basin, recorded in the ledger only (either way)
 
@@ -17,6 +19,12 @@ A route is a string naming a source or sink:
 Each day the driver adds requests (m3), applies them to the models (SWAT+ before its day, MODFLOW 6 after preparing
 its day), and reads back what each model did. For every route the ledger gets ``route:<r>:requested`` and
 ``route:<r>:delivered``; withdrawals from SWAT+ also get ``route:<r>:shortfall`` (what the channel couldn't supply).
+
+A SWMM node takes the day's request as a rate (m3 s-1) set before the site's day, and SWMM ramps a change of rate in
+over its next routing step, so a day's volume is the request less half a step times the change (epaswmm-bmi). What
+is still on its way at midnight is booked (``route:<r>:carried``, requested = delivered + carried) and held to that
+bound, |q - q yesterday| x ROUTING_STEP / 2 (``carried_excess`` stays zero); over a run that ends at a rate of zero
+it sums to zero.
 """
 
 from __future__ import annotations
@@ -29,7 +37,7 @@ from .coupling import swatplus as S
 from .ledger import FLOAT32
 from .units import DAY
 
-KINDS = ("well", "swat:place_of_use", "swat:point_source", "ground", "land", "outfall", "offsite")
+KINDS = ("well", "swat:place_of_use", "swat:point_source", "ground", "land", "swmm", "outfall", "offsite")
 LAND_SOIL = "land_irrigation_water__infiltration_volume_flow_rate"  # m3 s-1 per HRU, set for the next day, read back
 LAND_RUNOFF = "land_irrigation_water__runoff_volume_flow_rate"     # m3 s-1 per HRU, the same
 LAND_MASS = "land_irrigation_water_{x}__mass_flow_rate"            # kg s-1 per HRU into the top layer (no3, solp)
@@ -62,6 +70,9 @@ class Router:
         # MODFLOW 6 at its own steps (round D): wells' requests held over a step, then pumped at the step's mean rate
         self.stepped = False
         self.held: dict[str, float] = defaultdict(float)
+        # SWMM sites by name, once the driver has them; each node route's rate yesterday, m3 s-1
+        self.sites: dict | None = None
+        self.swmm_rate: dict[str, float] = defaultdict(float)
 
     def check(self, route: str):
         if route in self.groups:  # booked as one route: requested, and delivered over its cells
@@ -74,6 +85,11 @@ class Router:
             raise ValueError(f"route {route!r} needs a surface model ([swatplus]); this run has none")
         if k in ("well", "ground") and self.mf6 is None:
             raise ValueError(f"route {route!r} needs a [modflow6] model; this run has none")
+        if k == "swmm":
+            if name.count(":") != 1 or not all(name.split(":")):
+                raise ValueError(f"route {route!r}: a SWMM node is swmm:<site>:<node>")
+            if self.sites is not None:
+                self._swmm_node(route)
         known = {"well": self.wells, "swat:place_of_use": self.places, "swat:point_source": self.points,
                  "ground": self.grounds, "land": self.lands}.get(k)
         if known is not None and name not in known:
@@ -88,6 +104,9 @@ class Router:
                 self.ledger.pair(r + "requested", r + "delivered", rtol=FLOAT32)
             elif k == "well" and self.stepped:  # what was asked today is pumped now or held for the period's end
                 self.ledger.pair(r + "requested", [r + "delivered", r + "held_change"])
+            elif k == "swmm":  # what SWMM took today, and what its ramp left on the way at midnight
+                self.ledger.pair(r + "requested", [r + "delivered", r + "carried"])
+                self.ledger.zero(r + "carried_excess")
             elif k == "land":  # what SWAT+ reports went in: into the soil, and running off
                 self.ledger.pair(r + "requested", r + "delivered", rtol=FLOAT32)
                 self.ledger.pair(r + "delivered", [r + "into_soil", r + "runoff"])
@@ -250,6 +269,76 @@ class Router:
             if r in self.used:
                 self.ledger.enter(f"route:{r}:held_change", -self.held.get(r, 0.0))
         self.held = defaultdict(float)
+
+    # ---------- SWMM nodes ----------
+    def _swmm_node(self, route: str) -> tuple:
+        """A node route's site and the node's index in SWMM, checked."""
+        from epaswmm_bmi import INPUT_INFLOW
+        site_name, node = kind(route)[1].split(":")
+        site = (self.sites or {}).get(site_name)
+        if site is None:
+            raise KeyError(f"route {route!r}: no [[sites]] {site_name!r}")
+        nodes = site.bmi.object_ids(1)
+        if node not in nodes:
+            raise KeyError(f"route {route!r}: site {site_name} has no node {node!r}")
+        return site, site.bmi.get_object_index(INPUT_INFLOW, node)
+
+    def check_swmm(self):
+        """Once the sites are built: every node route names a site and node, and SWMM can tell the routes' water
+        apart (no external inflows of the .inp's own; several routes need a fixed routing step)."""
+        by_site: dict[str, list[str]] = defaultdict(list)
+        for r in sorted(self.used):
+            if r.startswith("swmm:"):
+                site, _ = self._swmm_node(r)
+                by_site[site.name].append(r)
+        for name, routes in by_site.items():
+            site = self.sites[name]
+            if site.own_inflows:
+                raise ValueError(f"site {name}: its .inp has external inflows of its own ([INFLOWS]) and routes "
+                                 f"{routes} put water in: SWMM reports external inflow for the whole system only, so "
+                                 "they can't be told apart; not built")
+            if len(routes) > 1 and site.variable_step:
+                raise ValueError(f"site {name}: routes {routes} into several nodes need a fixed routing step "
+                                 "(VARIABLE_STEP 0): each route's water still on its way is its change of rate times "
+                                 "half the step, and SWMM reports external inflow for the whole system only")
+
+    def apply_swmm(self, site):
+        """Before the site's day: each node route's request as its node's inflow rate for the day."""
+        from epaswmm_bmi import INPUT_INFLOW
+        for r in self._swmm_routes(site):
+            _, i = self._swmm_node(r)
+            site.bmi.set_value_at_indices(INPUT_INFLOW, np.array([i]), np.array([self.req.get(r, 0.0) / DAY]))
+
+    def read_swmm(self, site, external: float):
+        """After the site's day: what each node route delivered. One route: SWMM's external inflow (its system's,
+        all of which is the routes'). Several (a fixed step): each one's request less half the step times its change
+        of rate; their sum is held to SWMM's external inflow."""
+        routes = self._swmm_routes(site)
+        if not routes:
+            return
+        L = self.ledger
+        total = 0.0
+        for r in routes:
+            want = self.req.get(r, 0.0)
+            change = want / DAY - self.swmm_rate[r]
+            if len(routes) == 1:
+                got = external
+            else:
+                got = want - change * site.routing_step / 2.0
+            total += got
+            carried = want - got
+            L.enter(f"route:{r}:requested", want)
+            L.enter(f"route:{r}:delivered", got)
+            L.enter(f"route:{r}:carried", carried)
+            L.enter(f"route:{r}:carried_excess",
+                    max(abs(carried) - abs(change) * site.routing_step / 2.0 * (1 + 1e-9), 0.0))
+            self.swmm_rate[r] = want / DAY
+        if len(routes) > 1 and abs(total - external) > 1e-6 + 1e-9 * abs(external):
+            raise AssertionError(f"site {site.name}: the node routes delivered {total!r} m3 and SWMM's external "
+                                 f"inflow is {external!r} m3")
+
+    def _swmm_routes(self, site) -> list[str]:
+        return sorted(r for r in self.used if r.startswith(f"swmm:{site.name}:"))
 
     def close_day(self):
         for r in self.used:

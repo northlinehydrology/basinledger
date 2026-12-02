@@ -134,7 +134,9 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   run's copy (`footprint`): the HRUs under it keep their area and calibration, and their routing units pass on only
   the part outside the site, so no land is counted twice. The site's rain is the run's one forcing (`rain`): an
   hourly `[forcing]` place, or SWAT+'s rain on its land, written into the run's copy of its .inp and held each day to
-  SWMM's precipitation and to SWAT+'s. CSDMS's BMI conformance tests (bmi-tester) run on
+  SWMM's precipitation and to SWAT+'s. Water goes into its nodes on a route (`swmm:<site>:<node>`: a user's return,
+  a utility's outfall), booked as SWMM took it with what its ramp left on the way at midnight, and rules read its
+  outfalls, flooding and storage depths. CSDMS's BMI conformance tests (bmi-tester) run on
   the Python components Basin Ledger couples: the synthetic user, `CoolingWaterBmi` and `SwmmBmi`;
 - any of these models alone or with the others, the surface model optional (`[run] start` and `days` give the
   run's clock without one): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone (their weather
@@ -150,7 +152,8 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 Examples:
 
 - **synthetic:** SWAT+'s Osu_1hru with small MODFLOW 6 models, for the tests; `site.toml` adds a small SWMM campus;
-  `groundwater.toml`, `site_alone.toml`, `site_groundwater.toml` and `users_alone.toml` run without a surface model;
+  `groundwater.toml`, `site_alone.toml`, `site_groundwater.toml`, `site_user.toml` (a user returning into the
+  campus's drainage, and a rule reading the campus) and `users_alone.toml` run without a surface model;
 - **[Plaster Creek](examples/plaster-creek/), Michigan:** the worked example below;
 - **[Michigan cold-stream screen](examples/michigan-cold-streams/):** a script that scores Michigan's gaged basins for
   a cold-stream study from public data. A worked example on the Dowagiac River, a groundwater-fed trout stream in

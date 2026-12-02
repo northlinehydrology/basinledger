@@ -55,9 +55,11 @@ EXAMPLES = {
     "site_groundwater": ("libmf6", "swmm"),
     "users_alone": (),
     "monthly": ("swatplus",),
+    "site_user": ("swmm",),
 }
-# examples that need longer than DAYS to show what they test (monthly: three monthly steps)
-LONGER = {"monthly": 90}
+# examples that need longer than DAYS to show what they test (monthly: three monthly steps; site_user: its rule acting
+# on day 21 and its user's return stopping on day 25)
+LONGER = {"monthly": 90, "site_user": 40}
 PACKAGES = ("numpy", "swatplus-bmi", "modflowapi", "epaswmm-bmi", "swmm-toolkit", "flopy")
 
 

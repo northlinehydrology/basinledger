@@ -174,11 +174,13 @@ steps a set inflow in as a trapezoid from the rate before. The first routing ste
 at the old rate (epaswmm-bmi's `test_set_inflow_is_the_same_water_in_every_unit`: 864 m3 asked, 864 − 0.01 × 30 / 2
 taken on the first day). So:
 
-- `route:swmm:<site>:<node>:delivered` is SWMM's own external inflow volume since the mark, at that node;
+- `route:swmm:<site>:<node>:delivered` is SWMM's own external inflow volume since the mark (as built: the system's,
+  since epaswmm-bmi reports external inflow for the whole system only; see "Round B as built");
 - `route:swmm:<site>:<node>:carried` is requested − delivered: what is still on its way at midnight, at most
   |q_today − q_yesterday| × Δt / 2;
-- the pair is requested = delivered + carried, and `carried` is held to that bound every day. Its sum over the run is
-  the half step at the last rate, which the run's end books.
+- the pair is requested = delivered + carried, and `carried` is held to that bound every day. With a fixed step its
+  sum over the run is the half step at the last rate (zero for a run that ends at zero); with a variable step, the
+  sum of each day's half step, booked as SWMM took it.
 
 The site's own pair needs nothing new, since external inflow is already one of its inflows.
 
@@ -419,8 +421,37 @@ pins to it, only when that makes sense against the Rappahannock study.
   built around SWAT+ intakes; a rule acting on another model's input is a transfer from any source route to any
   receiving route, which round B's node port gives its first new receiver.
 
+## Round B as built: into SWMM (Dec 1, 2026, `universal-driver`)
+
+- A route `swmm:<site>:<node>` takes a day's water into a SWMM node: a user's return, a utility's outfall (a
+  withdrawal from a node is refused). Before the site's day its node's inflow is set to the request over the day;
+  after it, the route books what SWMM took and what its ramp left on the way at midnight (`routes.Router.apply_swmm`,
+  `read_swmm`). The route's syntax is checked when it is named, its site and node once the site exists.
+- epaswmm-bmi reports external inflow for the system only, not per node. So:
+  - one route into a site: what it delivered is SWMM's external inflow, to the byte;
+  - several: each delivered its request less half a step times its change of rate, with a fixed routing step
+    (`VARIABLE_STEP 0`; refused otherwise), and their sum is held to SWMM's external inflow every day;
+  - the .inp's own external inflows (`[INFLOWS]`) beside routes are refused: they couldn't be told apart.
+- `carried` is held to |Δq| × ROUTING_STEP / 2 every day (`carried_excess` stays zero; a variable step's first step
+  is no longer than ROUTING_STEP). With a fixed step it is exactly that, and sums to zero over a run that ends at a
+  rate of zero; with a variable step it sums to what SWMM took over the run (−0.009 m3 of 2,654 on the example).
+- **Site state.** After each day the site's outfall volumes, flooding and storage depths are kept; a rule reads them
+  at the next pause (`State.site("<site>:outfall:<o>" | "<site>:flooding" | "<site>:storage:<unit>")`), and each
+  storage unit's depth goes to the outputs (`site:<n>:depth:<unit>`, m).
+- Example: `examples/synthetic/site_user.toml`, the campus alone with a user returning its water to J3 until Jan 25
+  and a rule (`site_rules.py`) holding the user's withdrawal the day after the outfall ran above 250 m3. Its reference
+  is recorded over 40 days.
+- Checked (`tests/test_site_nodes.py`): requested = delivered + carried every day, delivered SWMM's own, carried within
+  its bound; with a fixed step, exactly half a step times the change and zero over the run; two routes refused with a
+  variable step and closing on SWMM's total with a fixed one; a missing node, a withdrawal, the .inp's own inflows
+  refused; the rule acting the day after the outfall ran high; depths in the outputs.
+- Not yet: rules setting model inputs directly. A rule acts on water through a user's controls, as here; a transfer
+  from any source route to a `swmm:` node, scheduled by a rule, is the next step there.
+
 ## Still open, for when it's built
 
 1. A surface model whose start differs from `[run] start`: refused (proposed), or offset with a warning as MODFLOW 6
    is now.
-2. Rules acting on model inputs (round C), limited to inputs the wrappers declare as settable: whether, and when.
+2. Rules acting on model inputs, limited to inputs the wrappers declare as settable: whether, and when. Not built in
+   rounds B or C: transfers, the way a rule moves water and books it, are built around SWAT+ intakes; generalizing
+   them to any source route and any receiving route (a `swmm:` node, a well) is the likely form.

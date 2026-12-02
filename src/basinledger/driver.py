@@ -549,6 +549,10 @@ class Basin:
                 self._problem(ValueError("one [[sites]] SWMM model per run: swmm-toolkit holds one model per process"))
             for s in cfg.sites[:1]:
                 self._part(f"site {s.name}", lambda s=s: self._add_site(s, L))
+        # water into the sites' nodes (routes.py, swmm:<site>:<node>), checked once the sites exist
+        self.router.sites = {site.name: site for site in self.sites}
+        self._site_state = {site.name: site.state() for site in self.sites}
+        self._part("routes into SWMM", self.router.check_swmm)
         if self.recharge is not None and getattr(self, "mf6_steps", None):
             # what the senders sent today is received at the step's end or held till then
             L.pair("recharge:sent_to_groundwater", ["recharge:received", "recharge:held_change"])
@@ -770,6 +774,9 @@ class Basin:
                        variables=u.variables or None, constituents=u.constituents,
                        report=u.report or None)
         wu.inputs = self._forcing(u, comp)  # after initialize, when a component's inputs are known
+        if kind(u.withdrawal)[0] == "swmm":
+            raise ValueError(f"user {u.name}: withdrawal from {u.withdrawal}: a SWMM node takes water in (a return); "
+                             "drawing from one isn't built")
         for route in (u.withdrawal, u.returns):
             k, name = kind(route)
             if k == "utility":
@@ -941,7 +948,13 @@ class Basin:
 
     def _site_day(self, site, L, rt):
         """Run a site to the day's end and book it: outfalls and flooding on their routes, the rest in the ledger."""
+        rt.apply_swmm(site)
         d = site.advance_day(self.day)
+        rt.read_swmm(site, d.terms["external_inflow"])
+        self._site_state[site.name] = site.state(d)
+        for st in site.storages:  # each storage unit's depth at the day's end, for the outputs
+            self.series.setdefault(f"site:{site.name}:depth:{st}", []).append(
+                self._site_state[site.name][f"storage:{st}"])
         s = site.cfg
         k = f"site:{site.name}:"
         inflows, outflows = site.declared
@@ -2194,9 +2207,10 @@ class Basin:
         if self.pools and self.sw is not None and self.sw.has(LK.VOLUME):
             volumes = dict(zip(self.sw.names(LK.VOLUME), self.sw.get(LK.VOLUME)))
         flows = dict(zip(self.sw.names(S.QOUT), q)) if self.sw is not None else {}
+        sites = {f"{name}:{k}": v for name, st in getattr(self, "_site_state", {}).items() for k, v in st.items()}
         return R.State(day=self.day, flows=flows, head_at=head_at,
                        memory=self.rule_memory, volumes=volumes, pools=self.pools,
-                       capacities={n: t.capacity for n, t in self.transfers.items()})
+                       capacities={n: t.capacity for n, t in self.transfers.items()}, sites=sites)
 
     def step(self):
         d = self.day
