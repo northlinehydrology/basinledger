@@ -160,3 +160,27 @@ def test_unknown_site_state_is_refused():
     s = State(day=1, flows={}, head_at=None, sites={"campus:flooding": 0.0})
     with pytest.raises(KeyError, match="no site state 'campus:storage:X'"):
         s.site("campus:storage:X", "r")
+
+
+# ---------- finalize ----------
+class FailingUser:
+    """The synthetic user whose finalize raises."""
+
+    def __new__(cls):
+        from basinledger.testing import SyntheticUser
+
+        class _User(SyntheticUser):
+            def finalize(self):
+                raise RuntimeError("the user's finalize failed")
+        return _User()
+
+
+def test_a_failing_finalize_closes_the_site_too():
+    """One model's finalize that raises doesn't leave the others open: SWMM allows one model per process, so a site
+    left open would refuse the next run's."""
+    cfg = load()
+    cfg.users[0].component = "test_site_nodes:FailingUser"
+    b = start(cfg, "site-failing-finalize")
+    with pytest.raises(RuntimeError, match="the user's finalize failed"):
+        b.finalize()
+    start(load(), "site-after-failing-finalize").finalize()        # the site was closed: a new one starts

@@ -3197,16 +3197,21 @@ class Basin:
                             f"{float(fl['floor'][j])!r},{int(fl['days'][j])},{float(fl['raise'][j])!r}\n")
 
     def finalize(self):
+        """Every model finalized, each on its own: one that raises doesn't leave the others open (a SWMM site left open
+        refuses the next run's in the same process); the first error is raised after all have been tried."""
+        steps = []
         if getattr(self, "recorder", None) is not None:
-            self.recorder.close()
-        for _, wu in self.users:
-            wu.finalize()
-        for site in self.sites:
-            site.finalize()
-        if self.mf6 is not None:
-            self.mf6.finalize()
-        if self.swat is not None:
-            self.swat.finalize()
+            steps.append(self.recorder.close)
+        steps += [wu.finalize for _, wu in self.users] + [site.finalize for site in self.sites]
+        steps += [m.finalize for m in (self.mf6, self.swat) if m is not None]
+        first = None
+        for step in steps:
+            try:
+                step()
+            except Exception as e:      # noqa: PERF203
+                first = first or e
+        if first is not None:
+            raise first
 
     @classmethod
     def check(cls, cfg: C.ExampleConfig, users: bool = True, run: str = "check", prepare=None,
