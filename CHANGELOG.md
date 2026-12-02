@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.25.0 (2026-12-02)
 
 - Nested sites: an EPA SWMM 5 model of a campus or any site, through epaswmm-bmi (`[[sites]]`, `coupling/swmm.py`,
   `basinledger[swmm]`). Each day it runs to midnight at its own steps. Its outfalls' water goes on routes into their
