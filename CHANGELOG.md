@@ -62,6 +62,8 @@
 - CSDMS's BMI conformance tests run on the Python components Basin Ledger couples (`tests/test_bmi_conformance.py`):
   the synthetic user, `CoolingWaterBmi` and `SwmmBmi`.
 - Hardening before release, each with a test:
+  - A SWMM site needs epaswmm-bmi 0.2. It refuses a negative inflow and, on Windows, a run folder outside ASCII,
+    which SWMM opens by the system code page (0.1 gave SWMM's `ERROR 305: cannot open report file`).
   - At `[modflow6] steps = "own"`, a run must end on a stress period's end. One ending inside a period left its
     water held, and one past the last period stopped short; both are refused at start-up with the periods' ends.
   - A user's temperature or humidity input that a `[forcing]` place lacks is refused, unless the user's inputs give

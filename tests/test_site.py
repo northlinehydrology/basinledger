@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import shutil
+import sys
 import warnings
 from pathlib import Path
 
@@ -107,11 +108,24 @@ def test_a_report_from_the_start_however_written(tmp_path, report):
     site(tmp_path, inp=inp).finalize()
 
 
+def _windows_code_page():
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    return ctypes.windll.kernel32.GetACP()
+
+
 def test_a_run_folder_with_any_name(tmp_path):
     """The site's run file reads back whatever its folder is called (an apostrophe, a space, a letter outside
     ASCII), on any platform's default encoding."""
     folder = tmp_path / "O'Brien study" / "Bärenbach"
     folder.mkdir(parents=True)
+    if _windows_code_page() not in (None, 65001):
+        # SWMM opens files by the Windows code page, so epaswmm-bmi refuses the name; the site file still read it
+        with pytest.raises(ValueError, match="code page.*Bärenbach"):
+            site(folder)
+        return
     s = site(folder)
     s.finalize()
     assert (folder / "sites" / "campus" / "site.toml").read_bytes().isascii()
