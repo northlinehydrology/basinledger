@@ -154,19 +154,39 @@ class Hourly:
     def __init__(self, path: Path):
         import csv
         self.path = Path(path)
-        with open(self.path, newline="") as f:
-            rows = [r for r in csv.reader(f) if r]
+        with open(self.path, newline="", encoding="utf-8-sig") as f:    # -sig: Excel's "CSV UTF-8" starts with a BOM
+            rows = [r for r in csv.reader(f) if any(x.strip() for x in r)]
+        if len(rows) < 2:
+            raise ValueError(f"{self.path}: {'no header' if not rows else 'a header and no hours'}; an hourly forcing "
+                             "has a time column and a row for every hour")
         head = [h.strip() for h in rows[0]]
-        if not head or head[0] != "time":
-            raise ValueError(f"{self.path}: the first column is time (the hour's start)")
+        if head[0] != "time":
+            raise ValueError(f"{self.path}: the first column is time (the hour's start), not {head[0]!r}")
         unknown = [h for h in head[1:] if h not in self.COLUMNS]
         if unknown or not head[1:]:
             raise ValueError(f"{self.path}: columns {unknown or 'none'}; an hourly forcing has any of "
                              f"{', '.join(self.COLUMNS)}")
-        self.times = [dt.datetime.fromisoformat(r[0].strip()) for r in rows[1:]]
+        repeated = sorted({h for h in head[1:] if head[1:].count(h) > 1})
+        if repeated:
+            raise ValueError(f"{self.path}: column {', '.join(repeated)} given more than once")
+        self.times, values = [], []
+        for n, r in enumerate(rows[1:], start=2):
+            if len(r) != len(head):
+                raise ValueError(f"{self.path}, line {n}: {len(r)} values for {len(head)} columns")
+            try:
+                t = dt.datetime.fromisoformat(r[0].strip())
+                values.append([float(x) for x in r[1:]])
+            except ValueError as e:
+                raise ValueError(f"{self.path}, line {n}: {e}") from None
+            if t.tzinfo is not None:   # the run's clock has no zone: a zone would shift every hour silently
+                raise ValueError(f"{self.path}, line {n}: {r[0].strip()} has a time zone; give times on the run's "
+                                 "clock, without an offset")
+            self.times.append(t)
         if any((b - a) != dt.timedelta(hours=1) for a, b in zip(self.times, self.times[1:])):
-            raise ValueError(f"{self.path}: the times must be every hour, in order")
-        values = np.array([[float(x) for x in r[1:]] for r in rows[1:]], dtype=float)
+            k = next(i for i, (a, b) in enumerate(zip(self.times, self.times[1:])) if b - a != dt.timedelta(hours=1))
+            raise ValueError(f"{self.path}: the times must be every hour, in order; {self.times[k]} is followed by "
+                             f"{self.times[k + 1]} (line {k + 3})")
+        values = np.array(values, dtype=float)
         if not np.all(np.isfinite(values)):
             raise ValueError(f"{self.path}: missing or non-finite values")
         self.columns = {h: values[:, i] for i, h in enumerate(head[1:])}

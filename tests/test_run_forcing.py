@@ -79,12 +79,30 @@ def test_an_hourly_place_is_read_whole():
     ("time,precipitation\n2010-01-01T00:00,1\n2010-01-01T02:00,1\n", "every hour"),
     ("time,precipitation\n2010-01-01T00:00,-1\n", "can't be negative"),
     ("time,precipitation\n2010-01-01T00:00,nan\n", "non-finite"),
+    ("", "no header"),
+    ("time,precipitation\n", "a header and no hours"),
+    ("time,precipitation\n2010-01-01T00:00-05:00,1\n", "line 2: .* has a time zone"),
+    ("time,precipitation\n2010-01-01T00:00Z,1\n", "has a time zone"),
+    ("time,precipitation,precipitation\n2010-01-01T00:00,1,2\n", "precipitation given more than once"),
+    ("time,precipitation,temperature\n2010-01-01T00:00,1\n", "line 2: 2 values for 3 columns"),
+    ("time,precipitation\n2010-01-01T00:00,1\n1/1/2010 01:00,1\n", "line 3"),
+    ("time,precipitation\n2010-01-01T00:00,1\n2010-01-01T01:00,dry\n", "line 3"),
+    ("time,precipitation\n2010-03-14T01:00,1\n2010-03-14T03:00,1\n", "2010-03-14 01:00:00 is followed by"),
 ])
 def test_an_hourly_place_refused(tmp_path, text, match):
     p = tmp_path / "x.csv"
     p.write_text(text)
-    with pytest.raises(ValueError, match=match):
+    with pytest.raises(ValueError, match=match) as e:
         Hourly(p)
+    assert str(p) in str(e.value)                       # every refusal names the file
+
+
+def test_an_hourly_place_saved_by_excel(tmp_path):
+    """Excel's "CSV UTF-8" starts with a byte-order mark and ends lines with CRLF; blank lines are skipped."""
+    p = tmp_path / "x.csv"
+    p.write_bytes("\ufefftime,precipitation\r\n2010-01-01T00:00,1\r\n2010-01-01T01:00,2\r\n,\r\n".encode("utf-8"))
+    h = Hourly(p)
+    np.testing.assert_array_equal(h.columns["precipitation"], [1.0, 2.0])
 
 
 @pytest.mark.parametrize("old, new, match", [
