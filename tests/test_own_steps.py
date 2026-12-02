@@ -186,3 +186,29 @@ def test_site_over_monthly_groundwater(libmf6):
         assert np.nansum(tm["recharge:received"][month]) == pytest.approx(np.sum(sent[month]), rel=1e-9, abs=1e-6)
     assert np.nansum(tm["recharge:received"]) == pytest.approx(np.nansum(td["recharge:received"]), rel=1e-9)
     assert abs(np.nansum(tm["recharge:held_change"])) < 1e-6
+
+
+@pytest.mark.parametrize("days, match", [
+    (45, r"45 days end inside stress period 2 \(days 32-59\)"),
+    (61, r"61 days end after its last stress period \(day 60\)"),
+])
+def test_a_run_ends_on_a_periods_end(libmf6, tmp_path, days, match):
+    """Links exchange at period ends, so a run that ends inside a period (water left held) or past the model's last
+    period is refused at start-up."""
+    pytest.importorskip("epaswmm_bmi")
+    import shutil
+    from basinledger.driver import Basin
+    cfg = C.load(EX / "site_groundwater.toml")
+    cfg.run_folder = RUNS
+    cfg.mf6_steps, cfg.mf6_builder_args = "own", {"recharge": False, "monthly": True}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        b = Basin(cfg, run="own-built-60")                  # the builder makes January, February and a day of March
+        b.finalize()
+    ws = tmp_path / "mf6"
+    shutil.copytree(b.folder / "mf6", ws)
+    cfg.mf6_builder, cfg.mf6_workspace, cfg.recharge_add = None, ws, False
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(ValueError, match=match):
+            Basin(cfg, run=f"own-ends-{days}", days=days).finalize()

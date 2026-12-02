@@ -317,6 +317,15 @@ class Basin:
                     raise NotImplementedError("a restart with [modflow6] steps = \"own\" isn't built")
                 from .coupling.timesteps import own_steps
                 self.mf6_steps, notes = own_steps(ws, cfg.mf6_time_units)
+                ends = np.cumsum(self.mf6_steps)
+                n = self.days - self.day
+                if n not in ends:   # links exchange at period ends: a run ending inside one would leave water held
+                    k = int(np.searchsorted(ends, n))
+                    where = (f"inside stress period {k + 1} (days {int(ends[k - 1]) + 1 if k else 1}-{int(ends[k])})"
+                             if k < len(ends) else f"after its last stress period (day {int(ends[-1])})")
+                    raise ValueError(f"the run's {n} days end {where}; at [modflow6] steps = \"own\" a run ends on a "
+                                     f"period's end: {', '.join(str(int(e)) for e in ends[:8])}"
+                                     f"{', ...' if len(ends) > 8 else ''} days")
             else:
                 notes = daily_steps(ws, cfg.mf6_time_units)
             for note in notes:
