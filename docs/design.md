@@ -412,8 +412,9 @@ note on the coupling is `docs/basinledger-coupling.md` there.
   - each HRU keeps its area, parameters and calibration, so SWAT+ computes it per area as before. Its routing unit
     adds up its output times `frac x unit area / HRU area` (`ru_control.f90`), so the HRU's share (`rout_unit.ele`
     frac) is set to make that factor the part outside the site;
-  - each aquifer the routing unit recharges loses the land routed to it (`aquifer.con` area), so its recharge per area
-    and its day stay as before;
+  - each aquifer the routing unit recharges loses the land routed to it (`aquifer.con` area), so its recharge falls
+    by the site's percolation and is spread over the ground still feeding it. Where the unit is one HRU its recharge
+    per area stays as before; where the unit has several, it becomes the rest of the unit's average, as it should;
   - shrinking the HRU's own area was tried and refused: SWAT+ takes an HRU's channel length from its area
     (`time_conc_init.f90`, `0.5 x sqrt(area / 2)`), so a smaller HRU also drains faster, and is no longer less of the
     same land;
@@ -424,7 +425,13 @@ note on the coupling is `docs/basinledger-coupling.md` there.
 
   Checked on Osu_1hru with 3.25 of its 10 ha handed over, a year of SWAT+: the HRU's percolation and ET identical to the
   byte every day, the aquifer's recharge per area within SWAT+'s float32, the channel's inflow 0.70 of the whole on
-  every day with flow, while rain on the channel itself, rightly, doesn't scale. Refused for now with a footprint:
+  every day with flow, while rain on the channel itself, rightly, doesn't scale. Checked on a project with real
+  routing units (`tests/test_footprint_projects.py`, any SWAT+ project named by `BASINLEDGER_SWATPLUS_PROJECT`; run
+  on a 2,371-HRU, 35-unit project, two headwater units of 54 and 69 HRUs, half of one HRU, a whole one and 30% of a
+  third handed over, a year): every HRU identical to the byte; each aquifer's recharge lower by the site's
+  percolation, and each unit's channel inflow lower by the site's runoff, lateral and tile flow and the aquifer's
+  lower outflow, every day, to SWAT+'s float32; every other aquifer, and every channel not downstream, identical to
+  the byte. Refused for now with a footprint:
   `[groundwater_to_soil]`, `[irrigation]`, `[[land]]`, `[riparian_et]` and the whole-basin and recirculation outputs,
   which read whole HRUs; and HRUs routed other than through a routing unit.
 - **Checks at start-up:** SWMM starts on the run's first day at 00:00 and runs long enough; every outfall has a route

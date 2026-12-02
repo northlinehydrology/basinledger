@@ -14,7 +14,10 @@
   routing share (`rout_unit.ele`) and its aquifer's area (`aquifer.con`) are lowered by the site's land, so SWAT+
   computes the same per area and routes only the land outside the site. With SWAT+ as the surface model a site must
   state its footprint. `site.toml`'s campus now sits on 3.25 of Osu_1hru's 10 ha. The land's percolation and ET in
-  SWAT+'s terms are booked beside SWMM's (`site:<name>:swat_land:*`).
+  SWAT+'s terms are booked beside SWMM's (`site:<name>:swat_land:*`). Tested on a project with real routing units
+  too (`tests/test_footprint_projects.py`, set `BASINLEDGER_SWATPLUS_PROJECT` to a SWAT+ TxtInOut): every HRU as
+  before to the byte, and each aquifer's recharge and each unit's channel inflow lower by exactly the site's water,
+  every day.
 - `recharge:received` is now paired with every sender (the surface model and each site), declared after the sites.
 - The surface model is optional (docs/components-and-links.md, round A). A run gives its own clock (`[run] start`
   and `days`) and can be MODFLOW 6 with users, a SWMM site alone, a site over MODFLOW 6 (its recharge through a

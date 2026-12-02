@@ -564,8 +564,9 @@ def replace_land(project: Path, land: dict[str, float]) -> tuple[dict[str, float
     much of it its routing unit takes. A routing unit adds up an HRU's output times ``frac * unit area / HRU area``
     (``ru_control.f90``; with frac 1 or more, the HRU's whole output), so each of the HRU's elements gets the frac
     that makes that factor the kept share of before, ``1 - land / HRU area``. Each aquifer the routing unit recharges
-    loses the land routed to it (its area times the unit's recharge fraction to it), so the aquifer's recharge per
-    area, and with it its day, stays as before.
+    loses the land routed to it (its area times the unit's recharge fraction to it), so the aquifer's recharge falls
+    by the site's percolation and is spread over the ground still feeding it (per area as before where the unit is
+    one HRU; the rest of the unit's average where it has several).
 
     Refused: an HRU SWAT+ doesn't have, land over the HRU's area, an HRU connected other than through a routing unit
     (its own outflows in hru.con), and an aquifer left with no area. Returns (HRU -> kept share, aquifer -> m2 taken,
