@@ -1,6 +1,6 @@
 {
   "days": 15,
-  "recorded_at": "6c60c98",
+  "recorded_at": "347ad2f",
   "days_of": {
     "monthly": 90
   },
@@ -17,10 +17,10 @@
     "nitrate": "35c3e98",
     "salt": "35c3e98",
     "town": "35c3e98",
-    "site": "6c60c98",
+    "site": "347ad2f",
     "groundwater": "0b5eca6",
-    "site_alone": "0b5eca6",
-    "site_groundwater": "0b5eca6",
+    "site_alone": "347ad2f",
+    "site_groundwater": "347ad2f",
     "users_alone": "0b5eca6",
     "monthly": "0b5eca6"
   },
