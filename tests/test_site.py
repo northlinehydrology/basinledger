@@ -99,6 +99,38 @@ def test_report_must_start_with_the_run(tmp_path):
         site(tmp_path, inp=inp)
 
 
+@pytest.mark.parametrize("report", ["1/1/2010\nREPORT_START_TIME    0:00", "JAN-01-2010", "12/31/2009"])
+def test_a_report_from_the_start_however_written(tmp_path, report):
+    """The report's start compared as a date and time, not as text; one before the run's start SWMM moves to it."""
+    inp = edited(tmp_path, "REPORT_START_DATE    01/01/2010\nREPORT_START_TIME    00:00:00",
+                 f"REPORT_START_DATE    {report}")
+    site(tmp_path, inp=inp).finalize()
+
+
+def test_a_run_folder_with_any_name(tmp_path):
+    """The site's run file reads back whatever its folder is called (an apostrophe, a space, a letter outside
+    ASCII), on any platform's default encoding."""
+    folder = tmp_path / "O'Brien study" / "Bärenbach"
+    folder.mkdir(parents=True)
+    s = site(folder)
+    s.finalize()
+    assert (folder / "sites" / "campus" / "site.toml").read_bytes().isascii()
+
+
+def test_files_swmm_saves_go_to_the_run(tmp_path):
+    """A [FILES] SAVE goes to the run's folder, so runs of one .inp side by side don't write one file; a file SWMM
+    uses stays the .inp's."""
+    (tmp_path / "inflows.txt").write_text("")
+    inp = edited(tmp_path, "[RAINGAGES]", "[FILES]\nSAVE OUTFLOWS outflows.txt\n\n[RAINGAGES]")
+    run = tmp_path / "run"
+    run.mkdir()
+    s = site(run, inp=inp)
+    s.finalize()
+    copy = (run / "sites" / "campus" / inp.name).read_text()
+    assert f"SAVE OUTFLOWS {(run / 'sites' / 'campus' / 'outflows.txt').resolve()}" in copy
+    assert (run / "sites" / "campus" / "outflows.txt").exists() and not (tmp_path / "outflows.txt").exists()
+
+
 def test_flooding_needs_no_route_when_swmm_ponds_it(tmp_path):
     inp = edited(tmp_path, "ALLOW_PONDING        NO", "ALLOW_PONDING        YES")
     s = site(tmp_path, inp=inp, flooding=None)

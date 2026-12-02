@@ -65,6 +65,7 @@ coupled MODFLOW 6 (refused: one owner per process), and restarts with a site.
 from __future__ import annotations
 
 import datetime as dt
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -180,7 +181,7 @@ class SwmmSite:
         # seepage and outfall loads would be missing from the ledger
         report = (options.get("REPORT_START_DATE"), options.get("REPORT_START_TIME", "00:00:00"))
         begin = (options.get("START_DATE"), options.get("START_TIME", "00:00:00"))
-        if report[0] is not None and report != begin:
+        if report[0] is not None and begin[0] is not None and _when(*report) > _when(*begin):
             raise ValueError(f"site {cfg.name}: SWMM's report starts {' '.join(report)}, after its start "
                              f"{' '.join(str(x) for x in begin)}; SWMM keeps the statistics the ledger needs only from "
                              "the report's start, so set REPORT_START_DATE and REPORT_START_TIME to the start")
@@ -196,10 +197,14 @@ class SwmmSite:
             unknown = sorted(set(self.rain) - {t[0] for t in sections.get("RAINGAGES", [])})
             if unknown:
                 raise ValueError(f"site {cfg.name}: rain names gages {unknown}, which SWMM's .inp doesn't have")
+        if self.rain or sections.get("FILES"):   # the run's copy: its rain, and files saved into the run's folder
             inp = run_dir / cfg.inp.name
-            write_rain(cfg.inp, inp, self.rain, start, options.get("FLOW_UNITS", "CFS"))
+            write_rain(cfg.inp, inp, self.rain, start, options.get("FLOW_UNITS", "CFS"), saves=run_dir)
         toml = run_dir / "site.toml"
-        toml.write_text(f"inp = '{inp}'\nrun_dir = '{run_dir.resolve()}'\nlast_update = false\n")
+        # JSON strings are TOML basic strings in plain ASCII: any path (an apostrophe, a backslash, a letter outside
+        # ASCII) reads back as written, whatever the platform's default encoding
+        toml.write_text(f"inp = {json.dumps(str(inp))}\nrun_dir = {json.dumps(str(run_dir.resolve()))}\n"
+                        "last_update = false\n", encoding="ascii")
         self.bmi = SwmmBmi(last_update=False)
         self.bmi.initialize(str(toml))
         try:
@@ -361,9 +366,11 @@ class SwmmSite:
         self.bmi.finalize()
 
 
-def _absolute_files(raw: str, section: str | None, base: Path) -> str:
+def _absolute_files(raw: str, section: str | None, base: Path, saves: Path | None = None) -> str:
     """A line's file names made absolute (the copy is in the run's folder): after FILE in [RAINGAGES],
-    [TIMESERIES], [TEMPERATURE] and [EVAPORATION], and the last word in [FILES]."""
+    [TIMESERIES] and [TEMPERATURE], and the last word in [FILES], from ``base`` (the .inp's folder); a file SWMM
+    saves ([FILES] SAVE) from ``saves`` if given, so runs of one .inp side by side don't write one file. (In
+    [EVAPORATION], FILE takes the [TEMPERATURE] file's evaporation and is followed by pan coefficients.)"""
     import shlex
     body, sep, comment = raw.partition(";")
     try:   # not POSIX rules: a backslash is a Windows path's separator, not an escape; SWMM's own quotes stripped
@@ -371,14 +378,25 @@ def _absolute_files(raw: str, section: str | None, base: Path) -> str:
     except ValueError:
         return raw
     at = None
-    if section in ("RAINGAGES", "TIMESERIES", "TEMPERATURE", "EVAPORATION") and "FILE" in [w.upper() for w in words]:
+    if section in ("RAINGAGES", "TIMESERIES", "TEMPERATURE") and "FILE" in [w.upper() for w in words]:
         at = [w.upper() for w in words].index("FILE") + 1
     elif section == "FILES" and len(words) >= 3:
         at = len(words) - 1
     if at is None or at >= len(words) or Path(words[at]).is_absolute():
         return raw
+    if section == "FILES" and saves is not None and words[0].upper() == "SAVE":
+        base = saves
     words[at] = str((base / words[at]).resolve())
     return " ".join(f'"{w}"' if " " in w else w for w in words) + (sep + comment if sep else "")
+
+
+def _when(date: str, time: str = "00:00:00") -> dt.datetime:
+    """A SWMM date as SWMM reads it (month/day/year, leading zeros or not, or the month by name: JAN-01-2010) and
+    time of day."""
+    months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+    m, d, y = date.replace("-", "/").split("/")
+    month = months.index(m[:3].upper()) + 1 if m[:1].isalpha() else int(m)
+    return dt.datetime(int(y), month, int(d)) + dt.timedelta(seconds=_seconds(time))
 
 
 def _seconds(hms: str) -> float:
@@ -394,12 +412,15 @@ def _seconds(hms: str) -> float:
 US_UNITS = ("CFS", "GPM", "MGD")      # SWMM's rain is in/hr with these flow units, mm/hr with CMS, LPS, MLD
 
 
-def write_rain(inp: Path, out: Path, rain: dict[str, np.ndarray], start: dt.date, flow_units: str = "CFS"):
+def write_rain(inp: Path, out: Path, rain: dict[str, np.ndarray], start: dt.date, flow_units: str = "CFS",
+               saves: Path | None = None):
     """A copy of ``inp`` whose gages take ``rain`` (gage -> (days, 24) m s-1 from ``start``): each gage's line
     becomes an hourly intensity series of its own (``BL_<gage>``, in the .inp's rain units), its snow catch factor
-    kept; the rest of the file as written."""
+    kept; its files made absolute (files SWMM saves into ``saves``, if given); the rest of the file as written,
+    bytes outside UTF-8 included."""
+    from epaswmm_bmi.inp import _tokens    # SWMM's names: double-quoted ones kept whole
     per = 3.6e6 / (25.4 if flow_units.upper() in US_UNITS else 1.0)   # m s-1 -> in/hr or mm/hr
-    lines = Path(inp).read_text(encoding="utf-8", errors="replace").splitlines()
+    lines = Path(inp).read_text(encoding="utf-8", errors="surrogateescape").splitlines()
     out_lines, section, seen = [], None, set()
     for raw in lines:
         line = raw.split(";", 1)[0].strip()
@@ -407,11 +428,13 @@ def write_rain(inp: Path, out: Path, rain: dict[str, np.ndarray], start: dt.date
             section = line[1:line.index("]")].strip().upper()
             out_lines.append(raw)
             continue
-        words = line.split()
-        raw = _absolute_files(raw, section, Path(inp).resolve().parent)
+        words = _tokens(line)
+        raw = _absolute_files(raw, section, Path(inp).resolve().parent, saves)
         if section == "RAINGAGES" and words and words[0] in rain:
             scf = words[3] if len(words) > 3 else "1.0"
-            out_lines.append(f"{words[0]} INTENSITY 1:00 {scf} TIMESERIES BL_{words[0]}  ; the run's rain (Basin Ledger)")
+            name = f'"{words[0]}"' if " " in words[0] else words[0]
+            series_name = f'"BL_{words[0]}"' if " " in words[0] else f"BL_{words[0]}"
+            out_lines.append(f"{name} INTENSITY 1:00 {scf} TIMESERIES {series_name}  ; the run's rain (Basin Ledger)")
             seen.add(words[0])
             continue
         out_lines.append(raw)
@@ -421,12 +444,15 @@ def write_rain(inp: Path, out: Path, rain: dict[str, np.ndarray], start: dt.date
     series = ["", "[TIMESERIES]", ";; the run's rain, hourly (Basin Ledger, coupling/swmm.py write_rain)"]
     first = dt.datetime.combine(start, dt.time())
     for g, r in rain.items():
+        ts = f'"BL_{g}"' if " " in g else f"BL_{g}"
         for i, v in enumerate(np.asarray(r, float).ravel()):
             when = first + dt.timedelta(hours=i)
-            series.append(f"BL_{g} {when:%m/%d/%Y %H:%M} {v * per:.12g}")
+            series.append(f"{ts} {when:%m/%d/%Y %H:%M} {v * per:.12g}")
         when = first + dt.timedelta(hours=np.asarray(r).size)
-        series.append(f"BL_{g} {when:%m/%d/%Y %H:%M} 0")
-    Path(out).write_text("\n".join(out_lines + series) + "\n", encoding="utf-8")
+        series.append(f"{ts} {when:%m/%d/%Y %H:%M} 0")
+    if not rain:
+        series = []
+    Path(out).write_text("\n".join(out_lines + series) + "\n", encoding="utf-8", errors="surrogateescape")
 
 
 def _slug(name: str) -> str:

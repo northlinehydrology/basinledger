@@ -14,6 +14,7 @@ SWAT+'s rain on its land, and a user's weather from a [forcing] place in a run w
 from __future__ import annotations
 
 import datetime as dt
+import json
 import shutil
 import warnings
 from pathlib import Path
@@ -139,6 +140,36 @@ def test_write_rain_gives_each_gage_its_series(tmp_path):
     assert f"FILE {tmp_path / 'climate.dat'}" in written                # a relative file made absolute
     write_rain(inp, out, {"RG1": rates}, dt.date(2010, 1, 1), "CFS")
     assert f"BL_RG1 01/02/2010 06:00 {2 / 25.4:.12g}" in out.read_text()   # in/hr with US flow units
+
+
+def test_write_rain_keeps_the_rest_of_the_file(tmp_path):
+    """Tabs, CRLF and a byte outside UTF-8 survive the copy, and SWMM opens it; [EVAPORATION]'s FILE (followed by pan
+    coefficients, not a file) is left as written. (SWMM 5.2 doesn't take quoted names with spaces: ERROR 209.)"""
+    pytest.importorskip("epaswmm_bmi")
+    from basinledger.coupling.swmm import write_rain
+    from epaswmm_bmi import SwmmBmi
+    text = (EX / "site" / "campus.inp").read_text()
+    text = text.replace("RG1 INTENSITY 0:15 1.0 TIMESERIES TS1", "RG1\tINTENSITY\t0:15\t0.9\tTIMESERIES\tTS1")
+    inp = tmp_path / "in.inp"
+    inp.write_bytes(text.replace("\n", "\r\n").encode() + b"; Gr\xfcn, written in Latin-1\r\n")
+    rates = np.zeros((60, 24))
+    rates[2, 6] = 2.0 / 1000 / 3600
+    out = tmp_path / "run" / "in.inp"
+    out.parent.mkdir()
+    write_rain(inp, out, {"RG1": rates}, dt.date(2010, 1, 1), "CMS")
+    written = out.read_bytes()
+    assert b"RG1 INTENSITY 1:00 0.9 TIMESERIES BL_RG1" in written and b"Gr\xfcn" in written
+    toml = tmp_path / "run" / "x.toml"
+    toml.write_text(f"inp = {json.dumps(str(out))}\nrun_dir = {json.dumps(str(out.parent))}\n")
+    b = SwmmBmi()
+    try:
+        b.initialize(str(toml))
+    finally:
+        b.finalize()
+    evap = tmp_path / "evap.inp"
+    evap.write_text(text.replace("CONSTANT         1.0", "FILE 0.7 0.7 0.7 0.7 0.7 0.7 0.7 0.7 0.7 0.7 0.7 0.7"))
+    write_rain(evap, out, {"RG1": rates}, dt.date(2010, 1, 1), "CMS")
+    assert "\nFILE 0.7 0.7 0.7 0.7 0.7 0.7 0.7 0.7 0.7 0.7 0.7 0.7\n" in out.read_text()
 
 
 @pytest.mark.parametrize("given", [
