@@ -1,8 +1,9 @@
 {
   "days": 15,
-  "recorded_at": "347ad2f",
+  "recorded_at": "c37491b",
   "days_of": {
-    "monthly": 90
+    "monthly": 90,
+    "site_user": 40
   },
   "examples": {
     "basin": "35c3e98",
@@ -17,12 +18,13 @@
     "nitrate": "35c3e98",
     "salt": "35c3e98",
     "town": "35c3e98",
-    "site": "347ad2f",
+    "site": "c37491b",
     "groundwater": "0b5eca6",
-    "site_alone": "347ad2f",
-    "site_groundwater": "347ad2f",
+    "site_alone": "c37491b",
+    "site_groundwater": "c37491b",
     "users_alone": "0b5eca6",
-    "monthly": "0b5eca6"
+    "monthly": "0b5eca6",
+    "site_user": "c37491b"
   },
   "fingerprints": {
     "basin": {
@@ -213,6 +215,14 @@
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
         "swatplus-bmi": "0.18.0"
+      }
+    },
+    "site_user": {
+      "platform": "darwin-arm64",
+      "packages": {
+        "epaswmm-bmi": "0.1.0",
+        "numpy": "2.4.6",
+        "swmm-toolkit": "0.17.0"
       }
     }
   }
