@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Nov 29, 2026, release 0.24.0). Built and tested on synthetic examples:
+Status (Dec 2, 2026, release 0.25.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -56,7 +56,12 @@ Status (Nov 29, 2026, release 0.24.0). Built and tested on synthetic examples:
   (swatplus-bmi 0.11.0); and irrigation pumped from MODFLOW 6's wells (swatplus-bmi 0.11.0);
 - the ledger, the command line (with `basinledger check`, every problem the start-up finds), and calibration:
   records, statistics, the forward model, parameters written into SWAT+'s `calibration.cal` and MODFLOW 6's
-  packages, and PEST++ IES files (Calibration).
+  packages, and PEST++ IES files (Calibration);
+- a nested EPA SWMM 5 site through epaswmm-bmi 0.2, its land handed from SWAT+, its outfalls on routes into channels,
+  its infiltration and seepage to MODFLOW 6, and water into its nodes on routes (A nested site: EPA SWMM 5;
+  docs/components-and-links.md, round B);
+- any model alone or with others: the surface model optional, a run giving its own clock, MODFLOW 6 at its own stress
+  periods under daily SWAT+, and the run's one hourly forcing by place (docs/components-and-links.md, rounds A, C, D).
 
 The first real example is built too: Plaster Creek, Michigan, on a calibrated NextGen model replayed day by day. A
 study's coupled SWAT+ and MODFLOW 6 model, kept in its own repository, runs every function (testing.md, tier 5).
@@ -380,7 +385,7 @@ A study can add its own rule as a function in its example folder. When rules dis
 The ledger records each rule's decision every day. A rule asking a user for a control the component doesn't take is
 refused when the run starts.
 
-## A nested site: EPA SWMM 5 (first step built Nov 30, 2026)
+## A nested site: EPA SWMM 5 (first step built Nov 30, 2026; released in 0.25.0)
 
 A campus, or any site, modeled in SWMM at its own time step inside the basin's day, through
 [epaswmm-bmi](https://github.com/northlinehydrology/epaswmm-bmi) (`coupling/swmm.py`, `[[sites]]`). epaswmm-bmi's own

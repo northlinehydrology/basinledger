@@ -2,7 +2,7 @@
 
 Status: direction agreed (Andrew, Dec 1, 2026). Rounds A (a universal driver with the surface model optional), B
 (water into SWMM nodes), C (the run's one forcing) and D's first case (MODFLOW 6 at its own steps, one-way links) are
-built (each "as built", below) and go out in 0.25.0 (Andrew, Dec 2: a study runs on its pinned version, so a release
+built (each "as built", below) and released in 0.25.0 (Andrew, Dec 2: a study runs on its pinned version, so a release
 doesn't wait for one). Build the combinations that make sense for a study, not every subset for
 its own sake (Which combinations, below). The SWMM site (`[[sites]]`, design.md) is built to today's structure and carries
 over; only how it registers changes.
