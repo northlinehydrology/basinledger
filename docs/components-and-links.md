@@ -1,9 +1,9 @@
 # Components and links: any model alone or with others (proposed Dec 1, 2026)
 
-Status: direction agreed (Andrew, Dec 1, 2026). Round A, a universal driver with the surface model optional, is
-built on the `universal-driver` branch and held from merging until it makes sense against the Rappahannock study
-(Andrew, Dec 1). Round D's first case (MODFLOW 6 at its own steps under daily SWAT+, one-way links) is built on
-the same branch (Round D as built, below). Rounds B and C aren't built. Build the combinations that make sense for a study, not every subset for
+Status: direction agreed (Andrew, Dec 1, 2026). Rounds A (a universal driver with the surface model optional), B
+(water into SWMM nodes), C (the run's one forcing) and D's first case (MODFLOW 6 at its own steps, one-way links) are
+built (each "as built", below) and go out in 0.25.0 (Andrew, Dec 2: a study runs on its pinned version, so a release
+doesn't wait for one). Build the combinations that make sense for a study, not every subset for
 its own sake (Which combinations, below). The SWMM site (`[[sites]]`, design.md) is built to today's structure and carries
 over; only how it registers changes.
 
@@ -350,7 +350,8 @@ pins to it, only when that makes sense against the Rappahannock study.
   which a model's inputs are constant anyway. Inside a period MODFLOW 6 takes its own time steps, however many and
   however they grow (Pleasant Lake: five steps a month growing by 1.2). `timesteps.own_steps` reads each period's
   length in whole days from TDIS. Periods that aren't whole days end on the nearest day, as `daily_steps` does, and the
-  run's copy says so. Adaptive time stepping is refused. (The first build exchanged at time steps and refused steps
+  run's copy says so. Adaptive time stepping is refused. A run must end on a period's end (a run ending inside one
+  would leave its water held), so a run's days are refused at start-up unless they do. (The first build exchanged at time steps and refused steps
   that weren't whole days; Pleasant Lake, the first real model tried, showed that was the wrong unit.)
 - Each day the recharge (the surface model's and the sites') and the wells' requests are booked and held
   (`RechargeLink.hold`, `Router.hold_wells`). On the period's last day each of MODFLOW 6's steps is prepared, the held
@@ -389,7 +390,8 @@ pins to it, only when that makes sense against the Rappahannock study.
 ## Round C as built: the run's one forcing (Dec 1, 2026, `universal-driver`)
 
 - `[forcing]`: the run's hourly weather by place, a CSV each (`time`, then any of `precipitation` mm in the hour,
-  `temperature` degC, `humidity` percent; every hour, in order; `forcing.Hourly`).
+  `temperature` degC, `humidity` percent; every hour, in order, on the run's clock with no time zone;
+  `forcing.Hourly`). A refusal names the file and line; a CSV saved by Excel reads.
 - **A SWMM site's rain** (`[[sites]] rain = {<gage> = "forcing:<place>" | "swatplus"}`, every gage or none). It is
   written into the run's copy of the .inp as each gage's own hourly intensity series (`swmm.write_rain`: the .inp's
   rain units, its snow catch factor kept, its other files made absolute), so SWMM cuts its runoff steps where the rain
@@ -408,8 +410,9 @@ pins to it, only when that makes sense against the Rappahannock study.
   (SWAT+'s rain on the footprint as SWAT+ read it that day) within `site:<n>:rain:bound` (`rain_atol` over the land,
   and the areas' difference).
 - **A user's weather without a surface model:** `forcing = {source = "forcing", place = "<place>"}` gives its
-  temperature and humidity from the place. With a surface model a user takes the surface model's weather; a place is
-  refused, so the run has one forcing.
+  temperature and humidity from the place. An input the component takes that the place lacks is refused unless the
+  user's inputs give a constant, so no user runs on its component's default weather without saying so. With a
+  surface model a user takes the surface model's weather; a place is refused, so the run has one forcing.
 - The synthetic campus (`site_alone`, `site_groundwater`, `site`) now takes `examples/synthetic/weather/campus.csv`:
   Osu_1hru's daily rain falling 06:00 to 12:00, and its temperature on a cosine (`weather/campus.py`), in place of the
   .inp's storm. Its references were recorded again for it.

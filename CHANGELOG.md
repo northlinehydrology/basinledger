@@ -61,6 +61,22 @@
   matches them.
 - CSDMS's BMI conformance tests run on the Python components Basin Ledger couples (`tests/test_bmi_conformance.py`):
   the synthetic user, `CoolingWaterBmi` and `SwmmBmi`.
+- Hardening before release, each with a test:
+  - At `[modflow6] steps = "own"`, a run must end on a stress period's end. One ending inside a period left its
+    water held, and one past the last period stopped short; both are refused at start-up with the periods' ends.
+  - A user's temperature or humidity input that a `[forcing]` place lacks is refused, unless the user's inputs give
+    a constant. It ran on the component's own default without a word.
+  - The hourly forcing CSV: refusals name the file and line (empty, header only, a time with a zone, a repeated
+    column, a short row, an unreadable time or value, the first gap). A CSV saved by Excel (byte-order mark, CRLF,
+    blank lines) is read.
+  - SWMM sites: the report start is compared as a date and time, not as text. `[EVAPORATION] FILE` is left as
+    written. Files SWMM saves go to the run's folder, so runs of one .inp side by side don't share them. A FILE name
+    keeps a Windows path's backslashes, bytes outside UTF-8 survive the run's copy, and `site.toml` reads back for
+    any path.
+  - Misspelt `[run]` and `[modflow6]` settings are refused (`step = "own"` ran daily), and `[run] days` is a whole
+    number of 1 or more.
+  - `Basin.finalize` finalizes every model on its own, then raises the first error. A user's failing finalize left
+    the SWMM site open, and the next run in the process was refused.
 
 ## 0.24.0 (2026-11-29)
 
