@@ -80,6 +80,21 @@ def test_config_refusals(tmp_path, extra, match):
         C.load(p)
 
 
+@pytest.mark.parametrize("old, new, match", [
+    ('steps = "own"', 'step = "own"', r"\[modflow6\] unknown settings \['step'\]"),
+    ("days = 30", "days = 30\nday = 31", r"\[run\] unknown settings \['day'\]"),
+    ("days = 30", "days = 1.5", "whole number of days"),
+    ("days = 30", "days = 0", "whole number of days"),
+    ("days = 30", "days = true", "whole number of days"),
+])
+def test_misspelt_or_wrong_settings_refused(tmp_path, old, new, match):
+    """A misspelt [run] or [modflow6] setting was ignored (step = "own" ran daily), and days = 1.5 cut to 1."""
+    p = tmp_path / "x.toml"
+    p.write_text(BASE.replace(old, new))
+    with pytest.raises(ValueError, match=match):
+        C.load(p)
+
+
 def test_feedback_links_stay_daily(tmp_path):
     p = tmp_path / "x.toml"
     p.write_text(BASE + "[swatplus]\nproject = \"x\"\n[exchange]\npackage = \"riv\"\n")

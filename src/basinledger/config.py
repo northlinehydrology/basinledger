@@ -681,6 +681,16 @@ def load(path: str | Path) -> ExampleConfig:
     if "swatplus" in c and "nextgen" in c:
         raise ValueError(f"{path}: one surface model, [swatplus] or [nextgen], not both")
     run = c.get("run", {})
+    # a misspelt setting would be ignored and the run go on without it (step = "own" running daily)
+    for section, keys, given in (("run", {"folder", "start", "days"}, run),
+                                 ("modflow6", {"builder", "builder_args", "workspace", "model", "models", "storage",
+                                               "length_units", "time_units", "steps", "rules_on_step_heads",
+                                               "closure_rtol"}, mf)):
+        if set(given) - keys:
+            raise ValueError(f"{path}: [{section}] unknown settings {sorted(set(given) - keys)} (it takes "
+                             f"{', '.join(sorted(keys))})")
+    if "days" in run and (isinstance(run["days"], bool) or not isinstance(run["days"], int) or run["days"] < 1):
+        raise ValueError(f"{path}: [run] days is a whole number of days, 1 or more; got {run['days']!r}")
     start = run.get("start")
     if start is not None:
         if isinstance(start, dt.datetime) or not isinstance(start, dt.date):
