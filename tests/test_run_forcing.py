@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime as dt
 import shutil
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -94,8 +95,8 @@ def test_an_hourly_place_refused(tmp_path, text, match):
 def test_site_rain_config_refused(tmp_path, old, new, match):
     text = (EX / "site_alone.toml").read_text()
     assert old in text
-    text = text.replace(old, new, 1).replace('"site/campus.inp"', f'"{EX / "site" / "campus.inp"}"')
-    text = text.replace('"weather/campus.csv"', f'"{CAMPUS}"')
+    text = text.replace(old, new, 1).replace('"site/campus.inp"', f'"{(EX / "site" / "campus.inp").as_posix()}"')
+    text = text.replace('"weather/campus.csv"', f'"{CAMPUS.as_posix()}"')
     p = tmp_path / "x.toml"
     p.write_text(text)
     with pytest.raises(ValueError, match=match):
@@ -120,6 +121,21 @@ def test_write_rain_gives_each_gage_its_series(tmp_path):
     assert f"FILE {tmp_path / 'climate.dat'}" in written                # a relative file made absolute
     write_rain(inp, out, {"RG1": rates}, dt.date(2010, 1, 1), "CFS")
     assert f"BL_RG1 01/02/2010 06:00 {2 / 25.4:.12g}" in out.read_text()   # in/hr with US flow units
+
+
+@pytest.mark.parametrize("given", [
+    str(Path("data") / "rain.dat"),             # the OS's own separator: a backslash on Windows
+    '"my data/rain.dat"',                       # a quoted name with a space
+])
+def test_a_relative_file_is_made_absolute(tmp_path, given):
+    from basinledger.coupling.swmm import _absolute_files
+    line = f"RG2 VOLUME 1:00 1.0 FILE {given} RG2 MM ; a comment"
+    out = _absolute_files(line, "RAINGAGES", tmp_path)
+    name = given.strip('"')
+    want = str((tmp_path / name).resolve())
+    assert (f'"{want}"' if " " in want else want) in out
+    assert out.endswith("; a comment") and out.startswith("RG2 VOLUME 1:00 1.0 FILE ")
+    assert _absolute_files(f"RG2 VOLUME 1:00 1.0 FILE {want} RG2 MM", "RAINGAGES", tmp_path).count(want) == 1
 
 
 def test_site_alone_takes_all_the_rain():
@@ -264,7 +280,7 @@ def test_a_user_with_a_surface_model_takes_its_weather(tmp_path):
 [swatplus]
 project = "{{swatplus_refdata}}/Osu_1hru"
 [forcing]
-campus = "{CAMPUS}"
+campus = "{CAMPUS.as_posix()}"
 [[users]]
 name = "plant"
 component = "basinledger.testing:SyntheticUser"

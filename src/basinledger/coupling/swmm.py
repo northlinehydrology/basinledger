@@ -366,8 +366,8 @@ def _absolute_files(raw: str, section: str | None, base: Path) -> str:
     [TIMESERIES], [TEMPERATURE] and [EVAPORATION], and the last word in [FILES]."""
     import shlex
     body, sep, comment = raw.partition(";")
-    try:
-        words = shlex.split(body, posix=True)
+    try:   # not POSIX rules: a backslash is a Windows path's separator, not an escape; SWMM's own quotes stripped
+        words = [w[1:-1] if len(w) >= 2 and w[0] == w[-1] == '"' else w for w in shlex.split(body, posix=False)]
     except ValueError:
         return raw
     at = None
