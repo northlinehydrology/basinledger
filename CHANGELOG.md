@@ -18,6 +18,14 @@
   too (`tests/test_footprint_projects.py`, set `BASINLEDGER_SWATPLUS_PROJECT` to a SWAT+ TxtInOut): every HRU as
   before to the byte, and each aquifer's recharge and each unit's channel inflow lower by exactly the site's water,
   every day.
+- The run's one forcing (docs/components-and-links.md, round C). `[forcing]` gives hourly weather by place (a CSV of
+  time, precipitation, temperature, humidity). A SWMM site's gages take their rain from a place or from SWAT+'s rain on
+  the site's land (`[[sites]] rain`), written into the run's copy of the .inp as hourly series; beside SWAT+ the
+  place's daily rain is held to SWAT+'s on the land (`rain_atol`), a scenario's change to precipitation reaches SWMM
+  too, and a site keeping the .inp's own rain is refused. The rain set is booked (`site:<n>:rain:set`) and held each
+  day to SWMM's precipitation and to SWAT+'s (`site:<n>:swat_land:precipitation`). A user in a run without a surface
+  model takes temperature and humidity from a place (`forcing = {source = "forcing", place = ...}`). The synthetic
+  campus now takes Osu_1hru's rain, hourly (`examples/synthetic/weather/campus.csv`), in place of its .inp's storm.
 - `recharge:received` is now paired with every sender (the surface model and each site), declared after the sites.
 - The surface model is optional (docs/components-and-links.md, round A). A run gives its own clock (`[run] start`
   and `days`) and can be MODFLOW 6 with users, a SWMM site alone, a site over MODFLOW 6 (its recharge through a

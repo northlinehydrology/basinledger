@@ -237,8 +237,7 @@ there.
 **Round A: the hub made optional (no new links).** Run-owned clock; `self.swat` and `self.sw` optional; the router,
 rules' state, outputs, save and check built from what's present; uniform refusals. New runs that come out of this
 with no new physics: MODFLOW 6 alone, MODFLOW 6 + users, SWMM alone, SWMM + MODFLOW 6, users alone. Users in a
-run with no surface model take constant inputs only until round C: their hourly weather comes from SWAT+'s
-stations or NextGen's forcing today (`Basin._forcing`).
+run with no surface model took constant inputs only until round C, which gives them a `[forcing]` place.
 
 **Round B: into SWMM.** The node port, site state for rules and outputs, and the tests below for SWMM + users.
 
@@ -338,7 +337,7 @@ pins to it, only when that makes sense against the Rappahannock study.
   A site's recharge goes through `recharge.SitesRecharge`: every entry of its package must be on a site's cell
   (usually a package Basin Ledger adds, `[recharge] add = true`), and the model's own recharge on the same cells is
   refused (`existing.problems(surface=False)`).
-- Users without a surface model take constant inputs; hourly weather waits for round C.
+- Users without a surface model took constant inputs; round C gives them hourly weather from a `[forcing]` place.
 - Checked: every synthetic example's ledger and series identical to before, to the byte (15 days each), now a repo
   test against recorded references (`tests/test_golden.py`, testing.md tier 2a); the four new examples; the site's own
   accounts identical alone, over MODFLOW 6 and beside SWAT+.
@@ -384,6 +383,41 @@ pins to it, only when that makes sense against the Rappahannock study.
 - Not yet: outputs at each model's own step beyond heads (SWMM's reporting step), feedback links at a coarse step on
   purpose, and a surface model over a real monthly model (Pleasant Lake has no SWAT+ project; building one is a
   study's work, not Basin Ledger's).
+
+## Round C as built: the run's one forcing (Dec 1, 2026, `universal-driver`)
+
+- `[forcing]`: the run's hourly weather by place, a CSV each (`time`, then any of `precipitation` mm in the hour,
+  `temperature` degC, `humidity` percent; every hour, in order; `forcing.Hourly`).
+- **A SWMM site's rain** (`[[sites]] rain = {<gage> = "forcing:<place>" | "swatplus"}`, every gage or none). It is
+  written into the run's copy of the .inp as each gage's own hourly intensity series (`swmm.write_rain`: the .inp's
+  rain units, its snow catch factor kept, its other files made absolute), so SWMM cuts its runoff steps where the rain
+  changes, as it does for any gage. Setting the rain through the BMI each hour was tried first and lost rain: a dry
+  runoff step SWMM had already taken past the hour missed the start of a storm (1.08 of 65 m3 on the campus's day 3).
+  - `"forcing:<place>"`: the place's precipitation. Beside SWAT+ each day's total must equal SWAT+'s rain on the
+    site's land (its footprint HRUs' gages, area-weighted, from the project's records or the `[weather]` series,
+    `weather.land_precipitation`) within `rain_atol` (0.01 mm a day), or the run is refused naming the day; a
+    `[weather.change]` to precipitation scales it as it scales SWAT+'s.
+  - `"swatplus"`: SWAT+'s own rain on the land, spread evenly over each day, stated at start-up as an assumption [A]:
+    nothing to disagree with, but a storm's peak is lost.
+  - With a surface model, a site keeping its .inp's own rain is refused (one forcing). Without one it may (the .inp's
+    rain is then the run's forcing). SWAT+'s rain adjusted by elevation (`lapse`) is refused, not built.
+- Booked and held every day: `site:<n>:rain:set` (the rain written, on SWMM's own subcatchment areas) equals SWMM's
+  `precipitation` (the campus: 7e-11 m3 on any day), and beside SWAT+ equals `site:<n>:swat_land:precipitation`
+  (SWAT+'s rain on the footprint as SWAT+ read it that day) within `site:<n>:rain:bound` (`rain_atol` over the land,
+  and the areas' difference).
+- **A user's weather without a surface model:** `forcing = {source = "forcing", place = "<place>"}` gives its
+  temperature and humidity from the place. With a surface model a user takes the surface model's weather; a place is
+  refused, so the run has one forcing.
+- The synthetic campus (`site_alone`, `site_groundwater`, `site`) now takes `examples/synthetic/weather/campus.csv`:
+  Osu_1hru's daily rain falling 06:00 to 12:00, and its temperature on a cosine (`weather/campus.py`), in place of the
+  .inp's storm. Its references were recorded again for it.
+- Checked (`tests/test_run_forcing.py`): the rain set equals SWMM's precipitation and the place's rain every day; beside
+  SWAT+, SWAT+'s rain on the land every day, with SWAT+'s own rain spread over the day, and with a scenario 1.2 times
+  wetter; a place 1 mm wetter than SWAT+ on one day refused, naming it; the .inp's own rain refused beside SWAT+ and
+  kept alone; lapse refused; a user's hourly temperature is the place's, hour by hour.
+- Not in this round: rules setting model inputs. Transfers, the existing way a rule moves water and books it, are
+  built around SWAT+ intakes; a rule acting on another model's input is a transfer from any source route to any
+  receiving route, which round B's node port gives its first new receiver.
 
 ## Still open, for when it's built
 

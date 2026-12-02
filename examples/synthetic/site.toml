@@ -25,7 +25,11 @@ area_check = false        # as in basin.toml: Osu_1hru's 10 ha aquifer spread ov
 [[sites]]
 name = "campus"
 inp = "site/campus.inp"
+rain = {RG1 = "forcing:campus"}        # the run's one forcing, in place of the .inp's storm
 outfalls = {OUT1 = "swat:point_source:campus"}
 flooding = "swat:point_source:campus"     # flooded water runs off to the same channel [A]
 recharge_map = "maps/campus_recharge.csv"
 footprint = "maps/campus_footprint.csv"   # the campus's 3.25 ha are SWAT+'s Osu_1hru's hru0001 land: SWMM's now
+
+[forcing]                                 # hourly, from Osu_1hru's records (weather/campus.py)
+campus = "weather/campus.csv"

@@ -132,10 +132,13 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   the cells under them, and SWMM's own balance booked term by term, its error as its own account. Every outfall must
   have a route, and the site's area in the map is held to SWMM's. The site's land is handed from SWAT+ to SWMM in the
   run's copy (`footprint`): the HRUs under it keep their area and calibration, and their routing units pass on only
-  the part outside the site, so no land is counted twice. CSDMS's BMI conformance tests (bmi-tester) run on
+  the part outside the site, so no land is counted twice. The site's rain is the run's one forcing (`rain`): an
+  hourly `[forcing]` place, or SWAT+'s rain on its land, written into the run's copy of its .inp and held each day to
+  SWMM's precipitation and to SWAT+'s. CSDMS's BMI conformance tests (bmi-tester) run on
   the Python components Basin Ledger couples: the synthetic user, `CoolingWaterBmi` and `SwmmBmi`;
 - any of these models alone or with the others, the surface model optional (`[run] start` and `days` give the
-  run's clock without one): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone. A study can be
+  run's clock without one): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone (their weather
+  from a `[forcing]` place). A study can be
   built piece by piece, each stage a run that works, and a one-way link leaves the model upstream of it unchanged
   ([docs/components-and-links.md](docs/components-and-links.md));
 - MODFLOW 6 at its own steps (monthly, say) under daily SWAT+ (`[modflow6] steps = "own"`): recharge and pumping held

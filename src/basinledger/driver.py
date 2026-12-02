@@ -822,6 +822,8 @@ class Basin:
                                       ("[outputs] recirculation", cfg.outputs.get("recirculation"))) if on]
         if busy:
             self._problem(ValueError(f"a site's footprint with {', '.join(busy)}: each reads whole HRUs; not built"))
+        from . import weather as W
+        self._land_gage = W.hru_gages(swat_dir)
         self.hru_kept, taken, notes = S.replace_land(swat_dir, land)
         for n in notes:
             warnings.warn(n, S.StartWarning, stacklevel=3)
@@ -835,10 +837,16 @@ class Basin:
                 if self.sw.has(var):
                     rate = dict(zip(self.sw.names(var), self.sw.get(var)))
                     L.enter(k + acct, float(sum(rate[h] * DAY * a for h, a in land.items())))
+            from .weather import PCP
+            if self.sw.has(PCP):  # on the gages: each HRU's, as SWAT+ read it today
+                rate = dict(zip(self.sw.names(PCP), self.sw.get(PCP)))
+                L.enter(k + "precipitation", float(sum(rate.get(self._land_gage[h], 0.0) * DAY * a
+                                                       for h, a in land.items())))
 
     def _add_site(self, s, L):
         from .coupling.swmm import INFLOWS, OUTFLOWS, SwmmSite
-        site = SwmmSite(s, self.start, self.days, self.folder, modflow=self.mf6 is not None)
+        rain, rain_bound = self._site_rain(s)
+        site = SwmmSite(s, self.start, self.days, self.folder, modflow=self.mf6 is not None, rain=rain)
         self.sites.append(site)
         for route in set(s.outfalls.values()) | ({s.flooding} if s.flooding else set()):
             self.router.check(route)
@@ -876,6 +884,60 @@ class Basin:
             raise ValueError(f"site {s.name}: MODFLOW 6 is coupled, so the site's infiltration goes to it: give the "
                              "site a recharge_map")
         site.declared = (INFLOWS, OUTFLOWS)
+        site.rain_bound = None
+        if rain:
+            L.pair(k + "rain:set", k + "precipitation")
+            if rain_bound is not None:
+                # the same rain on the same land: a place's rain may differ from SWAT+'s by rain_atol a day, and
+                # SWMM's area from the footprint's by what the area check allowed
+                swmm, mine = float(np.sum(site._area())), sum(land.values())
+                site.rain_bound = (rain_bound / 1000.0 * mine, abs(swmm - mine) / mine)
+                L.pair(k + "rain:set", k + "swat_land:precipitation", rtol=FLOAT32, bound=k + "rain:bound")
+        elif self.cfg.surface is not None and site.gages:
+            raise ValueError(f"site {s.name}: gages {site.gages} would keep the .inp's own rain, and the run has a "
+                             "surface model with its own: every model runs on the run's one forcing, so give "
+                             "rain = {<gage> = \"swatplus\"} or \"forcing:<place>\" ([forcing])")
+
+    def _site_rain(self, s) -> tuple[dict[str, np.ndarray], float | None]:
+        """A site's rain from the run's one forcing (coupling/swmm.py, "The rain"): each gage's hourly rates, m s-1
+        (days, 24), for SWMM to take as its gages' series; and, beside SWAT+, the mm a day the rain may differ from
+        SWAT+'s on the site's land (``rain_atol`` for a place, 0 for SWAT+'s own), else None."""
+        from . import weather as W
+        if not s.rain:
+            return {}, None
+        land = getattr(self, "site_land", {}).get(s.name)
+        swat = self.cfg.surface == "swatplus"
+        dates = [self.start + dt.timedelta(days=i) for i in range(self.days)]
+        depth = None                                    # SWAT+'s rain on the site's land, mm a day
+        if swat and land:
+            # from the project's own records, as [weather] reads them: the run's copy already holds the changed
+            # first days (weather.write_first_days)
+            depth = W.land_precipitation(self.cfg.swat_project, self.cfg.weather, land, dates[0], dates[-1])
+        factor = W.precipitation_factor(self.cfg.weather, dates)[:, None] if swat else 1.0
+        rates, atol = {}, 0.0
+        for g, src in s.rain.items():
+            if src == "swatplus":
+                if depth is None:
+                    raise ValueError(f"site {s.name} gage {g}: rain from SWAT+ is SWAT+'s rain on the site's land, so "
+                                     "the site needs a footprint of SWAT+ HRUs (not \"outside\")")
+                mm = np.repeat(depth[:, None] / 24.0, 24, axis=1)
+                warnings.warn(f"site {s.name}: gage {g}'s rain is SWAT+'s daily rain on the site's land, spread evenly "
+                              "over each day [A]: a storm's peak is lost; an hourly [forcing] place keeps it",
+                              S.StartWarning, stacklevel=3)
+            else:
+                place = src[len("forcing:"):]
+                mm = self._hourly(place).hours("precipitation", self.start, self.days) * factor
+                atol = s.rain_atol
+                if depth is not None:
+                    bad = np.nonzero(np.abs(mm.sum(axis=1) - depth) > s.rain_atol)[0]
+                    if bad.size:
+                        i = int(bad[0])
+                        raise ValueError(f"site {s.name} gage {g}: [forcing] {place} has {mm[i].sum():.3f} mm on "
+                                         f"{dates[i]}, and SWAT+ {depth[i]:.3f} mm on the site's land ({bad.size} days "
+                                         f"differ by more than rain_atol {s.rain_atol:g} mm): one forcing, so the "
+                                         "same rain")
+            rates[g] = mm / 1000.0 / 3600.0
+        return rates, (atol if depth is not None else None)
 
     def _site_day(self, site, L, rt):
         """Run a site to the day's end and book it: outfalls and flooding on their routes, the rest in the ledger."""
@@ -890,6 +952,10 @@ class Basin:
             L.enter(k + f"outfall:{o}", v)
             rt.request(s.outfalls[o], v)
         L.enter(k + "outflow_elsewhere", d.terms["outflow"] - sum(d.outfalls.values()))
+        if site.rain:
+            L.enter(k + "rain:set", d.rain_set)
+            if site.rain_bound is not None:
+                L.enter(k + "rain:bound", site.rain_bound[0] + site.rain_bound[1] * d.rain_set)
         for (o, p), kg in d.loads.items():
             L.enter(k + f"outfall:{o}:{p}:kg", kg)
         if d.terms["flooding"]:
@@ -1638,6 +1704,16 @@ class Basin:
         for c, v in base.items():
             self.series[f"baseflow:{c}"].append(v / DAY)
 
+    def _hourly(self, place: str):
+        """A ``[forcing]`` place's hourly table, read once (forcing.py)."""
+        from .forcing import Hourly
+        cache = self.__dict__.setdefault("_hourly_tables", {})
+        if place not in cache:
+            if place not in self.cfg.forcing:
+                raise KeyError(f"no [forcing] place {place!r}")
+            cache[place] = Hourly(self.cfg.forcing[place])
+        return cache[place]
+
     def _forcing(self, u: C.UserConfig, comp) -> dict:
         """Hourly weather inputs for a user, from its forcing source, for the inputs its component takes, and its
         constant inputs."""
@@ -1652,10 +1728,13 @@ class Basin:
             elif src == "swatplus" and self.cfg.surface == "swatplus":
                 from .forcing import swatplus_inputs
                 series = swatplus_inputs(self.folder / "swatplus", u.forcing["station"], start, self.weather)
+            elif src == "forcing" and self.cfg.surface is None:
+                from .forcing import hourly_inputs
+                series = hourly_inputs(self._hourly(u.forcing["place"]), start)
             else:
                 raise NotImplementedError(f"user {u.name}: forcing from {src!r} with "
                                           f"{f'a {self.cfg.surface}' if self.cfg.surface else 'no'} surface model "
-                                          "(nextgen with NextGen, swatplus with SWAT+; AORC is planned)")
+                                          "(nextgen with NextGen, swatplus with SWAT+, a [forcing] place with neither)")
             out.update({k: v for k, v in series.items() if k in takes})
         for k, v in (u.inputs or {}).items():
             if k not in takes:

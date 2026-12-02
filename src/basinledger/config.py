@@ -265,6 +265,7 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # variables = {withdrawal = "...", gain = "..."}   for components without the common names
     # forcing = {source = "nextgen", catchment = "cat-652059"}   hourly weather inputs (forcing.py)
     # forcing = {source = "swatplus", station = "sta035"}         or from a SWAT+ station's daily files
+    # forcing = {source = "forcing", place = "campus"}            or, with no surface model, a [forcing] place
     # inputs = {water_user_intake_water_chloride__mass_concentration = 0.012}   constant inputs [A]
     # report = {unremoved_heat_MWh = "data_center__unremoved_heat_power"}      booked as user:<name>:<key> daily
     # phases = [{from = "2027-01-01", mw = 60}, {from = "2030-01-01", mw = 300}]  its size on a dated schedule, off
@@ -277,6 +278,10 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     outfalls = {OUT1 = "swat:point_source:campus"}   # every SWMM outfall, each to a route
     flooding = "swat:point_source:campus"            # where flooded water goes, unless SWMM ponds it
     recharge_map = "maps/campus.csv"    # subcatchments and storage units -> cells (area_m2), for MODFLOW 6
+    rain = {RG1 = "forcing:campus"}     # each rain gage's rain: a [forcing] place, or "swatplus" (coupling/swmm.py)
+
+    [forcing]                           # optional: the run's hourly forcing, by place (forcing.py): for SWMM sites'
+    campus = "weather/campus.csv"       #   rain, and users' weather in a run without a surface model
 
 Routes also include ``offsite:<name>``: water from or to somewhere outside the basin (a Great Lakes intake, a plant on
 another river), entered in the ledger only.
@@ -538,6 +543,7 @@ class ExampleConfig:
     irrigation: dict[str, list[tuple[str, float]]] | None = None  # HRU -> its wells and shares (coupling/irrigation.py)
     lakes: list = field(default_factory=list)  # LakeConfig: a SWAT+ reservoir coupled to a LAK lake (coupling/lakes.py)
     sites: list = field(default_factory=list)  # SiteConfig: a nested SWMM site (coupling/swmm.py)
+    forcing: dict = field(default_factory=dict)  # place -> an hourly CSV (forcing.py)
     start: dt.date | None = None  # [run] start: the run's first day (the surface model's start if not given)
     mf6_steps: str = "daily"   # "daily": cut into one-day steps; "own": MODFLOW 6 at its own steps (round D)
     mf6_rules_on_step_heads: bool = False  # rules may read heads held from MODFLOW 6's last step (steps = "own")
@@ -637,7 +643,7 @@ def load(path: str | Path) -> ExampleConfig:
     known = {"name", "description", "run", "swatplus", "modflow6", "recharge", "wells", "users", "calibration",
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
              "groundwater_to_soil", "irrigation", "lakes", "salt", "replay", "ground", "transfers", "land",
-             "soil_cover", "budget", "riparian_et", "sites"}
+             "soil_cover", "budget", "riparian_et", "sites", "forcing"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
     mf = c.get("modflow6", {})
@@ -915,6 +921,24 @@ def load(path: str | Path) -> ExampleConfig:
     sites = [site_config(path, base, s, _path) for s in c.get("sites", [])]
     if len({s.name for s in sites}) != len(sites):
         raise ValueError(f"{path}: [[sites]] names must differ")
+    forcing = c.get("forcing", {})
+    if not isinstance(forcing, dict) or not all(isinstance(v, str) for v in forcing.values()):
+        raise ValueError(f"{path}: [forcing] is a table of place = an hourly CSV")
+    surface = "swatplus" in c or "nextgen" in c
+    for s in sites:
+        for g, src in s.rain.items():
+            if src.startswith("forcing:") and src[8:] not in forcing:
+                raise ValueError(f"{path}: site {s.name!r} gage {g}: no [forcing] place {src[8:]!r}")
+            if src == "swatplus" and "swatplus" not in c:
+                raise ValueError(f"{path}: site {s.name!r} gage {g}: rain from SWAT+ needs [swatplus]")
+    for u in users:
+        f = u.forcing or {}
+        if f.get("source") == "forcing":
+            if surface:
+                raise ValueError(f"{path}: user {u.name!r}: with a surface model a user takes its weather from it "
+                                 "(source = \"swatplus\" or \"nextgen\"), so the run has one forcing")
+            if f.get("place") not in forcing:
+                raise ValueError(f"{path}: user {u.name!r}: no [forcing] place {f.get('place')!r}")
     return ExampleConfig(
         path=path, name=c["name"], description=c.get("description", ""),
         run_folder=_path(base, c.get("run", {}).get("folder", f"runs/{c['name']}")),
@@ -971,6 +995,7 @@ def load(path: str | Path) -> ExampleConfig:
         budget_areas=[_path(base, x) for x in files] if "budget" in c else [],
         riparian_et=riparian,
         sites=sites,
+        forcing={k: _path(base, v) for k, v in forcing.items()},
     )
 
 

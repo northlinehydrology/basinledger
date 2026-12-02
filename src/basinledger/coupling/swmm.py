@@ -20,7 +20,25 @@ The config, one ``[[sites]]`` table per site::
     flooding = "swat:point_source:campus"            # where flooded water goes (unless SWMM ponds it)
     recharge_map = "maps/campus_recharge.csv"        # subcatchments and storage units -> cells, with area_m2
     footprint = "maps/campus_footprint.csv"          # the site's land in SWAT+: HRU, area_m2 (or "outside")
+    rain = {RG1 = "forcing:campus"}                  # each rain gage's rain: a [forcing] place, or "swatplus"
+    # rain_atol = 0.01                               # mm a day: a place's rain against SWAT+'s on the land
     # area_rtol = 1e-6                               # each subcatchment's mapped area against SWMM's
+
+**The rain.** Every model in a study runs on the study's one forcing. Each rain gage of the site takes its rain from
+``rain``, written into the run's copy of the .inp as the gage's own hourly series (``write_rain``), so SWMM cuts its
+runoff steps where the rain changes, as it does for any gage. (Set through the BMI at each hour instead, a dry runoff
+step SWMM had already taken past the hour missed the storm's first minutes.)
+
+- ``"forcing:<place>"``: the precipitation column of a ``[forcing]`` place, hourly (forcing.py). Beside SWAT+ each
+  day's total must be SWAT+'s rain on the site's land (its footprint's HRUs, area-weighted), within ``rain_atol``
+  mm, and a ``[weather.change]`` to precipitation scales it as it scales SWAT+'s;
+- ``"swatplus"``: SWAT+'s own rain on the site's land, spread evenly over each day [A]. Nothing to check against,
+  but a day's storm loses its peak, which is what SWMM is for; an hourly place is better where there is one.
+
+With a surface model every gage needs one; without, a site may keep its .inp's rain (then the run's forcing). The
+rain set is booked (``site:<name>:rain:set``) and held each day to SWMM's own precipitation, and beside SWAT+ to
+SWAT+'s rain on the land (``site:<name>:swat_land:precipitation``), within the bound ``rain_atol`` and ``area_rtol``
+give.
 
 **The footprint.** The site's land is SWMM's, so SWAT+ mustn't count it too. ``footprint`` names, for each SWAT+ HRU
 the site sits on, the area of it under the site (m2). Basin Ledger then lowers that HRU's share in its routing unit, in
@@ -58,11 +76,14 @@ class SiteConfig:
     recharge_map: Path | None = None
     area_rtol: float | None = 1e-6
     footprint: Path | str | None = None   # a CSV of HRU, area_m2; "outside"; or None (no surface model)
+    rain: dict[str, str] = field(default_factory=dict)   # gage -> "swatplus" or "forcing:<place>"
+    rain_atol: float = 0.01               # mm a day
 
 
 def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     """A [[sites]] entry. ``resolve(base, p)`` turns a configured path into a full one (config._path)."""
-    known = {"name", "inp", "outfalls", "flooding", "recharge_map", "area_rtol", "area_check", "footprint"}
+    known = {"name", "inp", "outfalls", "flooding", "recharge_map", "area_rtol", "area_check", "footprint", "rain",
+             "rain_atol"}
     where = f"{path}: site {s.get('name')!r}"
     if set(s) - known:
         raise ValueError(f"{where}: unknown keys {sorted(set(s) - known)}")
@@ -79,9 +100,17 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     fp = s.get("footprint")
     if fp is not None and not isinstance(fp, str):
         raise ValueError(f"{where}: footprint is a CSV of the site's land in SWAT+'s HRUs, or \"outside\"")
+    rain = s.get("rain", {})
+    if not isinstance(rain, dict) or not all(isinstance(v, str) and (v == "swatplus" or (v.startswith("forcing:") and
+                                                                                       len(v) > 8))
+                                             for v in rain.values()):
+        raise ValueError(f"{where}: rain is a table of SWMM rain gage = \"swatplus\" or \"forcing:<place>\"")
+    atol = s.get("rain_atol", 0.01)
+    if isinstance(atol, bool) or not isinstance(atol, (int, float)) or not atol >= 0:
+        raise ValueError(f"{where}: rain_atol is mm a day, 0 or more; got {atol!r}")
     return SiteConfig(s["name"], resolve(base, s["inp"]), dict(s["outfalls"]), s.get("flooding"),
                       resolve(base, s["recharge_map"]) if s.get("recharge_map") else None, rtol,
-                      fp if fp in (None, "outside") else resolve(base, fp))
+                      fp if fp in (None, "outside") else resolve(base, fp), dict(rain), float(atol))
 
 
 def read_footprint(path: Path) -> dict[str, float]:
@@ -107,6 +136,7 @@ class SiteDay:
     loads: dict[tuple[str, str], float]          # (outfall, pollutant) -> kg (or counts)
     terms: dict[str, float]                       # the site's balance, below
     recharge: np.ndarray = field(default_factory=lambda: np.zeros(0))  # m3 per mapped object
+    rain_set: float = 0.0                         # m3 of rain set on the subcatchments, where the run gives it
 
 
 # the site's balance, all m3 for the day: what comes in, and where it goes
@@ -118,7 +148,8 @@ OUTFLOWS = ("evaporation", "infiltration", "exfiltration", "snow_removed", "outf
 class SwmmSite:
     """One SWMM model, stepped a day at a time by the driver."""
 
-    def __init__(self, cfg: SiteConfig, start: dt.date, days: int, folder: Path, modflow: bool):
+    def __init__(self, cfg: SiteConfig, start: dt.date, days: int, folder: Path, modflow: bool,
+                 rain: dict[str, np.ndarray] | None = None):
         try:
             from epaswmm_bmi import SwmmBmi
             from epaswmm_bmi.inp import read_sections
@@ -129,6 +160,7 @@ class SwmmSite:
             raise FileNotFoundError(f"site {cfg.name}: no SWMM input at {cfg.inp}")
         sections = read_sections(cfg.inp)
         options = {t[0].upper(): t[1].upper() for t in sections.get("OPTIONS", []) if len(t) >= 2}
+        self._sub_gage = {t[0]: t[1] for t in sections.get("SUBCATCHMENTS", []) if len(t) >= 2}
         self.ponding = options.get("ALLOW_PONDING", "NO") == "YES"
         # SWMM keeps node, outfall and storage statistics only from the report's start (stats.c); before it, flooding,
         # seepage and outfall loads would be missing from the ledger
@@ -144,8 +176,16 @@ class SwmmSite:
                              "them, and the site's infiltration goes to MODFLOW 6")
         run_dir = folder / "sites" / cfg.name
         run_dir.mkdir(parents=True, exist_ok=True)
+        inp = cfg.inp.resolve()
+        self.rain = {g: np.asarray(r, float) for g, r in (rain or {}).items()}  # gage -> (days, 24) m s-1
+        if self.rain:
+            unknown = sorted(set(self.rain) - {t[0] for t in sections.get("RAINGAGES", [])})
+            if unknown:
+                raise ValueError(f"site {cfg.name}: rain names gages {unknown}, which SWMM's .inp doesn't have")
+            inp = run_dir / cfg.inp.name
+            write_rain(cfg.inp, inp, self.rain, start, options.get("FLOW_UNITS", "CFS"))
         toml = run_dir / "site.toml"
-        toml.write_text(f"inp = '{cfg.inp.resolve()}'\nrun_dir = '{run_dir.resolve()}'\nlast_update = false\n")
+        toml.write_text(f"inp = '{inp}'\nrun_dir = '{run_dir.resolve()}'\nlast_update = false\n")
         self.bmi = SwmmBmi(last_update=False)
         self.bmi.initialize(str(toml))
         try:
@@ -179,6 +219,11 @@ class SwmmSite:
         self.pollutants = list(b.pollutants)
         self.subcatchments = b.object_ids(0) if b.get_grid_size(0) else []
         self.storages = b.object_ids(3) if b.get_grid_size(3) else []
+        self.gages = b.object_ids(4) if b.get_grid_size(4) else []
+        if self.rain and set(self.rain) != set(self.gages):
+            raise ValueError(f"site {cfg.name}: rain gives gages {sorted(self.rain)}, not all of SWMM's "
+                             f"{self.gages}: one forcing, so every gage or none")
+        self._gage_area = self.gage_area()
 
     # ---------- recharge ----------
     def map_cells(self, node_of, cell_area: np.ndarray):
@@ -210,6 +255,14 @@ class SwmmSite:
         rate = np.divide(day.recharge, self._source, out=np.zeros_like(day.recharge), where=self._source > 0)
         return self.map.to_cells(rate, cell_area)
 
+    # ---------- rain ----------
+    def gage_area(self) -> dict[str, float]:
+        """Each rain gage's subcatchments' area, m2."""
+        out = {g: 0.0 for g in self.gages}
+        for name, a in zip(self.subcatchments, self._area()):
+            out[self._sub_gage[name]] += float(a)
+        return out
+
     # ---------- the day ----------
     def _value(self, name: str) -> np.ndarray:
         b = self.bmi
@@ -231,6 +284,7 @@ class SwmmSite:
         b.mark()
         storage0 = self._storage()
         b.update_until(min((day + 1) * DAY, b.get_end_time()))
+        rain_set = sum(float(r[day].sum()) * 3600.0 * self._gage_area[g] for g, r in self.rain.items())
         m = "_since_mark"
         out = dict(zip(self.outfalls, self._value("outfall_water__outflow_volume" + m)))
         loads = {}
@@ -272,7 +326,7 @@ class SwmmSite:
         t["swmm_residual"] += (exfil_system - t["exfiltration"]) + (infil_system - t["infiltration"])
         self._prev = res
         recharge = np.concatenate([infil, exfil])
-        return SiteDay(out, loads, t, recharge)
+        return SiteDay(out, loads, t, recharge, rain_set)
 
     def _storage(self) -> float:
         return sum(self._sum(v) for v in ("drainage_system_water__stored_volume", "land_surface_water__stored_volume",
@@ -280,6 +334,64 @@ class SwmmSite:
 
     def finalize(self):
         self.bmi.finalize()
+
+
+def _absolute_files(raw: str, section: str | None, base: Path) -> str:
+    """A line's file names made absolute (the copy is in the run's folder): after FILE in [RAINGAGES],
+    [TIMESERIES], [TEMPERATURE] and [EVAPORATION], and the last word in [FILES]."""
+    import shlex
+    body, sep, comment = raw.partition(";")
+    try:
+        words = shlex.split(body, posix=True)
+    except ValueError:
+        return raw
+    at = None
+    if section in ("RAINGAGES", "TIMESERIES", "TEMPERATURE", "EVAPORATION") and "FILE" in [w.upper() for w in words]:
+        at = [w.upper() for w in words].index("FILE") + 1
+    elif section == "FILES" and len(words) >= 3:
+        at = len(words) - 1
+    if at is None or at >= len(words) or Path(words[at]).is_absolute():
+        return raw
+    words[at] = str((base / words[at]).resolve())
+    return " ".join(f'"{w}"' if " " in w else w for w in words) + (sep + comment if sep else "")
+
+
+US_UNITS = ("CFS", "GPM", "MGD")      # SWMM's rain is in/hr with these flow units, mm/hr with CMS, LPS, MLD
+
+
+def write_rain(inp: Path, out: Path, rain: dict[str, np.ndarray], start: dt.date, flow_units: str = "CFS"):
+    """A copy of ``inp`` whose gages take ``rain`` (gage -> (days, 24) m s-1 from ``start``): each gage's line
+    becomes an hourly intensity series of its own (``BL_<gage>``, in the .inp's rain units), its snow catch factor
+    kept; the rest of the file as written."""
+    per = 3.6e6 / (25.4 if flow_units.upper() in US_UNITS else 1.0)   # m s-1 -> in/hr or mm/hr
+    lines = Path(inp).read_text(encoding="utf-8", errors="replace").splitlines()
+    out_lines, section, seen = [], None, set()
+    for raw in lines:
+        line = raw.split(";", 1)[0].strip()
+        if line.startswith("[") and "]" in line:
+            section = line[1:line.index("]")].strip().upper()
+            out_lines.append(raw)
+            continue
+        words = line.split()
+        raw = _absolute_files(raw, section, Path(inp).resolve().parent)
+        if section == "RAINGAGES" and words and words[0] in rain:
+            scf = words[3] if len(words) > 3 else "1.0"
+            out_lines.append(f"{words[0]} INTENSITY 1:00 {scf} TIMESERIES BL_{words[0]}  ; the run's rain (Basin Ledger)")
+            seen.add(words[0])
+            continue
+        out_lines.append(raw)
+    missing = sorted(set(rain) - seen)
+    if missing:
+        raise ValueError(f"{inp}: no [RAINGAGES] lines for {missing}")
+    series = ["", "[TIMESERIES]", ";; the run's rain, hourly (Basin Ledger, coupling/swmm.py write_rain)"]
+    first = dt.datetime.combine(start, dt.time())
+    for g, r in rain.items():
+        for i, v in enumerate(np.asarray(r, float).ravel()):
+            when = first + dt.timedelta(hours=i)
+            series.append(f"BL_{g} {when:%m/%d/%Y %H:%M} {v * per:.12g}")
+        when = first + dt.timedelta(hours=np.asarray(r).size)
+        series.append(f"BL_{g} {when:%m/%d/%Y %H:%M} 0")
+    Path(out).write_text("\n".join(out_lines + series) + "\n", encoding="utf-8")
 
 
 def _slug(name: str) -> str:

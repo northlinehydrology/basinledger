@@ -21,6 +21,10 @@ add = true                # a package of the site's own, on its mapped cells
 [[sites]]
 name = "campus"
 inp = "site/campus.inp"
+rain = {RG1 = "forcing:campus"}        # the run's one forcing, in place of the .inp's storm
 outfalls = {OUT1 = "outfall:creek"}
 flooding = "outfall:creek"
 recharge_map = "maps/campus_recharge.csv"
+
+[forcing]                                 # hourly, from Osu_1hru's records (weather/campus.py)
+campus = "weather/campus.csv"
