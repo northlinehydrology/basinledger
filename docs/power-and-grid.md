@@ -110,6 +110,10 @@ A curtailment is reported as its own output and never folded into "available".
 **One set of factors.** The plant's per-MWh water at design conditions must match the factors the tier-1 grid
 component uses, so tier 1 and tier 2 agree when the network doesn't bind and the water isn't warm. A test holds it.
 
+**Energy balance.** Every step, the plant's fuel heat equals its electricity plus heat to water (sensible and latent),
+heat to air and stack losses. Its evaporation and return heat match those terms (see the heat ledger). A test holds
+it.
+
 **Plants outside the basin** are dispatched by the network but not linked to water. Their water is booked at the
 tier-1 factors to `offsite:` [A], so the run still says where the water for its power went.
 
@@ -186,6 +190,38 @@ d + 1.
 - unserved energy.
 
 They close daily, as water does. A day with unserved energy is reported, never smoothed.
+
+**The heat ledger.** Water and power meet in rejected heat, so heat gets a third family, `heat:`. It is kept in
+thermal MWh each day, the same unit as `grid:`, and closes daily like the other two.
+
+For each plant:
+
+  fuel heat in = electricity + sensible heat to water + latent heat to water + heat to air + stack and other losses
+
+For each campus and other demand user:
+
+  electricity in = sensible heat to water + latent heat to water + heat to air
+
+All of a campus's electricity is taken to leave as heat [A]. Fuel heat uses higher heating value, the basis EIA
+reports heat rates on [A].
+
+Tests hold three ties between the families:
+- **Latent heat matches the water.** Latent heat equals the evaporated volume × water density × latent heat of
+  vaporization at the water's temperature (about 2.45 MJ kg-1 at 20 C). A cooling model can't evaporate more water
+  than its heat can drive, or less.
+- **Sensible heat matches the reach.** Sensible heat to water equals water density × specific heat × the return's
+  heat above intake temperature (`route:<p>:heat_m3C` − return volume × intake temperature). It is the same heat the
+  reach heat balance receives as a source.
+- **Electricity matches the grid.** A plant's electricity in `heat:` equals its generation in `grid:`.
+
+Plants outside the basin book their heat at tier-1 factors to `offsite:`, as their water does.
+
+What the ledger gives a study:
+- the basin's daily electricity, heat to water, heat to air and evaporation together;
+- water per MWh of campus load at both ends, the campus and the plants that power it.
+
+Fuel heat is also where gas enters. A gas plant's fuel heat divided by heating value is the gas it burns, and that is
+what a pipeline cap limits.
 
 **One forcing.** The network's own weather inputs must come from the study's forcing, not PyPSA-USA's defaults:
 - background load;
@@ -267,13 +303,14 @@ water-energy literature) is reviewed in `prior-art.md` before any claim of novel
 |---|---|---|
 | T1 | stream temperature in the day: swatplus-bmi's three HRU outputs, the daily stepper, the parity test, temperature for rules | swatplus-bmi, Basin Ledger |
 | P1 | `pypsa-bmi` 0.1: the wrapper, energy-balance tests, bmi-tester, CI, an example | new repo |
-| P2 | the thermal plant water user, with factors matched to the tier-1 grid component | waterledger-models |
-| P3 | the grid slot: maps, two-pass users, the `grid:` accounts | Basin Ledger |
+| P2 | the thermal plant water user: an energy balance that closes each step, with factors matched to the tier-1 grid component | waterledger-models |
+| P3 | the grid slot: maps, two-pass users, the `grid:` and `heat:` accounts and their ties | Basin Ledger |
 | P4 | derating from reach temperature and flow, with a one-day lag | Basin Ledger |
 | P5 | the first study: the Rappahannock in PJM, on a `tamu` build clustered around it | study repo |
 | P6 | water-aware dispatch, then joint optimization | wrapper option, then study |
 
-Before each round, predict the sign of its effect on the study's targets.
+P1 and P2 don't depend on each other, so P2 can go first. Before each round, predict the sign of its effect on the
+study's targets.
 
 ## Decisions for Andrew
 
