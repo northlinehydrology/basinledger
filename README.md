@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.27.0).** Built and tested:
+**Status: early (0.28.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -140,7 +140,8 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   the part outside the site, so no land is counted twice. The site's rain is the run's one forcing (`rain`): an
   hourly `[forcing]` place, or SWAT+'s rain on its land, written into the run's copy of its .inp and held each day to
   SWMM's precipitation and to SWAT+'s. Water goes into its nodes on a route (`swmm:<site>:<node>`: a user's return,
-  a utility's outfall), booked as SWMM took it with what its ramp left on the way at midnight, and rules read its
+  a utility's outfall), booked as SWMM took it with what its ramp left on the way at midnight; users draw from the
+  storage units it lists (`withdrawals`, each down to a minimum depth; epaswmm-bmi 0.3.0), and rules read its
   outfalls, flooding and storage depths. CSDMS's BMI conformance tests (bmi-tester) run on
   the Python components Basin Ledger couples: the synthetic user, `CoolingWaterBmi` and `SwmmBmi`;
 - any of these models alone or with the others, the surface model optional (`[run] start` and `days` give the
@@ -148,6 +149,10 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   from a `[forcing]` place). A study can be
   built piece by piece, each stage a run that works, and a one-way link leaves the model upstream of it unchanged
   ([docs/components-and-links.md](docs/components-and-links.md));
+- placing water users from a table (`basinledger place`): any user's wells, intakes, returns and footprint on
+  whatever models the run has, refusals by reason or by the model missing, a footprint's impervious land as a SWMM
+  site from a template, and a capture map of wells' water by stream reach (`basinledger capture`); and a block of a
+  finished run for Basinworks' cutaway (`basinledger block`);
 - MODFLOW 6 at its own steps (monthly, say) under daily SWAT+ (`[modflow6] steps = "own"`): recharge and pumping held
   each day and handed over at the step's end, the ledger closing every day;
 - calibration parameters written into a run's copy of the models' files: SWAT+ through its own `calibration.cal`
@@ -169,6 +174,8 @@ Still to come ([docs/design.md](docs/design.md)):
 - SWAT+ built on the NextGen hydrofabric, for water quality on the same catchments;
 - AORC forcing;
 - USGS groundwater levels as observations;
+- a placed footprint's land converted on its online date (it is in place from the run's first day: needs an HRU's
+  routing share settable through swatplus-bmi);
 - for nested SWMM sites: sites under a NextGen replay, several sites in one run, SWMM's own aquifer linked to MODFLOW 6, the outfalls' runoff temperature modelled rather than stated (designed: docs/design.md, A nested site's mass and heat), and pond seepage at SWMM's own pond concentration.
 
 ## How it works

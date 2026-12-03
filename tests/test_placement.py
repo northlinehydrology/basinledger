@@ -256,6 +256,36 @@ def test_each_combination_passes_the_start_up_checks(libmf6, example, row, tmp_p
     assert r.returncode == 0, r.stdout + r.stderr[-2000:]
 
 
+def test_a_vertex_grid(tmp_path, libmf6):
+    """On a DISV grid (cells of 79 m refined to 40 m): cells as [layer, icell2d], the footprint's area and its HRU's
+    land exact, the river's channel snapped, and the case through the start-up checks."""
+    hmap = tmp_path / "hru.csv"
+    rows = list(csv.DictReader(open(EX / "maps" / "disv_recharge.csv")))
+    with open(hmap, "w", newline="") as f:
+        w = csv.DictWriter(f, ["object", "layer", "icell2d", "area_m2"])
+        w.writeheader()
+        w.writerows({**r, "object": "hru0001"} for r in rows)
+    c = P.context_from_example(EX / "disv.toml", hru_map=hmap)
+    assert c.grid.grid_type == "vertex" and c.streams and set(sum(c.streams.values(), [])) == {"cha01"}
+    x, y = float(np.mean(c.xc)), float(np.mean(c.yc))
+    p = P.place(P.record(_row(x=x, y=y, area_m2=3000, supply="wells", **{"return": "stream"})), c,
+                _rules(well_count=2))
+    assert p.footprint.area_m2 == pytest.approx(3000.0, rel=1e-9)
+    assert p.footprint.hru_m2 == {"hru0001": pytest.approx(3000.0, rel=1e-9)}
+    assert all(len(cell) == 3 for cell in p.tables["wells"][0]["cells"])      # layer, icell2d, weight
+    assert p.tables["point_sources"] == [{"name": "u1_out", "channel": "cha01"}]
+    g = P.place(P.record(_row(x=x, y=y, area_m2=3000, supply="offsite:x", **{"return": "ground"})), c, _rules())
+    assert sum(cell[2] for cell in g.tables["ground"][0]["cells"]) == pytest.approx(3000.0)
+    s = SC.load_set(P.write_set(P.scenario_set([p], EX / "disv.toml", "set", base=tmp_path,
+                                               folder=RUNS / "placement-disv", warm_up={"days": 10},
+                                               run={"days": 20}), tmp_path / "set.toml"))
+    code = ("import sys; from basinledger import scenarios as SC; from basinledger.driver import Basin; "
+            f"cfg, _ = SC.case_config(SC.load_set({str(s.path)!r}), 'u1'); p, _ = Basin.check(cfg); "
+            "print(p); sys.exit(1 if p else 0)")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr[-2000:]
+
+
 # ---------- bulk ----------
 
 def _table(tmp_path):
