@@ -1,0 +1,263 @@
+# Power and the grid: PyPSA, thermal plants and the water models (proposed Dec 3, 2026)
+
+Status: proposed. Nothing here is built. Decisions are marked **[decide]**; assumptions are marked [A].
+
+## The aim
+
+Link water and power both ways at basin scale, in the same run as SWAT+, MODFLOW 6 and SWMM:
+
+- **Users to the grid.** A campus's hourly electricity becomes load at a point on the grid.
+- **Grid to plants.** Dispatch with transmission limits decides which plants in the basin run, and how hard.
+- **Plants to water.** Each running plant withdraws, consumes and returns water, with heat, to a reach, a well or a
+  sewer.
+- **Water to plants.** Warm or low water derates plants, and that changes the next dispatch.
+
+Later, the same run checks a joint water–power optimization, which works as an outer loop (see below).
+
+Three pieces make this:
+- `pypsa-bmi`, a faithful wrapper of a PyPSA network;
+- a thermal plant water user;
+- a grid slot in Basin Ledger.
+
+The models stay whole, and the links live in the driver (principles 4 and 8).
+
+## What exists
+
+- **Users report electricity.** The water-user interface has `water_user__electric_power` (MW), and the ledger sums
+  it to MWh each day (`users.py`, design.md).
+- **A tier-1 grid component.** waterledger-models has one (Water Ledger design 0008): hourly MW in, power-plant
+  water out, as a BMI. It uses balancing-authority average and marginal factors, with no network.
+- **Gas plants as a water user type** (Water Ledger design 0014).
+- **Stream temperature** is a reach heat balance with users' returns carrying their heat (`temperature.py`). It runs
+  **after** a coupled run, from SWAT+'s printed outputs.
+- **SWMM sites** carry a stated outfall temperature (0.27.0). A runoff-temperature component is designed, not built.
+- **Slots and a fixed day order** (`components-and-links.md`).
+
+## 1. `pypsa-bmi`: a faithful wrapper
+
+This is its own public repository, a peer of swatplus-bmi and epaswmm-bmi. The name was free on PyPI on Dec 3, 2026,
+and a search of GitHub found no BMI for PyPSA.
+
+PyPSA is a framework, not a fixed model, and it optimizes a window of hours at once rather than stepping. So the
+wrapper is a **rolling-window dispatch component**: each `update()` solves the next window of a network built
+elsewhere.
+
+**Initialize.**
+- A PyPSA network file (netCDF) whose capacities are fixed: no expansion inside the window.
+- A config: window length (default 24 hourly snapshots), look-ahead overlap (default 24 h) [A], and solver (HiGHS by
+  default, open).
+- Load shedding as high-cost generators at every bus, so every window solves. Unserved energy is an output and is
+  never hidden.
+
+**Update.**
+- Solve the window's snapshots with `n.optimize(snapshots=...)`, keep the first 24 hours, and discard the look-ahead.
+- Carry the storage state of charge, and unit status where unit commitment is on, into the next window.
+- One step is one window. Time units are hours.
+
+**Variables.** Window arrays are entity × hour, on rank-2 grids (entity index × hour of the window) **[decide]**. The
+alternative is hourly steps that solve when a new window starts, which would need the window's inputs before its
+first hour anyway.
+
+| Variable | Direction | Units | Shape |
+|---|---|---|---|
+| `bus_electric_load__added_power` | in | MW | bus × hour: load on top of the network's own (campuses) |
+| `generator__available_capacity_fraction` | in | 1 | generator × hour: multiplies the generator's `p_max_pu` (derating) |
+| `line__capacity_fraction` | in, optional | 1 | line × hour |
+| `generator__electric_power` | out | MW | generator × hour |
+| `bus__unserved_power` | out | MW | bus × hour |
+| `line__active_power_flow` | out | MW | line × hour |
+| `storage__state_of_charge` | out | MWh | storage × hour |
+| `bus__marginal_price` | out | $ MWh-1 | bus × hour |
+
+Generators, buses and lines are also exposed as points grids with coordinates (lines at their midpoints), so maps can
+be checked.
+
+**Checks.**
+- Every window's energy balance closes: generation + unserved = load + losses + storage charging, to solver
+  tolerance. A test holds it.
+- bmi-tester passes.
+- Tests use PyPSA's own public example networks. CI runs on Linux, macOS and Windows.
+
+The wrapper knows nothing about water.
+
+## 2. A thermal plant water user
+
+This goes in waterledger-models, extending design 0014's gas plant type to the thermal fleet:
+- types: steam (coal, nuclear, gas-fired steam), combined cycle, combustion turbines, engines;
+- cooling: once-through, recirculating towers, ponds, dry.
+
+It is a water user like any other: withdrawal + gain = consumption + return + d(storage)/dt, every step. It adds one
+thing: **its generation is set from outside.**
+
+| Variable | Direction | Units |
+|---|---|---|
+| `power_plant__electric_power` | in | MW, hourly, set from the grid's dispatch |
+| `power_plant_intake_water__volume_flow_rate` | in | m3 s-1, the reach's flow at the intake |
+| `power_plant_intake_water__temperature` | in | degC |
+| air temperature, humidity | in | from the run's forcing |
+| withdrawal, consumption, return, return temperature | out | the water-user roles |
+| `power_plant__available_capacity_fraction` | out | 1, for the next window |
+
+**Heat.** Heat rejected to cooling is generation × (1/efficiency − 1), less the share lost up the stack [A].
+- Once-through cooling puts it into the return as a temperature rise.
+- Towers evaporate most of it.
+- Dry cooling sends it to the air and takes a capacity penalty on hot days.
+
+**Derating.** Available capacity falls with intake temperature and with low flow (van Vliet and others 2012; Miara
+and others 2017; the curves design 0008 part 3 uses). It also falls with a permit limit on discharge temperature [A].
+A curtailment is reported as its own output and never folded into "available".
+
+**One set of factors.** The plant's per-MWh water at design conditions must match the factors the tier-1 grid
+component uses, so tier 1 and tier 2 agree when the network doesn't bind and the water isn't warm. A test holds it.
+
+**Plants outside the basin** are dispatched by the network but not linked to water. Their water is booked at the
+tier-1 factors to `offsite:` [A], so the run still says where the water for its power went.
+
+## 3. Basin Ledger: a grid slot
+
+A fifth slot, holding zero or one network:
+
+| Slot | Models | Config block |
+|---|---|---|
+| grid | a PyPSA network through `pypsa-bmi` | `[grid]` |
+
+**Maps** (in config, checked at start-up):
+- each demand user to a bus (`bus = "..."`);
+- each plant user to a generator (`generator = "..."`), its intake (a SWAT+ place of use, a MODFLOW 6 well, a utility)
+  and its return (a SWAT+ point source, a SWMM node, `outfall:`);
+- every basin generator in the network not mapped to a plant user is listed by `basinledger check`, so a plant inside
+  the basin can't run without its water.
+
+**Day order with a grid:**
+1. rules;
+2. **demand users** (campuses and other users). Their hourly electricity is kept for the day, not only its sum;
+3. **grid**: the day's window, with the demand users' hourly power at their buses and each plant's availability from
+   yesterday's water;
+4. **dispatched users** (plants), with generation set from the grid's output;
+5. utilities;
+6. yesterday's exchange as routes;
+7. sites;
+8. the surface model;
+9. MODFLOW 6;
+10. **stream temperature, moved into the day** (below);
+11. outputs;
+12. the ledger's checks.
+
+Users now step in two passes, demand then dispatched. A user is dispatched when it maps to a generator.
+
+**The lag.** Derating uses yesterday's reach flow and temperature: an explicit one-day lag [A]. In a warming spell it
+overstates a plant's availability for a day. Iterating within the day (solve, plants, temperature, derate, solve
+again), the way MODFLOW 6's XMI loop settles the exchange, is added only if a test shows the lag changes a finding.
+Predict the direction first.
+
+**Stream temperature in the loop.** Today `temperature.py` runs after the run and reads SWAT+'s printed
+`lsunit_wb`. Derating from water temperature needs it each day from values in memory. This is the largest change to
+Basin Ledger. **[decide]** Either move it into the day now, or derate from air temperature alone at first (design
+0008's curve takes both) and move it in for the first study.
+
+**The ledger.** Plant water is booked like any user's: the withdrawal route, and the return route with its heat
+(`route:<p>:heat_m3C`). Electricity gets its own family, `grid:`, in MWh each day:
+- generation inside and outside the basin;
+- load (the network's own plus the users');
+- losses;
+- storage charging and discharging;
+- unserved energy.
+
+They close daily, as water does. A day with unserved energy is reported, never smoothed.
+
+**One forcing.** The network's own weather inputs must come from the study's forcing, not PyPSA-USA's defaults:
+- background load;
+- solar and wind availability (PyPSA-USA builds these with atlite from ERA5 **[check]**);
+- thermal derating.
+
+So the renewable profiles are rebuilt for the study's years, and background load is matched to them **[check how]**.
+
+## With each water model
+
+| Model | What links to power | Route or port |
+|---|---|---|
+| SWAT+ | a plant's or campus's surface intake, capped by the channel's flow | `swat:place_of_use:<n>` |
+| SWAT+ | returns, with heat, into the reach | `swat:point_source:<n>` |
+| SWAT+ | reach flow and temperature at each intake, for derating | read; temperature from the in-loop heat balance |
+| MODFLOW 6 | plants and campuses on wells, with drawdown and stream depletion | `well:<n>` |
+| MODFLOW 6 | groundwater's temperature in the reach heat balance (stated [A], as now) | read |
+| MODFLOW 6 | infiltration from a site or plant pond into cells | recharge link |
+| SWMM | the campus footprint, and an on-site plant on it, as a nested site: roofs, pads, ponds, infiltration to MODFLOW 6 | `[[sites]]` |
+| SWMM | blowdown and campus returns into a sewer node, on to the treatment plant | `swmm:<site>:<node>` (round B) |
+| SWMM | the outfalls' heat: stated now; the runoff-temperature component later | `route:<p>:heat_m3C` |
+
+Nothing flows from SWMM to the grid. A SWMM site's pumps use too little power to matter [A]. Flooding at grid assets
+is out of scope: no vulnerability analysis of real infrastructure.
+
+**The case this is for.** A campus on wells beside a cold stream draws the aquifer down. Its electricity runs a plant
+on the same river. In a hot, low week:
+- the campus's water and power peak together;
+- the plant's intake warms and its return adds heat;
+- the plant derates;
+- dispatch shifts to plants outside the basin, which moves water use out of the basin while the campus's own use
+  stays.
+
+Every term in that chain is booked, and each model computes only what it was built for.
+
+## Gas
+
+Gas is not in the first build.
+- **On-site gas** is a generator at the campus's bus, dispatched like any other, and a plant user for its water.
+- **Pipeline limits** are a cap on fuel to the gas generators at a bus, per window [A], from tier 0 and 1 data.
+- **A gas network model** (pandapipes in Python, GasModels.jl in Julia) comes only when a study needs one.
+- **Pipeline construction and hydrostatic test water** is a scheduled user, booked like any other.
+
+## Three ways to run the dispatch
+
+1. **Cost-only dispatch** (the default): the grid is run as operators run it. This answers "what would happen?"
+2. **Water-aware dispatch** (a scenario): the window's problem gets water constraints. Examples: a cap on heat to
+   a reach per day, or a minimum flow below an intake. PyPSA builds its problem in linopy, which takes added variables
+   and constraints, so this stays inside the wrapper's window as an option the study turns on **[decide]**. The
+   question it answers: "what would it cost if operators had to respect this?"
+3. **Joint water–power optimization** (an outer loop):
+   - **Decision variables:** campus cooling design, supply (grid share, on-site gas share, PPA), and location among
+     candidate buses and reaches, beside dispatch and, for planning, what gets built.
+   - **Objective:** cost plus water terms, or a trade-off curve between them.
+   - **Limits:** reach temperature caps, minimum flows, drawdown at named cells.
+   - **Method:** solved on surrogates fit from coupled runs. Each candidate plan then runs through the full coupled
+     model. If it breaks a limit, the surrogates are refit and the loop runs again.
+
+   The coupled run is the check. Nothing is adjusted toward the optimizer's answer.
+
+Results from 2 and 3 are prescriptive: what a coordinated choice could achieve, not what operators will do. Every
+output says so. Prior work on water-constrained power models (NREL's ReEDS with regional water limits, and the wider
+water-energy literature) is reviewed in `prior-art.md` before any claim of novelty **[check]**.
+
+## Networks, public examples and studies
+
+- **Basin studies** use PyPSA-USA's synthetic nodal network (`tamu`), clustered fine around the basin and coarse
+  outside it. Each is built once per study with PyPSA-USA's own workflow, the way a SWAT+ or MODFLOW 6 model is
+  built outside Basin Ledger.
+  - PyPSA-USA v1.0.0 (MIT) also offers ReEDS zonal networks (`reeds`) for capacity expansion.
+  - Its generators are real EIA plants from PUDL.
+- **Tests and examples** in this repository use PyPSA's public example networks and a synthetic basin.
+- **Real networks and their results stay in study repositories.** Public outputs from a study report by reach, basin
+  or balancing authority, and don't name plants.
+
+## Rounds
+
+| Round | What | Where |
+|---|---|---|
+| P1 | `pypsa-bmi` 0.1: the wrapper, energy-balance tests, bmi-tester, CI, an example | new repo |
+| P2 | the thermal plant water user, with factors matched to the tier-1 grid component | waterledger-models |
+| P3 | the grid slot: maps, two-pass users, the `grid:` accounts, derating with a one-day lag (air temperature first if that's the decision) | Basin Ledger |
+| P4 | stream temperature in the day; derating from reach temperature and flow | Basin Ledger |
+| P5 | the first study: the Rappahannock in PJM, on a `tamu` build clustered around it | study repo |
+| P6 | water-aware dispatch, then joint optimization | wrapper option, then study |
+
+Before each round, predict the sign of its effect on the study's targets.
+
+## Decisions for Andrew
+
+- Window variables as entity × hour arrays, or hourly steps.
+- Window and look-ahead defaults (24 h and 24 h).
+- Stream temperature into the day now, or derating from air temperature first.
+- Plants outside the basin booked at tier-1 factors to `offsite:`.
+- The thermal plant type in waterledger-models (recommended) or its own package.
+- Water-aware dispatch as a wrapper option, or kept in Basin Ledger.
+- The name `pypsa-bmi`.
