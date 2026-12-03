@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 2, 2026, release 0.26.0). Built and tested on synthetic examples:
+Status (Dec 2, 2026, release 0.27.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -59,7 +59,9 @@ Status (Dec 2, 2026, release 0.26.0). Built and tested on synthetic examples:
   packages, and PEST++ IES files (Calibration);
 - a nested EPA SWMM 5 site through epaswmm-bmi 0.2, its land handed from SWAT+, its outfalls on routes into channels,
   its infiltration and seepage to MODFLOW 6, and water into its nodes on routes (A nested site: EPA SWMM 5;
-  docs/components-and-links.md, round B);
+  docs/components-and-links.md, round B); its outfalls' loads into SWAT+'s point sources, its recharge's mass into
+  MODFLOW 6's transport, its outfalls' heat at a stated temperature, and restarts that replay it (A nested site's
+  mass and heat);
 - any model alone or with others: the surface model optional, a run giving its own clock, MODFLOW 6 at its own stress
   periods under daily SWAT+, and the run's one hourly forcing by place (docs/components-and-links.md, rounds A, C, D).
 
@@ -555,7 +557,7 @@ nothing in the code depends on which kind it is.
 once, so Basin Ledger uses NextGen's geography, not its runtime. Because results are keyed to nexus ids, a Basin Ledger
 result can be handed to ngen at a nexus, as an upstream inflow.
 
-## A nested site's mass and heat (asked Dec 2, 2026; designed before the build; parts 1, 2, 4 and part 3's stated temperature built Dec 2)
+## A nested site's mass and heat (asked Dec 2, 2026; designed before the build; parts 1, 2, 4 and part 3's stated temperature built Dec 2, released in 0.27.0)
 
 Andrew (Dec 2): the site's loads and heat must reach the streams, and its scenarios branch from a warm-up. Until now
 a site's outfall loads were only booked, its water reached a point source with no heat (the stream temperature read
