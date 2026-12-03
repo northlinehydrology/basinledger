@@ -292,6 +292,7 @@ uv run python -m basinledger check examples/synthetic/sfr.toml                # 
 uv run python -m basinledger forward basin.toml parameters.csv observations.csv simulated.csv --run-folder runs
 uv run python -m basinledger run examples/synthetic/salt.toml --replay runs/flow-record   # the salt alone, from a record
 uv run python -m basinledger increments TxtInOut lower=cha1029 upper=cha0295 --out areas.csv  # areas between gages
+uv run python -m basinledger block block.toml      # a block of a finished run for Basinworks' cutaway (block.py)
 ```
 
 With `[budget] areas = "areas.csv"` in the config, the ledger gets each area's groundwater budget every day,
