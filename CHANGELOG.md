@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- Placing water users (docs/design.md, Placing water users; `placement.py`, `land.py`, `capture_map.py`): any user
+  dropped anywhere in a basin, programmatically and in bulk, on whatever models the run has. A record (a point or
+  polygon in any CRS, or none; its component and config; an online date or Basin Ledger's phases; supply `wells`,
+  `intake`, `reuse:<system>` or any route; return `sewer`, `stream`, `ground` or any route; a footprint) becomes the
+  scenario's user, its well field (active cells near the site, in a stated layer, spread apart, past a setback from
+  stream cells, split by stated weights), its intake or stream return on the nearest stream cell's channel, its return
+  to the ground, a reuse system on `effluent:<system>`, and each SWAT+ HRU's land under its footprint. What can't be
+  placed is refused with the reason, and what a record asks of a model the run lacks (wells without MODFLOW 6, an
+  intake without SWAT+, a SWMM node the run doesn't have) by the model's name. `read_table`, `place_all` and
+  `scenario_set` turn a CSV or GeoJSON into a set of scenarios; `basinledger place` does it from the command line with
+  a report. Needs `basinledger[gis]` (shapely, and pyproj for a CRS other than the grid's).
+- A placed user's land as a nested SWMM site: the footprint's impervious share, from a template with a detention pond
+  of a stated volume and release rate, or none; the rest left to the surface model; beside SWAT+, the land handed over
+  by the `[[sites]] footprint` and the run's HRU map written again without it. A scenario may now add `sites` (and a
+  `recharge_map`); such a case runs from the run's first day, not the warm-up's state, since SWAT+'s saved state holds
+  the routing a footprint changes and a restart carries the warm-up's sites only. The land is in place from that day:
+  a conversion on a date isn't built.
+- A user drawing from a SWMM site's storage unit (`swmm:<site>:<unit>` as a withdrawal; `[[sites]] withdrawals =
+  {<unit> = <minimum depth, m>}`): water held in a pond reused on site. SWMM takes the day's rate a routing step at a
+  time while the unit is above its minimum depth, never more than it holds (epaswmm-bmi's storage withdrawals, not
+  yet released); the route books requested = delivered + shortfall, the site its `withdrawal` among its outflows, and
+  the user's day is scaled by the share it got, its return held overnight. Alone, over MODFLOW 6 and beside SWAT+;
+  restarts replay it. A withdrawal from a junction, from a unit water is also put into, or with a variable routing
+  step is refused. Example `site_reuse.toml`.
+- A placed record may draw from a storage unit a site lists in `withdrawals`, or from its own land's pond
+  (`swmm:<name>:ST1`, with `detention_m3` and the land settings' `withdraw_min_depth_m`).
+- `basinledger capture`: a capture map on a steady MODFLOW 6 model, for candidate well cells, each well's water by
+  stream reach (the exchange map's channels) and other boundary, one solve per cell in its own process.
 - `basinledger block <spec.toml>`: a block of a finished run's cells for Basinworks' block cutaway (docs/design.md, A
   block of a run for the cutaway). From the run: the saved day's grid, heads and specific discharge from the face
   flows (each cell's balance checked), the flows through the top by the config's package roles, the named wells, and

@@ -1,0 +1,28 @@
+name = "synthetic-site-reuse"
+description = """The synthetic campus alone (site_alone.toml) with a user drawing its water from the campus's pond, ST1:
+water held from storms reused on site. SWMM gives the user what the pond holds above 0.05 m, a routing step at a time;
+the rest of what it asks is a shortfall, and its day is scaled by the share it got, its return held overnight. For the
+engine's tests only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/synthetic-site-reuse"
+start = 2010-01-01
+days = 60
+
+[[sites]]
+name = "campus"
+inp = "site/campus.inp"
+rain = {RG1 = "forcing:campus"}        # the run's one forcing, in place of the .inp's storm
+outfalls = {OUT1 = "outfall:creek"}
+flooding = "outfall:creek"
+withdrawals = {ST1 = 0.05}             # the pond users may draw from, down to 0.05 m [A]
+
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticUser"
+config = "small_user.toml"
+withdrawal = "swmm:campus:ST1"
+return = "outfall:plant"
+
+[forcing]                                 # hourly, from Osu_1hru's records (weather/campus.py)
+campus = "weather/campus.csv"

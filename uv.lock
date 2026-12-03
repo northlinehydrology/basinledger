@@ -76,6 +76,8 @@ dependencies = [
 
 [package.optional-dependencies]
 gis = [
+    { name = "pyproj", version = "3.7.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "pyproj", version = "3.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "shapely" },
 ]
 nextgen = [
@@ -94,8 +96,11 @@ dev = [
     { name = "bmi-tester" },
     { name = "epaswmm-bmi" },
     { name = "netcdf4" },
+    { name = "pyproj", version = "3.7.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "pyproj", version = "3.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "pytest" },
     { name = "pyyaml" },
+    { name = "shapely" },
     { name = "waterledger-models" },
 ]
 examples = [
@@ -120,6 +125,7 @@ requires-dist = [
     { name = "modflowapi", specifier = ">=0.2" },
     { name = "netcdf4", marker = "extra == 'nextgen'", specifier = ">=1.6,<1.7.5" },
     { name = "numpy", specifier = ">=1.26" },
+    { name = "pyproj", marker = "extra == 'gis'", specifier = ">=3.6" },
     { name = "pyyaml", marker = "extra == 'users'", specifier = ">=6" },
     { name = "shapely", marker = "extra == 'gis'", specifier = ">=2" },
     { name = "swatplus-bmi", specifier = ">=0.18.0" },
@@ -132,8 +138,10 @@ dev = [
     { name = "bmi-tester", specifier = ">=0.5.10" },
     { name = "epaswmm-bmi", specifier = ">=0.2" },
     { name = "netcdf4", specifier = ">=1.6,<1.7.5" },
+    { name = "pyproj", specifier = ">=3.6" },
     { name = "pytest", specifier = ">=8" },
     { name = "pyyaml", specifier = ">=6" },
+    { name = "shapely", specifier = ">=2" },
     { name = "waterledger-models", specifier = ">=3.11" },
 ]
 examples = [

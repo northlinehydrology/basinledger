@@ -8,6 +8,11 @@ differs only from the end of the warm-up. A case with no change matches the unbr
 
 The config the warm-up uses must already hold every case's MODFLOW 6 wells and SWAT+ objects (at zero), since a
 restart carries on the same models: a case changes users, rules and rates, not the models' structure.
+
+A case that changes land (``sites``: a campus's ground handed from SWAT+ to a SWMM site, placement.py and
+campus_land.py) changes SWAT+'s routing in the run's copy, which a saved SWAT+ state would overwrite. Such a case
+runs from the run's first day instead of the warm-up's state, its land in place from that day (docs/design.md,
+"Placing campuses"): it costs the warm-up's days again.
 """
 
 from __future__ import annotations
@@ -86,7 +91,7 @@ def run_case(cfg: C.ExampleConfig, state: Path, name: str, users: bool = True,
 
 SET_KEYS = {"name", "description", "example", "folder", "warm_up", "run", "compare", "scenario", "combination"}
 SCENARIO_KEYS = {"name", "description", "users", "wells", "ground", "places_of_use", "point_sources", "utilities",
-                 "scale", "remove", "rules", "transfers"}
+                 "scale", "remove", "rules", "transfers", "sites", "recharge_map"}
 UTILITY_KEYS = {"name", "sources", "shares", "losses", "leaks", "customers", "outfall", "demand", "sewered",
                 "infiltration"}
 
@@ -106,6 +111,8 @@ class Scenario:
     scale: list = field(default_factory=list)          # {user|utility, schedule: [Phase], customers}
     remove: list = field(default_factory=list)         # "user:<name>", "utility:<name>"
     rules: list = field(default_factory=list)          # raw tables
+    sites: list = field(default_factory=list)          # SiteConfig: land handed to a SWMM site (runs from day 0)
+    recharge_map: Path | None = None                   # the HRU-to-cell map with the sites' land taken out
     raw: dict = field(default_factory=dict)            # the table as written, for the fingerprint
 
 
@@ -208,6 +215,13 @@ def _scenario(path: Path, s: dict) -> Scenario:
         if not isinstance(r, str) or r.split(":", 1)[0] not in ("user", "utility") or ":" not in r:
             _refuse(path, f"{where}: remove lists \"user:<name>\" or \"utility:<name>\"; got {r!r}")
         out.remove.append(r)
+    if s.get("sites"):
+        from .coupling.swmm import site_config
+        out.sites = [site_config(path, base, x, C._path) for x in s["sites"]]
+    if "recharge_map" in s:
+        if not out.sites:
+            _refuse(path, f"{where}: recharge_map goes with sites (the HRU map less the sites' land)")
+        out.recharge_map = C._path(base, s["recharge_map"])
     for r in s.get("rules", []):
         if r.get("kind") == "drawdown_limit":
             C._cell(path, f"{where} rule {r.get('name', r['kind'])!r}", r.get("cell"))
@@ -262,6 +276,13 @@ def load_set(path: str | Path) -> ScenarioSet:
         if len(set(x["scenarios"])) != len(x["scenarios"]):
             _refuse(path, f"combination {x['name']!r}: a scenario listed twice")
         combos[x["name"]] = list(x["scenarios"])
+    if any(sc.sites for sc in scenarios.values()):
+        if "state" in wu:
+            _refuse(path, "a scenario with sites runs from the run's first day, so the warm-up must be the set's own "
+                          "(days), not a saved state")
+        if not wu.get("users", True):
+            _refuse(path, "a scenario with sites runs from the run's first day with the example's users, so the "
+                          "warm-up must run them too ([warm_up] users = true)")
     ex_folder = C.load(example).run_folder
     return ScenarioSet(
         path=path, name=c["name"], description=c.get("description", ""), example=example,
@@ -349,6 +370,14 @@ def case_config(s: ScenarioSet, case: str) -> tuple[C.ExampleConfig, dict]:
                 utilities[u["name"]] = new
                 cfg.utilities.append(new)
         cfg.rules.extend(copy.deepcopy(sc.rules))
+        for x in sc.sites:
+            if any(y.name == x.name for y in cfg.sites):
+                raise ValueError(f"{where}: scenario {sc.name!r} adds site {x.name!r}, which is already there")
+            claim(f"site:{x.name}", sc)
+            cfg.sites.append(copy.deepcopy(x))
+        if sc.recharge_map is not None:
+            claim("[recharge] map", sc)
+            cfg.recharge_map = str(sc.recharge_map)
         for x in sc.transfers:
             if any(y["name"] == x["name"] for y in cfg.transfers):
                 raise ValueError(f"{where}: scenario {sc.name!r} adds transfer {x['name']!r}, which is already there")
@@ -449,7 +478,15 @@ def case_fingerprint(s: ScenarioSet, case: str) -> str:
     members = s.members(case)
     return _digest({"warm_up": warm_up_fingerprint(s), "case": case,
                     "changes": [m.raw for m in members],
-                    "files": [_file_digest(u.config) for m in members for u in m.users]})
+                    "files": [_file_digest(u.config) for m in members for u in m.users]
+                    + [_file_digest(p) for m in members for x in m.sites
+                       for p in (x.inp, x.recharge_map, x.footprint if x.footprint != "outside" else None)]
+                    + [_file_digest(m.recharge_map) for m in members]})
+
+
+def from_first_day(s: ScenarioSet, case: str) -> bool:
+    """Whether a case runs from the run's first day, not the warm-up's state: it changes land (module docstring)."""
+    return any(m.sites for m in s.members(case))
 
 
 # ---------- the runner ----------
@@ -483,7 +520,8 @@ def _case_task(set_path: str, case: str) -> dict:
     ckpt = s.folder / "checkpoints" / case
     saved = json.loads((ckpt / "checkpoint.json").read_text()) if (ckpt / "checkpoint.json").exists() else {}
     resume = saved.get("fingerprint") == fp
-    b = Basin(cfg, run=case, users=True, restart=ckpt if resume else s.state)
+    b = Basin(cfg, run=case, users=True,
+              restart=ckpt if resume else None if from_first_day(s, case) else s.state)
     try:
         scale_systems(b, system_scales)
         while b.day < b.days:
