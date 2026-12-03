@@ -418,8 +418,13 @@ note on the coupling is `docs/basinledger-coupling.md` there.
   seepage (`[LOSSES]`) is refused beside MODFLOW 6 until it has cells. Without MODFLOW 6 any step is allowed, and
   where a unit's sum isn't what left (a variable step with a seeping pond, or a seeping conduit) the site books the
   system's term.
+- **Water drawn from a storage unit (Dec 2, 2026).** A user may draw from a storage unit the site lists in
+  `withdrawals` (each with its minimum depth): `swmm:<site>:<unit>` as its withdrawal, taken by SWMM a routing step at
+  a time while the unit is above its minimum, never more than it holds (epaswmm-bmi's storage withdrawals). What it
+  gave is the route's `delivered` and the site's `withdrawal`, the rest a `shortfall`; the user's day is scaled by
+  the share and its return held overnight, as on a SWAT+ intake (components-and-links.md, round B as built).
 - **The site's own balance**, each day: precipitation, dry-weather, groundwater, RDII and external inflow, against
-  evaporation, infiltration, seepage, snow removed, outflow, flooding, the change in storage, the water between
+  evaporation, infiltration, seepage, snow removed, outflow, flooding, withdrawals, the change in storage, the water between
   SWMM's runoff and routing clocks at midnight, and SWMM's own continuity error (`site:<name>:swmm_residual`). The pair
   closes by construction; SWMM's error is what it is, recorded, not corrected.
 - **The footprint (built Dec 1, 2026).** The site's land is SWMM's, so SWAT+ mustn't count it too. A study names,

@@ -19,6 +19,13 @@
   `recharge_map`); such a case runs from the run's first day, not the warm-up's state, since SWAT+'s saved state holds
   the routing a footprint changes and a restart carries the warm-up's sites only. The land is in place from that day:
   a conversion on a date isn't built.
+- A user drawing from a SWMM site's storage unit (`swmm:<site>:<unit>` as a withdrawal; `[[sites]] withdrawals =
+  {<unit> = <minimum depth, m>}`): water held in a pond reused on site. SWMM takes the day's rate a routing step at a
+  time while the unit is above its minimum depth, never more than it holds (epaswmm-bmi's storage withdrawals, not
+  yet released); the route books requested = delivered + shortfall, the site its `withdrawal` among its outflows, and
+  the user's day is scaled by the share it got, its return held overnight. Alone, over MODFLOW 6 and beside SWAT+;
+  restarts replay it. A withdrawal from a junction, from a unit water is also put into, or with a variable routing
+  step is refused. Example `site_reuse.toml`.
 - `basinledger capture`: a capture map on a steady MODFLOW 6 model, for candidate well cells, each well's water by
   stream reach (the exchange map's channels) and other boundary, one solve per cell in its own process.
 
