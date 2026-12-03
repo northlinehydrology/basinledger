@@ -658,6 +658,9 @@ class Basin:
             self._part("the water systems' mass", lambda: self._systems_mass(cfg, swat_dir))
         if self.sites:
             self._part("the sites' mass", self._sites_mass)
+        self._site_loads = {}   # (point source, constituent) -> the sites' passed accounts on it
+        if any(site.cfg.loads for site in self.sites):
+            self._part("the sites' loads into SWAT+", lambda: self._sites_loads(L))
         if self._land_cfg and self.transport:
             self._part("[[land]]", self._land_users_check)
             for sp in self.transport:
@@ -982,6 +985,60 @@ class Basin:
                              "surface model with its own: every model runs on the run's one forcing, so give "
                              "rain = {<gage> = \"swatplus\"} or \"forcing:<place>\" ([forcing])")
 
+    def _sites_loads(self, L):
+        """The sites' ``loads`` (docs/design.md, Outfall loads into SWAT+'s point sources): each site's checked, each
+        outfall's load paired with what went on to SWAT+ and what didn't, and each point source's constituent with
+        the sites' loads on it and with what SWAT+ carried."""
+        for site in self.sites:
+            if site.cfg.loads:
+                self._site_loads_check(site, L)
+        for (ps, x), passed in self._site_loads.items():
+            a = f"point_source:{ps}:{x}:"
+            L.pair(a + "from_sites:kg", passed)
+            L.pair(a + "set:kg", a + "from_sites:kg")
+            L.pair(a + "set:kg", a + "received:kg", rtol=FLOAT32)
+
+    def _site_loads_check(self, site, L):
+        """A site's ``loads``: each mapped pollutant SWMM's, each constituent one SWAT+ takes on a point source and no
+        [transport] species carries, and an outfall on a point source to take them."""
+        from .coupling.swmm import POINT_SOURCE_LOADS, RECALL_ONLY
+        s, k = site.cfg, f"site:{site.name}:"
+        if self.swat is None:
+            raise ValueError(f"site {s.name}: loads go into SWAT+'s point sources, and the run has no SWAT+")
+        unknown = [p for p in s.loads if p not in site.pollutants]
+        if unknown:
+            raise ValueError(f"site {s.name}: loads names pollutants {unknown}, which SWMM's .inp doesn't have "
+                             f"({site.pollutants or 'none'})")
+        carried = {x: sp for sp, x in self._ps_species.items()}
+        for p, (x, _) in s.loads.items():
+            if site.pollutant_units.get(p) == "#/L":
+                raise ValueError(f"site {s.name}: loads {p} is in counts (#/L), and SWAT+'s {x} is a mass")
+            if x in RECALL_ONLY:
+                raise ValueError(f"site {s.name}: loads {p} = {x}: SWAT+'s point sources carry {x} in their recall "
+                                 f"records, but swatplus-bmi can't set it (point_source_water_{x}__mass_flow_rate); "
+                                 f"only {', '.join(POINT_SOURCE_LOADS)} for now, and {x} is swatplus-bmi's to add")
+            if x not in POINT_SOURCE_LOADS:
+                raise ValueError(f"site {s.name}: loads {p} = {x}: SWAT+ takes {', '.join(POINT_SOURCE_LOADS)} from "
+                                 "a site's outfalls (its salt model's ions go through [salt]'s own point-source "
+                                 "accounting, not built for sites)")
+            if x in carried:
+                raise ValueError(f"site {s.name}: loads {p} = {x}, and [transport.{carried[x]}] carries {x} into "
+                                 f"SWAT+'s point sources already: give the site species = {{{carried[x]} = \"{p}\"}} "
+                                 "so its mass goes with the transport's (a point source's load is set once a day)")
+            if not self.sw.has(f"point_source_water_{x}__mass_flow_rate"):
+                raise ValueError(f"site {s.name}: loads {p} = {x}: the installed swatplus-bmi offers no "
+                                 f"point_source_water_{x}__mass_flow_rate")
+        points = {o: kind(r)[1] for o, r in s.outfalls.items() if kind(r)[0] == "swat:point_source"}
+        if not points:
+            raise ValueError(f"site {s.name}: loads go into SWAT+'s point sources, and none of its outfalls drains to "
+                             f"one ({s.outfalls})")
+        for o in site.outfalls:
+            for p, (x, _) in s.loads.items():
+                a = k + f"outfall:{o}:{p}:"
+                L.pair(a + "kg", [a + "passed:kg", a + "not_passed:kg"])
+                if o in points:
+                    self._site_loads.setdefault((points[o], x), []).append(a + "passed:kg")
+
     def _site_rain(self, s) -> tuple[dict[str, np.ndarray], float | None]:
         """A site's rain from the run's one forcing (coupling/swmm.py, "The rain"): each gage's hourly rates, m s-1
         (days, 24), for SWMM to take as its gages' series; and, beside SWAT+, the mm a day the rain may differ from
@@ -1054,6 +1111,16 @@ class Basin:
                 L.enter(k + "rain:bound", site.rain_bound[0] + site.rain_bound[1] * d.rain_set)
         for (o, p), kg in d.loads.items():
             L.enter(k + f"outfall:{o}:{p}:kg", kg)
+            if p in s.loads:   # into SWAT+'s point source, the mapped share (docs/design.md, Outfall loads)
+                x, share = s.loads[p]
+                route = s.outfalls[o]
+                on = kind(route)[0] == "swat:point_source"
+                passed = share * kg if on else 0.0
+                L.enter(k + f"outfall:{o}:{p}:passed:kg", passed)
+                L.enter(k + f"outfall:{o}:{p}:not_passed:kg", kg - passed)
+                if on:
+                    by = self._site_point.setdefault(x, {})
+                    by[route] = by.get(route, 0.0) + passed
         if d.terms["flooding"]:
             if s.flooding is None:
                 raise AssertionError(f"site {site.name}: {d.terms['flooding']:.3f} m3 flooded with no route")
@@ -1456,6 +1523,27 @@ class Basin:
             if site.map is not None:
                 for sp in self.transport:
                     self._recharge_mass_senders.setdefault(sp, []).append(f"transport:{sp}:site:{site.name}:recharge:sent")
+
+    def _site_point_loads(self, L):
+        """The sites' loads on SWAT+'s point sources, before its day: the sites' kg as the day's rate."""
+        names = list(self.sw.names(S.POINT))
+        for x in sorted({x for _, x in self._site_loads}):
+            kg = {p: self._site_point.get(x, {}).get(f"swat:point_source:{p}", 0.0) for p in names}
+            self.sw.set(f"point_source_water_{x}__mass_flow_rate", np.array([kg[p] / DAY for p in names]))
+            for p in names:
+                if (p, x) in self._site_loads:
+                    a = f"point_source:{p}:{x}:"
+                    L.enter(a + "from_sites:kg", kg[p])
+                    L.enter(a + "set:kg", kg[p])   # set as kg[p] / DAY, kg s-1 for the day
+
+    def _site_point_received(self, L):
+        """What each point source carrying sites' loads carried that day, as SWAT+ read it from its recall record."""
+        names = list(self.sw.names(S.POINT))
+        for x in sorted({x for _, x in self._site_loads}):
+            got = dict(zip(names, self.sw.get(f"point_source_water_{x}__mass_flow_rate") * DAY))
+            for (p, x2) in self._site_loads:
+                if x2 == x:
+                    L.enter(f"point_source:{p}:{x}:received:kg", float(got[p]))
 
     def _point_add(self, sp: str, route: str, kg: float, m3: float):
         self._point_kg.setdefault(sp, {})[route] = self._point_kg.get(sp, {}).get(route, 0.0) + kg
@@ -2462,6 +2550,7 @@ class Basin:
         self._uses = {}
         self._ground_kg = {}  # species -> ground route -> kg sent to it today (users' returns, systems' septic and leaks)
         self._point_kg, self._point_m3 = {}, {}  # species -> point source route -> the reported kg and its water
+        self._site_point = {}  # SWAT+ constituent -> point source route -> the sites' kg into it today (loads)
         self._land_kg = {}  # species -> land route -> kg onto the fields today
         for u, wu in self.users:
             use = wu.advance_day(d)
@@ -2683,6 +2772,8 @@ class Basin:
         """The surface model's day, and what reads it the same day: steps 4 of ``step``."""
         if self._ps_species:
             self._point_source_loads(L)
+        if self._site_loads:
+            self._site_point_loads(L)
         rt.apply_swat()
         if self._land_cfg and self.transport:  # the mass with the water onto the fields (after it: see the method)
             self._land_mass_today(L)
@@ -2704,6 +2795,8 @@ class Basin:
                 L.enter(f"transport:{sp}:gw_soil:due", soil)
         self.swat.update()
         rt.read_swat()
+        if self._site_loads:
+            self._site_point_received(L)
         if self._land_cfg and self.surface:
             self._land_mass_read(L)
         for tr in self.transfers.values():

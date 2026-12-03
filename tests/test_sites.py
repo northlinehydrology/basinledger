@@ -164,7 +164,7 @@ def test_two_campuses_over_modflow_alone(libmf6):
     cfg = load(ALONE)
     east = C.load(CAMPUSES).sites[1]
     cfg.sites.append(dataclasses.replace(east, outfalls={"OUT1": "outfall:creek"}, flooding="outfall:creek",
-                                         footprint=None))
+                                         footprint=None, loads={}))
     t = run(cfg, 30).ledger.table()
     assert_sites_close(t, ("campus", "east"))
     np.testing.assert_allclose(t["recharge:received"], t["site:campus:recharge:sent"] + t["site:east:recharge:sent"],

@@ -13,6 +13,14 @@
   the end of its log (`sites/<name>/worker.log`); workers are finalized with the run, killed at exit if still alive,
   and exit by themselves when the driver is gone. Two sites' footprints on one HRU beyond its area are refused at
   start-up, naming both. New example `campuses.toml`: two campuses on Osu_1hru's cha01.
+- Outfall loads into SWAT+'s point sources without transport (docs/design.md, "Outfall loads into SWAT+'s point
+  sources without transport"): `[[sites]] loads` maps a SWMM pollutant to `no3` or `solp`, with the share of its mass
+  that is the constituent [A], for a run where no `[transport]` species carries it (a SWAT+ daily and MODFLOW 6
+  monthly study). Each day that share of each outfall's load on a point source is set with its water; each outfall's
+  load is paired with what went on and what didn't, and each point source's constituent with the sites' loads and
+  with what SWAT+ carried. Loads on a constituent a transport species carries are refused, naming the species to map
+  the pollutant to, so a point source's load is never set twice. Sediment and organic N and P are refused by name
+  (swatplus-bmi can't set them). The `campuses.toml` east campus passes its nitrate and 40% of its phosphorus.
 
 ## 0.28.0 (2026-12-03)
 

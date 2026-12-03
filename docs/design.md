@@ -466,8 +466,8 @@ note on the coupling is `docs/basinledger-coupling.md` there.
   - the footprint under a NextGen replay (the footprint's share of its catchment's output taken off afterward: an
     approximation, undecided);
   - sites under a NextGen replay;
-  - outfall loads into SWAT+'s point sources (swatplus-bmi takes nitrate and soluble phosphorus; the mapping from
-    SWMM's pollutants is a study's choice);
+  - sediment and organic N and P from a site's outfalls into SWAT+ (swatplus-bmi sets only nitrate, soluble
+    phosphorus and salt ions on a point source);
   - a site's outfall into another site's node (below).
 
 ### Several sites, each in a process of its own (designed and built Dec 2, 2026, for the Little River study; ported to 0.28.0 Dec 3)
@@ -629,6 +629,46 @@ nothing in the code depends on which kind it is.
 **ngen.** NextGen's own framework runs one model per catchment. SWAT+ and MODFLOW 6 each solve their whole domain at
 once, so Basin Ledger uses NextGen's geography, not its runtime. Because results are keyed to nexus ids, a Basin Ledger
 result can be handed to ngen at a nexus, as an upstream inflow.
+
+### Outfall loads into SWAT+'s point sources without transport (designed and built Dec 2, 2026; ported to 0.28.0 Dec 3)
+
+A site's outfalls carry SWMM's pollutants (runoff quality, construction sediment). Where an outfall drains to a SWAT+
+point source, the loads a study maps go into SWAT+ with the water, the same day. 0.27.0 passes a site's mass into a
+point source through a `[transport]` species (`species`, A nested site's mass and heat); `loads` is for a run with no
+transport species on the constituent, such as a SWAT+ daily and MODFLOW 6 monthly study, where transport isn't
+built.
+
+- **What SWAT+ takes.** swatplus-bmi 0.18.0 sets a point source's day's load for nitrate (`no3`) and soluble
+  phosphorus (`solp`), `point_source_water_<x>__mass_flow_rate` in kg s-1, and for the salt ions of SWAT+'s salt
+  model. Sediment, organic N and P, ammonium, nitrite, CBOD and the rest are in SWAT+'s recall records but not
+  settable through swatplus-bmi: mapped, they're refused by name, saying it's swatplus-bmi's to add. Salt ions go
+  through salt.py's own point-source accounting and aren't built for sites yet.
+- **The mapping**, per site, a declared choice: `loads = {<SWMM pollutant> = "<constituent>"}`, or
+  `{constituent = "solp", share = 0.4}` where only part of the pollutant's mass is the constituent (phosphorus
+  dissolved, nitrogen as N in nitrate modeled as NO3) [A]. SWAT+'s no3 is nitrate as N and its solp phosphorus as P,
+  so `share` says how the pollutant's mass becomes the constituent's.
+- **The ledger**, every day:
+  - `site:<n>:outfall:<o>:<p>:kg`, SWMM's load (as before), is paired with what went on: `...:<p>:passed:kg` (to
+    SWAT+'s constituent) and `...:<p>:not_passed:kg` (the rest of a share; the whole load of an outfall on an
+    `outfall:` or `offsite:` route, booked as leaving);
+  - each point source and constituent: `point_source:<ps>:<x>:from_sites:kg` is paired with the sum of the sites'
+    `passed` accounts on it and with `point_source:<ps>:<x>:set:kg` (what Basin Ledger set, as kg s-1 for the
+    day), and `set` with `point_source:<ps>:<x>:received:kg`, SWAT+'s recall object's mass that day read back
+    (`point_source_water_<x>__mass_flow_rate` after the day; SWAT+'s 4-byte reals, so `FLOAT32`).
+- **Beside `[transport]`, never twice.** A point source's load of a constituent is set once a day. Where a transport
+  species carries the constituent into SWAT+'s point sources, its loads are set from every sender's mass, a site's
+  through `species`; `loads` on that constituent is refused at start-up, naming the species to map the pollutant to
+  instead. `loads` on a constituent no species carries (soluble P beside transport's nitrate) runs beside it.
+- **Refused at start-up:** a mapped pollutant SWMM's .inp doesn't have; a constituent SWAT+ doesn't take, or that the
+  installed swatplus-bmi doesn't offer; a pollutant in counts (`#/L`); two pollutants on one constituent at one site;
+  a share outside (0, 1]; loads at a site with no outfall on a SWAT+ point source; loads in a run without SWAT+;
+  loads on a constituent a transport species carries.
+- **Tested** (`tests/test_site_loads.py`): every refusal; the east campus's nitrate and 40% of its phosphorus into its
+  point source on cha01 for 40 days, each outfall's load, each link and SWAT+'s carried mass closing every day; two
+  campuses' nitrate on one point source; the water identical to the byte with and without loads; loads on transport's
+  constituent refused, and soluble P passed beside transport's nitrate, both closing.
+- **Flooded water** carries no loads into SWAT+: epaswmm-bmi gives no mass with it. Its mass is in SWMM's own quality
+  balance (the report), not the ledger.
 
 ## A nested site's mass and heat (asked Dec 2, 2026; designed before the build; parts 1, 2, 4 and part 3's stated temperature built Dec 2, released in 0.27.0)
 
