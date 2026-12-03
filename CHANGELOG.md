@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `basinledger block <spec.toml>`: a block of a finished run's cells for Basinworks' block cutaway (docs/design.md, A
+  block of a run for the cutaway). From the run: the saved day's grid, heads and specific discharge from the face
+  flows (each cell's balance checked), the flows through the top by the config's package roles, the named wells, and
+  for a coupled run SWAT+'s soil, channels, reservoirs, water balance, nitrate in recharge and the ledger's daily
+  series. From the spec: the box, the geometry, the gage panels, the views and the study's words. On the Nov 30
+  sketch's Rappahannock block the page's data came out identical, apart from the stations used and rounding.
 - Stream temperature and the basin balance read SWAT+'s connections by id, for names of any width. `temperature.py`
   built each channel's name as `cha{id:03d}` and its routing unit as `"rtu" + name[3:]`, and `balance.py`'s channel
   inflow used the same `03d` names; a project with other widths (the Virginia study's `cha0075`, `rtu00010`) lost its

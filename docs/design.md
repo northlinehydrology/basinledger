@@ -4383,6 +4383,60 @@ the ledger closes.
 on the synthetic foreign model and then a published model; then stress periods and restarts; then solutes. Each a
 minor release with tests.
 
+## A block of a run for the cutaway (asked Dec 2, 2026, for Basinworks' block cutaway; built)
+
+*Andrew, Dec 2, 2026: integrate the visualization work, definitely the cutaway; then, build the extractor.*
+
+Basinworks' block cutaway (its design 0009) draws a box of a coupled run's cells cut open along a line: the land, the
+layers and the water table on the cut's face, and dots moving at the water's own speed. It reads a **block file**
+(`block.json` and `block.npz`, its contract in Basinworks' `block.py`). Reading a run is Basin Ledger's business, so the
+extractor is here: `basinledger block <spec.toml>` (`block.py`). It changes nothing in the run.
+
+**From the run.**
+- *Groundwater:* the grid, the saved day's heads (the last by default), specific yield, and specific discharge at each
+  cell centre from the saved face flows. That is the mean of a cell's two opposite faces over the face's saturated
+  area. The top face of layer 1 carries the flows through the top, so water leaving to a river leaves upward. Each
+  cell's flows must balance, and the largest residual is written into the block (`source`). An extraction stops above
+  1e-3 m3/day.
+- *Package roles from the config:* `[groundwater_to_soil] package` is the link up into SWAT+'s soil and `[exchange]
+  drains` the springs. Any other DRN package is a drain outside the surface model. Every RIV package is a river, and
+  the river stage is the exchange's river package's input stage.
+- *Wells:* the `[[wells]]`, named. A user's numbered wells share a name.
+- *SWAT+:* each cell's soil depth and percolation travel time from soils.sol and the HRUs' ground on the cells. The
+  channels' mean flow, flow-weighted sediment, nitrate and total P over the years channel_sd_yr.txt printed, and their
+  mean speed by Manning's equation in SWAT+'s bankfull rectangle [A]. The network to the outlet; the reservoirs as
+  lake cells, each matched to its reservoir by location (the distance is kept as `off_cells`). The basin's yearly
+  water balance, and nitrate in recharge by aquifer unit through the routing units. Each cell's nearest weather
+  station, and those stations' rain.
+- *Daily, from the ledger:* each drawn channel's and each lake's exchange with the aquifer, the recharge handed to
+  MODFLOW 6, and the printed gage channels' flow over their mean across the channel years [A].
+
+**From the modeller,** in the spec: what the run doesn't hold. That is the box, the grid's coordinate system, the
+geometry (channel lines, the outline of the area the study is about, gages, observation wells: GeoJSON, in lon/lat or
+model metres), display names for wells, the gage chart's panels as sums of channels and of observed columns, the views
+to go to, and the study's words.
+
+**Checked against the sketch (Dec 2, 2026).** The Nov 30 sketch's Rappahannock block was written once by the sketch's
+own scripts and once by this extractor from the base run and its config. The data the page draws came out identical:
+- every groundwater and soil array, the cuts, budgets, pumped cells and rates;
+- all 434 channels with their lines and numbers;
+- the lakes, and the 421 drawn channels' daily exchange.
+
+The page's static drawing at the default view was identical pixel for pixel, except the rain strip's reworded title.
+The differences are the station set (123 stations that some cell has as its nearest, against the sketch's lon/lat
+rectangle of 132), rounding in the daily ratios (2e-6 relative), and names: the extractor trims trailing spaces and
+takes display names from the spec. The run's data never leaves the modeller's machine.
+
+**Tests** (`tests/test_block.py`, with libmf6). A small three-layer model run through libmf6:
+- every cell's flows balance;
+- with no other boundary, the block's flows through the top, its wells and its storage add to nothing;
+- the package roles follow the config;
+- the vertical flux under the river follows the river's exchange;
+- a box names its wells in its own cells;
+- the command line writes a block.
+
+SWAT+'s small parsers are checked against values worked by hand (Manning's speed, a soil's travel time).
+
 ## Examples and private studies
 
 - **Synthetic** (`examples/synthetic`, built): SWAT+'s bundled Osu_1hru project (10 ha, 2010–2023), with three
