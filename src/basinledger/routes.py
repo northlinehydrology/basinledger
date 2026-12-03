@@ -10,7 +10,9 @@ A route is a string naming a source or sink:
     land:<name>                   water put on SWAT+'s fields, HRUs by weight, some of it running off ([[land]];
                                   swatplus-bmi 0.15.0's irrigation applied from outside)
     swmm:<site>:<node>            water into a node of a SWMM site (discharge; docs/components-and-links.md, the
-                                  SWMM node port): a user's return to a storm sewer, a pond, a channel
+                                  SWMM node port): a user's return to a storm sewer, a pond, a channel; or, from a
+                                  storage unit the site lists in ``withdrawals``, a user's withdrawal (water reused
+                                  from a pond), taken while the unit is above its minimum depth
     outfall:<name>                recorded in the ledger only (discharge)
     offsite:<name>                water from or to outside the basin, recorded in the ledger only (either way)
 
@@ -25,6 +27,11 @@ over its next routing step, so a day's volume is the request less half a step ti
 is still on its way at midnight is booked (``route:<r>:carried``, requested = delivered + carried) and held to that
 bound, |q - q yesterday| x ROUTING_STEP / 2 (``carried_excess`` stays zero); over a run that ends at a rate of zero
 it sums to zero.
+
+A withdrawal from a storage unit is asked as a rate the same way, and SWMM takes it while the unit is above its
+minimum depth (epaswmm-bmi, a routing step at a time). What it took is delivered, the rest a shortfall
+(``requested`` = ``delivered`` + ``shortfall``); the half step SWMM's change of rate takes to come in can make a day's
+shortfall less than zero by at most |q - q yesterday| x ROUTING_STEP / 2 (``ramp_excess`` stays zero).
 """
 
 from __future__ import annotations
@@ -73,6 +80,7 @@ class Router:
         # SWMM sites by name, once the driver has them; each node route's rate yesterday, m3 s-1
         self.sites: dict | None = None
         self.swmm_rate: dict[str, float] = defaultdict(float)
+        self.swmm_out: set[str] = set()   # node routes users draw from (withdrawals), not put water into
 
     def check(self, route: str):
         if route in self.groups:  # booked as one route: requested, and delivered over its cells
@@ -104,6 +112,9 @@ class Router:
                 self.ledger.pair(r + "requested", r + "delivered", rtol=FLOAT32)
             elif k == "well" and self.stepped:  # what was asked today is pumped now or held for the period's end
                 self.ledger.pair(r + "requested", [r + "delivered", r + "held_change"])
+            elif k == "swmm" and route in self.swmm_out:  # what the storage unit gave, and what it couldn't
+                self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"])
+                self.ledger.zero(r + "ramp_excess")
             elif k == "swmm":  # what SWMM took today, and what its ramp left on the way at midnight
                 self.ledger.pair(r + "requested", [r + "delivered", r + "carried"])
                 self.ledger.zero(r + "carried_excess")
@@ -291,8 +302,16 @@ class Router:
             if r.startswith("swmm:"):
                 site, _ = self._swmm_node(r)
                 by_site[site.name].append(r)
+        for r in sorted(self.swmm_out & self.used):
+            site, _ = self._swmm_node(r)
+            node = kind(r)[1].split(":")[1]
+            if node not in site.cfg.withdrawals:
+                raise ValueError(f"route {r!r}: users draw only from the storage units site {site.name} lists in "
+                                 "withdrawals (with each one's minimum depth); it lists "
+                                 f"{sorted(site.cfg.withdrawals)}")
         for name, routes in by_site.items():
             site = self.sites[name]
+            routes = [r for r in routes if r not in self.swmm_out]
             if site.own_inflows:
                 raise ValueError(f"site {name}: its .inp has external inflows of its own ([INFLOWS]) and routes "
                                  f"{routes} put water in: SWMM reports external inflow for the whole system only, so "
@@ -303,22 +322,39 @@ class Router:
                                  "half the step, and SWMM reports external inflow for the whole system only")
 
     def apply_swmm(self, site):
-        """Before the site's day: each node route's request as its node's inflow rate for the day (kept by the site
-        for a restart's replay)."""
-        rates = {}
+        """Before the site's day: each node route's request as its node's inflow rate for the day, and each
+        withdrawal's as its storage unit's withdrawal rate (both kept by the site for a restart's replay)."""
+        rates, out = {}, {}
         for r in self._swmm_routes(site):
+            if r in self.swmm_out:
+                node = kind(r)[1].split(":")[1]
+                k = site.storages.index(node)
+                out[k] = out.get(k, 0.0) + self.req.get(r, 0.0) / DAY
+                continue
             _, i = self._swmm_node(r)
             rates[i] = rates.get(i, 0.0) + self.req.get(r, 0.0) / DAY
         site.set_inflows(rates)
+        site.set_withdrawals(out)
 
-    def read_swmm(self, site, external: float):
+    def read_swmm(self, site, external: float, withdrawn: dict[str, float] | None = None):
         """After the site's day: what each node route delivered. One route: SWMM's external inflow (its system's,
         all of which is the routes'). Several (a fixed step): each one's request less half the step times its change
         of rate; their sum is held to SWMM's external inflow."""
-        routes = self._swmm_routes(site)
+        L = self.ledger
+        withdrawn = withdrawn or {}
+        for r in [r for r in self._swmm_routes(site) if r in self.swmm_out]:
+            want = self.req.get(r, 0.0)
+            got = withdrawn.get(kind(r)[1].split(":")[1], 0.0)
+            change = want / DAY - self.swmm_rate[r]
+            L.enter(f"route:{r}:requested", want)
+            L.enter(f"route:{r}:delivered", got)
+            L.enter(f"route:{r}:shortfall", want - got)
+            L.enter(f"route:{r}:ramp_excess",
+                    max(got - want - abs(change) * site.routing_step / 2.0 * (1 + 1e-9) - 1e-9, 0.0))
+            self.swmm_rate[r] = want / DAY
+        routes = [r for r in self._swmm_routes(site) if r not in self.swmm_out]
         if not routes:
             return
-        L = self.ledger
         total = 0.0
         for r in routes:
             want = self.req.get(r, 0.0)

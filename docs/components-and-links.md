@@ -427,7 +427,7 @@ pins to it, only when that makes sense against the Rappahannock study.
 ## Round B as built: into SWMM (Dec 1, 2026, `universal-driver`)
 
 - A route `swmm:<site>:<node>` takes a day's water into a SWMM node: a user's return, a utility's outfall (a
-  withdrawal from a node is refused). Before the site's day its node's inflow is set to the request over the day;
+  withdrawal was refused here; since Dec 2, 2026 a user may draw from a storage unit the site lists, below). Before the site's day its node's inflow is set to the request over the day;
   after it, the route books what SWMM took and what its ramp left on the way at midnight (`routes.Router.apply_swmm`,
   `read_swmm`). The route's syntax is checked when it is named, its site and node once the site exists.
 - epaswmm-bmi reports external inflow for the system only, not per node. So:
@@ -448,6 +448,16 @@ pins to it, only when that makes sense against the Rappahannock study.
   its bound; with a fixed step, exactly half a step times the change and zero over the run; two routes refused with a
   variable step and closing on SWMM's total with a fixed one; a missing node, a withdrawal, the .inp's own inflows
   refused; the rule acting the day after the outfall ran high; depths in the outputs.
+- **Drawing from a storage unit (Dec 2, 2026).** A user's withdrawal `swmm:<site>:<unit>` from a storage unit the site
+  lists in `withdrawals = {<unit> = <minimum depth, m>}`: water held in a pond reused on site. Before the site's day
+  the request is the unit's withdrawal rate (epaswmm-bmi's `storage_water__withdrawal_volume_flow_rate`); SWMM takes it
+  a routing step at a time while the unit is above its minimum depth, never more than it holds. The route books
+  `requested` = `delivered` + `shortfall` (`ramp_excess`, the half step a change of rate takes, stays zero); the site
+  books `withdrawal` among its outflows, so its balance closes; the user's day is scaled by the share it got and its
+  return held overnight, as a user's on a SWAT+ intake. Junctions are refused (they hold almost no water), as is a
+  unit water is also put into (SWMM books a node's lateral flow net), and a variable routing step. Works with the
+  site alone, over MODFLOW 6 and beside SWAT+, and a restart replays the withdrawals set. Example
+  `examples/synthetic/site_reuse.toml`; tests `tests/test_site_withdrawal.py`.
 - Not yet: rules setting model inputs directly. A rule acts on water through a user's controls, as here; a transfer
   from any source route to a `swmm:` node, scheduled by a rule, is the next step there.
 

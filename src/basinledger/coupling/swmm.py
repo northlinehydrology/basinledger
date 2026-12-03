@@ -28,6 +28,8 @@ The config, one ``[[sites]]`` table per site::
     species = {nitrate = "NO3"}                      # the SWMM pollutant (MG/L or UG/L) carrying each species
     recharge_concentration = {nitrate = 0.002}       # kg m-3 in its infiltration and seepage [A], with transport
     temperature = 18.0                               # its outfalls' water, C, or 12 monthly values [A]
+    withdrawals = {ST1 = 0.3}                        # storage units users may draw from (swmm:<site>:<unit>),
+                                                     #   each with its minimum depth, m
 
 **Its mass and heat** (docs/design.md, A nested site's mass and heat). Each day each outfall on a
 ``swat:point_source:`` route adds its SWMM load of each mapped species to the point source's load, so SWAT+ carries it
@@ -108,12 +110,13 @@ class SiteConfig:
     species: dict[str, str] = field(default_factory=dict)        # Basin Ledger species -> the SWMM pollutant carrying it
     recharge_concentration: dict[str, float] = field(default_factory=dict)  # species -> kg m-3 in its recharge [A]
     temperature: list[float] | None = None  # the outfalls' water, C: 12 monthly values (one given is all months) [A]
+    withdrawals: dict[str, float] = field(default_factory=dict)  # storage unit -> minimum depth (m) users draw to
 
 
 def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     """A [[sites]] entry. ``resolve(base, p)`` turns a configured path into a full one (config._path)."""
     known = {"name", "inp", "outfalls", "flooding", "recharge_map", "area_rtol", "area_check", "footprint", "rain",
-             "rain_atol", "species", "recharge_concentration", "temperature"}
+             "rain_atol", "species", "recharge_concentration", "temperature", "withdrawals"}
     where = f"{path}: site {s.get('name')!r}"
     if set(s) - known:
         raise ValueError(f"{where}: unknown keys {sorted(set(s) - known)}")
@@ -152,10 +155,14 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
         if not isinstance(months, list) or len(months) not in (1, 12) or not all(_number(t) for t in months):
             raise ValueError(f"{where}: temperature is the outfalls' water in C: one value, or 12 monthly values")
         temperature = [float(t) for t in months] * (12 if len(months) == 1 else 1)
+    wd = s.get("withdrawals", {})
+    if not isinstance(wd, dict) or not all(_number_at_least_0(v) for v in wd.values()):
+        raise ValueError(f"{where}: withdrawals is a table of storage unit = its minimum depth (m), 0 or more")
     return SiteConfig(s["name"], resolve(base, s["inp"]), dict(s["outfalls"]), s.get("flooding"),
                       resolve(base, s["recharge_map"]) if s.get("recharge_map") else None, rtol,
                       fp if fp in (None, "outside") else resolve(base, fp), dict(rain), float(atol),
-                      dict(species), {k: float(v) for k, v in conc.items()}, temperature)
+                      dict(species), {k: float(v) for k, v in conc.items()}, temperature,
+                      {k: float(v) for k, v in wd.items()})
 
 
 def _number(v) -> bool:
@@ -190,12 +197,13 @@ class SiteDay:
     terms: dict[str, float]                       # the site's balance, below
     recharge: np.ndarray = field(default_factory=lambda: np.zeros(0))  # m3 per mapped object
     rain_set: float = 0.0                         # m3 of rain set on the subcatchments, where the run gives it
+    withdrawn: dict[str, float] = field(default_factory=dict)  # storage unit -> m3 its users took
 
 
 # the site's balance, all m3 for the day: what comes in, and where it goes
 INFLOWS = ("precipitation", "dry_weather_inflow", "groundwater_inflow", "rdii_inflow", "external_inflow")
-OUTFLOWS = ("evaporation", "infiltration", "exfiltration", "snow_removed", "outflow", "flooding", "storage_change",
-            "between_surface_and_drainage", "swmm_residual")
+OUTFLOWS = ("evaporation", "infiltration", "exfiltration", "snow_removed", "outflow", "flooding", "withdrawal",
+            "storage_change", "between_surface_and_drainage", "swmm_residual")
 
 
 class SwmmSite:
@@ -278,6 +286,7 @@ class SwmmSite:
         self.map: AreaMap | None = None
         self._prev = self._cumulative_residuals()
         self.inflows_set: list[dict[int, float]] = []   # each day's node inflow rates as set, for a restart's replay
+        self.withdrawals_set: list[dict[int, float]] = []  # each day's storage withdrawal rates as set, the same
 
     # ---------- restarts: the site replayed (docs/design.md, A nested site's mass and heat, part 4) ----------
     def set_inflows(self, rates: dict[int, float]):
@@ -287,6 +296,15 @@ class SwmmSite:
             self.bmi.set_value_at_indices(INPUT_INFLOW, np.array([i]), np.array([q]))
         self.inflows_set.append(dict(rates))
 
+    def set_withdrawals(self, rates: dict[int, float]):
+        """The day's withdrawal rate (m3 s-1) asked of each storage unit a route draws from (its index among the
+        storage units), set before its day and kept; SWMM takes it while the unit is above its minimum depth."""
+        if rates:
+            from epaswmm_bmi import INPUT_WITHDRAWAL
+            for k, q in rates.items():
+                self.bmi.set_value_at_indices(INPUT_WITHDRAWAL, np.array([k]), np.array([q]))
+        self.withdrawals_set.append(dict(rates))
+
     def inp_hash(self) -> str:
         return hashlib.sha256(self.cfg.inp.read_bytes()).hexdigest()
 
@@ -295,7 +313,8 @@ class SwmmSite:
         gage's hourly rain as set so far (arrays)."""
         days = len(self.inflows_set)
         meta = {"inp_sha256": self.inp_hash(), "days": days,
-                "inflows": [[[int(i), float(q)] for i, q in d.items()] for d in self.inflows_set]}
+                "inflows": [[[int(i), float(q)] for i, q in d.items()] for d in self.inflows_set],
+                "withdrawals": [[[int(k), float(q)] for k, q in d.items()] for d in self.withdrawals_set]}
         return meta, {g: r[:days] for g, r in self.rain.items()}
 
     def replay(self, meta: dict):
@@ -305,8 +324,10 @@ class SwmmSite:
             raise ValueError(f"site {self.name}: its .inp ({self.cfg.inp}) changed since the state was saved; a "
                              "restart replays the site's warm-up, which would be another site's")
         b = self.bmi
-        for day, rates in enumerate(meta["inflows"]):
+        withdrawals = meta.get("withdrawals") or [[] for _ in meta["inflows"]]
+        for day, (rates, wd) in enumerate(zip(meta["inflows"], withdrawals)):
             self.set_inflows({int(i): float(q) for i, q in rates})
+            self.set_withdrawals({int(k): float(q) for k, q in wd})
             b.update_until(min((day + 1) * DAY, b.get_end_time()))
         self._prev = self._cumulative_residuals()
 
@@ -346,6 +367,20 @@ class SwmmSite:
             raise ValueError(f"site {cfg.name}: rain gives gages {sorted(self.rain)}, not all of SWMM's "
                              f"{self.gages}: one forcing, so every gage or none")
         self._gage_area = self.gage_area()
+        if cfg.withdrawals:  # storage units users draw from (routes.py, a swmm: withdrawal)
+            from epaswmm_bmi import bmi as eb
+            if not hasattr(eb, "INPUT_WITHDRAWAL"):
+                raise ValueError(f"site {cfg.name}: withdrawals need epaswmm-bmi with storage withdrawals (0.3.0)")
+            unknown = [n for n in cfg.withdrawals if n not in self.storages]
+            if unknown:
+                raise ValueError(f"site {cfg.name}: withdrawals from {unknown}, which aren't SWMM storage units "
+                                 f"({self.storages}); a junction holds almost no water")
+            if self.variable_step:
+                raise ValueError(f"site {cfg.name}: withdrawals step with SWMM's routing step, which must be fixed "
+                                 "(VARIABLE_STEP 0)")
+            for n, floor in cfg.withdrawals.items():
+                k = b.get_object_index(eb.INPUT_FLOOR, n)
+                b.set_value_at_indices(eb.INPUT_FLOOR, np.array([k]), np.array([floor]))
 
     # ---------- recharge ----------
     def map_cells(self, node_of, cell_area: np.ndarray):
@@ -447,8 +482,13 @@ class SwmmSite:
         # the system's own terms where the units' differ, so the site still closes on SWMM's error
         t["swmm_residual"] += (exfil_system - t["exfiltration"]) + (infil_system - t["infiltration"])
         self._prev = res
+        withdrawn = {}
+        if self.cfg.withdrawals:  # what users took from the storage units, out of SWMM's outflow (epaswmm-bmi)
+            w = self._value("storage_water__withdrawal_volume" + m)
+            withdrawn = {st: float(v) for st, v in zip(self.storages, w)}
+        t["withdrawal"] = sum(withdrawn.values())
         recharge = np.concatenate([infil, exfil])
-        return SiteDay(out, loads, t, recharge, rain_set)
+        return SiteDay(out, loads, t, recharge, rain_set, withdrawn)
 
     def state(self, day: SiteDay | None = None) -> dict[str, float]:
         """What rules and outputs read at the pause after a day: each outfall's and the flooding's volume that day

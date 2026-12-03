@@ -407,6 +407,19 @@ docs/design.md, "Scenarios of water users"):
 basinledger scenarios examples/synthetic/scenarios/data_centers.toml --workers 2
 ```
 
+Water users can be placed from a table (CSV or GeoJSON: a point or a polygon in any CRS, the user's component, its
+online date or phases, supply and return, footprint) into a set of scenarios, on whatever models the run has: the
+placer puts wells in active cells near the site, snaps an intake or outfall to the nearest stream cell's channel,
+works out the SWAT+ HRUs' land under the footprint, and refuses what can't be placed, with the reason. A footprint's
+impervious land can go to a nested SWMM site from a template, with or without detention. `basinledger capture` maps,
+for candidate well cells on a steady model, the share of a well's water each stream reach gives (docs/design.md,
+"Placing water users"):
+
+```bash
+basinledger place users.csv --example basin.toml --crs EPSG:5070 --component my.module:UserBmi --out placed.toml
+basinledger capture steady_model/ cells.csv --rate 1000 --reaches maps/rivers.csv --workers 8 --out capture.csv
+```
+
 ![Drawdown in the synthetic example](https://raw.githubusercontent.com/northlinehydrology/basinledger/main/docs/figures/synthetic-drawdown.png)
 
 *The synthetic example: SWAT+'s Osu_1hru recharge drives a small MODFLOW 6 aquifer, and a synthetic user pumps one

@@ -794,9 +794,12 @@ class Basin:
                        variables=u.variables or None, constituents=u.constituents,
                        report=u.report or None)
         wu.inputs = self._forcing(u, comp)  # after initialize, when a component's inputs are known
-        if kind(u.withdrawal)[0] == "swmm":
-            raise ValueError(f"user {u.name}: withdrawal from {u.withdrawal}: a SWMM node takes water in (a return); "
-                             "drawing from one isn't built")
+        if kind(u.withdrawal)[0] == "swmm":  # from a storage unit the site lists in withdrawals (checked once built)
+            if u.withdrawal in [x.returns for x in self.cfg.users] + [
+                    r for x in self.cfg.utilities for r in [x.get("outfall")] if r]:
+                raise ValueError(f"user {u.name}: withdrawal from {u.withdrawal}, which water is also put into; SWMM "
+                                 "books a node's lateral flow net, so the two can't be told apart")
+            self.router.swmm_out.add(u.withdrawal)
         for route in (u.withdrawal, u.returns):
             k, name = kind(route)
             if k == "utility":
@@ -811,7 +814,7 @@ class Basin:
         if back == "land" and supply not in ("well", "swat:place_of_use", "utility"):
             raise ValueError(f"user {u.name}: water onto the land comes from a well, an intake or a water system, "
                              f"not {u.withdrawal}")
-        if supply in ("swat:place_of_use", "utility") or back == "land":
+        if supply in ("swat:place_of_use", "utility", "swmm") or back == "land":
             # (a return to the land is held overnight whatever its supply: its mass is the delivered water's, known
             # only after the models' day; docs/design.md, Mass through the human-system routes, part 4)
             # the intake's or the system's delivery is known only after the models' day, and the return enters them
@@ -985,7 +988,7 @@ class Basin:
         """Run a site to the day's end and book it: outfalls and flooding on their routes, the rest in the ledger."""
         rt.apply_swmm(site)
         d = site.advance_day(self.day)
-        rt.read_swmm(site, d.terms["external_inflow"])
+        rt.read_swmm(site, d.terms["external_inflow"], d.withdrawn)
         self._site_state[site.name] = site.state(d)
         for st in site.storages:  # each storage unit's depth at the day's end, for the outputs
             self.series.setdefault(f"site:{site.name}:depth:{st}", []).append(
@@ -1591,14 +1594,14 @@ class Basin:
                 asked, got = L.today(r + "requested"), L.today(r + "delivered")
                 self._user_share(L, u, min(got / asked, 1.0) if asked > 0 else 1.0)
 
-    def _held_returns(self, L, rt):
+    def _held_returns(self, L, rt, kinds=("swat:place_of_use",)):
         """After SWAT+'s day, each user drawing from a SWAT+ intake: the share of its withdrawal delivered scales its
         day (consumption, gain, storage, return and the return's loads and heat, as a withdrawal limit does), what it
         didn't get is unmet, and its return is held overnight, to leave tomorrow. So no user returns water its intake
         never delivered (the Virginia study's Lake Pelham intake returned 829,326 m3 of the 8,697 it got, Nov 25,
         2026)."""
         for u, _ in self.users:
-            if u.name not in self._held or kind(u.withdrawal)[0] != "swat:place_of_use":
+            if u.name not in self._held or kind(u.withdrawal)[0] not in kinds:
                 continue
             r = f"route:{u.withdrawal}:"
             asked, got = L.today(r + "requested"), L.today(r + "delivered")
@@ -2453,6 +2456,8 @@ class Basin:
         self._site_cells = []  # (site, m3 per cell) of today's recharge, for the mass that goes with it
         for site in self.sites:
             self._site_day(site, L, rt)
+        if self._held:  # users drawing from a site's storage unit: their day at the share it gave
+            self._held_returns(L, rt, ("swmm",))
 
         # 4. the surface model (SWAT+ live, or the next day of a NextGen run), where the run has one
         if self.swat is not None:

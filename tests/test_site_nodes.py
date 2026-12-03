@@ -7,7 +7,7 @@ junction J3, and a rule reading the campus's outfall.
 - With a fixed routing step the water on the way is exactly half a step times the change, so over a run that ends at a
   rate of zero it sums to zero. With a variable step it is booked as SWMM took it, within the bound.
 - Several routes into one site need a fixed step; the .inp's own external inflows beside routes, a node SWMM doesn't
-  have, and a withdrawal from a node are refused.
+  have, and a withdrawal from a junction are refused.
 - A rule reads the site's state at the end of yesterday, and each storage unit's depth goes to the outputs.
 """
 
@@ -131,10 +131,12 @@ def test_a_node_swmm_doesnt_have_is_refused():
         start(cfg, "site-no-node").finalize()
 
 
-def test_a_withdrawal_from_a_node_is_refused():
+def test_a_withdrawal_from_a_junction_is_refused():
+    """A user draws only from a storage unit the site lists in withdrawals (test_site_withdrawal.py)."""
     cfg = load()
     cfg.users[0].withdrawal = "swmm:campus:J3"
-    with pytest.raises(ValueError, match="drawing from one isn't built"):
+    cfg.users[0].returns = "outfall:plant"
+    with pytest.raises(ValueError, match="draw only from the storage units"):
         start(cfg, "site-withdraw").finalize()
 
 
