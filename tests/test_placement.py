@@ -449,6 +449,39 @@ def test_a_land_case_runs_from_the_first_day(swatplus, basin_ctx, tmp_path):
     assert "site:u1:outflow" not in b
 
 
+
+def test_two_records_with_land_in_one_scenario(swatplus, basin_ctx, tmp_path):
+    """Two records with land grouped in one scenario: a site each, each in its own worker, each footprint its own
+    impervious land, and both sites' water reaching cha01."""
+    pytest.importorskip("epaswmm_bmi")
+    from basinledger import attribution as A
+    from basinledger import land as L
+    c, _ = basin_ctx
+    rows = []
+    for i, col in ((1, 28), (2, 33)):
+        x, y = c.xc[20 * c.grid.ncol + col], c.yc[20 * c.grid.ncol + col]
+        rows.append(_row(name=f"u{i}", x=x, y=y, area_m2=4000, supply="wells", impervious=0.6, detention_m3=150,
+                         release_m3s=0.005, group="pair", **{"return": "stream:cha01"}))
+    placed, refused = P.place_all([P.record(r) for r in rows], c, _rules(well_count=1))
+    assert not refused and not P.overlaps(placed)
+    land = L.Land.for_example(BASIN, tmp_path / "land", c, days=30)
+    s = P.scenario_set(placed, BASIN, "pair", base=tmp_path, folder=RUNS / "placement-pair", by="group",
+                       warm_up={"days": 10}, run={"days": 30}, land=land)
+    sc = s["scenario"][0]
+    assert [x["name"] for x in sc["sites"]] == ["u1", "u2"]
+    for x in sc["sites"]:
+        assert sum(float(r["area_m2"]) for r in csv.DictReader(open(x["footprint"]))) == pytest.approx(0.6 * 4000,
+                                                                                                    rel=1e-6)
+    path = P.write_set(s, tmp_path / "set.toml")
+    loaded = SC.load_set(path)
+    SC.run_set(path, workers=2, fresh=True, log=lambda m: None)
+    t = A.read_case(loaded.folder / "cases" / "pair")["ledger"]
+    for u in ("u1", "u2"):
+        assert np.nansum(t[f"site:{u}:outflow"]) > 0
+        assert np.nansum(t[f"route:swat:point_source:{u}_storm:delivered"]) == pytest.approx(
+            np.nansum(t[f"site:{u}:outflow"]) + np.nansum(t[f"site:{u}:flooding"]), rel=1e-6)
+
+
 # ---------- capture map ----------
 
 def _steady(ws):

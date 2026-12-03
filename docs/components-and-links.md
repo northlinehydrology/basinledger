@@ -84,7 +84,7 @@ Four slots, each holding zero or one model, except users, which hold any number:
 |---|---|---|
 | surface | SWAT+ (live, swatplus-bmi) or a NextGen replay | `[swatplus]` or `[nextgen]` |
 | groundwater | MODFLOW 6 (one model, or several coupled in one simulation) | `[modflow6]` |
-| sites | SWMM through epaswmm-bmi (one per process) | `[[sites]]` |
+| sites | SWMM through epaswmm-bmi, each site in a worker process of its own | `[[sites]]` |
 | users | any water-user BMI component | `[[users]]` |
 
 Utilities stay accounting (`chain.py`), not a model. The driver keeps `self.swat`, `self.sw` and `self.mf6`, any of

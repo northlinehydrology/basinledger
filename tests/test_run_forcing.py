@@ -193,7 +193,7 @@ def test_site_alone_takes_all_the_rain():
     t = b.ledger.table()
     k = "site:campus:"
     hourly = Hourly(CAMPUS).hours("precipitation", dt.date(2010, 1, 1), 60).sum(axis=1)
-    area = b.sites[0]._gage_area["RG1"]                   # SWMM's own, 32,500 m2 to its unit conversions
+    area = b.sites[0].gage_area()["RG1"]                  # SWMM's own, 32,500 m2 to its unit conversions
     assert area == pytest.approx(AREA, rel=1e-6)
     np.testing.assert_allclose(t[k + "rain:set"], hourly / 1000 * area, rtol=1e-12)
     np.testing.assert_allclose(t[k + "precipitation"], t[k + "rain:set"], rtol=1e-9, atol=1e-9)

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.29.0 (2026-12-03)
+
+- Several SWMM sites in a run (docs/design.md, "Several sites, each in a process of its own"): each `[[sites]]` entry
+  runs in a worker process of its own (`coupling/site_worker.py`), since swmm-toolkit holds one model per process.
+  Each day the driver sends every site its day, node inflows and storage withdrawals at once and books their answers
+  in the config's order, so the sites run side by side. A site in a worker gives the same numbers as 0.28.0's
+  in-process site, to the byte (the golden references of the five site examples), and a site beside others books
+  what it books alone. A save asks each worker for what its site's replay needs, and a restart replays each site in
+  its worker, so a run with several sites restarts as the unbroken run, to the byte. A refusal or a SWMM error in a
+  worker is raised in the driver as itself; a worker that dies stops the run with the site, the day, its exit code and
+  the end of its log (`sites/<name>/worker.log`); workers are finalized with the run, killed at exit if still alive,
+  and exit by themselves when the driver is gone. Two sites' footprints on one HRU beyond its area are refused at
+  start-up, naming both. New example `campuses.toml`: two campuses on Osu_1hru's cha01.
+- Outfall loads into SWAT+'s point sources without transport (docs/design.md, "Outfall loads into SWAT+'s point
+  sources without transport"): `[[sites]] loads` maps a SWMM pollutant to `no3` or `solp`, with the share of its mass
+  that is the constituent [A], for a run where no `[transport]` species carries it (a SWAT+ daily and MODFLOW 6
+  monthly study). Each day that share of each outfall's load on a point source is set with its water; each outfall's
+  load is paired with what went on and what didn't, and each point source's constituent with the sites' loads and
+  with what SWAT+ carried. Loads on a constituent a transport species carries are refused, naming the species to map
+  the pollutant to, so a point source's load is never set twice. Sediment and organic N and P are refused by name
+  (swatplus-bmi can't set them). The `campuses.toml` east campus passes its nitrate and 40% of its phosphorus.
+- Placing water users: a scenario's records with land now become a SWMM site each (`land.Land.scenario_parts`), each in
+  its own worker process, where 0.28.0 refused more than one. Overlapping footprints are still refused by
+  `scenario_set`, and land on one HRU beyond its area by the driver.
+
 ## 0.28.0 (2026-12-03)
 
 - Placing water users (docs/design.md, Placing water users; `placement.py`, `land.py`, `capture_map.py`): any user
