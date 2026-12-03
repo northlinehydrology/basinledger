@@ -1,4 +1,5 @@
-"""Stream temperature: a reach heat balance after a coupled run (Andrew, Nov 6, 2026: "yes I like that").
+"""Stream temperature: a reach heat balance (Andrew, Nov 6, 2026: "yes I like that"), each day during a coupled run
+(``Stepper``, Dec 3, 2026) or after it (``stream_temperature``); both run the same day, ``reach_day``.
 
 Each reach, each day, upstream first:
 
@@ -25,7 +26,9 @@ Each reach, each day, upstream first:
    0.001 C (as ``ch_temp``); the heat that floor adds is returned too (ice isn't modelled). A loss to the aquifer
    leaves at the mixed temperature and doesn't change it.
 
-It reads the run's SWAT+ outputs and the ledger, and needs SWAT+ to print ``lsunit_wb`` daily (``print_daily``).
+During the run it reads the models' values in memory and the day's ledger (``Stepper``; swatplus-bmi 0.20.0). After
+the run it reads SWAT+'s printed outputs and ``ledger.csv``, and needs SWAT+ to print ``lsunit_wb`` and
+``channel_sd`` daily (``print_daily``); they agree to the printed files' rounding (tests/test_temperature_in_run.py).
 """
 
 from __future__ import annotations
@@ -335,7 +338,7 @@ HEAT = ("in_J", "exchanged_J", "out_J", "floor_J")
 
 def reach_day(R: Reaches, coef: Coefficients, d: dt.date, weather: dict, tave_on: dict, t_gw: dict, lat: dict,
               flow: dict, lsu_day: dict, gw: dict, seep_before: dict, returns: dict) -> dict:
-    """Every reach on day ``d``, upstream first.
+    """Every reach on day ``d``, upstream first: the one day both the after-run module and the stepper run.
 
     ``weather[station]``: tmax, tmin (C), slr (MJ m-2), hmd (a fraction), wnd (m/s); ``tave_on[station](date)``: the
     mean air temperature that day, for ``ch_temp``'s lags; ``t_gw[station]``: groundwater's temperature, C;
@@ -404,7 +407,7 @@ def stream_temperature(run: str | Path, coef: Coefficients | None = None) -> dic
     """Each channel's outflow temperature each day of a finished run (``run`` holds ``swatplus/`` and
     ``outputs/ledger.csv``), from SWAT+'s printed files. Returns {"dates": [...], "channels": [...], "temperature":
     array days x channels, C, "swat_ch_temp": SWAT+'s own ch_temp result for comparison, "sources": volumes by
-    source, m3}."""
+    source, m3}. ``Stepper`` computes the same during the run, from the models' values in memory."""
     coef = coef or Coefficients()
     run = Path(run)
     swat = run / "swatplus"
@@ -481,6 +484,171 @@ def stream_temperature(run: str | Path, coef: Coefficients | None = None) -> dic
 
 
 LSU_COLUMNS = ("precip", "snofall", "snomlt", "surq_gen", "latq")  # what the heat balance reads of lsunit_wb, mm
+
+
+# swatplus-bmi's reads the stepper takes: the HRUs' day (0.20.0's three, and the generated reads of the printed
+# hru_wb columns for precipitation and snowfall), the channels' flows and the gages' records
+RUNOFF = "land_surface_water__runoff_rate"           # m s-1, surq_gen
+LATERAL = "soil_water__lateral_flow_rate"            # m s-1, latq
+MELT = "snowpack__melt_rate"                         # m s-1, snomlt
+HRU_READS = {"surq_gen": (RUNOFF, 86400000.0), "latq": (LATERAL, 86400000.0), "snomlt": (MELT, 86400000.0),
+             "precip": ("hru_wb:precip", 1.0), "snofall": ("hru_wb:snofall", 1.0)}   # to mm a day
+QIN = "channel_water__volume_inflow_rate"
+QOUT = "channel_water__volume_outflow_rate"
+GAGES = {"tmax": ("tmp", "atmosphere_bottom_air__max_of_temperature", 1.0),
+         "tmin": ("tmp", "atmosphere_bottom_air__min_of_temperature", 1.0),
+         "slr": ("slr", "land_surface_radiation~incoming~shortwave__energy_flux", 0.0864),  # W m-2 to MJ m-2 d-1
+         "hmd": ("hmd", "atmosphere_bottom_air_water~vapor__relative_saturation", 1.0),
+         "wnd": ("wnd", "atmosphere_bottom_air_flow__speed", 1.0)}
+
+
+class Stepper:
+    """Stream temperature during the run: ``reach_day`` each day, after MODFLOW 6, from the models' values in
+    memory, where ``stream_temperature`` reads SWAT+'s printed files after the run.
+
+    At start-up it reads the project's files once, as ``stream_temperature`` does: the channels, the routing units'
+    HRUs and their shares (``ls_unit.def`` and ``.ele``), the routing, each station's gage files. From the gage
+    files it takes the days before the run, for ``ch_temp``'s 2-, 5- and 10-day lags on the first days, and
+    groundwater's temperature (``Coefficients.gw_temperature``, or the station's mean over its files' days [A]).
+
+    Each day it reads, after SWAT+ and MODFLOW 6 have stepped:
+    - each HRU's surface runoff, lateral flow, snowmelt, precipitation and snowfall (swatplus-bmi 0.20.0), summed to
+      the routing units by each HRU's share of the unit's area, which is what SWAT+ prints in ``lsunit_wb``;
+    - each channel's inflow and outflow;
+    - each gage's record for the day (a gage SWAT+ generates humidity for takes ``humidity_if_generated`` [A]);
+    - the ledger's groundwater into each channel (``exchange:<c>:applied``), yesterday's drain seepage
+      (``exchange:<c>:seepage``) and users' returns through point sources with their heat
+      (``route:swat:point_source:<p>:delivered``, ``:heat_m3C``).
+
+    It books the day's heat, summed over the reaches, as ``temperature:reaches:<term>`` (J relative to 0 C), paired
+    so the ledger holds in + exchanged + floor = out every day, and refuses a day on which any reach's own terms
+    don't close. ``temperature`` holds the day's outflow temperature of each channel, which rules read the next
+    day."""
+
+    def __init__(self, swat_dir: Path, sw, start: dt.date, coef: Coefficients | None = None,
+                 saved: dict | None = None):
+        self.coef = coef or Coefficients()
+        self.sw = sw
+        missing = [v for v, _ in HRU_READS.values() if not sw.has(v)] + [v for v in (QIN, QOUT) if not sw.has(v)]
+        if missing:
+            raise ValueError(f"stream temperature during the run reads {', '.join(missing)}, which this swatplus-bmi "
+                             "doesn't have: it needs swatplus-bmi 0.20.0 or later")
+        swat_dir = Path(swat_dir)
+        self.R = reaches(swat_dir)
+        stations, self.t_gw, self.lat = _station_files(swat_dir, self.R, self.coef)
+        # the routing units' HRUs on swatplus-bmi's hru grid, each with its share of the unit's area
+        hrus = {h: i for i, h in enumerate(sw.names(RUNOFF))}
+        units = [u for u, parts in self.R.lsu_hrus.items() if parts]
+        self.units = units
+        self.W = np.zeros((len(units), len(hrus)))
+        for k, u in enumerate(units):
+            for h, frac in self.R.lsu_hrus[u]:
+                if h not in hrus:
+                    raise ValueError(f"routing unit {u}: HRU {h} isn't on swatplus-bmi's hru grid")
+                self.W[k, hrus[h]] += frac
+        chans = self.R.channels
+        self.ch = np.array([sw.names(QOUT).index(c) for c in chans])
+        self.ch_in = np.array([sw.names(QIN).index(c) for c in chans])
+        # each station's gage on each record's grid, by the gage file weather-sta.cli names
+        self.gage = {}
+        for st in stations:
+            files = self.R.files[st]
+            g = {}
+            for key, (kind, var, _) in GAGES.items():
+                fname = files.get(kind, "sim")
+                if fname in ("sim", "null"):
+                    if kind != "hmd":
+                        raise ValueError(f"station {st!r}: SWAT+ generates its {kind}; the heat balance needs a series")
+                    g[key] = None
+                    continue
+                names = sw.names(var)
+                if fname not in names:
+                    raise ValueError(f"station {st!r}: gage {fname!r} isn't on swatplus-bmi's {kind} grid")
+                g[key] = names.index(fname)
+            self.gage[st] = g
+        n_lag = max(self.coef.sno_lag, self.coef.surf_lag, self.coef.lat_lag)
+        if saved is not None:
+            self.history = {st: {dt.date.fromisoformat(d): t for d, t in h.items()} for st, h in saved["history"].items()}
+            self.seep_before = dict(saved["seepage"])
+            self.temperature = dict(saved["temperature"])
+            self.rows = [list(r) for r in saved["rows"]]
+        else:  # the days before the run, from the gage files, for the lags on the first days
+            self.history = {}
+            for st, w in stations.items():
+                days = [start - dt.timedelta(days=k) for k in range(1, n_lag)]
+                self.history[st] = {d: 0.5 * (w["days"][d]["tmax"] + w["days"][d]["tmin"])
+                                    for d in days if d in w["days"]}
+            self.seep_before = {}
+            self.temperature = {}
+            self.rows = []
+        self.n_lag = n_lag
+
+    def declare(self, L):
+        """The day's heat terms, summed over the reaches, paired in the ledger."""
+        k = "temperature:reaches:"
+        L.pair(k + "out_J", [k + "in_J", k + "exchanged_J", k + "floor_J"], rtol=1e-9)
+
+    def _weather(self) -> dict:
+        used = {GAGES[k][1] for g in self.gage.values() for k, i in g.items() if i is not None}
+        got = {var: self.sw.get(var) for var in used}  # a record no station has a gage for isn't on swatplus-bmi
+        out = {}
+        for st, g in self.gage.items():
+            w = {}
+            for key, (_, var, f) in GAGES.items():
+                w[key] = self.coef.humidity_if_generated if g[key] is None else float(got[var][g[key]]) * f
+            out[st] = w
+        return out
+
+    def day(self, L, d: dt.date) -> dict:
+        """Day ``d``, after SWAT+ and MODFLOW 6. Returns {channel: (heat balance, sources)}."""
+        R, sw = self.R, self.sw
+        weather = self._weather()
+        for st, w in weather.items():
+            self.history[st][d] = 0.5 * (w["tmax"] + w["tmin"])
+        tave_on = {st: h.get for st, h in self.history.items()}
+        per_unit = {k: self.W @ (sw.get(var) * f) for k, (var, f) in HRU_READS.items()}
+        lsu_day = {u: {k: float(v[i]) for k, v in per_unit.items()} for i, u in enumerate(self.units)}
+        q_in, q_out = sw.get(QIN)[self.ch_in], sw.get(QOUT)[self.ch]
+        flow = {c: (float(q_in[j]), float(q_out[j])) for j, c in enumerate(R.channels)}
+        gw = {c: L.today(f"exchange:{c}:applied") for c in R.channels}
+        returns = {}
+        for name, c in R.links.points.items():
+            v = L.today(f"route:swat:point_source:{name}:delivered", math.nan)
+            if not v > 0:
+                continue
+            h = L.today(f"route:swat:point_source:{name}:heat_m3C", math.nan)
+            vol, heat = returns.get(c, (0.0, 0.0))
+            returns[c] = (vol + v, heat + h)
+        res = reach_day(R, self.coef, d, weather, tave_on, self.t_gw, self.lat, flow, lsu_day, gw, self.seep_before,
+                        returns)
+        tot = dict.fromkeys(HEAT, 0.0)
+        bad = []
+        for c, (r, _) in res.items():
+            if abs(r["in_J"] + r["exchanged_J"] + r["floor_J"] - r["out_J"]) > 1e-9 * max(abs(r["out_J"]), 1.0):
+                bad.append(c)
+            for k in HEAT:
+                tot[k] += r[k]
+        if bad:
+            raise AssertionError(f"{d}: the heat balance doesn't close in {', '.join(bad[:5])}")
+        for k, v in tot.items():
+            L.enter(f"temperature:reaches:{k}", v)
+        self.seep_before = {c: L.today(f"exchange:{c}:seepage") for c in R.channels}
+        self.temperature = {c: res[c][0]["t_out"] for c in R.channels}
+        self.rows.append([d.isoformat(), *(self.temperature[c] for c in R.channels)])
+        for st, h in self.history.items():  # only the lags' days are kept
+            for old in [x for x in h if (d - x).days >= self.n_lag - 1]:
+                del h[old]
+        return res
+
+    def state(self) -> dict:
+        return {"history": {st: {x.isoformat(): t for x, t in h.items()} for st, h in self.history.items()},
+                "seepage": self.seep_before, "temperature": self.temperature, "rows": self.rows}
+
+    def result(self) -> dict:
+        """The run's temperatures so far, as ``stream_temperature`` gives them (dates, channels, temperature)."""
+        return {"dates": [r[0] for r in self.rows], "channels": self.R.channels,
+                "temperature": np.array([r[1:] for r in self.rows], float).reshape(len(self.rows),
+                                                                                   len(self.R.channels))}
 
 
 def write(result: dict, path: str | Path):

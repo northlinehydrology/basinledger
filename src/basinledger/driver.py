@@ -124,6 +124,7 @@ def add_et_leaves_mass(cfg: C.ExampleConfig, ws: Path) -> list[str]:
 
 class Basin:
     areas = area_budget = None  # [budget] areas (budget.py): none without the section, and in a replay (no flow solved)
+    stream_temperature = None  # [outputs] temperature: the reach heat balance during the run (temperature.Stepper)
     _record_rel = 0.0  # a replay's record precision (replay.Precision.rel): 0 in a run and from a float64 record
 
     def __init__(self, cfg: C.ExampleConfig, run: str = "base", users: bool = True, days: int | None = None,
@@ -634,6 +635,11 @@ class Basin:
             self._part(f"transfer {x['name']}", lambda x=x: self._add_transfer(x, held_t.get(x["name"], 0.0), L))
         self.pools = OP.pools(swat_dir) if swat_dir is not None else {}
         self.restricted = {}  # system -> its classes behind a restriction
+        # stream temperature during the run ([outputs] temperature = true): the reach heat balance each day after
+        # MODFLOW 6, from the models' values in memory (temperature.Stepper)
+        self.stream_temperature = None
+        if cfg.outputs.get("temperature"):
+            self._part("[outputs] temperature", lambda: self._stream_temperature(swat_dir, saved))
         self.rules = []
         for r in cfg.rules:
             self._part(f"rule {r.get('name', r['kind'])}", lambda r=r: self._add_rule(r, users, users_by_name))
@@ -688,6 +694,8 @@ class Basin:
             for c in self._river_objects(cfg.rivers):
                 self.series[f"baseflow:{c}"] = []
         self.series.update({f"head:{n}": [] for n, _ in self.out_heads})
+        if self.stream_temperature is not None:  # each output channel's outflow temperature, C
+            self.series.update({f"temperature:{c}": [] for c in self.out_channels})
         for sp in self.salt:  # each output channel's concentration (mg/L) and conductance (uS/cm)
             self.series.update({f"{sp}_mg_l:{c}": [] for c in self.out_channels})
         if self.salt and cfg.salt_conductance is not None:
@@ -724,6 +732,17 @@ class Basin:
             msg = e.args[0] if isinstance(e, KeyError) and e.args else str(e)
             self._problems.append(msg if msg.startswith(where) else f"{where}: {msg}")
             return None
+
+    def _stream_temperature(self, swat_dir, saved):
+        """``[outputs] temperature = true``: the reach heat balance during the run (temperature.Stepper)."""
+        from .temperature import Stepper
+        if self.cfg.outputs["temperature"] is not True:
+            raise ValueError(f"[outputs] temperature is true or left out; got {self.cfg.outputs['temperature']!r}")
+        if swat_dir is None:
+            raise ValueError("[outputs] temperature reads SWAT+'s channels and HRUs; the surface model isn't SWAT+")
+        self.stream_temperature = Stepper(swat_dir, self.sw, self.start,
+                                          saved=saved.get("temperature") if saved else None)
+        self.stream_temperature.declare(self.ledger)
 
     def _hru_water(self, cfg, swat_dir, saved):
         """``[outputs] recirculation = true``: each HRU's percolation, groundwater into the soil and where the soil's
@@ -2557,7 +2576,13 @@ class Basin:
         if self._land_cfg and self.transport:
             self._land_hold(L)
 
-        # 6. outputs and checks
+        # 6. stream temperature, after MODFLOW 6: the day's reach heat balance from the values in memory
+        if self.stream_temperature is not None:
+            self.stream_temperature.day(L, today)
+            for c in self.out_channels:
+                self.series[f"temperature:{c}"].append(self.stream_temperature.temperature[c])
+
+        # 7. outputs and checks
         q = self.sw.get(S.QOUT) if self._ch_index or self._nexus else None  # a project of HRUs only has no channels
         for c, i in self._ch_index.items():
             self.series[f"flow:{c}"].append(float(q[i]))
@@ -3290,6 +3315,7 @@ class Basin:
             **({"routing_fix": self.cfg.routing_fix} if self.cfg.routing_fix is not None else {}),
             **({"sites": sites} if sites else {}),
             **({"hru_water": self.hru_water.state()} if getattr(self, "hru_water", None) is not None else {}),
+            **({"temperature": self.stream_temperature.state()} if self.stream_temperature is not None else {}),
         }))
 
     # ---------- outputs ----------
@@ -3378,6 +3404,9 @@ class Basin:
             self.hru_water.write(out / HRU_FILE)
         if getattr(self, "river_floors", None):
             self._write_stage_floors(out / "stage_floor.csv")
+        if self.stream_temperature is not None:  # every channel's outflow temperature, each day (temperature.py)
+            from .temperature import write as write_temperature
+            write_temperature(self.stream_temperature.result(), out / "temperature.csv")
         (out / "summary.json").write_text(json.dumps(summary, indent=2))
         return out
 

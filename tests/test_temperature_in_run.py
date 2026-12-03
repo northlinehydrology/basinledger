@@ -1,0 +1,220 @@
+"""Stream temperature during the run (temperature.Stepper; round T1 of the power design, Dec 3, 2026).
+
+The reach heat balance runs each day after MODFLOW 6 from the models' values in memory: the HRUs' runoff, lateral
+flow and snowmelt (swatplus-bmi 0.20.0) summed to routing units, the channels' flows, the gages' records and the day's
+ledger. ``stream_temperature`` computes the same after the run from SWAT+'s printed files. Both call ``reach_day``.
+
+Parity, without a tolerance on temperature (Dec 3, 2026): the two differ only where SWAT+'s printed files round what
+it holds in memory. ``lsunit_wb`` prints mm to 3 decimals (``f12.3``) and ``channel_sd`` 4 significant digits. On a
+nearly dry day that matters: on the two-way run's 2010-02-24 the channel takes 5.6e-7 m3/s, the unit's runoff of
+0.00048 mm prints as 0.000, and 0.048 m3 of runoff at 3.4 C moves the reach 0.18 C. So the test holds:
+1. every input that isn't printed (groundwater, seepage, returns, groundwater's temperature) identical, the air
+   temperature lags and the weather to SWAT+'s 4-byte records, and the printed ones within half a unit of the last
+   digit printed;
+2. with the printed ``lsunit_wb`` and ``channel_sd`` values in place of memory's, the stepper's inputs give the
+   after-run temperatures to 1e-5 C (measured: 1.4e-6, from the gage files' decimals against the 4-byte records).
+"""
+
+from __future__ import annotations
+
+import csv
+import datetime as dt
+from decimal import Decimal
+
+import numpy as np
+import pytest
+
+import basinledger.temperature as T
+from basinledger import config as C
+from basinledger.driver import Basin
+from conftest import ROOT, RUNS
+
+pytestmark = pytest.mark.slow
+
+DAYS = 730
+FLOAT32 = 2.0 ** -23
+
+
+def config(example, **outputs):
+    cfg = C.load(ROOT / "examples" / "synthetic" / example)
+    cfg.run_folder = RUNS
+    cfg.outputs = dict(cfg.outputs, temperature=True, **outputs)
+    return cfg
+
+
+def run(cfg, tag, days=DAYS):
+    b = Basin(cfg, run=tag, days=days)
+    b.run()
+    b.write_outputs()
+    out = b.stream_temperature.result(), b.ledger.table(), b.series
+    b.finalize()
+    return out
+
+
+def printed(path, cols):
+    """{date: {name: {column: the printed text}}} from a SWAT+ daily file."""
+    lines = path.read_text().splitlines()
+    head = lines[1].split()
+    out = {}
+    for ln in lines[3:]:
+        f = ln.split()
+        if not f or not f[0].isdigit():
+            continue
+        d = dt.date(int(f[3]), 1, 1) + dt.timedelta(days=int(f[0]) - 1)
+        out.setdefault(d, {})[f[head.index("name")]] = {c: f[head.index(c)] for c in cols}
+    return out
+
+
+def within_print(got: float, text: str) -> bool:
+    """``got`` rounds to the printed number: within half a unit of its last digit (and SWAT+'s 4-byte sums)."""
+    d = Decimal(text)
+    half = Decimal(1).scaleb(d.as_tuple().exponent) / 2
+    return abs(Decimal(got) - d) <= half * Decimal("1.0001") + abs(d) * Decimal("1e-6")
+
+
+@pytest.fixture(scope="module", params=["two_way.toml", "surface.toml"])
+def parity(request, swatplus):
+    """The example run with stream temperature on, then the after-run module on its files; ``reach_day``'s inputs
+    and temperatures from both, day by day."""
+    example = request.param
+    tag = "temperature-in-run-" + example.split(".")[0]
+    seen = {"in": {}, "after": {}}
+    who = ["in"]
+    plain = T.reach_day
+
+    def spy(R, coef, d, weather, tave_on, t_gw, lat, flow, lsu_day, gw, seep, returns):
+        out = plain(R, coef, d, weather, tave_on, t_gw, lat, flow, lsu_day, gw, seep, returns)
+        seen[who[0]][d] = {"weather": weather, "t_gw": dict(t_gw), "flow": flow, "lsu": lsu_day, "gw": dict(gw),
+                           "seep": dict(seep), "returns": dict(returns), "lat": lat,
+                           "lags": {s: [f(d - dt.timedelta(days=k)) for k in range(10)] for s, f in tave_on.items()},
+                           "T": {c: r["t_out"] for c, (r, _) in out.items()},
+                           "sources": {c: p for c, (_, p) in out.items()}}
+        return out
+    mp = pytest.MonkeyPatch()
+    mp.setattr(T, "reach_day", spy)
+    try:
+        inrun, ledger, series = run(config(example), tag)
+        who[0] = "after"
+        after = T.stream_temperature(RUNS / tag)
+    finally:
+        mp.undo()
+    return {"example": example, "tag": tag, "inrun": inrun, "ledger": ledger, "series": series, "after": after,
+            "seen": seen}
+
+
+def test_same_days_and_channels(parity):
+    inrun, after = parity["inrun"], parity["after"]
+    assert inrun["dates"] == after["dates"] and inrun["channels"] == after["channels"]
+    assert np.isfinite(inrun["temperature"]).all() and inrun["temperature"].shape == (DAYS, len(inrun["channels"]))
+
+
+def test_inputs_match_the_printed_files(parity):
+    """What isn't printed is identical; what is, is within the printed rounding."""
+    swat = RUNS / parity["tag"] / "swatplus"
+    lsu_txt = printed(swat / "lsunit_wb_day.txt", T.LSU_COLUMNS)
+    cha_txt = printed(swat / "channel_sd_day.txt", ["flo_in", "flo_out"])
+    seen = parity["seen"]
+    for d, x in seen["in"].items():
+        a = seen["after"][d]
+        def booked(m):  # the ledger's accounts by channel; a channel with no account is 0 in both
+            return {c: v for c, v in m.items() if v}
+        assert x["t_gw"] == a["t_gw"] and set(x["returns"]) == set(a["returns"])
+        for c, (v, h) in x["returns"].items():  # NaN heat where a return without a temperature shares the channel
+            assert v == a["returns"][c][0] and (h == a["returns"][c][1] or (np.isnan(h) and np.isnan(a["returns"][c][1])))
+        assert booked(x["gw"]) == booked(a["gw"]) and booked(x["seep"]) == booked(a["seep"])
+        for st, lags in x["lags"].items():  # the history the stepper keeps, against the gage files
+            for g, f in zip(lags, a["lags"][st]):
+                assert (g is None) == (f is None) and (g is None or abs(g - f) <= 4 * FLOAT32 * max(abs(f), 1.0))
+        for st, w in x["weather"].items():
+            for k, v in w.items():
+                assert abs(v - a["weather"][st][k]) <= 4 * FLOAT32 * max(abs(a["weather"][st][k]), 1.0), (d, k)
+        for u, cols in x["lsu"].items():
+            for k, v in cols.items():
+                assert within_print(v, lsu_txt[d][u][k]), (d, u, k, v, lsu_txt[d][u][k])
+        for c, (q_in, q_out) in x["flow"].items():
+            assert within_print(q_in, cha_txt[d][c]["flo_in"]) and within_print(q_out, cha_txt[d][c]["flo_out"])
+
+
+def _lags_on(d, lags):
+    """The captured air temperatures (day ``d`` and the 9 before it) as the lookup ``reach_day`` takes."""
+    def on(day):
+        k = (d - day).days
+        return lags[k] if 0 <= k < len(lags) else None
+    return on
+
+
+def test_in_run_equals_after_run_with_the_printed_values(parity):
+    """The stepper's own inputs, with the printed lsunit_wb and channel_sd values in their place, give the after-run
+    module's temperatures: every difference between the two is the files' rounding."""
+    R = T.reaches(RUNS / parity["tag"] / "swatplus")
+    seen = parity["seen"]
+    worst = 0.0
+    for d, x in seen["in"].items():
+        a = seen["after"][d]
+        hist = {s: _lags_on(d, v) for s, v in x["lags"].items()}
+        r = T.reach_day(R, T.Coefficients(), d, x["weather"], hist, x["t_gw"], x["lat"], a["flow"], a["lsu"], x["gw"],
+                        x["seep"], x["returns"])
+        for c, (rr, _) in r.items():
+            worst = max(worst, abs(rr["t_out"] - a["T"][c]))
+    assert worst <= 1e-5
+
+
+def test_the_difference_is_reported(parity):
+    """The raw difference, for the record (two-way: 0.18 C on one nearly dry day, under 0.001 C on 707 of 730 days;
+    surface: 0.00035 C at most)."""
+    d = np.abs(parity["inrun"]["temperature"] - parity["after"]["temperature"])
+    bound = {"two_way.toml": 0.2, "surface.toml": 0.001}[parity["example"]]
+    assert d.max() <= bound
+
+
+def test_heat_closes_in_the_ledger(parity):
+    """The reaches' heat terms, booked every day, close (the ledger's pair checked each day; here over the run)."""
+    t = parity["ledger"]
+    k = "temperature:reaches:"
+    np.testing.assert_allclose(t[k + "in_J"] + t[k + "exchanged_J"] + t[k + "floor_J"], t[k + "out_J"], rtol=1e-9)
+    assert (t[k + "out_J"] > 0).all()
+
+
+def test_outputs(parity):
+    """temperature.csv holds every channel each day; series.csv the output channels'."""
+    tag, inrun, series = parity["tag"], parity["inrun"], parity["series"]
+    with open(RUNS / tag / "outputs" / "temperature.csv", newline="") as f:
+        rows = list(csv.reader(f))
+    assert rows[0] == ["date", *inrun["channels"]] and len(rows) == DAYS + 1
+    np.testing.assert_allclose(np.array([[float(v) for v in r[1:]] for r in rows[1:]]), inrun["temperature"],
+                               atol=5e-5)
+    assert series["temperature:cha01"] == list(inrun["temperature"][:, inrun["channels"].index("cha01")])
+
+
+def test_returns_carry_their_heat(parity):
+    """On the surface example the mill returns through a point source with its heat, and the city's treated
+    wastewater through another into the same channel without a temperature. The stepper takes both volumes from the
+    day's ledger; the heat sums to NaN, so the return mixes at the runoff's temperature [A], as after the run (a
+    return without a temperature hides the others' heat in its channel: a follow-up)."""
+    if parity["example"] != "surface.toml":
+        pytest.skip("no point-source returns in this example")
+    t = parity["ledger"]
+    mill = t["route:swat:point_source:mill_outfall:delivered"]
+    assert (np.isfinite(t["route:swat:point_source:mill_outfall:heat_m3C"][mill > 0])).all()
+    seen = parity["seen"]["in"]
+    for i, (d, x) in enumerate(sorted(seen.items())):
+        v = sum(t[f"route:swat:point_source:{p}:delivered"][i] for p in ("mill_outfall", "wwtp")
+                if f"route:swat:point_source:{p}:delivered" in t and t[f"route:swat:point_source:{p}:delivered"][i] > 0)
+        assert x["returns"].get("cha01", (0.0, 0.0))[0] == pytest.approx(v, rel=1e-12)
+
+
+def test_restart_carries_temperature(swatplus):
+    """A run saved partway and carried on gives the unbroken run's temperatures exactly (the lags' days, yesterday's
+    seepage and the rows so far are in the saved state)."""
+    n, k = 400, 200
+    a, _, _ = run(config("two_way.toml"), "temperature-unbroken", n)
+    w = Basin(config("two_way.toml"), run="temperature-warm", days=n)
+    w.run(k)
+    w.save(RUNS / "temperature-state")
+    w.finalize()
+    b = Basin(config("two_way.toml"), run="temperature-restarted", days=n, restart=RUNS / "temperature-state")
+    b.run()
+    r = b.stream_temperature.result()
+    b.finalize()
+    assert r["dates"] == a["dates"]
+    np.testing.assert_array_equal(r["temperature"], a["temperature"])

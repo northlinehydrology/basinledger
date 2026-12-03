@@ -1380,11 +1380,66 @@ in at the transfer hydrograph's temperature, and it mixes HRU water yields in mm
 - **Dew point:** `tave - (100 - RH%) / 5` (Lawrence 2005). SWAT+'s `tave - (1 - rhum) / 5` takes RH as a fraction;
   `ch_temp`'s coefficients were set with it, which is one reason the coefficients need checking against measured
   temperature in each example.
-- An example asks for it with `[outputs] temperature = true`: SWAT+ then prints `lsunit_wb` daily in the run's copy.
+- An example asks for it with `[outputs] temperature = true`. Since Dec 3, 2026 it runs **during the run** (below);
+  SWAT+ still prints `lsunit_wb` and `channel_sd` daily in the run's copy, so `stream_temperature(run)` can check it
+  after the run.
 - **The routing is read from the connection files by id** (`chandeg.con`, `reservoir.con`, `recall.con`, `rout_unit.*`,
   `hru.con`, through `salt.routing`), so channel and routing unit names of any width work. Each landscape unit's
   surface and lateral water reaches the channels its HRUs route to, weighted by their share of its area [A]. Until Dec
   2, 2026 (fixed in 0.28.0) the names were built (`cha{id:03d}`, `"rtu" + name[3:]`), which fit only 3-digit projects.
+
+### Stream temperature during the run (round T1, Andrew, Dec 3, 2026)
+
+The power design (round T1) needs a reach's temperature each day, to derate a thermal plant the next day. Air
+temperature can't stand in: it can't tell a cold, groundwater-fed reach from a warm, slow one. So the heat balance
+moved into the day.
+
+- **One day, two callers.** `reach_day` is every reach's heat balance for one day, upstream first.
+  `stream_temperature(run)` calls it after the run from SWAT+'s printed files and `ledger.csv`; `Stepper` calls it
+  during the run from the models' values in memory. The physics and its assumptions are the ones above, unchanged.
+- **When.** After SWAT+ and MODFLOW 6 (and the utilities' and land's end of day), before the outputs (the day's
+  order, components-and-links.md). Day *d*'s temperature is known before day *d* + 1: the same one-day lag as flow and heads.
+- **What it reads.**
+  - The land's water: each HRU's surface runoff, lateral flow and snowmelt (swatplus-bmi 0.20.0's
+    `land_surface_water__runoff_rate`, `soil_water__lateral_flow_rate`, `snowpack__melt_rate`) and its precipitation
+    and snowfall (the generated reads `hru_wb:precip`, `hru_wb:snofall`), summed to the routing units by each HRU's
+    share of the unit's area (`ls_unit.ele`'s `sub_frac`) over the unit's area (`ls_unit.def`). That is how SWAT+
+    builds `lsunit_wb` (`lsu_output.f90`).
+  - The channels' inflow and outflow (`channel_water__volume_inflow_rate`, `__volume_outflow_rate`).
+  - The day's weather from the gages' records through swatplus-bmi, so a run with `[weather]` series is heated with
+    the weather SWAT+ ran on. The after-run module reads the gage files, which hold a `[weather]` series' first days
+    only, so it heats such a run with the project's own weather after them; groundwater's default temperature still
+    comes from the files [A].
+  - From the day's ledger: groundwater into each channel (`exchange:<c>:applied`), yesterday's drain seepage
+    (`exchange:<c>:seepage`) and users' returns through point sources with their heat.
+- **At start-up**, from the project's files, as before: the routing, the routing units' HRUs and shares, each
+  station's gage files. From the gage files it takes the days before the run, so `ch_temp`'s 2-, 5- and 10-day air
+  temperature lags have their days on the first days of a run, and groundwater's default temperature, the station's
+  mean over its files' days [A]. After that it keeps the lags' days itself. A restart carries them, yesterday's
+  seepage and the temperatures so far.
+- **Heat closes in the ledger.** Each day the reaches' heat terms, summed, are booked as `temperature:reaches:in_J`,
+  `:exchanged_J`, `:floor_J` and `:out_J` (J relative to 0 C) and paired: in + exchanged + floor = out. The stepper
+  also refuses a day on which any one reach's terms don't close.
+- **Outputs.** `temperature.csv` (every channel, each day, C) and `temperature:<c>` in `series.csv` for the output
+  channels.
+- **Parity** (`tests/test_temperature_in_run.py`, 730 days of the synthetic two-way run and of the surface run with
+  users' returns). The two differ only where SWAT+'s printed files round what it holds: `lsunit_wb` prints mm to 3
+  decimals and `channel_sd` 4 significant digits. Two-way: under 0.001 C on 707 of 730 days, mean 0.0005 C, at most
+  0.18 C on 2010-02-24, a nearly dry day (the channel takes 5.6e-7 m3/s; the unit's 0.00048 mm of runoff prints as
+  0.000, and its 0.048 m3 at 3.4 C is most of the reach's water). Surface: at most 0.00035 C. The test holds, with no
+  tolerance on the temperature itself: every input that isn't printed identical, the printed ones within half a unit
+  of the last digit printed, and the stepper's inputs with the printed values put in their place giving the after-run
+  temperatures to 1e-5 C (measured 1.4e-6 C, from the gage files' decimals against SWAT+'s 4-byte records). The
+  values in memory are the more precise ones. Refactoring `stream_temperature` onto `reach_day` left its result on
+  the two-way run bit for bit what it was.
+- **Where SWAT+ and `lsunit_wb` differ.** SWAT+ 62.0.1's `lsu_output.f90` takes the element number as the HRU's
+  number (`hwb_d(ihru)` with `ihru = lsu_out(ilsu)%num(ielem)`), not the element's `obj_typ_no`. The stepper (and
+  `stream_temperature`) take the HRU each element names. They agree wherever element *i* is HRU *i*, as SWAT+'s editor
+  writes `ls_unit.ele`; a hand-built project that numbers them otherwise gets a different `lsunit_wb` from SWAT+.
+- **A return without a temperature hides the others' heat** (found Dec 3, 2026, unchanged here). Returns into one
+  channel are summed with their heat; when one has none (the surface example's city wastewater beside the mill's
+  return), the sum is NaN and the whole return mixes at the runoff's temperature [A], as after the run. To fix in both
+  callers at once: each return without a temperature at the runoff's, the others at their own.
 
 ## Salt: chloride and weathering's ions through land, aquifer and streams (designed and built Nov 22, 2026)
 

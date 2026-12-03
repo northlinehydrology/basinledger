@@ -83,3 +83,18 @@ def test_on_a_coupled_run(swatplus):
     gw = mixed["sources"]["groundwater"][:, 0] > 0
     assert gw.any()
     assert (cold["temperature"][gw, 0] < mixed["temperature"][gw, 0]).all()
+
+
+def test_the_stepper_needs_swatplus_bmi_020(tmp_path):
+    """Stream temperature during the run reads swatplus-bmi 0.20.0's HRU runoff, lateral flow and snowmelt; an older
+    swatplus-bmi is refused at start-up, naming what's missing."""
+    import datetime as dt
+
+    from basinledger.temperature import Stepper
+
+    class Old:
+        def has(self, var):
+            return var not in ("land_surface_water__runoff_rate", "soil_water__lateral_flow_rate", "snowpack__melt_rate")
+    with pytest.raises(ValueError, match="swatplus-bmi 0.20.0") as e:
+        Stepper(tmp_path, Old(), dt.date(2010, 1, 1))
+    assert "snowpack__melt_rate" in str(e.value)
