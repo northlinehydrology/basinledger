@@ -21,6 +21,14 @@
   keep MODFLOW 6's rule with `[transport.<species>] et_takes_mass = true` (nitrate taken up by riparian trees). This
   changes every transport run with an EVT package, nitrate and phosphorus included. `tests/test_et_mass.py`; the
   synthetic builder takes `evt = {surface, rate, depth}`.
+- A replay from a float32 or fewer-bit record no longer stops on the pairs whose mass rides on the recorded flows.
+  Recharge's and each return to the ground's sent and received were held to 1e-9, which the record's rounding
+  breaks (the Virginia study's 16-bit record stopped on day 1 at a return to the ground, 1.3e-6 apart). The replay
+  now books what the rounding can move (`transport:<sp>:recharge:record_precision`, `ground:<g>:precision`: twice the
+  record's relative bound, `Precision.rel`, times the mass carried) and the pairs hold within it; the whole system's
+  salt closure takes the recharge's difference out as `salt:<sp>:aquifer:record_rounding`. A run and a float64 replay
+  book neither and are unchanged (bit for bit). Tests replay the synthetic salt example and the coupled town from
+  16-bit records.
 
 ## 0.26.0 (2026-12-02)
 

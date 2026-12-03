@@ -1541,6 +1541,21 @@ example and 1.1e-7 on the Rappahannock grid (the test's tolerance is 1e-6: float
 transport is linear in the flows); masses to 1e-6 of each account's largest day. Every account closes every day in a
 replay as in a run: the transport's mass budget is the solved equation's, so float32 flows don't open it.
 
+**A float32 or fewer-bit record and the ledger's pairs (Dec 2, 2026).** Some of the ledger's pairs set a mass the
+coupled side worked out against the mass the transport model took in on MODFLOW 6's flows: recharge (the land's
+percolation mass against GWT's received) and each return to the ground (the route's mass against what its WEL entries
+carried). In a run the flows are MODFLOW 6's own and the pairs hold to 1e-9; in a replay they are the record's,
+rounded, so a 16-bit record stopped the Virginia study's replay on day 1 (a return to the ground: 1.8723406 kg sent,
+1.8723381 received, 1.3e-6 apart). A replay from a rounded record now books what the rounding can move, each day:
+`transport:<sp>:recharge:record_precision` and `transport:<sp>:ground:<g>:precision`, twice the record's relative
+bound (`Precision.rel`: 2^-24 at float32, plus 2^-(bits+1) with fewer mantissa bits, since a value is rounded twice)
+times the mass the entries carried, and each pair holds within it on top of 1e-9. The whole system's salt closure
+takes the recharge's difference out as its own line, `salt:<sp>:aquifer:record_rounding` (the land's mass less what
+the aquifer received), so it still closes to 1e-6 of the day's gross. A run, and a replay from a float64 record,
+book neither: the float64 replay stays the run bit for bit. Tested on the synthetic salt example (120 days) and the
+coupled town's routes (60 days) from 16-bit records: every pair within its bound (the 1e-9 would have refused both),
+every account closed, concentrations and masses within 1e-4 of the full run.
+
 **Speed.** On the Rappahannock grid (one species, upstream advection, 6 days, the machine loaded by a calibration on
 10 of its 14 cores), MODFLOW 6's flow took 4.1 to 4.2 s a day:
 

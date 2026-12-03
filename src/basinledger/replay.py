@@ -374,6 +374,15 @@ class Precision:
         self.precision, self.bits = precision, None if bits in (None, 23) else int(bits)
         self.exact = precision == "float64"
 
+    @property
+    def rel(self) -> float:
+        """The most a stored value differs from the run's, relative to it: 0 at float64; 2^-24 at float32 (round to
+        nearest); with fewer mantissa bits, half their last place, 2^-(bits + 1), on top of float32's (the value is
+        rounded twice)."""
+        if self.exact:
+            return 0.0
+        return 2.0 ** -24 + (2.0 ** -(self.bits + 1) if self.bits is not None else 0.0)
+
     def __call__(self, a) -> np.ndarray:
         a = np.asarray(a, np.float64)
         if self.exact:
@@ -786,6 +795,8 @@ class ReplayBasin(Basin):
             raise ReplayRefused("a replay takes the flow from its record: heads and wrap_surface aren't taken")
         rec = self.record = Record(replay)
         info = rec.info
+        # the record's precision bounds the mass the recorded flows carry (Basin._record_rel; docs/design.md, Replay)
+        self._record_rel = Precision(rec.meta.get("precision", "float32"), rec.meta.get("mantissa_bits")).rel
         own = read_parameters(cfg.calibration_parameters) if cfg.calibration_parameters else []
         self.parameters = merged(own, parameters or [])
         users = rec.meta["identity"]["users"] if users is None else users

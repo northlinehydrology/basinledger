@@ -123,6 +123,7 @@ def add_et_leaves_mass(cfg: C.ExampleConfig, ws: Path) -> list[str]:
 
 class Basin:
     areas = area_budget = None  # [budget] areas (budget.py): none without the section, and in a replay (no flow solved)
+    _record_rel = 0.0  # a replay's record precision (replay.Precision.rel): 0 in a run and from a float64 record
 
     def __init__(self, cfg: C.ExampleConfig, run: str = "base", users: bool = True, days: int | None = None,
                  restart: str | Path | None = None, prepare=None, heads: np.ndarray | None = None,
@@ -1955,13 +1956,13 @@ class Basin:
                 if f"ground:{g.name}" in self.router.used:
                     k = f"transport:{sp}:ground:{g.name}:"
                     L.pair(k + "due", [k + "sent", k + "no_water"])
-                    L.pair(k + "sent", k + "received")
+                    L.pair(k + "sent", k + "received", bound=k + "precision")
         channels = self.exchange.map.channels if self.exchange is not None else []
         if self.exchange is not None and self.exchange.drains is not None:
             channels = list(dict.fromkeys(channels + self.exchange.drains[1].channels))
         for sp in self.transport:
             k = f"transport:{sp}:"
-            L.pair(k + "recharge:sent", k + "recharge:received")
+            L.pair(k + "recharge:sent", k + "recharge:received", bound=k + "recharge:record_precision")
             if sp in self.surface and self.surface[sp].recharge:
                 L.pair(k + "recharge:made", [k + "recharge:sent", k + "recharge:no_water"])
                 if self.surface[sp].x == "no3" and self.cfg.recharge_source == "hru" and \
@@ -2128,6 +2129,10 @@ class Basin:
             if salt is not None:  # the HRUs' percolation mass (salt.py); other species book theirs with the inflows
                 L.enter(k + "recharge:sent", salt.perc_kg)
             L.enter(k + "recharge:received", b.recharge)
+            if self._record_rel:  # a replay from a float32 or fewer-bit record: what its flows' rounding can move
+                if rp:
+                    L.enter(k + "recharge:record_precision",
+                            2.0 * self._record_rel * float(np.abs(t.last[rp.upper()][1]).sum()))
             for w, m in b.wells.items():  # each entry (over several cells, <name>#1, #2, ...)
                 L.enter(k + f"well:{w}:withdrawn", m)
                 L.enter(k + f"well:{w}:concentration", float(x[self.router.wells[w][1]]))
@@ -2147,6 +2152,10 @@ class Basin:
                 if f"ground:{g.name}" in self.router.used:
                     parts = [s.split(":", 1)[1] for s, _ in self.router.groups.get(f"ground:{g.name}", ())] or [g.name]
                     L.enter(k + f"ground:{g.name}:received", sum(b.grounds.get(s, 0.0) for s in parts))
+                    if self._record_rel:
+                        L.enter(k + f"ground:{g.name}:precision", 2.0 * self._record_rel * sum(
+                            abs(float(t.last[self._ground_links[s][0].upper()][1][self._ground_links[s][1]]))
+                            for s in parts if s in self._ground_links))
             for c in b.to_stream:
                 L.enter(k + f"stream:{c}:to_stream", b.to_stream[c])
                 if salt is not None:
@@ -2178,7 +2187,8 @@ class Basin:
             L.enter(k + "closure_share", b.closure_share)
             if salt is not None:
                 losses = [(t._entries(pkg, x)[0], ec, ch) for pkg, ec, ch in self._loss_packages]
-                salt.after_groundwater(L, b, self.mf6, gs, x, losses)
+                salt.after_groundwater(L, b, self.mf6, gs, x, losses, rounding=(
+                    salt.perc_kg - b.recharge if self._record_rel else None))
             if self._track_transport:
                 t.track()
         if self.exchange is not None and any(sm.stream for sm in self.surface.values()):

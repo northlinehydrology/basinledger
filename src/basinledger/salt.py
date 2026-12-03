@@ -1207,12 +1207,14 @@ class SaltBalance:
 
     # ---------- after MODFLOW 6's day ----------
     def after_groundwater(self, L, b, mf6=None, soil_package: str | None = None, x: np.ndarray | None = None,
-                          losses: list[tuple[np.ndarray, np.ndarray, list[str]]] = ()):
+                          losses: list[tuple[np.ndarray, np.ndarray, list[str]]] = (), rounding: float | None = None):
         """``b``: the transport model's MassBudget for the day. ``losses``: for each coupled river and lakes package,
         in the stream sources' order, each entry's flow (m3, positive into the aquifer), its channel's index in
         ``channels`` (-1: not coupled) and ``channels``. The gains due to the streams tomorrow, the water lost to the
         aquifer (its mass the aquifer's source tomorrow), the soil's water due to the land, and the system's
-        closure."""
+        closure. ``rounding``: in a replay from a float32 or fewer-bit record, the land's recharge mass less what the
+        transport model received on the record's rounded flows (kg), booked (``aquifer:record_rounding``) and taken
+        out of the system's closure: the recharge pair holds it to the record's precision."""
         k = self.k
         if mf6 is not None:  # each cell's saturated share at the end of the day, for tomorrow's weathering
             self.saturation = mf6.get("SAT", mf6.model, "NPF").astype(float)
@@ -1262,6 +1264,9 @@ class SaltBalance:
         d = self._day
         change = (total - d["start"]) - b.storage_release
         ext = d["in"] - d["out"] + boundary - wells + ground
+        if rounding is not None:  # recharge left the land at its own mass and reached the aquifer on rounded flows
+            L.enter(k + "aquifer:record_rounding", rounding)
+            ext -= rounding
         gross = d["gross"] + b.gross + abs(total - d["start"])
         L.enter(k + "closure_share", (change - ext) / max(gross, 1e-6))
         self.total = total
