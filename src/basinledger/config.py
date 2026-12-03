@@ -281,13 +281,17 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     #                                   before the first: mw (CoolingWaterBmi's it_capacity_mw), config = {key = value}
     #                                   (the component's config for the phase) or multiplier (phases.py)
 
-    [[sites]]                           # optional: a nested SWMM site (coupling/swmm.py; needs basinledger[swmm])
+    [[sites]]                           # optional: a nested SWMM site (coupling/swmm.py; needs basinledger[swmm]),
+                                        #   as many as a study has, each in a worker process (coupling/site_worker.py)
     name = "campus"
     inp = "site/campus.inp"             # starts on the run's first day at 00:00
     outfalls = {OUT1 = "swat:point_source:campus"}   # every SWMM outfall, each to a route
     flooding = "swat:point_source:campus"            # where flooded water goes, unless SWMM ponds it
     recharge_map = "maps/campus.csv"    # subcatchments and storage units -> cells (area_m2), for MODFLOW 6
     rain = {RG1 = "forcing:campus"}     # each rain gage's rain: a [forcing] place, or "swatplus" (coupling/swmm.py)
+    loads = {NO3 = "no3"}               # optional: SWMM pollutant -> SWAT+ point-source constituent (no3, solp), or
+                                        #   {constituent = "solp", share = 0.4}, the share of its mass that is [A],
+                                        #   where no [transport] species carries the constituent
     species = {nitrate = "NO3"}         # optional: the SWMM pollutant carrying each species, into point sources
     recharge_concentration = {nitrate = 0.002}  # kg m-3 in its recharge [A]: every species, with transport
     temperature = 18.0                  # optional: its outfalls' water, C (or 12 monthly); with stream temperature

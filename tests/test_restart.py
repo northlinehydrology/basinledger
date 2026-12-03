@@ -46,15 +46,17 @@ def test_restart_matches_the_unbroken_run(example, swatplus):
         assert np.array_equal(sa[key], sb[key]), key
 
 
-@pytest.mark.parametrize("example", ["site.toml", "site_user.toml", "site_alone.toml", "site_reuse.toml"])
+@pytest.mark.parametrize("example", ["site.toml", "site_user.toml", "site_alone.toml", "site_reuse.toml",
+                                     "campuses.toml"])
 def test_a_site_restarts_as_the_unbroken_run(example, libmf6):
     """A nested SWMM site is replayed through the saved days with their inputs (docs/design.md, A nested site's mass
     and heat, part 4): its accounts and the basin's are the unbroken run's to the byte, whether the site sits beside
-    SWAT+ and MODFLOW 6, takes a user's water into a node, or runs alone."""
+    SWAT+ and MODFLOW 6, takes a user's water into a node, runs alone, or is one of two (each replayed in its own
+    worker process)."""
     pytest.importorskip("epaswmm_bmi")
     if example == "site_reuse.toml" and not hasattr(pytest.importorskip("epaswmm_bmi.bmi"), "INPUT_WITHDRAWAL"):
         pytest.skip("epaswmm-bmi without storage withdrawals")
-    if example == "site.toml":
+    if example in ("site.toml", "campuses.toml"):
         pytest.importorskip("swatplus_bmi")
     import warnings
     n, k = 40, 17

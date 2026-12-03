@@ -331,13 +331,10 @@ class Land:
         return cls.for_example(example, folder, ctx, SiteDesign(**t), days)
 
     def scenario_parts(self, placements: list[Placement], scenario: str) -> tuple[dict, list[str]]:
-        """A scenario's land: its sites, their outfalls' point sources, and the HRU map without their land. One site
-        per scenario: several SWMM sites in one run aren't released yet (each needs a process of its own)."""
+        """A scenario's land: its sites (as many as its records with land, each a SWMM model in a worker process of
+        its own), their outfalls' point sources, and the HRU map without all their land."""
         if not placements:
             return {}, []
-        if len(placements) > 1:
-            raise PlacementError(f"scenario {scenario!r}: {len(placements)} records change their land; one SWMM site "
-                                 "per run until several sites in a run are released (one per scenario)")
         sites, sources, notes, taken = [], [], [], []
         for p in placements:
             t, src, more = site(p, self.ctx, self.folder, self.start, self.end, self.design)
