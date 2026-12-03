@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.29.0 (2026-12-03)
 
 - Several SWMM sites in a run (docs/design.md, "Several sites, each in a process of its own"): each `[[sites]]` entry
   runs in a worker process of its own (`coupling/site_worker.py`), since swmm-toolkit holds one model per process.
