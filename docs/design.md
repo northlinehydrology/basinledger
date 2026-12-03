@@ -61,7 +61,9 @@ Status (Dec 2, 2026, release 0.27.0). Built and tested on synthetic examples:
   its infiltration and seepage to MODFLOW 6, and water into its nodes on routes (A nested site: EPA SWMM 5;
   docs/components-and-links.md, round B); its outfalls' loads into SWAT+'s point sources, its recharge's mass into
   MODFLOW 6's transport, its outfalls' heat at a stated temperature, and restarts that replay it (A nested site's
-  mass and heat);
+  mass and heat); users drawing from its storage units (epaswmm-bmi 0.3.0);
+- placing water users from a table on whatever models the run has, a footprint's land as a SWMM site, and a capture
+  map (Placing water users); a block of a finished run for the cutaway (A block of a run for the cutaway);
 - any model alone or with others: the surface model optional, a run giving its own clock, MODFLOW 6 at its own stress
   periods under daily SWAT+, and the run's one hourly forcing by place (docs/components-and-links.md, rounds A, C, D).
 

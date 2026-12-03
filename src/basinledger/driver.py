@@ -1160,7 +1160,7 @@ class Basin:
             k, name = kind(u.returns)
             if k == "swat:point_source":
                 supply = kind(u.withdrawal)[0]
-                held = supply in ("swat:place_of_use", "utility")
+                held = supply in ("swat:place_of_use", "utility", "swmm")
                 direct.setdefault(name, []).append((u.name, set(wu.constituents),
                                                     f"user:{u.name}:{'return_sent' if held else 'return'}"))
         outfalls: dict[str, list[str]] = {}  # point source -> the water systems whose plants discharge there
