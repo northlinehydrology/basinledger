@@ -70,7 +70,15 @@ def main(argv=None) -> int:
     inc.add_argument("project", help="the SWAT+ project (its TxtInOut folder)")
     inc.add_argument("gages", nargs="+", help="AREA=CHANNEL: an area's name and the channel its gage is at")
     inc.add_argument("--out", required=True, help="the CSV to write (area, channel)")
+    bl = sub.add_parser("block", help="a block of a finished run's cells, for Basinworks' block cutaway")
+    bl.add_argument("spec", help="the block spec (TOML): the run, its config, the box and the study's words (block.py)")
     a = ap.parse_args(argv)
+
+    if a.cmd == "block":
+        from .block import extract, load_spec
+        out = extract(load_spec(a.spec))
+        print(f"block: {out}")
+        return 0
 
     if a.cmd == "increments":
         from .budget import gage_increments, write_channel_areas
