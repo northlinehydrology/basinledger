@@ -64,6 +64,7 @@ EXAMPLES = {
     "users_alone": (),
     "monthly": ("swatplus",),
     "site_user": ("swmm",),
+    "site_reuse": ("swmm",),
 }
 # examples that need longer than DAYS to show what they test (monthly: three monthly steps; site_user: its rule acting
 # on day 21 and its user's return stopping on day 25)
