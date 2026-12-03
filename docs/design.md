@@ -2594,8 +2594,9 @@ the site. Without SWAT+, the site has no footprint and its rain comes from the r
    day (`scenarios.from_first_day`), its land in place from that day, at the cost of the warm-up's days again. A
    conversion on a date needs an HRU's routing share (`rout_unit.ele` frac) settable through swatplus-bmi's BMI, which
    Basin Ledger would set from the site's online date, and the site started on that date.
-2. *One site per run on main.* Several SWMM sites, each in a worker process, are on an unmerged branch; until they are
-   released, `scenario_set` refuses two records with land in one scenario.
+2. *Several sites in one scenario (Dec 3, with several SWMM sites in a run):* a scenario's records with land become a
+   site each, each in a worker process, the HRU map written once without all their land. Footprints that overlap are
+   refused by `scenario_set`, and land on one HRU beyond its area by the driver, naming the sites.
 3. *The footprint's refusals stand:* `[groundwater_to_soil]`, `[irrigation]`, `[[land]]`, `[riparian_et]`, and the
    whole-basin and recirculation outputs read whole HRUs. Salt with a site is refused.
 

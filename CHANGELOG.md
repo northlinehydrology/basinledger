@@ -21,6 +21,9 @@
   with what SWAT+ carried. Loads on a constituent a transport species carries are refused, naming the species to map
   the pollutant to, so a point source's load is never set twice. Sediment and organic N and P are refused by name
   (swatplus-bmi can't set them). The `campuses.toml` east campus passes its nitrate and 40% of its phosphorus.
+- Placing water users: a scenario's records with land now become a SWMM site each (`land.Land.scenario_parts`), each in
+  its own worker process, where 0.28.0 refused more than one. Overlapping footprints are still refused by
+  `scenario_set`, and land on one HRU beyond its area by the driver.
 
 ## 0.28.0 (2026-12-03)
 
