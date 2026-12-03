@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Several SWMM sites in a run (docs/design.md, "Several sites, each in a process of its own"): each `[[sites]]` entry
+  runs in a worker process of its own (`coupling/site_worker.py`), since swmm-toolkit holds one model per process.
+  Each day the driver sends every site its day, node inflows and storage withdrawals at once and books their answers
+  in the config's order, so the sites run side by side. A site in a worker gives the same numbers as 0.28.0's
+  in-process site, to the byte (the golden references of the five site examples), and a site beside others books
+  what it books alone. A save asks each worker for what its site's replay needs, and a restart replays each site in
+  its worker, so a run with several sites restarts as the unbroken run, to the byte. A refusal or a SWMM error in a
+  worker is raised in the driver as itself; a worker that dies stops the run with the site, the day, its exit code and
+  the end of its log (`sites/<name>/worker.log`); workers are finalized with the run, killed at exit if still alive,
+  and exit by themselves when the driver is gone. Two sites' footprints on one HRU beyond its area are refused at
+  start-up, naming both. New example `campuses.toml`: two campuses on Osu_1hru's cha01.
+
 ## 0.28.0 (2026-12-03)
 
 - Placing water users (docs/design.md, Placing water users; `placement.py`, `land.py`, `capture_map.py`): any user

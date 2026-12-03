@@ -176,7 +176,7 @@ Still to come ([docs/design.md](docs/design.md)):
 - USGS groundwater levels as observations;
 - a placed footprint's land converted on its online date (it is in place from the run's first day: needs an HRU's
   routing share settable through swatplus-bmi);
-- for nested SWMM sites: sites under a NextGen replay, several sites in one run, SWMM's own aquifer linked to MODFLOW 6, the outfalls' runoff temperature modelled rather than stated (designed: docs/design.md, A nested site's mass and heat), and pond seepage at SWMM's own pond concentration.
+- for nested SWMM sites: sites under a NextGen replay, a site's outfall into another site's node, SWMM's own aquifer linked to MODFLOW 6, the outfalls' runoff temperature modelled rather than stated (designed: docs/design.md, A nested site's mass and heat), and pond seepage at SWMM's own pond concentration.
 
 ## How it works
 

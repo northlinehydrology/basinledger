@@ -581,9 +581,8 @@ class Basin:
                 self._problem(ValueError(f"sites {missing} aren't in the saved state {restart}: a restart carries on "
                                          "the warm-up's sites"))
         if cfg.sites:
-            if len(cfg.sites) > 1:
-                self._problem(ValueError("one [[sites]] SWMM model per run: swmm-toolkit holds one model per process"))
-            for s in cfg.sites[:1]:
+            # each in a worker process of its own: swmm-toolkit holds one model per process (coupling/site_worker.py)
+            for s in cfg.sites:
                 self._part(f"site {s.name}", lambda s=s: self._add_site(s, L))
         # water into the sites' nodes (routes.py, swmm:<site>:<node>), checked once the sites exist
         self.router.sites = {site.name: site for site in self.sites}
@@ -874,6 +873,17 @@ class Basin:
                     land[h] = land.get(h, 0.0) + a
         if not land:
             return
+        shared = {h for h in land if sum(h in own for own in self.site_land.values()) > 1}
+        if shared:   # several sites on one HRU: their land together within its area
+            area = S.hru_areas(swat_dir)
+            for h in sorted(shared & set(area)):
+                if land[h] > area[h] * (1 + 1e-9):
+                    on = {n: own[h] for n, own in self.site_land.items() if h in own}
+                    self._problem(ValueError(
+                        f"sites {', '.join(on)}: their footprints on SWAT+'s {h} add up to {land[h]:,.1f} m2 "
+                        f"({', '.join(f'{n} {a:,.1f}' for n, a in on.items())}), and {h} is {area[h]:,.1f} m2: two "
+                        "sites can't both have the same land"))
+                    land[h] = area[h]   # so the hand-over below doesn't refuse it again
         busy = [what for what, on in (("[groundwater_to_soil]", cfg.groundwater_to_soil), ("[irrigation]", cfg.irrigation),
                                       ("[[land]]", cfg.land), ("[riparian_et]", cfg.riparian_et),
                                       ("[outputs] balance", cfg.outputs.get("balance")),
@@ -902,7 +912,8 @@ class Basin:
                                                        for h, a in land.items())))
 
     def _add_site(self, s, L):
-        from .coupling.swmm import INFLOWS, OUTFLOWS, SwmmSite
+        from .coupling.site_worker import SiteWorker
+        from .coupling.swmm import INFLOWS, OUTFLOWS
         rain, rain_bound = self._site_rain(s)
         saved = self._sites_saved.get(s.name)
         if saved is not None:  # the warm-up's rain as it was set (a scenario's change starts at the restart)
@@ -912,7 +923,7 @@ class Basin:
                         raise ValueError(f"site {s.name}: gage {g} has no rain in the saved state")
                     rain[g] = rain[g].copy()
                     rain[g][: saved["days"]] = z[f"rain:{g}"]
-        site = SwmmSite(s, self.start, self.days, self.folder, modflow=self.mf6 is not None, rain=rain)
+        site = SiteWorker(s, self.start, self.days, self.folder, modflow=self.mf6 is not None, rain=rain)
         self.sites.append(site)
         if saved is not None:
             if saved["days"] != self.day:
@@ -1012,10 +1023,16 @@ class Basin:
             rates[g] = mm / 1000.0 / 3600.0
         return rates, (atol if depth is not None else None)
 
-    def _site_day(self, site, L, rt):
-        """Run a site to the day's end and book it: outfalls and flooding on their routes, the rest in the ledger."""
-        rt.apply_swmm(site)
-        d = site.advance_day(self.day)
+    def _sites_day(self, L, rt):
+        """Every site to the day's end, side by side (each in its worker), then each booked in the config's order."""
+        for site in self.sites:
+            rt.apply_swmm(site)
+            site.begin_day(self.day)
+        for site in self.sites:
+            self._site_day(site, site.end_day(), L, rt)
+
+    def _site_day(self, site, d, L, rt):
+        """Book a site's day: outfalls and flooding on their routes, the rest in the ledger."""
         rt.read_swmm(site, d.terms["external_inflow"], d.withdrawn)
         self._site_state[site.name] = site.state(d)
         for st in site.storages:  # each storage unit's depth at the day's end, for the outputs
@@ -2531,8 +2548,8 @@ class Basin:
         # nested sites: SWMM to the day's end, its water onto routes before the surface model's day
         self._site_recharge = []
         self._site_cells = []  # (site, m3 per cell) of today's recharge, for the mass that goes with it
-        for site in self.sites:
-            self._site_day(site, L, rt)
+        if self.sites:
+            self._sites_day(L, rt)
         if self._held:  # users drawing from a site's storage unit: their day at the share it gave
             self._held_returns(L, rt, ("swmm",))
 

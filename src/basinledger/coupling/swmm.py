@@ -75,8 +75,12 @@ the rules (``State.site``, e.g. ``"campus:storage:ST1"``) and each storage unit'
 **Restarts.** A save keeps the site's inputs so far, and a restart replays it through those days before carrying on, so
 it continues to the byte (``replay``); SWMM's hotstart file keeps 4-byte state and no LIDs.
 
-What isn't built yet (docs/design.md, "A nested site"): sites under a NextGen replay, several sites in one run, SWMM's
-own aquifer under a coupled MODFLOW 6 (refused: one owner per process), and a modelled runoff temperature.
+**Several sites.** swmm-toolkit holds one model per process, so each site runs in a worker process of its own
+(coupling/site_worker.py: ``SwmmSite`` there, ``SiteWorker`` in the driver), all the sites' days side by side. Two
+sites' footprints on one HRU must fit within its area.
+
+What isn't built yet (docs/design.md, "A nested site"): sites under a NextGen replay, SWMM's own aquifer under a coupled
+MODFLOW 6 (refused: one owner per process), and a modelled runoff temperature.
 """
 
 from __future__ import annotations
@@ -198,6 +202,7 @@ class SiteDay:
     recharge: np.ndarray = field(default_factory=lambda: np.zeros(0))  # m3 per mapped object
     rain_set: float = 0.0                         # m3 of rain set on the subcatchments, where the run gives it
     withdrawn: dict[str, float] = field(default_factory=dict)  # storage unit -> m3 its users took
+    depth: dict[str, float] = field(default_factory=dict)      # each storage unit's depth at the day's end, m
 
 
 # the site's balance, all m3 for the day: what comes in, and where it goes
@@ -206,8 +211,58 @@ OUTFLOWS = ("evaporation", "infiltration", "exfiltration", "snow_removed", "outf
             "storage_change", "between_surface_and_drainage", "swmm_residual")
 
 
-class SwmmSite:
-    """One SWMM model, stepped a day at a time by the driver."""
+class SiteMaps:
+    """What the driver does with a site's fixed facts, in whichever process the site runs: its recharge map onto
+    MODFLOW 6's cells, its gages' areas and what rules and outputs read. Needs ``cfg``, ``name``, ``subcatchments``,
+    ``storages``, ``gages``, ``outfalls``, ``depth0``, ``_sub_gage`` and ``_area()``."""
+
+    map: AreaMap | None = None
+
+    def map_cells(self, node_of, cell_area: np.ndarray):
+        """The recharge map: subcatchments (infiltration) and storage units (seepage) onto MODFLOW 6's cells.
+        Each subcatchment's mapped area is held to SWMM's (``area_rtol``); a storage unit's cells share its seepage
+        by their areas. The map is scaled to place each object's own volume, never more or less."""
+        objects = self.subcatchments + self.storages
+        if len(set(objects)) != len(objects):
+            raise ValueError(f"site {self.name}: a subcatchment and a storage unit share a name; the map can't tell "
+                             "them apart")
+        amap = AreaMap.from_csv(self.cfg.recharge_map, objects, node_of)
+        mapped = amap.mapped_area()
+        area = self._area()
+        source = np.concatenate([area, mapped[len(self.subcatchments):]])
+        amap.check(cell_area, source if self.cfg.area_rtol is not None else None, self.cfg.area_rtol)
+        unmapped = [o for o, m in zip(objects, mapped) if m <= 0]
+        if unmapped:
+            raise ValueError(f"site {self.name}: no cells in the recharge map for {unmapped}")
+        self.map = amap.conserving(source)
+        self._source = source
+
+    def cell_rates(self, day: SiteDay, n_cells: int, cell_area: np.ndarray) -> np.ndarray:
+        """The day's recharge from the site, m d-1 per cell."""
+        rate = np.divide(day.recharge, self._source, out=np.zeros_like(day.recharge), where=self._source > 0)
+        return self.map.to_cells(rate, cell_area)
+
+    def gage_area(self) -> dict[str, float]:
+        """Each rain gage's subcatchments' area, m2."""
+        out = {g: 0.0 for g in self.gages}
+        for name, a in zip(self.subcatchments, self._area()):
+            out[self._sub_gage[name]] += float(a)
+        return out
+
+    def state(self, day: SiteDay | None = None) -> dict[str, float]:
+        """What rules and outputs read at the pause after a day: each outfall's and the flooding's volume that day
+        (m3; zero before the first) and each storage unit's depth at its end (m)."""
+        out = {f"outfall:{o}": (day.outfalls[o] if day else 0.0) for o in self.outfalls}
+        out["flooding"] = day.terms["flooding"] if day else 0.0
+        depth = day.depth if day else self.depth0
+        for st in self.storages:
+            out[f"storage:{st}"] = float(depth[st])
+        return out
+
+
+class SwmmSite(SiteMaps):
+    """One SWMM model, stepped a day at a time: in a site's worker process (coupling/site_worker.py), or here in a
+    test."""
 
     def __init__(self, cfg: SiteConfig, start: dt.date, days: int, folder: Path, modflow: bool,
                  rain: dict[str, np.ndarray] | None = None):
@@ -219,7 +274,7 @@ class SwmmSite:
         self.cfg, self.name = cfg, cfg.name
         if not cfg.inp.is_file():
             raise FileNotFoundError(f"site {cfg.name}: no SWMM input at {cfg.inp}")
-        sections = read_sections(cfg.inp)
+        sections = self._sections = read_sections(cfg.inp)
         options = {t[0].upper(): t[1].upper() for t in sections.get("OPTIONS", []) if len(t) >= 2}
         self._sub_gage = {t[0]: t[1] for t in sections.get("SUBCATCHMENTS", []) if len(t) >= 2}
         # for water put into its nodes (routes.py, swmm:<site>:<node>): the routing step, whether it varies, and
@@ -284,6 +339,7 @@ class SwmmSite:
             self.finalize()
             raise
         self.map: AreaMap | None = None
+        self.depth0 = self._depths()
         self._prev = self._cumulative_residuals()
         self.inflows_set: list[dict[int, float]] = []   # each day's node inflow rates as set, for a restart's replay
         self.withdrawals_set: list[dict[int, float]] = []  # each day's storage withdrawal rates as set, the same
@@ -363,6 +419,12 @@ class SwmmSite:
         self.subcatchments = b.object_ids(0) if b.get_grid_size(0) else []
         self.storages = b.object_ids(3) if b.get_grid_size(3) else []
         self.gages = b.object_ids(4) if b.get_grid_size(4) else []
+        self.nodes = b.object_ids(1)
+        from epaswmm_bmi import INPUT_INFLOW
+        from epaswmm_bmi.inp import pollutant_units
+        self.inflow_index = {n: int(b.get_object_index(INPUT_INFLOW, n)) for n in self.nodes}
+        units = pollutant_units(self._sections)
+        self.pollutant_units = {p: units.get(p, "") for p in self.pollutants}
         if self.rain and set(self.rain) != set(self.gages):
             raise ValueError(f"site {cfg.name}: rain gives gages {sorted(self.rain)}, not all of SWMM's "
                              f"{self.gages}: one forcing, so every gage or none")
@@ -382,43 +444,10 @@ class SwmmSite:
                 k = b.get_object_index(eb.INPUT_FLOOR, n)
                 b.set_value_at_indices(eb.INPUT_FLOOR, np.array([k]), np.array([floor]))
 
-    # ---------- recharge ----------
-    def map_cells(self, node_of, cell_area: np.ndarray):
-        """The recharge map: subcatchments (infiltration) and storage units (seepage) onto MODFLOW 6's cells.
-        Each subcatchment's mapped area is held to SWMM's (``area_rtol``); a storage unit's cells share its seepage
-        by their areas. The map is scaled to place each object's own volume, never more or less."""
-        objects = self.subcatchments + self.storages
-        if len(set(objects)) != len(objects):
-            raise ValueError(f"site {self.name}: a subcatchment and a storage unit share a name; the map can't tell "
-                             "them apart")
-        amap = AreaMap.from_csv(self.cfg.recharge_map, objects, node_of)
-        mapped = amap.mapped_area()
-        area = self._area()
-        source = np.concatenate([area, mapped[len(self.subcatchments):]])
-        amap.check(cell_area, source if self.cfg.area_rtol is not None else None, self.cfg.area_rtol)
-        unmapped = [o for o, m in zip(objects, mapped) if m <= 0]
-        if unmapped:
-            raise ValueError(f"site {self.name}: no cells in the recharge map for {unmapped}")
-        self.map = amap.conserving(source)
-        self._source = source
-
     def _area(self) -> np.ndarray:
         if not self.subcatchments:
             return np.zeros(0)
         return self._value("subcatchment__area")
-
-    def cell_rates(self, day: SiteDay, n_cells: int, cell_area: np.ndarray) -> np.ndarray:
-        """The day's recharge from the site, m d-1 per cell."""
-        rate = np.divide(day.recharge, self._source, out=np.zeros_like(day.recharge), where=self._source > 0)
-        return self.map.to_cells(rate, cell_area)
-
-    # ---------- rain ----------
-    def gage_area(self) -> dict[str, float]:
-        """Each rain gage's subcatchments' area, m2."""
-        out = {g: 0.0 for g in self.gages}
-        for name, a in zip(self.subcatchments, self._area()):
-            out[self._sub_gage[name]] += float(a)
-        return out
 
     # ---------- the day ----------
     def _value(self, name: str) -> np.ndarray:
@@ -488,18 +517,23 @@ class SwmmSite:
             withdrawn = {st: float(v) for st, v in zip(self.storages, w)}
         t["withdrawal"] = sum(withdrawn.values())
         recharge = np.concatenate([infil, exfil])
-        return SiteDay(out, loads, t, recharge, rain_set, withdrawn)
+        return SiteDay(out, loads, t, recharge, rain_set, withdrawn, self._depths())
 
-    def state(self, day: SiteDay | None = None) -> dict[str, float]:
-        """What rules and outputs read at the pause after a day: each outfall's and the flooding's volume that day
-        (m3; zero before the first) and each storage unit's depth at its end (m)."""
-        out = {f"outfall:{o}": (day.outfalls[o] if day else 0.0) for o in self.outfalls}
-        out["flooding"] = day.terms["flooding"] if day else 0.0
-        if self.storages:
-            depth = dict(zip(self.bmi.object_ids(1), self._value("node_water__depth")))
-            for st in self.storages:
-                out[f"storage:{st}"] = float(depth[st])
-        return out
+    def _depths(self) -> dict[str, float]:
+        """Each storage unit's depth now, m."""
+        if not self.storages:
+            return {}
+        depth = dict(zip(self.nodes, self._value("node_water__depth")))
+        return {st: float(depth[st]) for st in self.storages}
+
+    def facts(self) -> dict:
+        """What the driver keeps of the site, which doesn't change over the run (SiteMaps, routes.py, the driver)."""
+        return {"outfalls": self.outfalls, "pollutants": self.pollutants, "pollutant_units": self.pollutant_units,
+                "subcatchments": self.subcatchments, "storages": self.storages, "gages": self.gages,
+                "nodes": self.nodes, "inflow_index": self.inflow_index, "area": self._area(),
+                "_sub_gage": self._sub_gage, "routing_step": self.routing_step, "variable_step": self.variable_step,
+                "own_inflows": self.own_inflows, "ponding": self.ponding, "units_exact": self.units_exact,
+                "depth0": self.depth0, "rain_gages": sorted(self.rain)}
 
     def _storage(self) -> float:
         return sum(self._sum(v) for v in ("drainage_system_water__stored_volume", "land_surface_water__stored_volume",

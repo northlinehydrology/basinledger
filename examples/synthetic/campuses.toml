@@ -1,0 +1,44 @@
+name = "synthetic-campuses"
+description = """site.toml with two campuses on one channel, each a SWMM model in a worker process of its own: the west
+campus (site/campus.inp) and the east (site/campus_east.inp, the same land with nitrate and phosphorus as well as TSS),
+each on 3.25 of Osu_1hru's 10 ha (6.5 ha handed from SWAT+ to SWMM in the run's copy), each draining to cha01 through
+a point source of its own, each recharging the synthetic aquifer's cells under it. Each site closes its own balance
+every day, and the basin closes on both. For the engine's tests only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/synthetic-campuses"
+days = 60
+
+[swatplus]
+project = "{swatplus_refdata}/Osu_1hru"
+point_sources = [{name = "west", channel = "cha01"}, {name = "east", channel = "cha01"}]
+
+[modflow6]
+builder = "model:build"
+model = "gwf"
+
+[recharge]
+package = "rch"
+map = "all:aqu001"
+area_check = false        # as in basin.toml: Osu_1hru's 10 ha aquifer spread over the whole grid, on purpose
+
+[[sites]]
+name = "west"
+inp = "site/campus.inp"
+rain = {RG1 = "forcing:campus"}        # the run's one forcing, in place of the .inp's storm
+outfalls = {OUT1 = "swat:point_source:west"}
+flooding = "swat:point_source:west"       # flooded water runs off to the same channel [A]
+recharge_map = "maps/campus_recharge.csv"
+footprint = "maps/campus_footprint.csv"   # 3.25 ha of hru0001
+
+[[sites]]
+name = "east"
+inp = "site/campus_east.inp"
+rain = {RG1 = "forcing:campus"}
+outfalls = {OUT1 = "swat:point_source:east"}
+flooding = "swat:point_source:east"
+recharge_map = "maps/campus_east_recharge.csv"
+footprint = "maps/campus_footprint.csv"   # another 3.25 ha of hru0001: 6.5 of its 10 ha are the campuses'
+
+[forcing]                                 # hourly, from Osu_1hru's records (weather/campus.py)
+campus = "weather/campus.csv"

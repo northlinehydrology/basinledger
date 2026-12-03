@@ -468,8 +468,74 @@ note on the coupling is `docs/basinledger-coupling.md` there.
   - sites under a NextGen replay;
   - outfall loads into SWAT+'s point sources (swatplus-bmi takes nitrate and soluble phosphorus; the mapping from
     SWMM's pollutants is a study's choice);
-  - restarts with a site (SWMM's state isn't saved);
-  - more than one site in a run: swmm-toolkit holds one model per process, so a second needs a process of its own.
+  - a site's outfall into another site's node (below).
+
+### Several sites, each in a process of its own (designed and built Dec 2, 2026, for the Little River study; ported to 0.28.0 Dec 3)
+
+A study of a corridor has a SWMM model per campus, several on one creek, at every scenario level. swmm-toolkit holds
+one model per process (its solver's state is the library's globals), so each `[[sites]]` entry runs in a worker
+process of its own (`coupling/site_worker.py`), with epaswmm-bmi inside it, and the driver exchanges with each worker
+every day.
+
+- **One path for one site or many.** Every site runs in a worker, a run with one site too, so there's one way a site
+  runs and the golden references test it. A site's numbers cross the process boundary as float64 pickles, exactly:
+  a run with one site gives the same ledger and series as 0.28.0's in-process site, to the byte (`tests/golden`).
+- **What the worker holds.** epaswmm-bmi's model and the code that reads it (`SwmmSite`), nothing of MODFLOW 6's or
+  SWAT+'s. The driver keeps a stand-in (`SiteWorker`) with the site's fixed facts and everything that needs the other
+  models: the recharge map onto MODFLOW 6's cells, the rain's bound against SWAT+'s, the routes.
+- **What crosses**, at start-up: in, the site's config, the run's start, length and folder, whether MODFLOW 6 is
+  coupled, and each gage's hourly rain for the whole run (written into the run's copy of the .inp, as before); out,
+  the site's fixed facts (outfalls, pollutants and their units, subcatchments and their areas, storage units, gages,
+  nodes and their inflow indices, the routing step, whether it varies, the .inp's own inflows, ponding) and the
+  storage depths at the start. Each day: in, the day, each node route's inflow rate and each storage unit's withdrawal rate;
+  out, the day as SWMM booked it (`SiteDay`: outfall volumes, loads, the balance terms, infiltration and seepage per
+  object, the rain set, what users took from each storage unit) and each storage unit's depth at midnight. At a save:
+  out, what a restart needs to replay the site (its .inp's hash, each day's inflows and withdrawals as set, the rain so
+  far); at a restart: in, that, replayed in the worker before the first day, so the site carries on to the byte. At
+  the end: finalize, SWMM's report and output written as before.
+- **The day.** Each node route's rate and each withdrawal's are worked out in the driver, then every site is sent its day at once and the
+  answers are read back in the config's order: the sites run side by side (a run with five campuses takes about the
+  time of the slowest on five cores), and the ledger is booked in the same order whichever finishes first. No site's
+  day depends on another's: a site's water leaves on routes to SWAT+, MODFLOW 6's recharge and the ledger, none into
+  another site's nodes the same day; a user drawing from a site's pond takes what it gave the same day, its return
+  held overnight, as with one site.
+- **Starting the worker.** `subprocess` runs `python -P -m basinledger.coupling.site_worker` with the driver's own
+  interpreter and the driver's own basinledger first on `PYTHONPATH` (the same code however the driver found it,
+  nothing imported from the working folder), not `multiprocessing`: a fresh interpreter on every platform (Windows has no fork, macOS spawns), no
+  re-import of the study's own script (multiprocessing's spawn runs an unguarded `__main__` again in each worker, which
+  would start the study again), and allowed inside a scenario's case, which already runs in a process of its own. The
+  messages go over the worker's stdin and stdout as length-prefixed pickles. The worker moves its stdout aside first
+  (fd 1 onto stderr, `SetStdHandle` on Windows through the C runtime's `dup2`), so nothing SWMM's library prints can
+  get into the messages; its stderr goes to `sites/<name>/worker.log` in the run's folder.
+- **Failure.** A refusal at start-up or a SWMM error mid-run, raised in the worker, comes back as the same exception
+  with the same message, raised in the driver at the call that made it: start-up collects a site's refusals with the
+  rest (`basinledger check` lists them), and a run stops on the day with SWMM's own error. A worker that dies without a
+  word (a crash in the library, killed from outside) stops the run with the site's name, the day, its exit code and
+  the end of its log. A warning in the worker is raised again in the driver.
+- **No orphan processes.** `Basin.finalize` finalizes every worker, one failing not keeping the rest open: it asks for
+  SWMM's finalize, waits, and kills a worker that doesn't answer. A worker still alive when the driver's process exits
+  is killed (`atexit`), and a worker exits by itself when its stdin closes, so one whose driver was killed outright
+  doesn't outlive it.
+- **Several sites in one basin.**
+  - names are unique, and each site's run folder is `sites/<name>`;
+  - two sites' footprints may share an HRU, but their land on it can't add up to more than its area (refused at
+    start-up, naming the sites), and the HRU's share is lowered by both;
+  - two sites' recharge maps may share cells, their recharge added, as the basin's is to a site's;
+  - two sites' outfalls may go to one point source, their water and loads added; each site's balance is its own
+    (`site:<name>:in`), and the basin's closes on all of them;
+  - MODFLOW 6 at daily steps or at its own (`[modflow6] steps = "own"`) takes every site's recharge on its cells,
+    held to the step's end in the second case, as for one site.
+- **Not here:** a site's outfall into another site's node (each site's day runs at once, so the second would need
+  the first's water the same day: a route that waits a day, or an order among sites; neither asked for yet).
+- **Tested** (`tests/test_sites.py`; the example `examples/synthetic/campuses.toml`, two campuses on Osu_1hru's
+  cha01): the golden references of the five one-site examples (a user drawing from the pond among them), identical to
+  0.28.0's to the byte through the worker; the one-site examples and the two campuses restarting as the unbroken run,
+  to the byte (`tests/test_restart.py`);
+  two campuses on one channel through a point source each, on one point source together, and on two channels (a
+  copy of Osu_1hru with a second channel below cha01), each site's balance and every link closing every day; a site
+  beside another books what it books alone, to the byte; two sites over MODFLOW 6 daily, at its own monthly steps,
+  and alone; footprints beyond an HRU's area refused; a refusal and an error in a worker raised in the driver as
+  themselves; a worker killed mid-run stopping the run with its exit code; a worker exiting when its driver is gone.
 
 ## NextGen geography
 

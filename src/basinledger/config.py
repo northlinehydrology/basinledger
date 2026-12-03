@@ -281,7 +281,8 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     #                                   before the first: mw (CoolingWaterBmi's it_capacity_mw), config = {key = value}
     #                                   (the component's config for the phase) or multiplier (phases.py)
 
-    [[sites]]                           # optional: a nested SWMM site (coupling/swmm.py; needs basinledger[swmm])
+    [[sites]]                           # optional: a nested SWMM site (coupling/swmm.py; needs basinledger[swmm]),
+                                        #   as many as a study has, each in a worker process (coupling/site_worker.py)
     name = "campus"
     inp = "site/campus.inp"             # starts on the run's first day at 00:00
     outfalls = {OUT1 = "swat:point_source:campus"}   # every SWMM outfall, each to a route

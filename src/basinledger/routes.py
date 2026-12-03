@@ -283,16 +283,15 @@ class Router:
 
     # ---------- SWMM nodes ----------
     def _swmm_node(self, route: str) -> tuple:
-        """A node route's site and the node's index in SWMM, checked."""
-        from epaswmm_bmi import INPUT_INFLOW
+        """A node route's site and the node's index in SWMM's inflow, checked (from the site's facts: the site may
+        run in a worker process, coupling/site_worker.py)."""
         site_name, node = kind(route)[1].split(":")
         site = (self.sites or {}).get(site_name)
         if site is None:
             raise KeyError(f"route {route!r}: no [[sites]] {site_name!r}")
-        nodes = site.bmi.object_ids(1)
-        if node not in nodes:
+        if node not in site.nodes:
             raise KeyError(f"route {route!r}: site {site_name} has no node {node!r}")
-        return site, site.bmi.get_object_index(INPUT_INFLOW, node)
+        return site, site.inflow_index[node]
 
     def check_swmm(self):
         """Once the sites are built: every node route names a site and node, and SWMM can tell the routes' water

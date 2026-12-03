@@ -59,6 +59,13 @@ Two more configs use the same SWAT+ project:
     stays the model's (`basinledger check` lists it). Its maps (`maps/existing_*.csv`) are written by `gridmaps.py`
     from an aquifer polygon and the creek's line (`existing.write_maps`).
 
+- **`site.toml`** and **`campuses.toml`:** nested SWMM sites (`coupling/swmm.py`). `site.toml` puts a small campus
+  (`site/campus.inp`, three subcatchments and a pond) on 3.25 of Osu_1hru's 10 ha, its outfall into cha01 as a point
+  source, its infiltration and seepage onto the aquifer's cells under it. `campuses.toml` adds a second campus
+  (`site/campus_east.inp`, the same land with nitrate and phosphorus), each in a worker process of its own, each on its
+  own point source and cells. `site_alone.toml`, `site_groundwater.toml`, `site_user.toml` and `site_reuse.toml` run a
+  campus without SWAT+.
+
 Run it:
 
 ```bash
