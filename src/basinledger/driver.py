@@ -618,8 +618,11 @@ class Basin:
         # the mass through the water systems and into SWAT+'s point sources (docs/design.md, Mass through the
         # human-system routes)
         self._system_species, self._ps_species, self.system_intakes = [], {}, []
+        self._recharge_mass_senders = {}  # species -> the sites' recharge mass accounts, beside the surface model's
         if self.transport:
             self._part("the water systems' mass", lambda: self._systems_mass(cfg, swat_dir))
+        if self.sites:
+            self._part("the sites' mass", self._sites_mass)
         if self._land_cfg and self.transport:
             self._part("[[land]]", self._land_users_check)
             for sp in self.transport:
@@ -984,6 +987,19 @@ class Basin:
             if s.flooding is None:
                 raise AssertionError(f"site {site.name}: {d.terms['flooding']:.3f} m3 flooded with no route")
             rt.request(s.flooding, d.terms["flooding"])
+        # its mass and heat into SWAT+'s point sources (docs/design.md, A nested site's mass and heat): each outfall's
+        # SWMM load with its water; flooded water carries none (the point source's stated concentration, or unstated)
+        into = [(o, r) for o, r in s.outfalls.items() if kind(r)[0] == "swat:point_source"]
+        for sp in self._ps_species:
+            pol = s.species.get(sp)
+            for o, route in into if pol is not None else ():
+                self._point_add(sp, route, d.loads[(o, pol)], d.outfalls[o])
+        if s.temperature is not None:  # the outfalls' water at the stated temperature [A], flooded water's too
+            t_c = s.temperature[(self.start + dt.timedelta(days=self.day)).month - 1]
+            for o, route in into:
+                L.enter(f"route:{route}:heat_m3C", d.outfalls[o] * t_c)
+            if d.terms["flooding"] and s.flooding and kind(s.flooding)[0] == "swat:point_source":
+                L.enter(f"route:{s.flooding}:heat_m3C", d.terms["flooding"] * t_c)
         if site.map is not None:
             L.enter(k + "recharge:made", float(d.recharge.sum()))
             self._site_recharge.append((site, d))
@@ -1328,6 +1344,47 @@ class Basin:
             for sp in self._ps_species:
                 self._point_add(sp, chain.outfall, got["outfall"].get(sp, 0.0),
                                 L.today(f"utility:{chain.name}:outfall"))
+
+    def _sites_mass(self):
+        """At start-up: what each site's water carries (docs/design.md, A nested site's mass and heat). Its species
+        and recharge concentrations name transported species; a site recharging MODFLOW 6 states a concentration for
+        every one, since SWMM's infiltration carries none [A]; salt with a site isn't built. A point source taking a
+        site's water and a species the site doesn't carry, with no concentration stated, is warned of."""
+        bad = []
+        for site in self.sites:
+            s, where = site.cfg, f"site {site.name}"
+            for key, names in (("species", s.species), ("recharge_concentration", s.recharge_concentration)):
+                unknown = sorted(set(names) - set(self.transport))
+                if unknown:
+                    bad.append(f"{where}: {key} names {unknown}, which aren't transported ([transport.<species>])")
+            if self.cfg.outputs.get("temperature") and s.temperature is None and any(
+                    kind(r)[0] == "swat:point_source" for r in list(s.outfalls.values()) + [s.flooding or ""]):
+                # the reach heat balance takes a point source's heat over all its water: water with none would cool it
+                bad.append(f"{where}: stream temperature is an output and its water reaches SWAT+'s point sources; "
+                           "SWMM has no water temperature, so state the outfalls' (temperature, C) [A]")
+            if not self.transport:
+                continue
+            if self.salt:
+                bad.append(f"{where}: [salt.{next(iter(self.salt))}] with a [[sites]] SWMM model isn't built")
+            if site.map is not None:
+                missing = [sp for sp in self.transport if sp not in s.recharge_concentration]
+                if missing:
+                    bad.append(f"{where}: its infiltration and seepage recharge MODFLOW 6, and SWMM's infiltration "
+                               f"carries no pollutant; state recharge_concentration for {missing} (kg m-3) [A]")
+            for sp in self._ps_species:
+                stated = self.cfg.transport[sp].get("point_sources", {})
+                silent = sorted({kind(r)[1] for r in s.outfalls.values() if kind(r)[0] == "swat:point_source"
+                                 and sp not in s.species and kind(r)[1] not in stated})
+                if silent:
+                    warnings.warn(f"{where}: point sources {silent} take its outfalls' water, which carries no {sp} "
+                                  f"(not in its species) and has no [transport.{sp}] point_sources concentration: "
+                                  "booked as unstated_m3", S.StartWarning, stacklevel=3)
+        if bad:
+            raise ValueError("\n- ".join(["the sites' mass:"] + bad))
+        for site in self.sites:
+            if site.map is not None:
+                for sp in self.transport:
+                    self._recharge_mass_senders.setdefault(sp, []).append(f"transport:{sp}:site:{site.name}:recharge:sent")
 
     def _point_add(self, sp: str, route: str, kg: float, m3: float):
         self._point_kg.setdefault(sp, {})[route] = self._point_kg.get(sp, {}).get(route, 0.0) + kg
@@ -1945,7 +2002,8 @@ class Basin:
             channels = list(dict.fromkeys(channels + self.exchange.drains[1].channels))
         for sp in self.transport:
             k = f"transport:{sp}:"
-            L.pair(k + "recharge:sent", k + "recharge:received")
+            # what the transport model took is what the surface model sent and each site sent
+            L.pair(k + "recharge:received", [k + "recharge:sent"] + getattr(self, "_recharge_mass_senders", {}).get(sp, []))
             if sp in self.surface and self.surface[sp].recharge:
                 L.pair(k + "recharge:made", [k + "recharge:sent", k + "recharge:no_water"])
                 if self.surface[sp].x == "no3" and self.cfg.recharge_source == "hru" and \
@@ -1991,8 +2049,9 @@ class Basin:
             k = f"transport:{sp}:"
             tc = self.cfg.transport[sp]
             sm = self.surface.get(sp)
+            site_m3, site_kg = self._sites_recharge_mass(L, sp)
             if tc["recharge"] == "swatplus":
-                c, made, sent, dry = sm.recharge_mass(self.recharge, self.mf6)
+                c, made, sent, dry = sm.recharge_mass(self.recharge, self.mf6, site_m3, site_kg)
                 t.set_inflow(rp, c)
                 L.enter(k + "recharge:made", made)
                 L.enter(k + "recharge:sent", sent)
@@ -2005,7 +2064,15 @@ class Basin:
                     L.enter(k + "recharge:precision", L.today("recharge:precision") * made
                             / max(L.today("recharge:made"), 1e-30))
             else:
-                t.set_inflow(rp, float(tc["recharge"]))
+                c = float(tc["recharge"])
+                if site_m3 is not None:  # each cell's: the stated concentration on the rest of its water [A]
+                    rest = (self.recharge.map.to_cells(self.recharge.rate, self.mf6.cell_area) * self.mf6.cell_area
+                            if isinstance(self.recharge, RC.RechargeLink) else np.zeros_like(site_m3))
+                    m3 = rest + site_m3
+                    cell = np.divide(c * rest + site_kg, m3, out=np.full_like(m3, c), where=m3 > 0)
+                    nodes = t.entry_nodes(rp)
+                    c = np.where(nodes >= 0, cell[np.maximum(nodes, 0)], c)
+                t.set_inflow(rp, c)
                 L.enter(k + "recharge:sent", float(tc["recharge"]) * L.today("recharge:sent"))
             if self.exchange is None:
                 continue
@@ -2020,6 +2087,20 @@ class Basin:
                     L.enter(k + f"stream:{c}:returned", back)                # the rest, back into the aquifer
             else:
                 t.set_inflow(self.exchange.package, float(tc["stream"]), entries=self.exchange.map.entry_channel >= 0)
+
+    def _sites_recharge_mass(self, L, sp):
+        """Today's recharge from the sites, m3 and kg of ``sp`` per cell, each site's water at its stated
+        concentration [A], booked as the site's send; (None, None) with no site recharging."""
+        if not getattr(self, "_site_cells", None):  # none today, or a replay (replay.py), which has no sites
+            return None, None
+        m3 = np.zeros(len(self.mf6.cell_area))
+        kg = np.zeros_like(m3)
+        for site, v in self._site_cells:
+            c = site.cfg.recharge_concentration[sp]
+            m3 += v
+            kg += c * v
+            L.enter(f"transport:{sp}:site:{site.name}:recharge:sent", c * float(np.sum(v)))
+        return m3, kg
 
     def _ground_inflows(self, L, sp, t):
         """Each return to the ground's concentration today, on its WEL entries (every cell of a route over several
@@ -2346,6 +2427,7 @@ class Basin:
                 rt.request(route, vol)
         # nested sites: SWMM to the day's end, its water onto routes before the surface model's day
         self._site_recharge = []
+        self._site_cells = []  # (site, m3 per cell) of today's recharge, for the mass that goes with it
         for site in self.sites:
             self._site_day(site, L, rt)
 
@@ -2569,6 +2651,7 @@ class Basin:
             v = rates * self.mf6.cell_area
             L.enter(f"site:{site.name}:recharge:sent", float(np.sum(v)))
             back = v if back is None else back + v
+            self._site_cells.append((site, v))
         if self.recharge is not None:
             sent = self.recharge.transfer(back)
         if self.swat is not None and self.recharge is not None:  # the surface model's recharge

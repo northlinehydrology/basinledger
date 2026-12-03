@@ -25,6 +25,16 @@ The config, one ``[[sites]]`` table per site::
     rain = {RG1 = "forcing:campus"}                  # each rain gage's rain: a [forcing] place, or "swatplus"
     # rain_atol = 0.01                               # mm a day: a place's rain against SWAT+'s on the land
     # area_rtol = 1e-6                               # each subcatchment's mapped area against SWMM's
+    species = {nitrate = "NO3"}                      # the SWMM pollutant (MG/L or UG/L) carrying each species
+    recharge_concentration = {nitrate = 0.002}       # kg m-3 in its infiltration and seepage [A], with transport
+    temperature = 18.0                               # its outfalls' water, C, or 12 monthly values [A]
+
+**Its mass and heat** (docs/design.md, A nested site's mass and heat). Each day each outfall on a
+``swat:point_source:`` route adds its SWMM load of each mapped species to the point source's load, so SWAT+ carries it
+the same day; flooded water carries none (the point source's stated concentration, or booked as unstated). With
+transport, its infiltration and seepage carry ``recharge_concentration`` into MODFLOW 6, and each recharge entry's
+concentration is all the mass sent to its cell over all its water, SWAT+'s and the sites'. Its outfalls' water carries
+heat at ``temperature`` for the stream temperature, which needs it when the site's water reaches a point source.
 
 **The rain.** Every model in a study runs on the study's one forcing. Each rain gage of the site takes its rain from
 ``rain``, written into the run's copy of the .inp as the gage's own hourly series (``write_rain``), so SWMM cuts its
@@ -90,12 +100,16 @@ class SiteConfig:
     footprint: Path | str | None = None   # a CSV of HRU, area_m2; "outside"; or None (no surface model)
     rain: dict[str, str] = field(default_factory=dict)   # gage -> "swatplus" or "forcing:<place>"
     rain_atol: float = 0.01               # mm a day
+    # its mass and heat (docs/design.md, A nested site's mass and heat)
+    species: dict[str, str] = field(default_factory=dict)        # Basin Ledger species -> the SWMM pollutant carrying it
+    recharge_concentration: dict[str, float] = field(default_factory=dict)  # species -> kg m-3 in its recharge [A]
+    temperature: list[float] | None = None  # the outfalls' water, C: 12 monthly values (one given is all months) [A]
 
 
 def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     """A [[sites]] entry. ``resolve(base, p)`` turns a configured path into a full one (config._path)."""
     known = {"name", "inp", "outfalls", "flooding", "recharge_map", "area_rtol", "area_check", "footprint", "rain",
-             "rain_atol"}
+             "rain_atol", "species", "recharge_concentration", "temperature"}
     where = f"{path}: site {s.get('name')!r}"
     if set(s) - known:
         raise ValueError(f"{where}: unknown keys {sorted(set(s) - known)}")
@@ -120,9 +134,32 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     atol = s.get("rain_atol", 0.01)
     if isinstance(atol, bool) or not isinstance(atol, (int, float)) or not atol >= 0:
         raise ValueError(f"{where}: rain_atol is mm a day, 0 or more; got {atol!r}")
+    species = s.get("species", {})
+    if not isinstance(species, dict) or not all(isinstance(v, str) and v for v in species.values()):
+        raise ValueError(f"{where}: species is a table of Basin Ledger species = \"<SWMM pollutant>\"")
+    if len(set(species.values())) != len(species):
+        raise ValueError(f"{where}: species gives one SWMM pollutant to two species; each carries its own")
+    conc = s.get("recharge_concentration", {})
+    if not isinstance(conc, dict) or not all(_number_at_least_0(v) for v in conc.values()):
+        raise ValueError(f"{where}: recharge_concentration is a table of species = kg m-3, 0 or more")
+    temperature = s.get("temperature")
+    if temperature is not None:
+        months = [temperature] if _number(temperature) else temperature
+        if not isinstance(months, list) or len(months) not in (1, 12) or not all(_number(t) for t in months):
+            raise ValueError(f"{where}: temperature is the outfalls' water in C: one value, or 12 monthly values")
+        temperature = [float(t) for t in months] * (12 if len(months) == 1 else 1)
     return SiteConfig(s["name"], resolve(base, s["inp"]), dict(s["outfalls"]), s.get("flooding"),
                       resolve(base, s["recharge_map"]) if s.get("recharge_map") else None, rtol,
-                      fp if fp in (None, "outside") else resolve(base, fp), dict(rain), float(atol))
+                      fp if fp in (None, "outside") else resolve(base, fp), dict(rain), float(atol),
+                      dict(species), {k: float(v) for k, v in conc.items()}, temperature)
+
+
+def _number(v) -> bool:
+    return not isinstance(v, bool) and isinstance(v, (int, float)) and np.isfinite(v)
+
+
+def _number_at_least_0(v) -> bool:
+    return _number(v) and v >= 0
 
 
 def read_footprint(path: Path) -> dict[str, float]:
@@ -258,6 +295,14 @@ class SwmmSite:
                              "route, or let SWMM pond it")
         self.outfalls = outfalls
         self.pollutants = list(b.pollutants)
+        for sp, pol in cfg.species.items():  # the SWMM pollutant carrying each species, in mass
+            if pol not in self.pollutants:
+                raise ValueError(f"site {cfg.name}: species {sp} is carried by {pol!r}, which isn't one of SWMM's "
+                                 f"pollutants {self.pollutants}")
+            units = b.get_var_units(f"outfall_water_{_slug(pol)}__outflow_mass")
+            if units != "kg":
+                raise ValueError(f"site {cfg.name}: species {sp}'s pollutant {pol} is in {units}, not a mass "
+                                 "(MG/L or UG/L in [POLLUTANTS])")
         self.subcatchments = b.object_ids(0) if b.get_grid_size(0) else []
         self.storages = b.object_ids(3) if b.get_grid_size(3) else []
         self.gages = b.object_ids(4) if b.get_grid_size(4) else []
@@ -422,7 +467,7 @@ def _variable_step(options: dict[str, str]) -> bool:
     return options.get("FLOW_ROUTING", "KINWAVE") == "DYNWAVE" and courant > 0.0
 
 
-def _number(token: str) -> float:
+def _float_of(token: str) -> float:
     try:
         return float(token)
     except ValueError:
@@ -439,7 +484,7 @@ def seeping_storages(sections: dict[str, list[list[str]]]) -> list[str]:
             continue
         n = 6 if t[4].upper() == "TABULAR" else 8          # a curve's name, or three shape coefficients
         rest = t[n + 2:]                                   # after the surcharge depth and evaporation fraction
-        ksat = _number(rest[0]) if len(rest) == 1 else _number(rest[1]) if len(rest) >= 3 else 0.0
+        ksat = _float_of(rest[0]) if len(rest) == 1 else _float_of(rest[1]) if len(rest) >= 3 else 0.0
         if ksat > 0.0:
             out.append(t[0])
     return out
@@ -447,7 +492,7 @@ def seeping_storages(sections: dict[str, list[list[str]]]) -> list[str]:
 
 def seeping_conduits(sections: dict[str, list[list[str]]]) -> list[str]:
     """Conduits with a seepage rate above 0 in [LOSSES] (link.c, conduit_getLossRate)."""
-    return [t[0] for t in sections.get("LOSSES", []) if len(t) >= 6 and _number(t[5]) > 0.0]
+    return [t[0] for t in sections.get("LOSSES", []) if len(t) >= 6 and _float_of(t[5]) > 0.0]
 
 
 def _when(date: str, time: str = "00:00:00") -> dt.datetime:

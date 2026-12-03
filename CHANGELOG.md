@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- A nested site's mass and heat (docs/design.md, A nested site's mass and heat). `[[sites]] species` maps Basin
+  Ledger species to SWMM pollutants, and each day the outfalls' loads go into SWAT+'s point sources with their water.
+  With transport, a site recharging MODFLOW 6 states `recharge_concentration` [A], and each recharge entry's
+  concentration is now all the mass sent to its cell over all its water: before, a site's water on SWAT+'s cells
+  took SWAT+'s concentration with no mass booked, and the transport's recharge pair would have failed. `temperature`
+  [A] gives its outfalls' water heat for the stream temperature, required when the site's water reaches a point
+  source and stream temperature is an output (before, the reach's temperature was NaN that day). Salt with a site is
+  refused. The synthetic `build` takes `transport` too.
+
 ## 0.26.0 (2026-12-02)
 
 - A site whose ponds seep to MODFLOW 6 needs a fixed routing step (`VARIABLE_STEP 0`), refused at start-up otherwise.
