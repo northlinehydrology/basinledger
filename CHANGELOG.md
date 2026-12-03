@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.28.0 (2026-12-03)
 
 - Placing water users (docs/design.md, Placing water users; `placement.py`, `land.py`, `capture_map.py`): any user
   dropped anywhere in a basin, programmatically and in bulk, on whatever models the run has. A record (a point or
@@ -69,6 +69,11 @@
   goes into its recharge beside SWAT+'s leached mass, with its own ledger lines (`land:source:<name>`,
   `land:to_recharge`, `land:held`, `recharge:due`) closed every day. `salt.source_rates` is shared by both.
   `tests/test_land_sources.py`.
+
+- epaswmm-bmi 0.3.0 is required (`>=0.3` in the `swmm` extra and the dev group): a user drawing from a SWMM storage
+  unit needs it, and its rate is capped so the ramp-out never takes water the unit doesn't hold. The site examples'
+  references were recorded again on it, every number identical to 0.2.0's, and `site_reuse` (a user drawing from
+  the campus's pond) is a reference run too. Placing on a vertex grid is tested (`test_a_vertex_grid`).
 
 ## 0.27.0 (2026-12-02)
 

@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 2, 2026, release 0.27.0). Built and tested on synthetic examples:
+Status (Dec 3, 2026, release 0.28.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -1308,7 +1308,7 @@ order [A]).
   ms per species a day, all but 1.3 ms of it in MODFLOW 6's transport solve (TVD advection, the solver's settings in
   `add_transport`). Sorption costs no more than decay. On a large basin each species is a second groundwater solve
   a day; the solver's settings (`ims`) and the advection scheme are the levers.
-- **Land sources of nitrate and phosphorus** (asked by the Virginia study, built Dec 2, 2026). Salt has land
+- **Land sources of nitrate and phosphorus** (asked by the Virginia study, built Dec 2, 2026; released in 0.28.0). Salt has land
   sources; the nutrients had none, and SWAT+ in the study's project has no septic systems, so rural septic nitrogen
   and phosphorus had no path. `[transport.<species>] sources` takes salt's form (`name`, `rate` in kg per m2 of the
   HRU a year as a number, by HRU, by land use with `by = "landuse"`, or by calendar year; `timing` uniform or 12
@@ -1331,7 +1331,7 @@ order [A]).
   multi-aquifer wells with transport (refused, as in stage 1); SWAT+'s reservoirs coupled to MODFLOW 6's lakes
   (`[[lakes]]`: LAK's exchange with the aquifer is booked as a boundary, its mass not carried to the reservoir); the salt ions (SWAT+'s salt module can't run with aquifers, above).
 
-### Evapotranspiration leaves solutes in the aquifer (asked by the Virginia study, built Dec 2, 2026)
+### Evapotranspiration leaves solutes in the aquifer (asked by the Virginia study, built Dec 2, 2026; released in 0.28.0)
 
 MODFLOW 6's GWT takes water out through any boundary at the cell's concentration unless SSM says otherwise, so ET from
 groundwater (EVT) removed solutes: in the Rappahannock's 90-day salt smoke run the riparian strips' EVT took 154 t of
@@ -1384,7 +1384,7 @@ in at the transfer hydrograph's temperature, and it mixes HRU water yields in mm
 - **The routing is read from the connection files by id** (`chandeg.con`, `reservoir.con`, `recall.con`, `rout_unit.*`,
   `hru.con`, through `salt.routing`), so channel and routing unit names of any width work. Each landscape unit's
   surface and lateral water reaches the channels its HRUs route to, weighted by their share of its area [A]. Until Dec
-  2, 2026 the names were built (`cha{id:03d}`, `"rtu" + name[3:]`), which fit only 3-digit projects.
+  2, 2026 (fixed in 0.28.0) the names were built (`cha{id:03d}`, `"rtu" + name[3:]`), which fit only 3-digit projects.
 
 ## Salt: chloride and weathering's ions through land, aquifer and streams (designed and built Nov 22, 2026)
 
@@ -1621,7 +1621,7 @@ example and 1.1e-7 on the Rappahannock grid (the test's tolerance is 1e-6: float
 transport is linear in the flows); masses to 1e-6 of each account's largest day. Every account closes every day in a
 replay as in a run: the transport's mass budget is the solved equation's, so float32 flows don't open it.
 
-**A float32 or fewer-bit record and the ledger's pairs (Dec 2, 2026).** Some of the ledger's pairs set a mass the
+**A float32 or fewer-bit record and the ledger's pairs (Dec 2, 2026; released in 0.28.0).** Some of the ledger's pairs set a mass the
 coupled side worked out against the mass the transport model took in on MODFLOW 6's flows: recharge (the land's
 percolation mass against GWT's received) and each return to the ground (the route's mass against what its WEL entries
 carried). In a run the flows are MODFLOW 6's own and the pairs hold to 1e-9; in a replay they are the record's,
