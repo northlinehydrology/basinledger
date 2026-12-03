@@ -152,11 +152,14 @@ class SurfaceMass:
         self.soil_split = 0.0
 
     # ---------- recharge ----------
-    def recharge_mass(self, link, mf6, land_kg: np.ndarray | None = None) -> tuple[np.ndarray, float, float, float]:
+    def recharge_mass(self, link, mf6, site_m3: np.ndarray | None = None, site_kg: np.ndarray | None = None,
+                      land_kg: np.ndarray | None = None) -> tuple[np.ndarray, float, float, float]:
         """Per recharge entry, the concentration of today's recharge (kg m-3); and the day's mass made in SWAT+, sent
-        with water, and sent to cells with no water (kg). After the recharge link's transfer. ``land_kg``: kg per HRU
-        from the land sources (``LandSources``) added to SWAT+'s leached mass and mapped with it; not in the mass
-        made returned."""
+        with water, and sent to cells with no water (kg). After the recharge link's transfer. ``site_m3`` and
+        ``site_kg``: the nested sites' water and mass per cell on the same entries, so each entry's concentration is
+        all the mass sent to its cell over all its water (SWAT+'s mass only where SWAT+ sent water). ``land_kg``: kg
+        per HRU from the land sources (``LandSources``) added to SWAT+'s leached mass and mapped with it; not in the
+        mass made returned."""
         if self.source == "hru":
             kg_m2 = self.sw.get(LEACHED[self.x]) / 1e4  # kg ha-1 -> kg m-2, the day
             if np.isnan(kg_m2).any():
@@ -173,7 +176,12 @@ class SurfaceMass:
         cell_kg = link.map.to_cells(kg_m2, area) * area
         cell_m3 = link.map.to_cells(link.rate, area) * area
         wet = cell_m3 > 0
-        c = np.divide(cell_kg, cell_m3, out=np.zeros_like(cell_kg), where=wet)
+        if site_m3 is None:
+            c = np.divide(cell_kg, cell_m3, out=np.zeros_like(cell_kg), where=wet)
+        else:
+            kg = np.where(wet, cell_kg, 0.0) + site_kg
+            m3 = cell_m3 + site_m3
+            c = np.divide(kg, m3, out=np.zeros_like(kg), where=m3 > 0)
         nodes = self.t.entry_nodes(link.package)
         return (np.where(nodes >= 0, c[np.maximum(nodes, 0)], 0.0), made, float(cell_kg[wet].sum()),
                 float(cell_kg[~wet].sum()))
