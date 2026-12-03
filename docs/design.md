@@ -1175,7 +1175,8 @@ groundwater. Transport settles over decades, not the year a flow warm-up takes, 
   cell's concentration at the end of the day, as MODFLOW 6's implicit step has it.
 - **Refused at start-up:** a transport model with no `[transport]` section, a recharge or coupled river package
   that isn't an AUX source in SSM, a coupled exchange with no stated stream concentration, a constant intake the
-  aquifer would replace, SSM's AUXMIXED and file sources, and decay (not yet in the ledger; built in stage 2).
+  aquifer would replace, SSM's AUXMIXED and file sources (but for Basin Ledger's zero-concentration files for EVT,
+  below), and decay (not yet in the ledger; built in stage 2).
 - **Restarts** save and restore each species' concentrations with the heads, bit for bit.
 - **Not yet:** the steady-state start (the tests start from a stated concentration), concentrations at the river and
   drain cells reported per channel for stage 2, and the stage 2 links below (all built in stage 2, Nov 22).
@@ -1305,11 +1306,57 @@ order [A]).
   ms per species a day, all but 1.3 ms of it in MODFLOW 6's transport solve (TVD advection, the solver's settings in
   `add_transport`). Sorption costs no more than decay. On a large basin each species is a second groundwater solve
   a day; the solver's settings (`ims`) and the advection scheme are the levers.
+- **Land sources of nitrate and phosphorus** (asked by the Virginia study, built Dec 2, 2026). Salt has land
+  sources; the nutrients had none, and SWAT+ in the study's project has no septic systems, so rural septic nitrogen
+  and phosphorus had no path. `[transport.<species>] sources` takes salt's form (`name`, `rate` in kg per m2 of the
+  HRU a year as a number, by HRU, by land use with `by = "landuse"`, or by calendar year; `timing` uniform or 12
+  monthly weights; `group`; `outside_routes`), with `multipliers = {group = factor}` and calibration parameters of
+  model `transport`, target `<species>:<group>`. Needs `recharge = "swatplus"` and HRU recharge. Each HRU's mass is
+  held below the root zone until the HRU recharges; on a day it sends water to the aquifer all it holds goes into
+  its recharge mass beside SWAT+'s leached mass, mapped to the cells with the water [A]. Nothing is lost on dry days
+  and nothing reaches the aquifer without water. It doesn't pass through SWAT+'s soil, so no plant uptake or soil
+  denitrification acts on it: a rate is what reaches the water table (CAST's septic load delivered, say). Ledger:
+  `transport:<sp>:land:source:<name>`, `land:sources` = `land:to_recharge` + `land:held_change`, `land:held`, and
+  `recharge:due` = `recharge:made` (SWAT+'s) + `land:to_recharge` = `recharge:sent` + `recharge:no_water`, every day;
+  nitrate's made is still held to SWAT+'s own aquifer recharge mass. A source in group `septic` beside septic water on
+  ground: routes needs `outside_routes = true`, as salt's does. Restarts carry the held store. Tests
+  (`tests/test_land_sources.py`): the held store closes and releases only with recharge; the config's refusals; on
+  the synthetic nitrate example a uniform source enters whole, every pair holds, the aquifer receives it, a
+  calibration multiplier scales it, and a restart is the unbroken run.
 - **Not in stage 2:** a user's return loads to SWAT+'s point sources (built in 0.17.0 with the water systems'
   outfalls: Mass through the human-system routes); nitrate or P in irrigation pumped from wells (its mass leaves the aquifer with the
   well and isn't put on the HRU: swatplus-bmi has no way to set it); SFR, several groundwater models and
   multi-aquifer wells with transport (refused, as in stage 1); SWAT+'s reservoirs coupled to MODFLOW 6's lakes
   (`[[lakes]]`: LAK's exchange with the aquifer is booked as a boundary, its mass not carried to the reservoir); the salt ions (SWAT+'s salt module can't run with aquifers, above).
+
+### Evapotranspiration leaves solutes in the aquifer (asked by the Virginia study, built Dec 2, 2026)
+
+MODFLOW 6's GWT takes water out through any boundary at the cell's concentration unless SSM says otherwise, so ET from
+groundwater (EVT) removed solutes: in the Rappahannock's 90-day salt smoke run the riparian strips' EVT took 154 t of
+chloride, 32% of what recharge brought, and 1,044 t of weathering's ions. ET removes water, not salt; the chloride
+mass balance's evapoconcentration rests on it.
+
+- **By default every EVT package of the flow model** (a builder's, an existing model's, Basin Ledger's own) leaves
+  every transport species behind. At start-up, in the run's copy, each transport model's SSM gets a zero
+  concentration for each EVT package with MODFLOW 6's MIXED condition: an SPC file of zeros
+  (`<gwt model>.<package>.et.spc`, an array file for `READASARRAYS`) and `<package> SPC6 FILEIN <file> MIXED` in its
+  FILEINPUT block (`existing.add_et_leaves_mass`). Outflow then leaves at the lesser of the cell's concentration and
+  zero: the water goes, the mass stays and concentrates. An SPC file rather than AUXMIXED on an auxiliary of EVT's,
+  because it leaves the flow model's files as they are: a builder's hand-written EVT needn't be rewritten, and a
+  replay record's identity is the same with it or without (records made before it replay with it).
+- **A species can opt out**: `[transport.<species>] et_takes_mass = true` keeps MODFLOW 6's rule, EVT taking the
+  cell's concentration (nitrate taken up by riparian trees is a fair reading [A]).
+- **An EVT package SSM already lists** (a builder's own AUX or mixed source) is left as it is, with a note.
+- **The budget.** `Transport` reads the SPC files back (they must be Basin Ledger's and all zeros, checked on the first
+  day) and books each EVT entry's outflow at min(cell, 0) kg m-3, so `transport:<sp>:boundary:<evt>` is zero and the
+  closure holds as before. AUXMIXED and other SPC files stay refused.
+- **The steady-state start** (`Transport.steady_state`) counts ET's water as leaving with no mass: c = mass in /
+  (water in - ET's water + decay coefficient). A cell whose ET takes all its inflow has no steady state and keeps its
+  concentration. Tested against the transport model's own long run, as the decay case is.
+- **Tests** (`tests/test_et_mass.py`): the files for list and array EVT; on the synthetic salt example with EVT on every
+  cell over 180 days, EVT takes water and no mass, every transport and salt account closes, the aquifer holds more by
+  about what the opt-out's EVT took (the rest leaves with the river's gains at the higher concentration), and a float64
+  record replays bit for bit.
 
 ## Stream temperature: a reach heat balance (built Nov 6, 2026)
 
@@ -1332,6 +1379,10 @@ in at the transfer hydrograph's temperature, and it mixes HRU water yields in mm
   `ch_temp`'s coefficients were set with it, which is one reason the coefficients need checking against measured
   temperature in each example.
 - An example asks for it with `[outputs] temperature = true`: SWAT+ then prints `lsunit_wb` daily in the run's copy.
+- **The routing is read from the connection files by id** (`chandeg.con`, `reservoir.con`, `recall.con`, `rout_unit.*`,
+  `hru.con`, through `salt.routing`), so channel and routing unit names of any width work. Each landscape unit's
+  surface and lateral water reaches the channels its HRUs route to, weighted by their share of its area [A]. Until Dec
+  2, 2026 the names were built (`cha{id:03d}`, `"rtu" + name[3:]`), which fit only 3-digit projects.
 
 ## Salt: chloride and weathering's ions through land, aquifer and streams (designed and built Nov 22, 2026)
 
@@ -1567,6 +1618,21 @@ species, every salt, transport and user line). From float32, concentrations agre
 example and 1.1e-7 on the Rappahannock grid (the test's tolerance is 1e-6: float32 keeps each flow within 6e-8, and
 transport is linear in the flows); masses to 1e-6 of each account's largest day. Every account closes every day in a
 replay as in a run: the transport's mass budget is the solved equation's, so float32 flows don't open it.
+
+**A float32 or fewer-bit record and the ledger's pairs (Dec 2, 2026).** Some of the ledger's pairs set a mass the
+coupled side worked out against the mass the transport model took in on MODFLOW 6's flows: recharge (the land's
+percolation mass against GWT's received) and each return to the ground (the route's mass against what its WEL entries
+carried). In a run the flows are MODFLOW 6's own and the pairs hold to 1e-9; in a replay they are the record's,
+rounded, so a 16-bit record stopped the Virginia study's replay on day 1 (a return to the ground: 1.8723406 kg sent,
+1.8723381 received, 1.3e-6 apart). A replay from a rounded record now books what the rounding can move, each day:
+`transport:<sp>:recharge:record_precision` and `transport:<sp>:ground:<g>:precision`, twice the record's relative
+bound (`Precision.rel`: 2^-24 at float32, plus 2^-(bits+1) with fewer mantissa bits, since a value is rounded twice)
+times the mass the entries carried, and each pair holds within it on top of 1e-9. The whole system's salt closure
+takes the recharge's difference out as its own line, `salt:<sp>:aquifer:record_rounding` (the land's mass less what
+the aquifer received), so it still closes to 1e-6 of the day's gross. A run, and a replay from a float64 record,
+book neither: the float64 replay stays the run bit for bit. Tested on the synthetic salt example (120 days) and the
+coupled town's routes (60 days) from 16-bit records: every pair within its bound (the 1e-9 would have refused both),
+every account closed, concentrations and masses within 1e-4 of the full run.
 
 **Speed.** On the Rappahannock grid (one species, upstream advection, 6 days, the machine loaded by a calibration on
 10 of its 14 cores), MODFLOW 6's flow took 4.1 to 4.2 s a day:

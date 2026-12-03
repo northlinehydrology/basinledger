@@ -132,31 +132,83 @@ def _solradmx(lat_deg: float, jday: int) -> float:
     return 30.0 * dd * (h * ys + yc * math.sin(h))
 
 
-def _routing(swat: Path) -> tuple[dict[str, str | None], list[str]]:
-    """Each channel's and lake's downstream object, and the channels upstream first."""
-    down = {}
-    for f in ("chandeg.con", "reservoir.con"):
-        p = swat / f
-        if not p.exists():
+@dataclass
+class Links:
+    """SWAT+'s connections as the heat balance needs them, read from the project's own files by id, so names of any
+    width work (``cha0075``, ``rtu00010``). ``down[b]``: [(body, share)] for each channel and reservoir; ``order``: the
+    channels upstream first; ``land[c]``: [(landscape unit, surface share, lateral share)], the share of each unit's
+    surface runoff and lateral flow that reaches channel ``c``; ``points``: point source -> channel."""
+    channels: list[str]
+    down: dict[str, list[tuple[str, float]]]
+    order: list[str]
+    land: dict[str, list[tuple[str, float, float]]]
+    points: dict[str, str]
+
+
+def _ls_units(swat: Path) -> dict[str, list[tuple[str, float]]]:
+    """Each landscape unit's HRUs and their share of its area (``ls_unit.def``'s elements, ``ls_unit.ele``'s
+    ``sub_frac``)."""
+    from .salt import _elements
+    ele = {}
+    for ln in (swat / "ls_unit.ele").read_text().splitlines()[2:]:
+        f = ln.split()
+        if f and f[0].isdigit():
+            ele[int(f[0])] = (f[2], int(f[3]), float(f[5]))
+    hru_name = {}
+    from .salt import _con
+    for r in _con(swat / "hru.con"):
+        hru_name[r["id"]] = r["name"]
+    out = {}
+    for ln in (swat / "ls_unit.def").read_text().splitlines()[3:]:
+        f = ln.split()
+        if not f or not f[0].isdigit():
             continue
-        head, rows = _rows(p)
-        for r in rows:
-            typ, i = r[-4], r[-3]
-            down[r[1]] = {"sdc": f"cha{int(i):03d}", "res": f"res{int(i):03d}"}.get(typ)
-    order, seen = [], set()
+        parts = []
+        for e in _elements(f[4:]):
+            typ, oid, frac = ele[e]
+            if typ == "hru" and oid in hru_name:
+                parts.append((hru_name[oid], frac))
+        out[f[1]] = parts
+    return out
 
-    def visit(o):
-        if o in seen:
-            return
-        seen.add(o)
-        for u, dn in down.items():
-            if dn == o:
-                visit(u)
-        order.append(o)
 
-    for o in down:
-        visit(o)
-    return down, [o for o in order if o.startswith("cha")]
+def _links(swat: Path) -> Links:
+    """Read the routing from the project's connection files (``chandeg.con``, ``reservoir.con``, ``rout_unit.con``
+    with ``.def`` and ``.ele``, ``hru.con``, ``recall.con``), through the salt balance's reader (``salt.routing``):
+    a body's downstream objects by their ids, each HRU's surface and lateral water to the channels as SWAT+ routes it
+    (through routing units, nested ones included, or the HRU's own outputs), and each point source's channel. A
+    landscape unit's water goes as its HRUs' does, weighted by their share of its area [A] (``lsunit_wb`` gives the
+    unit's total, not each HRU's; exact where a unit's HRUs share one routing, as SWAT+'s editor writes them)."""
+    from .salt import _con, routing
+    chans = [r["name"] for r in _con(swat / "chandeg.con")]
+    res = [r["name"] for r in _con(swat / "reservoir.con")] if (swat / "reservoir.con").exists() else []
+    hrus = [r["name"] for r in _con(swat / "hru.con")]
+    rt = routing(swat, hrus, chans, res, who="temperature")
+    bodies = rt.bodies
+    down = {bodies[b]: [(bodies[d], s) for d, s in rt.down[b]] for b in range(len(bodies))}
+    order = [bodies[b] for b in rt.order if b < rt.n_channels]
+    hidx = {h: i for i, h in enumerate(hrus)}
+    share = {}
+    for comp in ("sur", "lat"):
+        hh, bb, ss = rt.land[comp]
+        m = {}
+        for h, b, s in zip(hh, bb, ss):
+            m.setdefault(int(h), []).append((int(b), float(s)))
+        share[comp] = m
+    land: dict[str, list[tuple[str, float, float]]] = {c: [] for c in chans}
+    for lsu, parts in _ls_units(swat).items():
+        to = {}
+        for hru, frac in parts:
+            h = hidx[hru]
+            for k, comp in enumerate(("sur", "lat")):
+                for b, s in share[comp].get(h, []):
+                    if b < rt.n_channels:
+                        v = to.setdefault(bodies[b], [0.0, 0.0])
+                        v[k] += frac * s
+        for c, (s_sur, s_lat) in to.items():
+            land[c].append((lsu, s_sur, s_lat))
+    points = {p: bodies[b] for p, b in rt.points.items() if b < rt.n_channels}
+    return Links(chans, down, order, land, points)
 
 
 RHO_C = 1000.0 * 4186.0  # J m-3 K-1, water (as ch_temp)
@@ -219,9 +271,10 @@ def stream_temperature(run: str | Path, coef: Coefficients | None = None) -> dic
     run = Path(run)
     swat = run / "swatplus"
 
-    # channels: station, geometry, routing unit draining to each (rtu k -> cha k, as SWAT+'s builders write them)
+    # channels: station, geometry; the land draining to each and the routing, from the connection files by id
     head, rows = _rows(swat / "chandeg.con")
-    chans = [r[1] for r in rows]
+    links = _links(swat)
+    chans = links.channels
     wst = {r[1]: r[head.index("wst")] for r in rows}
     # each channel's geometry: chandeg.con's lcha row in channel-lte.cha names its hyd-sed-lte.cha row (cha_hyd)
     h2, r2 = _rows(swat / "hyd-sed-lte.cha")
@@ -230,11 +283,14 @@ def stream_temperature(run: str | Path, coef: Coefficients | None = None) -> dic
     lte = {r[h3.index("id")]: r[h3.index("cha_hyd")] for r in r3}
     geo = {r[1]: hyd[lte[r[head.index("lcha")]]] for r in rows}
     area_ha = {r[1]: float(r[head.index("area")]) for r in rows}  # the channel's drainage area, for the peak rate
+    col_of = set(chans)
     lsu_area = {}
     hl, rl = _rows(swat / "ls_unit.def", skip=2)
     for r in rl:
         lsu_area[r[1]] = float(r[2]) * 1e4  # m2
-    down, order = _routing(swat)
+    down, order = links.down, links.order
+    ups_of = {c: [(x, s) for x, dn in down.items() for y, s in dn if y == c and x in col_of] for c in chans}
+    has_lake = {c: any(y == c for x, dn in down.items() if x not in col_of for y, _ in dn) for c in chans}
 
     # SWAT+ outputs by day
     def daily(path, key_col, cols):
@@ -262,9 +318,8 @@ def stream_temperature(run: str | Path, coef: Coefficients | None = None) -> dic
     dates = sorted(set(cha) & set(lsu) & set(ledger))
     # water users' returns into channels through point sources: volume and heat (m3 C) per channel and day
     returns = {}
-    if (swat / "recall.con").exists():
-        hr, rr = _rows(swat / "recall.con")
-        to_ch = {r[1]: f"cha{int(r[-3]):03d}" for r in rr if r[-4] == "sdc"}
+    if links.points:
+        to_ch = links.points
         with open(run / "outputs" / "ledger.csv", newline="") as f:
             for r in csv.DictReader(f):
                 d = dt.date.fromisoformat(r["date"])
@@ -298,6 +353,7 @@ def stream_temperature(run: str | Path, coef: Coefficients | None = None) -> dic
             np.mean([0.5 * (w["tmax"] + w["tmin"]) for w in st["days"].values()]))
     for i, d in enumerate(dates):
         temp_today = {}
+        lsu_day = lsu[d]
         for c in order:
             st = stations[wst[c]]
             w = st["days"][d]
@@ -306,28 +362,32 @@ def stream_temperature(run: str | Path, coef: Coefficients | None = None) -> dic
             t_lat = max(0.01, lagged(st, d, coef.lat_lag)) * coef.lat_lag_coef
             t_sno = min(2.5, max(0.01, lagged(st, d, coef.sno_lag))) * coef.surf_lag_coef
             t_lake = 5.0 + 0.75 * tave
-            rtu = "rtu" + c[3:]
-            u = lsu[d].get(rtu, {"precip": 0, "snofall": 0, "snomlt": 0, "surq_gen": 0, "latq": 0})
-            a = lsu_area.get(rtu, 0.0)
-            v_surf, v_lat = u["surq_gen"] / 1000 * a, u["latq"] / 1000 * a
-            rain = max(u["precip"] - u["snofall"], 0.0)
-            melt = u["snomlt"] / (u["snomlt"] + rain) if (u["snomlt"] + rain) > 0 else 0.0
+            v_surf = v_lat = v_melt = 0.0  # the land's water into this reach, by the routing's shares
+            for unit, s_sur, s_lat in links.land[c]:
+                u = lsu_day.get(unit)
+                if u is None:
+                    continue
+                a = lsu_area.get(unit, 0.0)
+                vs, vl = u["surq_gen"] / 1000 * a * s_sur, u["latq"] / 1000 * a * s_lat
+                rain = max(u["precip"] - u["snofall"], 0.0)
+                melt = u["snomlt"] / (u["snomlt"] + rain) if (u["snomlt"] + rain) > 0 else 0.0
+                v_surf += (1 - melt) * vs
+                v_lat += (1 - melt) * vl
+                v_melt += melt * (vs + vl)
             v_gw = max(ledger[d].get(c, 0.0), 0.0)
             # yesterday's seepage arrives today with the rest of the exchange (the one-day lag)
             v_seep = min(max(seep_made.get(d - dt.timedelta(days=1), {}).get(c, 0.0), 0.0), v_gw) \
                 if coef.seepage_as_runoff else 0.0
             v_gw -= v_seep
-            ups = [x for x, dn in down.items() if dn == c and x.startswith("cha")]
-            v_up = sum(cha[d][x]["flo_out"] * 86400 for x in ups)
-            t_up = (sum(cha[d][x]["flo_out"] * 86400 * temp_today[x] for x in ups) / v_up) if v_up > 0 else 0.0
+            ups = ups_of[c]
+            v_up = sum(cha[d][x]["flo_out"] * 86400 * s for x, s in ups)
+            t_up = (sum(cha[d][x]["flo_out"] * 86400 * s * temp_today[x] for x, s in ups) / v_up) if v_up > 0 else 0.0
             v_in = cha[d][c]["flo_in"] * 86400
             v_ret, heat_ret = returns.get((d, c), (0.0, 0.0))
             t_ret = heat_ret / v_ret if v_ret > 0 and np.isfinite(heat_ret) else t_surf  # [A] if no temperature given
-            v_lake = max(v_in - v_up - v_surf - v_lat - v_gw - v_seep - v_ret, 0.0) if any(
-                dn == c and x.startswith("res") for x, dn in down.items()) else 0.0
-            parts = [(v_up, t_up), (v_lake, t_lake), ((1 - melt) * v_surf + v_seep, t_surf),
-                     ((1 - melt) * v_lat, t_lat), (melt * (v_surf + v_lat), t_sno), (v_gw, t_gw_of[wst[c]]),
-                     (v_ret, t_ret)]
+            v_lake = max(v_in - v_up - v_surf - v_lat - v_melt - v_gw - v_seep - v_ret, 0.0) if has_lake[c] else 0.0
+            parts = [(v_up, t_up), (v_lake, t_lake), (v_surf + v_seep, t_surf), (v_lat, t_lat), (v_melt, t_sno),
+                     (v_gw, t_gw_of[wst[c]]), (v_ret, t_ret)]
             jd = d.timetuple().tm_yday
             r = reach_heat_balance(parts, tave, w["hmd"], w["wnd"], w["slr"], _solradmx(st["lat"], jd), geo[c],
                                    cha[d][c]["flo_in"], cha[d][c]["flo_out"], area_ha[c], coef)

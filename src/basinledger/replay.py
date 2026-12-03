@@ -223,7 +223,7 @@ def build_modflow6(cfg: C.ExampleConfig, ws: Path, days: int, start: dt.date, pr
     parameters). Notes are left out (the recorded run gave them)."""
     from .coupling import existing as EX
     from .coupling.timesteps import daily_steps
-    from .driver import Basin, _example_function, add_route_wells
+    from .driver import Basin, _example_function, add_et_leaves_mass, add_route_wells
     ws = Path(ws)
     if ws.exists():
         shutil.rmtree(ws)
@@ -233,6 +233,7 @@ def build_modflow6(cfg: C.ExampleConfig, ws: Path, days: int, start: dt.date, pr
         shutil.copytree(cfg.mf6_workspace, ws)
     daily_steps(ws, cfg.mf6_time_units)
     add_route_wells(cfg, ws)  # users' wells and returns to the ground, with their auxiliaries and SSM sources
+    add_et_leaves_mass(cfg, ws)  # EVT at no concentration in each transport model's SSM, as in the run
     if cfg.mf6_storage is not None:
         st = cfg.mf6_storage
         EX.add_storage(ws, cfg.mf6_model, st.get("sy"), st.get("ss"), int(st.get("iconvert", 1)), cfg.mf6_length_units)
@@ -372,6 +373,15 @@ class Precision:
             raise ValueError("[replay] mantissa_bits (8 to 23) rounds float32 values")
         self.precision, self.bits = precision, None if bits in (None, 23) else int(bits)
         self.exact = precision == "float64"
+
+    @property
+    def rel(self) -> float:
+        """The most a stored value differs from the run's, relative to it: 0 at float64; 2^-24 at float32 (round to
+        nearest); with fewer mantissa bits, half their last place, 2^-(bits + 1), on top of float32's (the value is
+        rounded twice)."""
+        if self.exact:
+            return 0.0
+        return 2.0 ** -24 + (2.0 ** -(self.bits + 1) if self.bits is not None else 0.0)
 
     def __call__(self, a) -> np.ndarray:
         a = np.asarray(a, np.float64)
@@ -785,6 +795,8 @@ class ReplayBasin(Basin):
             raise ReplayRefused("a replay takes the flow from its record: heads and wrap_surface aren't taken")
         rec = self.record = Record(replay)
         info = rec.info
+        # the record's precision bounds the mass the recorded flows carry (Basin._record_rel; docs/design.md, Replay)
+        self._record_rel = Precision(rec.meta.get("precision", "float32"), rec.meta.get("mantissa_bits")).rel
         own = read_parameters(cfg.calibration_parameters) if cfg.calibration_parameters else []
         self.parameters = merged(own, parameters or [])
         users = rec.meta["identity"]["users"] if users is None else users

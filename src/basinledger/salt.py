@@ -275,6 +275,37 @@ def _land_source(sp: str, x: dict, base: Path) -> LandSource:
     return LandSource(x["name"], rate, by, timing, x.get("group", ""), x.get("outside_routes", False))
 
 
+def source_rates(sources: list, multiplier, hrus: list[str], area: np.ndarray, landuse: list[str],
+                 start: dt.date | None, days: int, who: str) -> list:
+    """Each land source's amount per HRU, kg a year, scaled by its group's multiplier (``multiplier(group)``): an
+    array over the HRUs, or {year: array} for a table by calendar year. ``who`` starts each refusal's message."""
+    out = []
+    last = start + dt.timedelta(days=max(days, 1) - 1) if start is not None else None
+    for src in sources:
+        m = multiplier(src.group)
+        if isinstance(src.rate, Annual):
+            if start is None:
+                raise ValueError(f"{who}: source {src.name}'s table by year needs the run's start and length")
+            by_year = read_annual(src.rate, hrus, range(start.year, last.year + 1), f"source {src.name}")
+            out.append((src, {y: v * area * m for y, v in by_year.items()}))
+            continue
+        if isinstance(src.rate, dict):
+            keys = hrus if src.by == "hru" else landuse
+            if src.by == "hru":
+                unknown = sorted(set(src.rate) - set(hrus))
+                if unknown:
+                    raise ValueError(f"{who}: source {src.name} names HRUs SWAT+ doesn't have: {unknown[:5]}")
+            else:
+                unknown = sorted(set(src.rate) - set(landuse))
+                if unknown:
+                    raise ValueError(f"{who}: source {src.name} names land uses no HRU has: {unknown[:5]}")
+            rate = np.array([src.rate.get(x, 0.0) for x in keys])
+        else:
+            rate = np.full(len(hrus), float(src.rate))
+        out.append((src, rate * area * m))
+    return out
+
+
 def read_annual(a: Annual, hrus: list[str], years: range, what: str) -> dict[int, np.ndarray]:
     """kg per m2 of each HRU (in ``hrus``' order) for each calendar year in ``years``. HRUs the table doesn't name
     take zero; a name the model doesn't have is refused."""
@@ -872,28 +903,8 @@ class SaltBalance:
         elif rs is not None:
             self._road_annual(rs, swat_dir, hru_data, start, days)
         # land sources: kg a year per HRU, scaled by their groups' multipliers (a table by year: {year: kg})
-        self.sources = []
-        last = start + dt.timedelta(days=max(days, 1) - 1) if start is not None else None
-        for src in settings.sources:
-            m = settings.multiplier(src.group)
-            if isinstance(src.rate, Annual):
-                if start is None:
-                    raise ValueError(f"salt: source {src.name}'s table by year needs the run's start and length")
-                by_year = read_annual(src.rate, self.hrus, range(start.year, last.year + 1), f"source {src.name}")
-                self.sources.append((src, {y: v * self.area * m for y, v in by_year.items()}))
-                continue
-            if isinstance(src.rate, dict):
-                keys = self.hrus if src.by == "hru" else hru_data["landuse"]
-                if src.by == "hru":
-                    self._known(src.rate, f"source {src.name}")
-                else:
-                    unknown = sorted(set(src.rate) - set(hru_data["landuse"]))
-                    if unknown:
-                        raise ValueError(f"salt: source {src.name} names land uses no HRU has: {unknown[:5]}")
-                rate = np.array([src.rate.get(x, 0.0) for x in keys])
-            else:
-                rate = np.full(len(self.hrus), float(src.rate))
-            self.sources.append((src, rate * self.area * m))
+        self.sources = source_rates(settings.sources, settings.multiplier, self.hrus, self.area, hru_data["landuse"],
+                                    start, days, "salt")
         if any(src.timing == "fertilizer" for src in settings.sources):
             for v in FERTILIZER:
                 if not sw.has(v):
@@ -1207,12 +1218,14 @@ class SaltBalance:
 
     # ---------- after MODFLOW 6's day ----------
     def after_groundwater(self, L, b, mf6=None, soil_package: str | None = None, x: np.ndarray | None = None,
-                          losses: list[tuple[np.ndarray, np.ndarray, list[str]]] = ()):
+                          losses: list[tuple[np.ndarray, np.ndarray, list[str]]] = (), rounding: float | None = None):
         """``b``: the transport model's MassBudget for the day. ``losses``: for each coupled river and lakes package,
         in the stream sources' order, each entry's flow (m3, positive into the aquifer), its channel's index in
         ``channels`` (-1: not coupled) and ``channels``. The gains due to the streams tomorrow, the water lost to the
         aquifer (its mass the aquifer's source tomorrow), the soil's water due to the land, and the system's
-        closure."""
+        closure. ``rounding``: in a replay from a float32 or fewer-bit record, the land's recharge mass less what the
+        transport model received on the record's rounded flows (kg), booked (``aquifer:record_rounding``) and taken
+        out of the system's closure: the recharge pair holds it to the record's precision."""
         k = self.k
         if mf6 is not None:  # each cell's saturated share at the end of the day, for tomorrow's weathering
             self.saturation = mf6.get("SAT", mf6.model, "NPF").astype(float)
@@ -1262,6 +1275,9 @@ class SaltBalance:
         d = self._day
         change = (total - d["start"]) - b.storage_release
         ext = d["in"] - d["out"] + boundary - wells + ground
+        if rounding is not None:  # recharge left the land at its own mass and reached the aquifer on rounded flows
+            L.enter(k + "aquifer:record_rounding", rounding)
+            ext -= rounding
         gross = d["gross"] + b.gross + abs(total - d["start"])
         L.enter(k + "closure_share", (change - ext) / max(gross, 1e-6))
         self.total = total

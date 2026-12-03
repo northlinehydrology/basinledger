@@ -36,6 +36,39 @@
   for a coupled run SWAT+'s soil, channels, reservoirs, water balance, nitrate in recharge and the ledger's daily
   series. From the spec: the box, the geometry, the gage panels, the views and the study's words. On the Nov 30
   sketch's Rappahannock block the page's data came out identical, apart from the stations used and rounding.
+- Stream temperature and the basin balance read SWAT+'s connections by id, for names of any width. `temperature.py`
+  built each channel's name as `cha{id:03d}` and its routing unit as `"rtu" + name[3:]`, and `balance.py`'s channel
+  inflow used the same `03d` names; a project with other widths (the Virginia study's `cha0075`, `rtu00010`) lost its
+  upstream and land inflows, so most reaches sat at equilibrium with the air (Fredericksburg 7.3 C against 11.8-12.9
+  at the gages above it). The synthetic example's `cha01` (routing unit `rtu001`) never got its land's water either.
+  Now `chandeg.con`, `reservoir.con`, `recall.con`, `rout_unit.con` (with `.def` and `.ele`, nested units included)
+  and `hru.con` are read by the salt balance's routing reader (`salt.routing`): a body's downstream objects and shares
+  by id, each landscape unit's surface and lateral water to the channels as its HRUs route it (weighted by their share
+  of the unit's area [A]; exact where they share one routing, as SWAT+'s editor writes them), and each point source's
+  channel. A routing SWAT+ can't express in those terms (runon to HRUs, a unit sending water to an aquifer's surface)
+  is now refused with the salt balance's message rather than ignored. `tests/test_temperature_names.py`.
+- Evapotranspiration from groundwater leaves solutes in the aquifer. MODFLOW 6's GWT took EVT's water out at the
+  cell's concentration, so ET removed chloride and weathering's ions (the Rappahannock's 90-day smoke run: 154 t of
+  chloride, a third of what recharge brought). Now every EVT package of the flow model gets a zero concentration with
+  the MIXED condition in each transport model's SSM (an SPC file of zeros in the run's copy; the flow model's files
+  untouched, so replay records stay valid), and the transport budget books its outflow at min(cell, 0). A species can
+  keep MODFLOW 6's rule with `[transport.<species>] et_takes_mass = true` (nitrate taken up by riparian trees). This
+  changes every transport run with an EVT package, nitrate and phosphorus included. `tests/test_et_mass.py`; the
+  synthetic builder takes `evt = {surface, rate, depth}`.
+- A replay from a float32 or fewer-bit record no longer stops on the pairs whose mass rides on the recorded flows.
+  Recharge's and each return to the ground's sent and received were held to 1e-9, which the record's rounding
+  breaks (the Virginia study's 16-bit record stopped on day 1 at a return to the ground, 1.3e-6 apart). The replay
+  now books what the rounding can move (`transport:<sp>:recharge:record_precision`, `ground:<g>:precision`: twice the
+  record's relative bound, `Precision.rel`, times the mass carried) and the pairs hold within it; the whole system's
+  salt closure takes the recharge's difference out as `salt:<sp>:aquifer:record_rounding`. A run and a float64 replay
+  book neither and are unchanged (bit for bit). Tests replay the synthetic salt example and the coupled town from
+  16-bit records.
+- Land sources for nitrate and soluble phosphorus (`[transport.<species>] sources`, `multipliers`; calibration model
+  `transport`, target `<species>:<group>`): salt's land-source forms, for mass SWAT+ has no path for (rural septic N
+  and P where the project has no septic systems). Each HRU's mass is held below the roots until it recharges, then
+  goes into its recharge beside SWAT+'s leached mass, with its own ledger lines (`land:source:<name>`,
+  `land:to_recharge`, `land:held`, `recharge:due`) closed every day. `salt.source_rates` is shared by both.
+  `tests/test_land_sources.py`.
 
 ## 0.27.0 (2026-12-02)
 

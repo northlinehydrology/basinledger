@@ -42,6 +42,7 @@ kg ft-3. Its length units must be the flow model's.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 
@@ -236,12 +237,26 @@ class Transport:
             self.copies[str(self._get(f"FMI-FT{n}", "NAME")[0]).strip().upper()] = n
             n += 1
         # SSM: per FMI copy, the auxiliary column a package's inflow takes its concentration from (1-based, 0 for none),
-        # and how (0 none, 1 AUX; AUXMIXED and SPC files aren't built)
+        # and how (MODFLOW 6's ISRCTYPE: 0 none, 1 AUX, 2 AUXMIXED, 3 an SPC file, 4 an SPC file MIXED). Built: AUX, and
+        # the MIXED zero-concentration SPC files Basin Ledger gives each EVT package (existing.add_et_leaves_mass), so
+        # ET leaves the solute behind; AUXMIXED and other SPC files aren't
         self.iaux = self._get("SSM", "IAUXPAK").astype(int) if self.copies else np.zeros(0, int)
         kind = self._get("SSM", "ISRCTYPE").astype(int) if self.copies else np.zeros(0, int)
-        if np.any(kind > 1):
-            raise NotImplementedError(f"{self.model.lower()}: SSM sources other than AUX (AUXMIXED, SPC files) "
-                                      "aren't built")
+        self.et_mixed: dict[str, str] = {}  # flow package -> the memory path of its zero SPC file
+        spcs = {}
+        n = 1
+        while f"__INPUT__/{self.model}/SSM-SPC{n}/INPUT_FNAME" in names:
+            fname = str(api.get_value(f"__INPUT__/{self.model}/SSM-SPC{n}/INPUT_FNAME")[0]).strip()
+            spcs[Path(fname).name.lower()] = f"__INPUT__/{self.model}/SSM-SPC{n}"
+            n += 1
+        from .existing import ET_SPC
+        for pkg, k in zip(self.copies, kind):
+            if k == 4 and f"{self.model.lower()}.{pkg.lower()}.{ET_SPC}.spc" in spcs:
+                self.et_mixed[pkg] = spcs[f"{self.model.lower()}.{pkg.lower()}.{ET_SPC}.spc"]
+            elif k > 1:
+                raise NotImplementedError(f"{self.model.lower()}: {pkg}'s SSM source isn't AUX (AUXMIXED, SPC files "
+                                          "other than Basin Ledger's zero ones for EVT aren't built)")
+        self._et_checked = False
         idcy = int(self._get("MST", "IDCY")[0])
         if idcy not in (0, 1):
             raise NotImplementedError(f"{self.model.lower()}: zero-order decay isn't built; first-order decay is "
@@ -358,6 +373,9 @@ class Transport:
             aux = self._get(F, "AUXVAR")
             a = aux.reshape(-1, aux.shape[-1]) if aux.ndim > 1 else aux.reshape(-1, 1)
             c = np.where(q > 0, a[:nb, col], c)
+        elif package.upper() in self.et_mixed:
+            # MIXED at a zero concentration: outflow at the lesser of the cell's and zero, so ET takes no mass
+            c = np.where(q > 0, 0.0, np.minimum(c, 0.0))
         else:
             c = np.where(q > 0, 0.0, c)  # inflow from a package SSM doesn't list carries none
         return q, q * c
@@ -376,6 +394,12 @@ class Transport:
         concentration set on the entry). Each package's entries' flow and mass are kept in ``last``."""
         b = MassBudget()
         net = 0.0
+        if self.et_mixed and not self._et_checked:  # the zero SPC files as MODFLOW 6 read them (at the first prepare)
+            for pkg, path in self.et_mixed.items():
+                conc = np.asarray(self.mf6.api.get_value(f"{path}/CONCENTRATION"), float)
+                if np.any(conc != 0.0):
+                    raise ValueError(f"{self.model.lower()}: {pkg}'s ET concentration file isn't all zeros")
+            self._et_checked = True
         x = self.concentration()
         flows = {pkg: self._entries(pkg, x) for pkg in self.copies}
         self.last = dict(flows)
@@ -451,7 +475,7 @@ class Transport:
             nja = len(self._get("FMI", "GWFFLOWJA"))
             n = len(self.concentration())
             self.mean = {"days": 0, "flowja": np.zeros(nja), "sat": np.zeros(n), "water_in": np.zeros(n),
-                         "mass_in": np.zeros(n)}
+                         "mass_in": np.zeros(n), "water_out_free": np.zeros(n)}
         s = self.mean
         s["days"] += 1
         s["flowja"] += self._get("FMI", "GWFFLOWJA")
@@ -467,6 +491,9 @@ class Transport:
             s["water_in"] += np.bincount(node[inflow], weights=q[inflow], minlength=n)
             add = ok & (q >= 0)  # mass with water coming in, or with none (a mass source)
             s["mass_in"] += np.bincount(node[add], weights=m[add], minlength=n)
+            if pkg in self.et_mixed:  # water out with no mass (ET leaving the solute)
+                free = ok & (q < 0)
+                s["water_out_free"] += np.bincount(node[free], weights=-q[free], minlength=n)
         for pkg in self.boundaries:  # GWT's own mass sources not already in ``last``
             if pkg not in self.last and str(self._get(pkg, "PACKAGE_TYPE")[0]).strip().lower() == "src":
                 m = self._get(pkg, "SIMVALS")[: int(self._get(pkg, "NBOUND")[0])].astype(float)
@@ -476,8 +503,11 @@ class Transport:
     def steady_state(self, sweeps: int = 50, tol: float = 1e-12) -> np.ndarray:
         """The concentrations at steady state under the mean of the days ``track`` added: each cell mixes the water
         that comes into it (from upstream cells at their concentrations and from the packages at theirs) and loses
-        mass to decay, ``c = mass in / (water in + decay coefficient)``, where the decay coefficient is the first-order
+        mass to decay, ``c = mass in / (water in - water out with no mass + decay coefficient)``, where the water out
+        with no mass is ET's where it leaves the solute (``et_mixed``) and the decay coefficient is the first-order
         rate times the cell's dissolved (porosity x saturated volume) and sorbed (bulk density x Kd x volume) capacity.
+        A cell whose ET takes all the water coming in has no steady state (its mass grows): it keeps its present
+        concentration.
         Dispersion is left out [A]: the steady state of advection, mixing and decay, as cells upstream to downstream.
         A cell with no water coming in keeps its present concentration. Solved by sweeps from the highest-head cell
         down, the order water flows in, until no cell changes by more than ``tol`` of the largest."""
@@ -504,7 +534,8 @@ class Transport:
         off = ja != rows
         inflow = off & (flowja > 0)
         water_in = water_in + np.bincount(rows[inflow], weights=flowja[inflow], minlength=n)
-        denom = water_in + coef
+        denom = water_in - s.get("water_out_free", np.zeros(n)) / d + coef
+        denom = np.where(denom > 1e-12 * np.maximum(water_in, 1e-30), denom, 0.0)
         c = self.concentration().copy()
         order = np.argsort(-self._get("FMI", "GWFHEAD"), kind="stable")  # upstream to downstream, as a rule
         starts, ends = ia[:-1], ia[1:]

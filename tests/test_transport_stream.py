@@ -243,7 +243,7 @@ def test_aquifer_recharge_mass_says_so_loudly():
 
 # ---------- the steady state ----------
 
-def steady_model(ws, days, decay=None, dispersivity=2.0, scheme="tvd"):
+def steady_model(ws, days, decay=None, dispersivity=2.0, scheme="tvd", evt=False):
     import flopy
 
     from test_transport import flow_model
@@ -253,20 +253,28 @@ def steady_model(ws, days, decay=None, dispersivity=2.0, scheme="tvd"):
     flopy.mf6.ModflowGwfwel(gwf, stress_period_data={0: [((0, 5, 7), -2.0)]}, pname="wel")
     flopy.mf6.ModflowGwfriv(gwf, stress_period_data={0: [((0, r, 0), 12.0, 50.0, 11.0) for r in range(10)]},
                             pname="riv")
+    if evt:  # ET from groundwater over the eastern half, leaving the solute (existing.add_et_leaves_mass)
+        flopy.mf6.ModflowGwfevt(gwf, stress_period_data={0: [((0, r, c), 13.0, 0.002, 2.0) for r in range(10)
+                                                             for c in range(5, 10)]}, pname="evt")
     add_transport(sim, gwf, "no3", 0.3, dispersivity, strt=0.0, sources=[("rch", "no3")], decay=decay,
                   scheme=scheme)
     sim.write_simulation(silent=True)
+    if evt:
+        from basinledger.coupling.existing import add_et_leaves_mass
+        add_et_leaves_mass(ws, gwf.name, "gwt_no3")
     return Modflow6(ws)
 
 
-@pytest.mark.parametrize("decay", [None, 0.002])
-def test_steady_state_is_the_long_run(libmf6, decay):
+@pytest.mark.parametrize("decay, evt", [(None, False), (0.002, False), (None, True)])
+def test_steady_state_is_the_long_run(libmf6, decay, evt):
     """Steady flow, recharge at 0.025 kg m-3 leaving through a gaining river and a well (test_transport's steady
     case). Without decay every cell's steady state is the recharge's concentration; with decay, and with no
     dispersion and upstream advection (the steady state's own assumptions), it is where the transport model itself
-    settles after 22 turnovers."""
+    settles after 22 turnovers. With ET from groundwater leaving the solute, the cells under it concentrate above the
+    recharge's, and the steady state is the long run's too."""
     c0, days = 0.025, 4000
-    mf = steady_model(RUNS / f"steady-{decay}", days, decay=decay, dispersivity=0.0, scheme="upstream")
+    mf = steady_model(RUNS / f"steady-{decay}-{evt}", days, decay=decay, dispersivity=0.0, scheme="upstream",
+                      evt=evt)
     t = Transport(mf, "no3")
     try:
         for d in range(days):
@@ -281,11 +289,14 @@ def test_steady_state_is_the_long_run(libmf6, decay):
         s = t.steady_state()
     finally:
         mf.finalize()
-    if decay is None:
+    if evt:
+        assert s.max() > 1.05 * c0 and s.min() >= c0 * (1 - 1e-12)  # concentrated where ET takes water
+    elif decay is None:
         np.testing.assert_allclose(s, c0, rtol=1e-12)
     else:
         assert s.min() < 0.9 * c0  # decay lowers it downstream
-    np.testing.assert_allclose(s, x, rtol=1e-6)
+    # the long run is still 1.7e-6 short under ET, which slows the flushing of the cells it concentrates
+    np.testing.assert_allclose(s, x, rtol=1e-5 if evt else 1e-6)
 
 
 # ---------- the coupled synthetic run (SWAT+ two-way, nitrate and soluble P) ----------

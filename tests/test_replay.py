@@ -138,12 +138,38 @@ def test_float32_replay_is_the_full_run_to_float32s_rounding(recorded32):
         for sp in ("chloride", "weathering"):
             np.testing.assert_allclose(rep["x"][d][sp], full["x"][d][sp], rtol=1e-6, atol=1e-15)
     for k, v in rep["table"].items():
-        if k.split(":")[0] not in ("salt", "transport", "user") or k.endswith("closure_share"):
-            continue  # a closure is a residual, checked on its own tolerance in the replay as in the run
+        if k.split(":")[0] not in ("salt", "transport", "user") or k.endswith("closure_share") or \
+                k not in full["table"]:
+            continue  # a closure is a residual, checked on its own tolerance in the replay as in the run; the
+            #           record's precision and rounding are the replay's own
         a, b = np.asarray(full["table"][k], float), np.asarray(v, float)
         assert np.nanmax(np.abs(a - b)) <= 1e-6 * np.nanmax(np.abs(a)) + 1e-9, k  # kg (a store that's ~1e-16)
     for k in ("chloride_mg_l:cha01", "weathering_mg_l:cha01", "conductance_us_cm:cha01"):
         np.testing.assert_allclose(rep["series"][k], full["series"][k], rtol=1e-6)
+
+
+def test_a_16_bit_record_replays_within_its_precision(swatplus):
+    """A record with 16 mantissa bits (each flow within 2^-17 of the run's) replays: the pairs whose mass rides on
+    the recorded flows (recharge sent and received) hold to the record's precision, booked each day, rather than to
+    1e-9 (the Virginia study's 16-bit record was refused on day 1, Dec 2, 2026); concentrations follow the full run to
+    about that precision, and every account closes."""
+    days = 120
+    full = full_run("replay-full16", days, "record16", precision="float32", users=False, replay_mantissa_bits=16)
+    rep = replay_run("replay-16", "record16")
+    t = rep["table"]
+    for sp in ("chloride", "weathering"):
+        k = f"transport:{sp}:"
+        bound = np.asarray(t[k + "recharge:record_precision"], float)
+        assert bound.max() > 0
+        diff = np.abs(np.asarray(t[k + "recharge:sent"], float) - np.asarray(t[k + "recharge:received"], float))
+        assert np.all(diff <= bound + 1e-12)
+        assert (diff > 1e-9 * np.abs(np.asarray(t[k + "recharge:received"], float))).any()  # 1e-9 would refuse it
+        assert np.nanmax(np.abs(t[k + "closure_share"])) < 1e-6
+        assert np.nanmax(np.abs(t[f"salt:{sp}:closure_share"])) < 1e-9
+        for d in range(days):
+            np.testing.assert_allclose(rep["x"][d][sp], full["x"][d][sp], rtol=1e-4, err_msg=f"{sp} day {d}")
+    # the full run books no precision: it reads MODFLOW 6's own flows
+    assert not any(k.endswith("record_precision") for k in full["table"])
 
 
 def test_every_account_closes_every_day_in_a_replay(replayed64):

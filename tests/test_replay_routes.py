@@ -79,9 +79,33 @@ def test_a_float32_record_replays_to_its_rounding(swatplus):
     full = _run(_cfg(record="record-routes32", precision="float32"), "replay-routes-full32")
     rep = _run(_cfg(), "replay-routes-32", replay=RUNS / "record-routes32")
     for k in rep:
-        if k.startswith(MASS) and not k.endswith("closure_share"):
+        if k.startswith(MASS) and k in full and not k.endswith("closure_share"):  # (not the replay's own: precision)
             a, b = np.nan_to_num(full[k]), np.nan_to_num(rep[k])
             np.testing.assert_allclose(b, a, rtol=1e-6, atol=1e-6 * max(np.abs(a).max(), 1e-3), err_msg=k)  # (1 nanogram on an account near zero)
+
+
+def test_a_16_bit_record_replays_the_routes_within_its_precision(swatplus):
+    """The Virginia study's 16-bit record stopped on day 1 at a return to the ground (sent 1.8723406 kg, received
+    1.8723381): the route's mass rides on the recorded WEL flows, rounded to 16 bits. The pair now holds to the
+    record's precision, booked each day; every account closes."""
+    cfg = _cfg(record="record-routes16", precision="float32")
+    cfg.replay_mantissa_bits = 16
+    full = _run(cfg, "replay-routes-full16")
+    rep = _run(_cfg(), "replay-routes-16", replay=RUNS / "record-routes16")
+    for sp in ("chloride", "weathering"):
+        k = f"transport:{sp}:ground:edge:"
+        bound = np.nan_to_num(rep[k + "precision"])
+        diff = np.abs(np.nan_to_num(rep[k + "sent"]) - np.nan_to_num(rep[k + "received"]))
+        assert np.all(diff <= bound + 1e-12)
+        # the rounding shows: the 1e-9 the pair had would have stopped the replay
+        assert (diff > 1e-9 * np.abs(np.nan_to_num(rep[k + "received"]))).any()
+        assert np.nanmax(np.abs(rep[f"utility:town:{sp}:closure_share"])) < 1e-12
+        assert np.nanmax(np.abs(rep[f"salt:{sp}:closure_share"])) < 1e-9
+        assert np.nanmax(np.abs(rep[f"transport:{sp}:closure_share"])) < 1e-6
+    for k in rep:
+        if k.startswith(MASS) and k in full and not k.endswith("closure_share"):
+            a, b = np.nan_to_num(full[k]), np.nan_to_num(rep[k])
+            np.testing.assert_allclose(b, a, rtol=1e-4, atol=1e-4 * max(np.abs(a).max(), 1e-3), err_msg=k)
 
 
 def test_mass_settings_change_in_a_replay_and_close(full64):

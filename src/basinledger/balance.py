@@ -206,19 +206,27 @@ def _other_inflow(sw: Path, t: dict) -> float:
     out = {}
     for r in rows:
         out[r[i_name]] = out.get(r[i_name], 0.0) + float(r[i_out]) * 86400.0
-    down = {}
-    for f in ("chandeg.con", "reservoir.con"):
+    # each body's share of its outflow that goes to a channel, its downstream objects read by id from the
+    # connection files (names of any width: cha0075, cha1029)
+    from .salt import _con
+    by_id = {"sdc": {}, "res": {}}
+    rows = {}
+    for f, typ in (("chandeg.con", "sdc"), ("reservoir.con", "res")):
         p = sw / f
         if p.exists():
-            for r in [ln.split() for ln in p.read_text().splitlines()[2:] if ln.split()]:
-                down[r[1]] = {"sdc": f"cha{int(r[-3]):03d}", "res": f"res{int(r[-3]):03d}"}.get(r[-4])
-    from_channels = sum(v for c, v in out.items() if down.get(c, "") and down[c].startswith("cha"))
+            rows[typ] = _con(p)
+            by_id[typ] = {r["id"]: r["name"] for r in rows[typ]}
+    to_channel = {}
+    for typ, rr in rows.items():
+        for r in rr:
+            to_channel[r["name"]] = sum(frac for t, i, _, frac in r["out"] if t == "sdc" and i in by_id["sdc"])
+    from_channels = sum(v * to_channel.get(c, 0.0) for c, v in out.items())
     from_lakes = 0.0
     rp = sw / "reservoir_day.txt"
     if rp.exists():
         h2, r2 = _table(rp)
         j_name, j_out = h2.index("name"), h2.index("flo_out")
-        from_lakes = sum(float(r[j_out]) for r in r2 if down.get(r[j_name], "").startswith("cha"))
+        from_lakes = sum(float(r[j_out]) * to_channel.get(r[j_name], 0.0) for r in r2)
     # a channel's inflow holds the groundwater it gained; a loss comes out of its outflow after routing (SWAT+'s
     # seepage), so only the gains come off here
     gw = float(sum(np.nansum(np.clip(v, 0.0, None)) for k, v in t.items()

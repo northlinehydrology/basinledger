@@ -170,6 +170,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     recharge = 0.02                     #   built by the example's builder (add_transport); kg m-3 of recharge [A]
     stream = 0.03                       #   kg m-3 of water a coupled river loses to the aquifer [A] (with [exchange])
     # model = "gwt_chloride"            #   the GWT model's name, if not gwt_<species>
+    # et_takes_mass = false             #   evapotranspiration from groundwater (every EVT package) leaves the species
+                                        #   in the aquifer (a zero concentration, MIXED, in SSM); true: EVT takes it
+                                        #   at the cell's concentration (nitrate taken up by riparian trees, say)
 
     [transport.nitrate]                 # a species SWAT+ carries (coupling/surface_mass.py), stage 2:
     surface = "no3"                     #   SWAT+'s species through swatplus-bmi: "no3" or "solp" (default the name)
@@ -178,6 +181,12 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   losses SWAT+'s own (needs add_transport's stream_mass on rivers, drains)
     point_sources = {quarry = 0.001}    #   kg m-3 SWAT+'s point source load takes for water no user or system
                                         #   reports [A] (the systems' plants and reporting users load it themselves)
+    sources = [{name = "septic", rate = "septic_n.csv", by = "landuse", timing = "uniform"}]  # optional, with
+                                        #   recharge "swatplus": mass SWAT+ has no path for, kg m-2 of the HRU a
+                                        #   year in [salt]'s forms (uniform or 12 monthly weights), held below the roots
+                                        #   until the HRU recharges, then into its recharge [A]
+    multipliers = {septic = 1.0}        #   on each source group's mass (calibration: model transport, target
+                                        #   <species>:<group>)
 
     [salt.chloride]                     # optional: a conservative species through the land, the aquifer's
     precipitation = 0.0003              #   [transport.<species>] (its recharge and stream then come from here) and the
@@ -825,6 +834,9 @@ def load(path: str | Path) -> ExampleConfig:
         if set(transport[sp]) & {"recharge", "stream", "point_sources"}:
             raise ValueError(f"{path}: [transport.{sp}]'s recharge, stream and point sources come from [salt.{sp}]; "
                              "remove them")
+        if set(transport[sp]) - {"model", "et_takes_mass"}:
+            raise ValueError(f"{path}: [transport.{sp}] unknown settings "
+                             f"{sorted(set(transport[sp]) - {'model', 'et_takes_mass'})}")
         if "swatplus" not in c or "modflow6" not in c or rch.get("source") != "hru" or "exchange" not in c:
             raise ValueError(f"{path}: [salt.{sp}] needs SWAT+, MODFLOW 6, [recharge] source = \"hru\" (the "
                              "recharge's mass is placed HRU by HRU) and the two-way [exchange]")
@@ -843,9 +855,28 @@ def load(path: str | Path) -> ExampleConfig:
             continue
         if not isinstance(t, dict) or "recharge" not in t:
             raise ValueError(f"{path}: [transport.{sp}] needs recharge (kg m-3, or \"swatplus\")")
-        if set(t) - {"recharge", "stream", "model", "surface", "point_sources"}:
-            raise ValueError(f"{path}: [transport.{sp}] unknown settings "
-                             f"{sorted(set(t) - {'recharge', 'stream', 'model', 'surface', 'point_sources'})}")
+        known = {"recharge", "stream", "model", "surface", "point_sources", "et_takes_mass", "sources", "multipliers"}
+        if set(t) - known:
+            raise ValueError(f"{path}: [transport.{sp}] unknown settings {sorted(set(t) - known)}")
+        if "sources" in t or "multipliers" in t:  # land sources into the recharge (surface_mass.LandSources)
+            from .salt import _land_source
+            if t.get("recharge") != "swatplus" or rch.get("source") != "hru":
+                raise ValueError(f"{path}: [transport.{sp}] sources go into each HRU's recharge with SWAT+'s leached "
+                                 "mass: they need recharge = \"swatplus\" and [recharge] source = \"hru\"")
+            t["sources"] = [_land_source(sp, x, base) for x in t.get("sources", [])]
+            names = [x.name for x in t["sources"]]
+            if len(set(names)) != len(names):
+                raise ValueError(f"{path}: [transport.{sp}] sources: each needs a name of its own")
+            if any(x.timing == "fertilizer" for x in t["sources"]):
+                raise ValueError(f"{path}: [transport.{sp}] sources: timing is \"uniform\" or 12 monthly weights "
+                                 "(SWAT+ applies its own fertilizer)")
+            mult = t.get("multipliers", {})
+            groups = {x.group for x in t["sources"]}
+            if not isinstance(mult, dict) or set(mult) - groups:
+                raise ValueError(f"{path}: [transport.{sp}] multipliers: no source group "
+                                 f"{sorted(set(mult) - groups) if isinstance(mult, dict) else mult} "
+                                 f"(groups: {sorted(groups)})")
+            t["multipliers"] = {k: float(v) for k, v in mult.items()}
         if "point_sources" in t:
             t["point_sources"] = _concentrations(path, f"[transport.{sp}] point_sources", t["point_sources"])
         if "stream" in t and "exchange" not in c:
@@ -869,6 +900,9 @@ def load(path: str | Path) -> ExampleConfig:
         if any(isinstance(x, dict) and x.get("surface") == t.get("surface") and o != sp and t.get("surface")
                for o, x in transport.items()):
             raise ValueError(f"{path}: [transport.{sp}]: two species carry SWAT+'s {t['surface']}")
+    for sp, t in transport.items():
+        if isinstance(t, dict) and not isinstance(t.get("et_takes_mass", False), bool):
+            raise ValueError(f"{path}: [transport.{sp}] et_takes_mass is true or false")
     irrigation = None
     if "irrigation" in c:
         from .coupling.irrigation import read_map

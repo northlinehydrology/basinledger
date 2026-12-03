@@ -109,8 +109,22 @@ def add_route_wells(cfg: C.ExampleConfig, ws: Path) -> list[str]:
     return notes
 
 
+def add_et_leaves_mass(cfg: C.ExampleConfig, ws: Path) -> list[str]:
+    """The run's copy's transport models given each EVT package of the flow model at no concentration, MIXED in SSM,
+    so evapotranspiration from groundwater leaves the solute behind (``existing.add_et_leaves_mass``), for every
+    species but those with ``[transport.<species>] et_takes_mass = true`` (nitrate taken up by riparian trees, say),
+    whose EVT takes mass at the cell's concentration, MODFLOW 6's own rule. The same for a run and its replay."""
+    from .coupling import existing as EX
+    notes = []
+    for sp, tc in cfg.transport.items():
+        if not tc.get("et_takes_mass", False):
+            notes += EX.add_et_leaves_mass(ws, cfg.mf6_model, tc.get("model") or f"gwt_{sp}")
+    return notes
+
+
 class Basin:
     areas = area_budget = None  # [budget] areas (budget.py): none without the section, and in a replay (no flow solved)
+    _record_rel = 0.0  # a replay's record precision (replay.Precision.rel): 0 in a run and from a float64 record
 
     def __init__(self, cfg: C.ExampleConfig, run: str = "base", users: bool = True, days: int | None = None,
                  restart: str | Path | None = None, prepare=None, heads: np.ndarray | None = None,
@@ -160,6 +174,8 @@ class Basin:
         own = read_parameters(cfg.calibration_parameters) if cfg.calibration_parameters else []
         self.parameters = merged(own, parameters or [])
         ours = {"user"} | ({"salt"} if cfg.salt else set())  # a user's, or salt's input multipliers
+        if any(t.get("sources") for t in cfg.transport.values()):
+            ours.add("transport")  # a transport species' land sources' multipliers
         unused = sorted({q.model for q in self.parameters} - set(cfg.models) - ours)
         if unused:
             self._problem(ValueError(f"parameters for {', '.join(unused)}, which this example doesn't run "
@@ -377,6 +393,9 @@ class Basin:
                                   f"periods fall {abs((first - self.start).days):,} days "
                                   f"{'earlier' if first > self.start else 'later'} than its dates",
                                   EX.TakeoverNote, stacklevel=2)
+            if cfg.transport and not several:  # every EVT package leaves the solute behind, unless a species opts out
+                for note in add_et_leaves_mass(cfg, ws):
+                    warnings.warn(note, EX.TakeoverNote, stacklevel=2)
             prepare("modflow6", ws)
             self.mf6 = Modflow6(ws, cfg.mf6_model, length_units=cfg.mf6_length_units,
                                 time_units=cfg.mf6_time_units)
@@ -454,6 +473,7 @@ class Basin:
         if cfg.outputs.get("recirculation"):
             self._part("[outputs] recirculation", lambda: self._hru_water(cfg, swat_dir, saved))
         self.surface = {}  # species -> SurfaceMass, for species SWAT+ carries (coupling/surface_mass.py)
+        self.land_sources = {}  # species -> LandSources, [transport.<species>] sources (coupling/surface_mass.py)
         self._track_transport = False  # transport_steady_state's mean flows
         self.swat_aquifer_ha = ({a: v / 1e4 for a, v in S.aquifer_areas(swat_dir).items()}
                                 if swat_dir is not None and (swat_dir / "aquifer.con").exists() else {})
@@ -623,6 +643,14 @@ class Basin:
         self.salt = {}
         for sp in cfg.salt:
             self._part(f"[salt.{sp}]", lambda sp=sp: self._salt(cfg, sp, swat_dir, restart))
+        for sp in self.land_sources:  # septic counted once, as salt's (docs/design.md, Mass through the human-system
+            routed = self._routed_septic()  # routes, part 3)
+            land = [x.name for x in cfg.transport[sp]["sources"] if x.group == "septic" and not x.outside_routes]
+            if routed and land:
+                self._problem(ValueError(
+                    f"[transport.{sp}] land source {land[0]} (group septic) and septic water on ground: routes "
+                    f"({', '.join(routed[:3])}) would count the same septic {sp} twice: build the land source "
+                    "without the routes' customers and say so with outside_routes = true, or drop one"))
         # the mass through the water systems and into SWAT+'s point sources (docs/design.md, Mass through the
         # human-system routes)
         self._system_species, self._ps_species, self.system_intakes = [], {}, []
@@ -1941,6 +1969,27 @@ class Basin:
         if saved and saved.get("surface_mass", {}).get(sp):
             sm.load(saved["surface_mass"][sp])
         self.surface[sp] = sm
+        if t.get("sources"):  # land sources into the recharge, HRU by HRU (surface_mass.LandSources)
+            from .coupling.surface_mass import LandSources
+            from .salt import _hru_data
+            mult = dict(t.get("multipliers", {}))
+            groups = {x.group for x in t["sources"]}
+            for q in self.parameters:  # calibration's (model transport, target <species>:<group>), over the config's
+                if q.model == "transport":
+                    species, _, group = q.target.partition(":")
+                    if species not in cfg.transport or not cfg.transport[species].get("sources"):
+                        raise ValueError(f"parameter {q.name}: no [transport.{species}] sources (target "
+                                         "<species>:<group>)")
+                    if species == sp:
+                        if group not in groups:
+                            raise ValueError(f"parameter {q.name}: [transport.{sp}] has no source group {group!r} "
+                                             f"(groups: {sorted(groups)})")
+                        mult[group] = q.value
+            hrus = list(self.recharge.map.objects)
+            landuse = _hru_data(self.folder / "swatplus", hrus)["landuse"]
+            ls_saved = (saved or {}).get("land_sources", {}).get(sp)
+            self.land_sources[sp] = LandSources(sp, t["sources"], mult, hrus, self.recharge.source_area, landuse,
+                                                self.start, self.days, ls_saved)
 
     def _set_intakes(self):
         """Each intake user's concentration for the coming day: the aquifer's at its well now (over several cells,
@@ -2022,16 +2071,23 @@ class Basin:
                 if f"ground:{g.name}" in self.router.used:
                     k = f"transport:{sp}:ground:{g.name}:"
                     L.pair(k + "due", [k + "sent", k + "no_water"])
-                    L.pair(k + "sent", k + "received")
+                    L.pair(k + "sent", k + "received", bound=k + "precision")
         channels = self.exchange.map.channels if self.exchange is not None else []
         if self.exchange is not None and self.exchange.drains is not None:
             channels = list(dict.fromkeys(channels + self.exchange.drains[1].channels))
         for sp in self.transport:
             k = f"transport:{sp}:"
             # what the transport model took is what the surface model sent and each site sent
-            L.pair(k + "recharge:received", [k + "recharge:sent"] + getattr(self, "_recharge_mass_senders", {}).get(sp, []))
-            if sp in self.surface and self.surface[sp].recharge:
+            L.pair(k + "recharge:received", [k + "recharge:sent"] + getattr(self, "_recharge_mass_senders", {}).get(sp, []),
+                   bound=k + "recharge:record_precision")
+            if sp in self.surface and self.surface[sp].recharge and sp in self.land_sources:
+                # SWAT+'s leached mass and the land sources' (surface_mass.LandSources), sent together
+                L.pair(k + "recharge:due", [k + "recharge:made", k + "land:to_recharge"])
+                L.pair(k + "recharge:due", [k + "recharge:sent", k + "recharge:no_water"])
+                L.pair(k + "land:sources", [k + "land:to_recharge", k + "land:held_change"])
+            elif sp in self.surface and self.surface[sp].recharge:
                 L.pair(k + "recharge:made", [k + "recharge:sent", k + "recharge:no_water"])
+            if sp in self.surface and self.surface[sp].recharge:
                 if self.surface[sp].x == "no3" and self.cfg.recharge_source == "hru" and \
                         self.sw.has("aquifer_water_no3__recharge_mass_rate"):
                     # SWAT+'s own aquifer recharge mass, the same leached nitrate summed by aquifer (hru_hyds.f90)
@@ -2077,8 +2133,20 @@ class Basin:
             sm = self.surface.get(sp)
             site_m3, site_kg = self._sites_recharge_mass(L, sp)
             if tc["recharge"] == "swatplus":
-                c, made, sent, dry = sm.recharge_mass(self.recharge, self.mf6, site_m3, site_kg)
+                land = None
+                ls = self.land_sources.get(sp)
+                if ls is not None:  # held below the roots until the HRU recharges, then with its water
+                    added, land, change = ls.day(self.start + dt.timedelta(days=self.day), self.recharge.rate > 0)
+                    for name, kg in added.items():
+                        L.enter(k + f"land:source:{name}", kg)
+                    L.enter(k + "land:sources", sum(added.values()))
+                    L.enter(k + "land:to_recharge", float(land.sum()))
+                    L.enter(k + "land:held_change", change)
+                    L.enter(k + "land:held", float(ls.held.sum()))
+                c, made, sent, dry = sm.recharge_mass(self.recharge, self.mf6, site_m3, site_kg, land_kg=land)
                 t.set_inflow(rp, c)
+                if ls is not None:
+                    L.enter(k + "recharge:due", made + float(land.sum()))
                 L.enter(k + "recharge:made", made)
                 L.enter(k + "recharge:sent", sent)
                 L.enter(k + "recharge:no_water", dry)
@@ -2219,6 +2287,10 @@ class Basin:
             if salt is not None:  # the HRUs' percolation mass (salt.py); other species book theirs with the inflows
                 L.enter(k + "recharge:sent", salt.perc_kg)
             L.enter(k + "recharge:received", b.recharge)
+            if self._record_rel:  # a replay from a float32 or fewer-bit record: what its flows' rounding can move
+                if rp:
+                    L.enter(k + "recharge:record_precision",
+                            2.0 * self._record_rel * float(np.abs(t.last[rp.upper()][1]).sum()))
             for w, m in b.wells.items():  # each entry (over several cells, <name>#1, #2, ...)
                 L.enter(k + f"well:{w}:withdrawn", m)
                 L.enter(k + f"well:{w}:concentration", float(x[self.router.wells[w][1]]))
@@ -2238,6 +2310,10 @@ class Basin:
                 if f"ground:{g.name}" in self.router.used:
                     parts = [s.split(":", 1)[1] for s, _ in self.router.groups.get(f"ground:{g.name}", ())] or [g.name]
                     L.enter(k + f"ground:{g.name}:received", sum(b.grounds.get(s, 0.0) for s in parts))
+                    if self._record_rel:
+                        L.enter(k + f"ground:{g.name}:precision", 2.0 * self._record_rel * sum(
+                            abs(float(t.last[self._ground_links[s][0].upper()][1][self._ground_links[s][1]]))
+                            for s in parts if s in self._ground_links))
             for c in b.to_stream:
                 L.enter(k + f"stream:{c}:to_stream", b.to_stream[c])
                 if salt is not None:
@@ -2269,7 +2345,8 @@ class Basin:
             L.enter(k + "closure_share", b.closure_share)
             if salt is not None:
                 losses = [(t._entries(pkg, x)[0], ec, ch) for pkg, ec, ch in self._loss_packages]
-                salt.after_groundwater(L, b, self.mf6, gs, x, losses)
+                salt.after_groundwater(L, b, self.mf6, gs, x, losses, rounding=(
+                    salt.perc_kg - b.recharge if self._record_rel else None))
             if self._track_transport:
                 t.track()
         if self.exchange is not None and any(sm.stream for sm in self.surface.values()):
@@ -3205,6 +3282,7 @@ class Basin:
             "gw_soil_due": self.gw_soil.due.tolist() if getattr(self, "gw_soil", None) is not None else None,
             "gw_soil_state": self.gw_soil.state() if getattr(self, "gw_soil", None) is not None else None,
             "surface_mass": {sp: sm.state() for sp, sm in self.surface.items()},
+            "land_sources": {sp: ls.state() for sp, ls in self.land_sources.items()},
             "return_held": self._held,
             "land_held": self._land_held,
             "utilities_held": {n: c.held for n, c in self.utilities.items()},
