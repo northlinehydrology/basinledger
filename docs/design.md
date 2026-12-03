@@ -555,6 +555,60 @@ nothing in the code depends on which kind it is.
 once, so Basin Ledger uses NextGen's geography, not its runtime. Because results are keyed to nexus ids, a Basin Ledger
 result can be handed to ngen at a nexus, as an upstream inflow.
 
+## A nested site's mass and heat (asked Dec 2, 2026; designed before the build)
+
+Andrew (Dec 2): the site's loads and heat must reach the streams, and its scenarios branch from a warm-up. Until now
+a site's outfall loads were only booked, its water reached a point source with no heat (the stream temperature read
+NaN there), and with transport on its recharge took SWAT+'s concentration on the cells it shares, with no mass booked
+for it. Three pieces, built in this order.
+
+**1. Recharge mass.** MODFLOW 6's transport takes one concentration per recharge entry, applied to the entry's whole
+rate. That concentration was SWAT+'s mass over SWAT+'s water, so a site's water on the same cells carried SWAT+'s
+concentration unbooked (and none where SWAT+ sent no water). Now each entry's concentration is the mass of everything
+sent to its cell over all its water: SWAT+'s and each site's. A site's infiltration and pond seepage carry a stated
+concentration per transported species, ``[[sites]] recharge_concentration = {nitrate = 0.002}`` (kg m-3) [A], required
+for every transported species when the site recharges MODFLOW 6 with transport on, and booked
+(``transport:<sp>:site:<name>:recharge:sent``). SWMM carries pollutants on its surface and in its nodes but none in
+infiltration, so for infiltration a stated value is the honest one; for pond seepage SWMM's own storage concentration
+is better, once epaswmm-bmi reads node quality (not offered yet). Salt with a site isn't built and is refused.
+
+**2. Outfall loads into SWAT+.** ``[[sites]] species = {nitrate = "NO3"}`` names, for each Basin Ledger species, the
+SWMM pollutant that carries it (in mass units, MG/L or UG/L; #/L is refused). Each day each outfall on a
+``swat:point_source:`` route adds its SWMM load and water to that point source's reported mass (``_point_add``, as a
+user's return or a system's outfall), so SWAT+'s point source load carries it the same day. Water with no load
+(flooding, or a species the site doesn't map) falls to the point source's stated concentration
+(``[transport.<sp>] point_sources``) or is booked as ``unstated_m3``, as for any other water; start-up warns when a
+site's point source takes a species from neither.
+
+**3. Heat.** SWMM has no water temperature.
+
+- *Now, stated [A]:* ``[[sites]] temperature`` (C) for the outfalls' water, a constant or a monthly list of 12, and
+  each day's heat on a point source route is volume times it (``route:<p>:heat_m3C``), as a user's
+  ``return_temperature``. The stream heat balance then mixes it. Without it a site's water into a point source has no
+  heat and the reach's temperature is NaN that day, as before (unknown is reported as unknown).
+- *Next, a runoff-temperature component (designed, not built):* summer runoff off pavement into a cold stream is the
+  thermal question a campus raises, and a constant can't show a storm's first flush of warm water. A component beside
+  SWMM, hourly on the run's one forcing: a surface energy balance per land cover (pavement, roof, turf) for the
+  surface's temperature between storms, and the runoff's heat picked up from it during a storm, as the University of
+  Minnesota's paved-surface runoff model does (Herb and others 2009, Runoff temperature model for paved surfaces,
+  J. Hydrologic Engineering 14(10):1146-1155; authors to check) and its tool for sites with drainage networks and
+  ponds, MINUHET (St. Anthony Falls Laboratory Reports 526 and 530). Each subcatchment's runoff temperature mixes by
+  volume through SWMM's nodes to the outfalls, and a pond is a well-mixed heat balance (MINUHET found wet ponds add
+  heat over a season but lower the peak). Its checks: the heat closes (in, exchanged, out, stored), and asphalt runoff
+  cools through a storm as measured (Thompson and others 2008, JAWRA 44(5):1325-1336). It needs the forcing's solar
+  radiation, wind and dew point, which ``[forcing]`` places don't carry yet.
+
+**4. Restarts: the site replayed.** A run with a site is refused a save or a restart today. SWMM's hotstart file
+(``swmm_hotstart``) isn't a restart to the byte: it writes node depths, link flows and qualities as 4-byte floats, and
+leaves out LID units' state and the last step's (hotstart.c, ``saveRouting``, ``saveRunoff``), so a restarted run
+would only be close to the unbroken one. A campus SWMM model is cheap (the synthetic campus's 60 days at 15 s take
+about a second), so the restart replays the site instead: the save keeps the site's daily inputs so far (each gage's
+hourly rain as set, each node's inflow as set) and a hash of its .inp, and the restarted run runs SWMM from its own
+start through the saved days with those inputs, unbooked, then carries on. The state is then exactly the unbroken
+run's, LIDs included. A site whose .inp changed since the save is refused (its warm-up would be another site's).
+Checks: saved at day N and restarted, the site's accounts and the basin's are the unbroken run's to the byte, as for
+SWAT+ and MODFLOW 6 (``test_restart``).
+
 ## Forcing: AORC
 
 All models use one weather source. Built now: a user can take its hourly weather from a NextGen run's own forcing
