@@ -325,6 +325,109 @@ def add_ssm_sources(ws, model: str, package: str, aux: str) -> list[str]:
             "Ledger adds to the run's copy)"]
 
 
+ET_SPC = "et"  # an EVT package's zero-concentration file: <transport model>.<package>.et.spc
+
+
+def _evt_head(path) -> tuple[bool, int | None]:
+    """An EVT file's READASARRAYS option and its MAXBOUND, read only as far as its DIMENSIONS block (a package file
+    can be large)."""
+    arrays, maxbound, block = False, None, None
+    with open(path, errors="replace") as f:
+        for line in f:
+            w = line.split()
+            if not w or w[0].startswith(("#", "!", "//")):
+                continue
+            key = w[0].upper()
+            if key == "BEGIN":
+                block = w[1].upper() if len(w) > 1 else None
+                if block == "PERIOD":
+                    break
+            elif key == "END":
+                if block == "DIMENSIONS":
+                    break
+                block = None
+            elif block == "OPTIONS" and key == "READASARRAYS":
+                arrays = True
+            elif block == "DIMENSIONS" and key == "MAXBOUND" and len(w) > 1:
+                maxbound = int(w[1])
+    return arrays, maxbound
+
+
+def add_et_leaves_mass(ws, flow_model: str, model: str) -> list[str]:
+    """Every EVT package of the flow model, in a run's copy, given a zero concentration in the transport model
+    ``model``'s SSM with the MIXED condition: an SPC file of zeros (``<model>.<package>.et.spc``) and ``<package> SPC6
+    FILEIN <file> MIXED`` in SSM's FILEINPUT block. MODFLOW 6 then takes water out through EVT at the lesser of the
+    cell's concentration and zero, so evapotranspiration from groundwater removes water and leaves the solute in the
+    cell (docs/design.md, Evapotranspiration leaves solutes in the aquifer). The flow model's files aren't touched, so
+    a replay record's identity is the same with it or without. A package SSM already lists is left as it is, with a
+    note. Returns the start-up's notes."""
+    from pathlib import Path
+
+    from .mover import _blocks
+    ws = Path(ws)
+    nam, _, _ = _model_nam(ws, flow_model)
+    evts = []
+    for name, _, lines in _blocks(nam, ws):
+        if name == "PACKAGES":
+            for words in lines:
+                if words[0].upper() == "EVT6":
+                    if len(words) < 3:
+                        raise ValueError(f"{flow_model}: an EVT package ({words[1]}) has no name in the name file; "
+                                         "transport needs it named to give its outflow a concentration")
+                    evts.append((words[2].lower(), ws / words[1].strip("'\"")))
+    if not evts:
+        return []
+    tnam, _, _ = _model_nam(ws, model)
+    ssm, _ = _package_file(ws, tnam, ("SSM6",))
+    if ssm is None:
+        raise ValueError(f"{model}: the transport model has no SSM package")
+    lines = ssm.read_text().splitlines()
+    listed = set()
+    block = None
+    for x in lines:
+        w = x.split()
+        if not w or w[0].startswith(("#", "!", "//")):
+            continue
+        if w[0].upper() == "BEGIN":
+            block = w[1].upper() if len(w) > 1 else None
+        elif w[0].upper() == "END":
+            block = None
+        elif block in ("SOURCES", "FILEINPUT"):
+            listed.add(w[0].lower())
+    notes, add = [], []
+    for pname, path in evts:
+        if pname in listed:
+            notes.append(f"{model}: SSM already lists EVT package {pname}; left as it is (outflow at the cell's "
+                         "concentration unless it sets a mixed condition)")
+            continue
+        arrays, maxbound = _evt_head(path)
+        spc = f"{model}.{pname}.{ET_SPC}.spc"
+        if arrays:
+            body = ["BEGIN options", "  READASARRAYS", "END options", "", "BEGIN period 1", "  CONCENTRATION",
+                    "    CONSTANT 0.0", "END period"]
+        else:
+            if not maxbound:
+                raise ValueError(f"{flow_model}: EVT package {pname} ({path.name}) has no MAXBOUND")
+            body = ["BEGIN options", "END options", "", "BEGIN dimensions", f"  MAXBOUND {maxbound}",
+                    "END dimensions", "", "BEGIN period 1", *(f"  {i} CONCENTRATION 0.0" for i in
+                                                              range(1, maxbound + 1)), "END period"]
+        (ws / spc).write_text(f"# {pname}'s outflow at no concentration, MIXED in SSM (Basin Ledger)\n"
+                              + "\n".join(body) + "\n")
+        add.append(f"  {pname}  SPC6  FILEIN  {spc}  MIXED")
+        notes.append(f"{model}: evapotranspiration through {pname} leaves the solute in the aquifer (a zero "
+                     f"concentration, MIXED, in SSM: {spc})")
+    if add:
+        up = [[w.upper() for w in x.split()[:2]] for x in lines]
+        begin = next((i for i, x in enumerate(up) if x == ["BEGIN", "FILEINPUT"]), None)
+        if begin is not None:
+            end = next(i for i in range(begin, len(lines)) if up[i] == ["END", "FILEINPUT"])
+            lines = lines[:end] + add + lines[end:]
+        else:
+            lines += ["", "BEGIN fileinput", *add, "END fileinput"]
+        ssm.write_text("\n".join(lines) + "\n")
+    return notes
+
+
 def _package_file(ws, nam, ftypes: tuple[str, ...]):
     """The first package of these types in the model's name file: (its file, its name), or (None, None). A package
     the name file doesn't name is called by its file's name."""

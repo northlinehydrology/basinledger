@@ -108,6 +108,19 @@ def add_route_wells(cfg: C.ExampleConfig, ws: Path) -> list[str]:
     return notes
 
 
+def add_et_leaves_mass(cfg: C.ExampleConfig, ws: Path) -> list[str]:
+    """The run's copy's transport models given each EVT package of the flow model at no concentration, MIXED in SSM,
+    so evapotranspiration from groundwater leaves the solute behind (``existing.add_et_leaves_mass``), for every
+    species but those with ``[transport.<species>] et_takes_mass = true`` (nitrate taken up by riparian trees, say),
+    whose EVT takes mass at the cell's concentration, MODFLOW 6's own rule. The same for a run and its replay."""
+    from .coupling import existing as EX
+    notes = []
+    for sp, tc in cfg.transport.items():
+        if not tc.get("et_takes_mass", False):
+            notes += EX.add_et_leaves_mass(ws, cfg.mf6_model, tc.get("model") or f"gwt_{sp}")
+    return notes
+
+
 class Basin:
     areas = area_budget = None  # [budget] areas (budget.py): none without the section, and in a replay (no flow solved)
 
@@ -376,6 +389,9 @@ class Basin:
                                   f"periods fall {abs((first - self.start).days):,} days "
                                   f"{'earlier' if first > self.start else 'later'} than its dates",
                                   EX.TakeoverNote, stacklevel=2)
+            if cfg.transport and not several:  # every EVT package leaves the solute behind, unless a species opts out
+                for note in add_et_leaves_mass(cfg, ws):
+                    warnings.warn(note, EX.TakeoverNote, stacklevel=2)
             prepare("modflow6", ws)
             self.mf6 = Modflow6(ws, cfg.mf6_model, length_units=cfg.mf6_length_units,
                                 time_units=cfg.mf6_time_units)

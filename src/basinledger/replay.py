@@ -223,7 +223,7 @@ def build_modflow6(cfg: C.ExampleConfig, ws: Path, days: int, start: dt.date, pr
     parameters). Notes are left out (the recorded run gave them)."""
     from .coupling import existing as EX
     from .coupling.timesteps import daily_steps
-    from .driver import Basin, _example_function, add_route_wells
+    from .driver import Basin, _example_function, add_et_leaves_mass, add_route_wells
     ws = Path(ws)
     if ws.exists():
         shutil.rmtree(ws)
@@ -233,6 +233,7 @@ def build_modflow6(cfg: C.ExampleConfig, ws: Path, days: int, start: dt.date, pr
         shutil.copytree(cfg.mf6_workspace, ws)
     daily_steps(ws, cfg.mf6_time_units)
     add_route_wells(cfg, ws)  # users' wells and returns to the ground, with their auxiliaries and SSM sources
+    add_et_leaves_mass(cfg, ws)  # EVT at no concentration in each transport model's SSM, as in the run
     if cfg.mf6_storage is not None:
         st = cfg.mf6_storage
         EX.add_storage(ws, cfg.mf6_model, st.get("sy"), st.get("ss"), int(st.get("iconvert", 1)), cfg.mf6_length_units)

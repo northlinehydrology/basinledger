@@ -170,6 +170,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     recharge = 0.02                     #   built by the example's builder (add_transport); kg m-3 of recharge [A]
     stream = 0.03                       #   kg m-3 of water a coupled river loses to the aquifer [A] (with [exchange])
     # model = "gwt_chloride"            #   the GWT model's name, if not gwt_<species>
+    # et_takes_mass = false             #   evapotranspiration from groundwater (every EVT package) leaves the species
+                                        #   in the aquifer (a zero concentration, MIXED, in SSM); true: EVT takes it
+                                        #   at the cell's concentration (nitrate taken up by riparian trees, say)
 
     [transport.nitrate]                 # a species SWAT+ carries (coupling/surface_mass.py), stage 2:
     surface = "no3"                     #   SWAT+'s species through swatplus-bmi: "no3" or "solp" (default the name)
@@ -822,6 +825,9 @@ def load(path: str | Path) -> ExampleConfig:
         if set(transport[sp]) & {"recharge", "stream", "point_sources"}:
             raise ValueError(f"{path}: [transport.{sp}]'s recharge, stream and point sources come from [salt.{sp}]; "
                              "remove them")
+        if set(transport[sp]) - {"model", "et_takes_mass"}:
+            raise ValueError(f"{path}: [transport.{sp}] unknown settings "
+                             f"{sorted(set(transport[sp]) - {'model', 'et_takes_mass'})}")
         if "swatplus" not in c or "modflow6" not in c or rch.get("source") != "hru" or "exchange" not in c:
             raise ValueError(f"{path}: [salt.{sp}] needs SWAT+, MODFLOW 6, [recharge] source = \"hru\" (the "
                              "recharge's mass is placed HRU by HRU) and the two-way [exchange]")
@@ -840,9 +846,9 @@ def load(path: str | Path) -> ExampleConfig:
             continue
         if not isinstance(t, dict) or "recharge" not in t:
             raise ValueError(f"{path}: [transport.{sp}] needs recharge (kg m-3, or \"swatplus\")")
-        if set(t) - {"recharge", "stream", "model", "surface", "point_sources"}:
-            raise ValueError(f"{path}: [transport.{sp}] unknown settings "
-                             f"{sorted(set(t) - {'recharge', 'stream', 'model', 'surface', 'point_sources'})}")
+        known = {"recharge", "stream", "model", "surface", "point_sources", "et_takes_mass"}
+        if set(t) - known:
+            raise ValueError(f"{path}: [transport.{sp}] unknown settings {sorted(set(t) - known)}")
         if "point_sources" in t:
             t["point_sources"] = _concentrations(path, f"[transport.{sp}] point_sources", t["point_sources"])
         if "stream" in t and "exchange" not in c:
@@ -866,6 +872,9 @@ def load(path: str | Path) -> ExampleConfig:
         if any(isinstance(x, dict) and x.get("surface") == t.get("surface") and o != sp and t.get("surface")
                for o, x in transport.items()):
             raise ValueError(f"{path}: [transport.{sp}]: two species carry SWAT+'s {t['surface']}")
+    for sp, t in transport.items():
+        if isinstance(t, dict) and not isinstance(t.get("et_takes_mass", False), bool):
+            raise ValueError(f"{path}: [transport.{sp}] et_takes_mass is true or false")
     irrigation = None
     if "irrigation" in c:
         from .coupling.irrigation import read_map

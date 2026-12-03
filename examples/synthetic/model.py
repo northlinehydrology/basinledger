@@ -66,7 +66,7 @@ def build_small(workspace: str | Path, days: int, start: dt.date, drain_elevatio
                 transport: dict | None = None, top: float = 100.0, soil: str | None = None,
                 soil_conductance: float = 10.0, lake_stage: float | None = None,
                 weathering: dict | None = None, stream_sources: bool = False, upper: float | None = None,
-                newton: bool = False, strt: float = RIVER_STAGE) -> Path:
+                newton: bool = False, strt: float = RIVER_STAGE, evt: dict | None = None) -> Path:
     """A 10 ha aquifer under Osu_1hru for the two-way exchange: 10 x 10 cells, the river along the west edge.
     Thinner and less permeable than the large grid so the river can lose water when the well pumps hard.
     ``drain_elevation``: seepage cells (a drain) along the second column at that elevation, for the coupled drains'
@@ -82,7 +82,9 @@ def build_small(workspace: str | Path, days: int, start: dt.date, drain_elevatio
     that elevation (m), so the top layer is dry where the water table is below it (the river then in the second
     layer); ``newton``: the Newton-Raphson
     formulation, which keeps dry cells active with no water (as the Virginia study's model has them), for weathering's
-    tests in dry cells. ``strt``: the starting head (m), the river's stage unless given."""
+    tests in dry cells. ``strt``: the starting head (m), the river's stage unless given. ``evt``: the model's own
+    groundwater ET, an EVT package named "evt" on every cell, ``{surface = m, rate = m d-1, depth = m}`` [A], for
+    the tests of ET leaving solutes in the aquifer."""
     ws = Path(workspace)
     sim = flopy.mf6.MFSimulation(sim_name="synthetic_small", sim_ws=ws, exe_name="mf6")
     flopy.mf6.ModflowTdis(sim, time_units="days", start_date_time=start.isoformat(),
@@ -109,6 +111,9 @@ def build_small(workspace: str | Path, days: int, start: dt.date, drain_elevatio
                                                              for x in LAKE_CELLS]}, pname="lakes",
                                 filename="gwf.lakes.riv")
     cells = [(0, r, c) for r in range(10) for c in range(10)]
+    if evt is not None:
+        flopy.mf6.ModflowGwfevt(gwf, stress_period_data={0: [(x, evt["surface"], evt["rate"], evt["depth"])
+                                                             for x in cells]}, pname="evt", filename="gwf.evt")
     if soil == "drn":
         flopy.mf6.ModflowGwfdrn(gwf, stress_period_data={0: [(x, top, soil_conductance) for x in cells]}, pname="soil",
                                 filename="gwf.soil.drn")

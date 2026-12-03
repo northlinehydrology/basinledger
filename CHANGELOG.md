@@ -13,6 +13,14 @@
   of the unit's area [A]; exact where they share one routing, as SWAT+'s editor writes them), and each point source's
   channel. A routing SWAT+ can't express in those terms (runon to HRUs, a unit sending water to an aquifer's surface)
   is now refused with the salt balance's message rather than ignored. `tests/test_temperature_names.py`.
+- Evapotranspiration from groundwater leaves solutes in the aquifer. MODFLOW 6's GWT took EVT's water out at the
+  cell's concentration, so ET removed chloride and weathering's ions (the Rappahannock's 90-day smoke run: 154 t of
+  chloride, a third of what recharge brought). Now every EVT package of the flow model gets a zero concentration with
+  the MIXED condition in each transport model's SSM (an SPC file of zeros in the run's copy; the flow model's files
+  untouched, so replay records stay valid), and the transport budget books its outflow at min(cell, 0). A species can
+  keep MODFLOW 6's rule with `[transport.<species>] et_takes_mass = true` (nitrate taken up by riparian trees). This
+  changes every transport run with an EVT package, nitrate and phosphorus included. `tests/test_et_mass.py`; the
+  synthetic builder takes `evt = {surface, rate, depth}`.
 
 ## 0.26.0 (2026-12-02)
 

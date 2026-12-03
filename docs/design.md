@@ -1114,7 +1114,8 @@ groundwater. Transport settles over decades, not the year a flow warm-up takes, 
   cell's concentration at the end of the day, as MODFLOW 6's implicit step has it.
 - **Refused at start-up:** a transport model with no `[transport]` section, a recharge or coupled river package
   that isn't an AUX source in SSM, a coupled exchange with no stated stream concentration, a constant intake the
-  aquifer would replace, SSM's AUXMIXED and file sources, and decay (not yet in the ledger; built in stage 2).
+  aquifer would replace, SSM's AUXMIXED and file sources (but for Basin Ledger's zero-concentration files for EVT,
+  below), and decay (not yet in the ledger; built in stage 2).
 - **Restarts** save and restore each species' concentrations with the heads, bit for bit.
 - **Not yet:** the steady-state start (the tests start from a stated concentration), concentrations at the river and
   drain cells reported per channel for stage 2, and the stage 2 links below (all built in stage 2, Nov 22).
@@ -1249,6 +1250,35 @@ order [A]).
   well and isn't put on the HRU: swatplus-bmi has no way to set it); SFR, several groundwater models and
   multi-aquifer wells with transport (refused, as in stage 1); SWAT+'s reservoirs coupled to MODFLOW 6's lakes
   (`[[lakes]]`: LAK's exchange with the aquifer is booked as a boundary, its mass not carried to the reservoir); the salt ions (SWAT+'s salt module can't run with aquifers, above).
+
+### Evapotranspiration leaves solutes in the aquifer (asked by the Virginia study, built Dec 2, 2026)
+
+MODFLOW 6's GWT takes water out through any boundary at the cell's concentration unless SSM says otherwise, so ET from
+groundwater (EVT) removed solutes: in the Rappahannock's 90-day salt smoke run the riparian strips' EVT took 154 t of
+chloride, 32% of what recharge brought, and 1,044 t of weathering's ions. ET removes water, not salt; the chloride
+mass balance's evapoconcentration rests on it.
+
+- **By default every EVT package of the flow model** (a builder's, an existing model's, Basin Ledger's own) leaves
+  every transport species behind. At start-up, in the run's copy, each transport model's SSM gets a zero
+  concentration for each EVT package with MODFLOW 6's MIXED condition: an SPC file of zeros
+  (`<gwt model>.<package>.et.spc`, an array file for `READASARRAYS`) and `<package> SPC6 FILEIN <file> MIXED` in its
+  FILEINPUT block (`existing.add_et_leaves_mass`). Outflow then leaves at the lesser of the cell's concentration and
+  zero: the water goes, the mass stays and concentrates. An SPC file rather than AUXMIXED on an auxiliary of EVT's,
+  because it leaves the flow model's files as they are: a builder's hand-written EVT needn't be rewritten, and a
+  replay record's identity is the same with it or without (records made before it replay with it).
+- **A species can opt out**: `[transport.<species>] et_takes_mass = true` keeps MODFLOW 6's rule, EVT taking the
+  cell's concentration (nitrate taken up by riparian trees is a fair reading [A]).
+- **An EVT package SSM already lists** (a builder's own AUX or mixed source) is left as it is, with a note.
+- **The budget.** `Transport` reads the SPC files back (they must be Basin Ledger's and all zeros, checked on the first
+  day) and books each EVT entry's outflow at min(cell, 0) kg m-3, so `transport:<sp>:boundary:<evt>` is zero and the
+  closure holds as before. AUXMIXED and other SPC files stay refused.
+- **The steady-state start** (`Transport.steady_state`) counts ET's water as leaving with no mass: c = mass in /
+  (water in - ET's water + decay coefficient). A cell whose ET takes all its inflow has no steady state and keeps its
+  concentration. Tested against the transport model's own long run, as the decay case is.
+- **Tests** (`tests/test_et_mass.py`): the files for list and array EVT; on the synthetic salt example with EVT on every
+  cell over 180 days, EVT takes water and no mass, every transport and salt account closes, the aquifer holds more by
+  about what the opt-out's EVT took (the rest leaves with the river's gains at the higher concentration), and a float64
+  record replays bit for bit.
 
 ## Stream temperature: a reach heat balance (built Nov 6, 2026)
 
