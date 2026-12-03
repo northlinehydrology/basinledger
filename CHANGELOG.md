@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- A site whose ponds seep to MODFLOW 6 needs a fixed routing step (`VARIABLE_STEP 0`), refused at start-up otherwise.
+  With a variable step SWMM's own sum of a pond's seepage is short of what left it (the unit sums each step's rate
+  times that step; its volume loses the mean of the last step's rate and this one's), so MODFLOW 6 got less than
+  left and the gap was booked as SWMM's error: 59.16 against 61.15 m3 over the synthetic campus's 60 days. A
+  conduit's seepage (`[LOSSES]`) is refused beside MODFLOW 6, since it has no cells. Without MODFLOW 6 any step is
+  allowed, and the site books the system's term where a unit's sum isn't what left. `VARIABLE_STEP` now counts only
+  under dynamic wave, as in SWMM. The synthetic campus routes at a fixed 15 s; the site examples' references are
+  re-recorded.
+- A release compares every reference run: with `BASINLEDGER_REFERENCES=strict` a skipped reference fails, and on every
+  push each reference's recorded package versions must be ones uv.lock pins. 0.25.0's site references were recorded on
+  epaswmm-bmi 0.1.0 and skipped once 0.2.0 was locked; the old campus on 0.2.0 reproduces them to the byte.
+
 ## 0.25.0 (2026-12-02)
 
 - Nested sites: an EPA SWMM 5 model of a campus or any site, through epaswmm-bmi (`[[sites]]`, `coupling/swmm.py`,

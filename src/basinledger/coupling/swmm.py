@@ -8,7 +8,9 @@ day:
   ``outfall:<name>`` or ``offsite:<name>``), and its pollutant loads are booked beside it;
 - flooded water goes on a route too, unless SWMM ponds it (``ALLOW_PONDING YES``), so it never just leaves;
 - infiltration under each subcatchment, and seepage from each storage unit, go to MODFLOW 6's recharge on the cells
-  a map gives them, added to the basin's own recharge;
+  a map gives them, added to the basin's own recharge. A pond that seeps there needs a fixed routing step: with a
+  variable step SWMM's own sum of a unit's seepage is short of what left it (epaswmm-bmi docs/swmm-notes.md,
+  Storage losses). A conduit's seepage ([LOSSES]) has no cells yet and is refused beside MODFLOW 6;
 - SWMM's own water balance is booked term by term, with its own error, so the site closes in the ledger every day.
 
 The config, one ``[[sites]]`` table per site::
@@ -174,7 +176,7 @@ class SwmmSite:
         # for water put into its nodes (routes.py, swmm:<site>:<node>): the routing step, whether it varies, and
         # whether the .inp has external inflows of its own
         self.routing_step = _seconds(options.get("ROUTING_STEP", "20"))
-        self.variable_step = float(options.get("VARIABLE_STEP", "0")) > 0
+        self.variable_step = _variable_step(options)
         self.own_inflows = bool(sections.get("INFLOWS"))
         self.ponding = options.get("ALLOW_PONDING", "NO") == "YES"
         # SWMM keeps node, outfall and storage statistics only from the report's start (stats.c); before it, flooding,
@@ -189,6 +191,26 @@ class SwmmSite:
             raise ValueError(f"site {cfg.name}: its subcatchments have SWMM aquifers ([GROUNDWATER]) and MODFLOW 6 is "
                              "coupled; one model owns the groundwater (design.md, one owner per process): remove "
                              "them, and the site's infiltration goes to MODFLOW 6")
+        # what each pond's seepage books, and sends MODFLOW 6, must be what left it (epaswmm-bmi docs/swmm-notes.md,
+        # Storage losses): SWMM's own sum per unit adds each step's rate times that step, while the unit's volume
+        # loses the mean of the last step's rate and this one's. With a fixed step they are the same, and with no
+        # conduit seeping the units' sums are the system's total
+        seeping = seeping_storages(sections)
+        conduits = seeping_conduits(sections)
+        self.units_exact = not conduits and not (seeping and self.variable_step)
+        if modflow:
+            if seeping and self.variable_step:
+                raise ValueError(
+                    f"site {cfg.name}: storage units {seeping} seep, and their seepage goes to MODFLOW 6 unit by unit; "
+                    f"with a variable routing step (VARIABLE_STEP {options['VARIABLE_STEP']}) SWMM's sum of a unit's "
+                    "seepage is short of what left it (each step's rate times that step, while the unit loses the "
+                    "mean of the last step's rate and this one's). Set VARIABLE_STEP 0 and a ROUTING_STEP short "
+                    "enough that SWMM's flow routing continuity error stays small")
+            if conduits:
+                raise ValueError(
+                    f"site {cfg.name}: conduits {conduits} seep ([LOSSES]), and MODFLOW 6 is coupled; their seepage "
+                    "has no cells in the recharge map, so it would leave the ledger as SWMM's error. Set their "
+                    "seepage to 0 (Basin Ledger doesn't send a conduit's seepage to MODFLOW 6 yet)")
         run_dir = folder / "sites" / cfg.name
         run_dir.mkdir(parents=True, exist_ok=True)
         inp = cfg.inp.resolve()
@@ -313,9 +335,9 @@ class SwmmSite:
                 loads[(o, p)] = float(kg)
         infil = self._value("subcatchment_water__infiltration_volume" + m) if self.subcatchments else np.zeros(0)
         exfil = self._value("storage_water__exfiltration_volume" + m) if self.storages else np.zeros(0)
-        # seepage as each unit lost it, step by step: what left the ponds, and what MODFLOW 6 gets. SWMM's system
-        # total integrates the same losses across steps of different lengths and, with a variable routing step,
-        # can differ by a few percent; that difference goes to SWMM's own error, not out of the ledger
+        # seepage: the units' own sums where they are what left (a fixed step, or no pond seeping, and no conduit
+        # seeping; always beside MODFLOW 6, where each unit's sum is what its cells get), so a site books the same
+        # with or without MODFLOW 6; otherwise the system's total, what left whatever the step
         exfil_system = self._sum("drainage_system_water__exfiltration_volume" + m)
         infil_system = self._sum("land_surface_water__infiltration_volume" + m)
         land = "land_surface_water__"
@@ -329,7 +351,7 @@ class SwmmSite:
             "external_inflow": self._sum(drain + "external_inflow_volume" + m),
             "evaporation": self._sum(land + "evaporation_volume" + m) + self._sum(drain + "evaporation_volume" + m),
             "infiltration": float(infil.sum()) if self.subcatchments else infil_system,
-            "exfiltration": float(exfil.sum()) if self.storages else exfil_system,
+            "exfiltration": float(exfil.sum()) if self.storages and self.units_exact else exfil_system,
             "snow_removed": self._sum(land + "snow_removal_volume" + m),
             "outflow": self._sum(drain + "outflow_volume" + m),
             "flooding": self._sum(drain + "flooding_volume" + m),
@@ -388,6 +410,44 @@ def _absolute_files(raw: str, section: str | None, base: Path, saves: Path | Non
         base = saves
     words[at] = str((base / words[at]).resolve())
     return " ".join(f'"{w}"' if " " in w else w for w in words) + (sep + comment if sep else "")
+
+
+def _variable_step(options: dict[str, str]) -> bool:
+    """Whether SWMM routes with a variable step: dynamic wave with VARIABLE_STEP above 0 (dynwave.c,
+    dynwave_getRoutingStep); other routing takes the fixed ROUTING_STEP."""
+    try:
+        courant = float(options.get("VARIABLE_STEP", "0"))
+    except ValueError:
+        return False
+    return options.get("FLOW_ROUTING", "KINWAVE") == "DYNWAVE" and courant > 0.0
+
+
+def _number(token: str) -> float:
+    try:
+        return float(token)
+    except ValueError:
+        return 0.0
+
+
+def seeping_storages(sections: dict[str, list[list[str]]]) -> list[str]:
+    """Storage units that seep: a saturated conductivity above 0 after the area relation, surcharge depth and
+    evaporation fraction, alone or as Green-Ampt's middle value (node.c, storage_readParams; exfil.c,
+    exfil_readStorageParams)."""
+    out = []
+    for t in sections.get("STORAGE", []):
+        if len(t) < 6:
+            continue
+        n = 6 if t[4].upper() == "TABULAR" else 8          # a curve's name, or three shape coefficients
+        rest = t[n + 2:]                                   # after the surcharge depth and evaporation fraction
+        ksat = _number(rest[0]) if len(rest) == 1 else _number(rest[1]) if len(rest) >= 3 else 0.0
+        if ksat > 0.0:
+            out.append(t[0])
+    return out
+
+
+def seeping_conduits(sections: dict[str, list[list[str]]]) -> list[str]:
+    """Conduits with a seepage rate above 0 in [LOSSES] (link.c, conduit_getLossRate)."""
+    return [t[0] for t in sections.get("LOSSES", []) if len(t) >= 6 and _number(t[5]) > 0.0]
 
 
 def _when(date: str, time: str = "00:00:00") -> dt.datetime:

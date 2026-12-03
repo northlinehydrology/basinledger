@@ -151,6 +151,62 @@ def test_flooding_needs_no_route_when_swmm_ponds_it(tmp_path):
     s.finalize()
 
 
+VARIABLE = ("VARIABLE_STEP        0\n", "VARIABLE_STEP        0.75\n")
+
+
+def test_seeping_ponds_beside_modflow_need_a_fixed_step(tmp_path):
+    """With a variable step SWMM's own sum of a pond's seepage is short of what left it, and beside MODFLOW 6 that sum
+    is what the pond's cells get (epaswmm-bmi docs/swmm-notes.md, Storage losses)."""
+    inp = edited(tmp_path, *VARIABLE)
+    with pytest.raises(ValueError, match=r"storage units \['ST1'\] seep.*VARIABLE_STEP 0\.75"):
+        site(tmp_path, inp=inp)
+    site(tmp_path, inp=inp, modflow=False).finalize()               # without MODFLOW 6 a variable step is fine
+    dry = edited(tmp_path, "ST1 95.0 2.0 0.2 TABULAR SC1 0 1.0 101.6 1.27 0.3", "ST1 95.0 2.0 0.2 TABULAR SC1 0 1.0",
+                 name="dry.inp")
+    dry.write_text(dry.read_text().replace(*VARIABLE))
+    site(tmp_path, inp=dry).finalize()                               # a pond that doesn't seep needs no fixed step
+    kinematic = edited(tmp_path, "FLOW_ROUTING         DYNWAVE", "FLOW_ROUTING         KINWAVE", name="kw.inp")
+    kinematic.write_text(kinematic.read_text().replace(*VARIABLE))
+    site(tmp_path, inp=kinematic).finalize()                         # VARIABLE_STEP is dynamic wave's alone
+
+
+def test_conduit_seepage_beside_modflow_refused(tmp_path):
+    inp = edited(tmp_path, "[CURVES]", "[LOSSES]\nC1 0 0 0 NO 0.5\n\n[CURVES]")
+    with pytest.raises(ValueError, match=r"conduits \['C1'\] seep"):
+        site(tmp_path, inp=inp)
+    site(tmp_path, inp=inp, modflow=False).finalize()
+    none = edited(tmp_path, "[CURVES]", "[LOSSES]\nC1 0.5 0.5 0 NO 0\n\n[CURVES]", name="none.inp")
+    site(tmp_path, inp=none).finalize()                              # losses at the ends, no seepage
+
+
+@pytest.mark.parametrize("row,seeps", [
+    ("P 95 2 0 TABULAR SC1 0 1.0 101.6 1.27 0.3", True),            # Green-Ampt: suction, Ksat, IMD
+    ("P 95 2 0 TABULAR SC1 0 1.0 0.5", True),                       # a Ksat alone
+    ("P 95 2 0 TABULAR SC1 0 1.0 101.6 0 0.3", False),
+    ("P 95 2 0 TABULAR SC1 0 1.0", False),
+    ("P 95 2 0 TABULAR SC1", False),
+    ("P 95 2 0 FUNCTIONAL 0 0 400 0 1.0 101.6 1.27 0.3", True),     # three shape coefficients
+    ("P 95 2 0 CYLINDRICAL 20 20 0 0 1.0 0.5", True),
+    ("P 95 2 0 FUNCTIONAL 0 0 400 0 1.0", False),
+])
+def test_which_ponds_seep(row, seeps):
+    from basinledger.coupling.swmm import seeping_storages
+    assert seeping_storages({"STORAGE": [row.split()]}) == (["P"] if seeps else [])
+
+
+def test_without_modflow_the_site_books_what_left_the_ponds(tmp_path):
+    """Without MODFLOW 6, a variable step's pond seepage is the system's term, what left, not the pond's own sum."""
+    s = site(tmp_path, inp=edited(tmp_path, *VARIABLE), modflow=False, recharge_map=None)
+    try:
+        days = [s.advance_day(d) for d in range(10)]
+        system = s._sum("drainage_system_water__exfiltration_volume")
+        own = s._sum("storage_water__exfiltration_volume")
+    finally:
+        s.finalize()
+    booked = sum(d.terms["exfiltration"] for d in days)
+    assert booked == pytest.approx(system, rel=1e-12) and own < system
+
+
 def test_one_owner_of_the_groundwater(tmp_path):
     inp = edited(tmp_path, "[JUNCTIONS]", "[AQUIFERS]\nAQ1 0.45 0.10 0.25 12.7 10 0 0.35 4.5 0.254 85 93.5 0.30\n\n"
                  "[GROUNDWATER]\nLAWN AQ1 J2 100 0.0004 1 0 0 0 0 *\n\n[JUNCTIONS]")
