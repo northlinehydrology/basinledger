@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.26.0 (2026-12-02)
 
 - A site whose ponds seep to MODFLOW 6 needs a fixed routing step (`VARIABLE_STEP 0`), refused at start-up otherwise.
   With a variable step SWMM's own sum of a pond's seepage is short of what left it (the unit sums each step's rate

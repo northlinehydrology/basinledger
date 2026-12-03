@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 2, 2026, release 0.25.0). Built and tested on synthetic examples:
+Status (Dec 2, 2026, release 0.26.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -405,7 +405,7 @@ note on the coupling is `docs/basinledger-coupling.md` there.
   `recharge:received` with every sender. A SWMM aquifer (`[GROUNDWATER]`) under a coupled MODFLOW 6 is refused: one
   owner per process. Infiltration is the upper bound on recharge, since SWMM without an aquifer has no soil
   evaporation (epaswmm-bmi's `docs/groundwater-hooks.md` has the way to the better link).
-- **A fixed routing step for seeping ponds (Andrew, Dec 2, 2026).** SWMM computes a storage unit's seepage rate once
+- **A fixed routing step for seeping ponds (Andrew, Dec 2, 2026; released in 0.26.0).** SWMM computes a storage unit's seepage rate once
   a step and sums it per unit as that rate times the step (node.c), while dynamic wave's volume update takes the mean
   of the last step's rate and this one's (dynwave.c), as the system's terms do (routing.c). With a variable step the
   unit's own sum is short of what left: in the synthetic campus, 59.16 m3 by the pond's sum against 61.15 m3 by the
