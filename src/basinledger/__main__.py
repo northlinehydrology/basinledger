@@ -66,11 +66,52 @@ def main(argv=None) -> int:
     sc.add_argument("--cases", default=None, help="only these cases, comma-separated")
     sc.add_argument("--fresh", action="store_true", help="run everything again")
     sc.add_argument("--tables", action="store_true", help="only write the tables from the cases already run")
+    pl = sub.add_parser("place", help="water users from a table (CSV or GeoJSON) placed as a set of scenarios")
+    pl.add_argument("table", help="the records: a CSV or GeoJSON (placement.record has the columns)")
+    pl.add_argument("--example", required=True, help="the example the scenarios add to")
+    pl.add_argument("--out", required=True, help="the set's TOML file to write")
+    pl.add_argument("--name", default=None, help="the set's name (default: the out file's stem)")
+    pl.add_argument("--workspace", default=None, help="a built MODFLOW 6 model of the example (default: its own)")
+    pl.add_argument("--crs", default=None, help="the grid's world CRS, e.g. EPSG:5070")
+    pl.add_argument("--hru-map", default=None, help="HRU-to-cell map, where the example's recharge isn't by HRU")
+    pl.add_argument("--by", default="record", choices=["record", "group", "all"], help="one scenario per ...")
+    pl.add_argument("--component", default=None, help="the users' component, where a row gives none")
+    pl.add_argument("--config", default=None, help="the users' component config file, where a row gives none")
+    pl.add_argument("--rules", default=None, help="a TOML of placement rules: [options], [user], component, config")
+    pl.add_argument("--warm-up-days", type=int, default=None)
+    pl.add_argument("--days", type=int, default=None, help="the run's days in all, warm-up included")
+    pl.add_argument("--land", default=None, help="a TOML of the land template's settings (land.SiteDesign), for "
+                    "records that change their land")
+    pl.add_argument("--strict", action="store_true", help="fail if any record is refused")
+    cap = sub.add_parser("capture", help="a capture map: each candidate well's water by stream reach, steady model")
+    cap.add_argument("workspace", help="the steady MODFLOW 6 model's folder")
+    cap.add_argument("cells", help="a CSV of candidate cells (layer, row, col or layer, icell2d; 0-based)")
+    cap.add_argument("--rate", type=float, required=True, help="each well's rate, the model's units (L3/T)")
+    cap.add_argument("--model", default="gwf")
+    cap.add_argument("--reaches", default=None, help="the exchange map (object, layer, row, col) for channels")
+    cap.add_argument("--workers", type=int, default=1)
+    cap.add_argument("--out", required=True)
     inc = sub.add_parser("increments", help="channel areas between gages, for [budget] areas")
     inc.add_argument("project", help="the SWAT+ project (its TxtInOut folder)")
     inc.add_argument("gages", nargs="+", help="AREA=CHANNEL: an area's name and the channel its gage is at")
     inc.add_argument("--out", required=True, help="the CSV to write (area, channel)")
     a = ap.parse_args(argv)
+
+    if a.cmd == "place":
+        return _place(a)
+
+    if a.cmd == "capture":
+        import csv as _csv
+
+        from .capture_map import capture_map, write
+        with open(a.cells, newline="") as f:
+            rows = list(_csv.DictReader(f))
+        keys = ["layer", "row", "col"] if rows and "row" in rows[0] else ["layer", "icell2d"]
+        cells = [tuple(int(r[k]) for k in keys) for r in rows]
+        res = capture_map(a.workspace, cells, a.rate, model=a.model, reaches=a.reaches, workers=a.workers)
+        print(f"capture map: {write(res, a.out)} ({len(cells)} cells; largest closure "
+              f"{max(abs(c) for c in res.closure) if cells else 0:.1e})")
+        return 0
 
     if a.cmd == "increments":
         from .budget import gage_increments, write_channel_areas
@@ -152,6 +193,36 @@ def main(argv=None) -> int:
         print("note: " + summary["status_note"])
     return 0
 
+
+def _place(a) -> int:
+    """``basinledger place``: a table of records to a set of scenarios, with a report of what was placed."""
+    import tomllib
+    from pathlib import Path
+
+    from . import placement as P
+    rules = P.Rules(component=a.component, config=Path(a.config).resolve() if a.config else None)
+    if a.rules:
+        with open(a.rules, "rb") as f:
+            r = tomllib.load(f)
+        rules.options.update(r.get("options", {}))
+        rules.user.update(r.get("user", {}))
+        rules.component = rules.component or r.get("component")
+        if "config" in r and rules.config is None:
+            rules.config = (Path(a.rules).resolve().parent / r["config"]).resolve()
+    ctx = P.context_from_example(a.example, a.workspace, a.crs, a.hru_map)
+    placed, refused = P.place_all(P.read_table(a.table), ctx, rules)
+    out = Path(a.out).resolve()
+    land = None
+    if a.land:
+        from .land import Land
+        land = Land.from_toml(a.land, a.example, out.parent / f"{out.stem}_land", ctx, days=a.days)
+    s = P.scenario_set(placed, a.example, a.name or out.stem, by=a.by, base=out.parent, land=land,
+                       warm_up={"days": a.warm_up_days} if a.warm_up_days else None,
+                       run={"days": a.days} if a.days else None)
+    P.write_set(s, out)
+    print(P.report(placed, refused))
+    print(f"set: {out} ({len(s['scenario'])} scenarios)")
+    return 1 if refused and a.strict else 0
 
 if __name__ == "__main__":
     sys.exit(main())

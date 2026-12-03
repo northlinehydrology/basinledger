@@ -2326,6 +2326,112 @@ channel. A pump fills the reservoir at high flow, and its inflow is the channel'
 the channel up at low flow, never below its keep. A town's outdoor and indoor use is cut in two stages, booked apart
 from a shortfall. A restart matches, bit for bit.
 
+## Placing water users (asked Dec 2, 2026; designed and built Dec 2)
+
+Andrew (Dec 2): "do we have the tools to 'drop a data center' somewhere. We will want to do this programmatically
+since there will be lots of them." A study's scenarios may place dozens to hundreds of users: one campus moved across
+many locations, or new ones placed by a siting rule. Placing is mechanics, for any water user type (a data center, a
+battery plant, a bottling plant, a subdivision) on whatever models the run has. What kind of user it is lives in its
+component and the component's config; which users go where, and every number that sizes them, live in a study's
+tables.
+
+**What existed.** Everything a placed user runs on: users with dated phases; wells over several cells; returns to the
+ground; intakes and point sources; water systems, with reuse from `effluent:<system>`; nodes of a SWMM site
+(`swmm:<site>:<node>`); the scenario runner; a nested SWMM site whose footprint hands HRU land from SWAT+ to SWMM.
+What was missing was the step from "a user here" to those tables: the cells, the channel, the HRUs' land, and a
+reason when it can't be done.
+
+**The record** (`placement.record`, a row of a CSV or a GeoJSON feature): a name; a point or a polygon in any CRS, or
+none for a user placed by its routes alone; its `component` and `config`; `online` or `phases` (Basin Ledger's
+phases, passed as given: what a phase sizes is the component's business); `supply` (`wells`, `intake`,
+`intake:<channel>`, `intake:res:<reservoir>`, `reuse:<system>`, or any route); `return` (`sewer`, `stream`,
+`stream:<channel>`, `ground`, or any route); a footprint (the polygon, or `area_m2` around a point, or `hrus` stated);
+`intake_at`, `return_at`; land (`impervious`, `detention_m3`, `release_m3s`, `storm_to`); `station`; `group`; and any
+placement rule for that row alone. The table's columns are Basin Ledger's; nothing in them is a user type's.
+
+**Fits the run's models** (`placement.Context`, from the run's config): wells and a return to the ground need MODFLOW
+6; an intake, a stream return and a footprint's HRUs need SWAT+; a `swmm:<site>:<node>` route needs that site and node;
+snapping to the nearest channel needs the exchange map's stream cells. A record asking for a model the run lacks is
+refused by the model's name, before any case is written, and Basin Ledger's start-up refuses the same again. Tested on
+the synthetic runs: SWAT+ with MODFLOW 6, MODFLOW 6 alone, a SWMM site alone, a site over MODFLOW 6, and users on
+ledger-only routes.
+
+**Placing** (`placement.place`):
+
+- *Footprint:* the polygon, or a circle of `area_m2` around a point [A]. Each column's share under it comes from
+  flopy's GridIntersect, and each HRU's land under it is the HRU's land in each cell times the cell's share, taking an
+  HRU's land as spread evenly over its part of a cell [A], held to the footprint's area. The error is in the
+  footprint's edge cells only. A record may state its HRUs' land instead (`hrus`).
+- *Wells:* `well_count` cells active in `well_layer` (an index, or the top or bottom active layer), with centers under
+  the footprint or within `well_reach_m` of the site, not a stream or lake cell, at least `well_setback_m` from a
+  stream cell's center and `well_spacing_m` from each other. The first is nearest the site's middle, and each next the
+  farthest from those already taken, so the field spreads over what qualifies. Rates split by `well_weights`, or
+  equally [A]. One `[[wells]]` entry over the cells, so the user's route is one `well:<name>`.
+- *Intake and stream return:* the channel of the stream cell nearest the site's middle (or `intake_at`, `return_at`),
+  within `intake_reach_m`, or the channel or reservoir named. The exchange map is the geometry: what the coupled run
+  uses, so a snapped channel is one the run exchanges with.
+- *Reuse:* a system of its own (`<name>_reuse`) whose source is `effluent:<system>`, up to `reuse_capacity`, then its
+  own wells, an intake or a route as `backup`; `sewer` returns to the plant it takes from.
+- *Ground:* a `[[ground]]` entry over the footprint's cells (or the point's cell), top active layer, by area.
+- *Weather:* the station of the HRU with the most land under the footprint, unless the record names one.
+
+**Refused, with the reason:** too few cells for the wells (and how many failed which test); a footprint more than 1%
+outside the grid or over inactive columns; more than `lake_tolerance` of it on a lake's cells; land under it that no
+HRU covers (a reservoir's water, a channel, outside SWAT+'s project); no stream within reach; a sewer return with no
+system; a route to a system, site or node the run doesn't have; two users sharing land in one scenario. `place_all`
+returns the refusals beside the placements, so one bad row doesn't stop the rest. The rules' defaults (one well, the
+top layer, no setback, 1 km, 2 km, 5%) are placeholders a study replaces.
+
+**Bulk** (`read_table`, `place_all`, `scenario_set`, `write_set`; `basinledger place`): one scenario per record, per
+`group`, or all in one, with the set's warm-up, run and comparison points, written as TOML the runner reads.
+
+**Land: two options weighed.**
+
+- *(a) A nested SWMM site per user* from a template, with the existing footprint hand-off. Runoff from roofs and paving
+  at SWMM's minutes, detention explicit, outfall loads and heat already carried into SWAT+'s point sources, restarts
+  built, and no new SWAT+ objects: the HRUs keep their calibration to the byte. It works with or without SWAT+.
+- *(b) A dated land-use change on SWAT+'s HRUs* (`lu_change` in a decision table). SWAT+ changes a whole HRU, so a
+  footprint on part of several HRUs needs each split in the run's copy: new HRUs in hru.con, hru-data.hru, the routing
+  and landscape units, object.cnt and the recharge map, and calibration parameters set by HRU range would miss the new
+  ones silently. Daily curve numbers can't show what detention does within a storm. It needs SWAT+.
+
+**Chosen: (a), with only the impervious share handed to SWMM** [A] (`land.py`). SWMM without an aquifer has no soil
+evaporation, so pervious ground handed to it would send all its infiltration to MODFLOW 6 as recharge, an upper bound
+well above what grass or woods recharge. Impervious ground has none to lose. The template is one fully impervious
+subcatchment, to a detention pond when the record gives `detention_m3` and `release_m3s` (the pond holds the volume at
+`pond_depth_m`; a bottom orifice releases the rate when full; a weir passes what is more), straight to its outfall
+when it doesn't. The rest of the footprint stays what the surface model had. The template's numbers (`SiteDesign`)
+are SWMM's manual's typical values [A]; the detention and release are a study's. Beside SWAT+ the run's HRU map is
+written again with the site's land taken out of the cells under it, so the HRUs' kept land recharges the cells around
+the site. Without SWAT+, the site has no footprint and its rain comes from the run's forcing (`rain`).
+
+**Limits of the land, as built.**
+
+1. *No conversion on a date.* SWAT+'s saved state is its whole memory, the routing shares a footprint sets included,
+   and a site not in the warm-up's state can't join a restart. So a scenario with `sites` runs from the run's first
+   day (`scenarios.from_first_day`), its land in place from that day, at the cost of the warm-up's days again. A
+   conversion on a date needs an HRU's routing share (`rout_unit.ele` frac) settable through swatplus-bmi's BMI, which
+   Basin Ledger would set from the site's online date, and the site started on that date.
+2. *One site per run on main.* Several SWMM sites, each in a worker process, are on an unmerged branch; until they are
+   released, `scenario_set` refuses two records with land in one scenario.
+3. *The footprint's refusals stand:* `[groundwater_to_soil]`, `[irrigation]`, `[[land]]`, `[riparian_et]`, and the
+   whole-basin and recirculation outputs read whole HRUs. Salt with a site is refused.
+
+**A capture map** (`capture_map.py`, `basinledger capture`): for candidate well cells on a steady model, one well
+pumping a stated rate is added to a copy, the model solved, and each head-dependent boundary's flow compared with the
+run without it; at steady state the shares sum to 1 less the solver's closure. Stream entries (RIV, DRN, SFR, GHB)
+group by the exchange map's channel; CHD, EVT, lakes and others by package. One solve per process, in parallel at a
+niceness. A boundary that switches (a drain going dry) makes it nonlinear, so the map is for that rate; a small rate
+gives the marginal map (Leake and others 2010; Barlow and Leake 2012).
+
+**Tests** (`tests/test_placement.py`): a footprint's area and its HRUs' land; wells past a setback, apart, by weight;
+every refusal; intakes, stream returns (from a stated point too), ground and reuse with a backup; a record in another
+CRS lands on the same cells; each model combination's refusals by name, and a placed case passing Basin Ledger's own
+start-up checks on each (a process each); a CSV with a refused row and a GeoJSON become sets that load; the land files
+(the pond holds the stated volume, the orifice releases the stated rate, the HRU map loses exactly the site's land; a
+site over MODFLOW 6 without SWAT+); a land case run from the first day, its site's water delivered to cha01 and SWAT+'s
+land under it booked, not routed; a capture map whose shares sum to 1 and favor the nearer stream.
+
 ## Soil cover for soil evaporation: a process substitution (designed and built Nov 27, 2026, for the Virginia study)
 
 Approved by Andrew on Nov 27, 2026. It is the first substitution built into Basin Ledger. The Clam study's soil hold under
