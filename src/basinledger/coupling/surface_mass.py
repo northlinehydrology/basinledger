@@ -65,6 +65,47 @@ def spread(amount: float, *weights: np.ndarray) -> np.ndarray:
     return amount * w / w.sum() if len(w) else w
 
 
+class LandSources:
+    """Land sources of a species SWAT+ carries (``[transport.<species>] sources``; docs/design.md, Land sources of
+    nitrate and phosphorus): mass SWAT+ has no path for, such as septic effluent where the project has no septic
+    systems, put into each HRU's recharge as salt's land sources go into its soil store [A]. Each source is in salt's
+    form (``salt.LandSource``: a rate in kg per m2 of the HRU a year, as a number, by HRU, by land use or by calendar
+    year; timing uniform or 12 monthly weights), scaled by its group's multiplier.
+
+    The mass enters below the root zone (a drainfield's effluent) and waits there, per HRU, until the HRU recharges:
+    on a day the HRU sends water to the aquifer, all it holds goes with that water into the recharge's mass, on the
+    cells the water goes to; on a dry day it stays held [A]. So nothing is lost on dry days and nothing reaches the
+    aquifer without water. Not through SWAT+'s soil, so no plant uptake or soil denitrification acts on it (a source's
+    rate is what reaches the water table: CAST's septic load delivered, say)."""
+
+    def __init__(self, sp: str, sources: list, multipliers: dict, hrus: list[str], area: np.ndarray,
+                 landuse: list[str], start, days: int, saved: dict | None = None):
+        from ..salt import source_rates
+        self.sp, self.hrus = sp, list(hrus)
+        self.rates = source_rates(sources, lambda g: multipliers.get(g, 1.0), self.hrus, np.asarray(area, float),
+                                  landuse, start, days, f"[transport.{sp}]")
+        self.held = np.asarray(saved["held"], float) if saved else np.zeros(len(self.hrus))
+
+    def day(self, day, recharging: np.ndarray) -> tuple[dict[str, float], np.ndarray, float]:
+        """Today's mass from each source (kg, basin totals), what each HRU releases into its recharge (kg per HRU),
+        and the change of what's held (kg). ``recharging``: per HRU, whether it sends water to the aquifer today."""
+        from ..salt import source_share
+        added, total = {}, np.zeros(len(self.hrus))
+        for src, kg in self.rates:
+            kg_yr = kg[day.year] if isinstance(kg, dict) else kg
+            today = kg_yr * source_share(src.timing, day)
+            added[src.name] = float(today.sum())
+            total += today
+        before = float(self.held.sum())
+        self.held = self.held + total
+        out = np.where(np.asarray(recharging, bool), self.held, 0.0)
+        self.held = self.held - out
+        return added, out, float(self.held.sum()) - before
+
+    def state(self) -> dict:
+        return {"held": self.held.tolist()}
+
+
 class SurfaceMass:
     """One species' mass across the links, for the driver. ``x``: SWAT+'s species (``no3`` or ``solp``).
     ``recharge``: recharge mass from SWAT+; ``stream``: the stream side; ``soil``: the soil link's mass."""
@@ -111,9 +152,11 @@ class SurfaceMass:
         self.soil_split = 0.0
 
     # ---------- recharge ----------
-    def recharge_mass(self, link, mf6) -> tuple[np.ndarray, float, float, float]:
+    def recharge_mass(self, link, mf6, land_kg: np.ndarray | None = None) -> tuple[np.ndarray, float, float, float]:
         """Per recharge entry, the concentration of today's recharge (kg m-3); and the day's mass made in SWAT+, sent
-        with water, and sent to cells with no water (kg). After the recharge link's transfer."""
+        with water, and sent to cells with no water (kg). After the recharge link's transfer. ``land_kg``: kg per HRU
+        from the land sources (``LandSources``) added to SWAT+'s leached mass and mapped with it; not in the mass
+        made returned."""
         if self.source == "hru":
             kg_m2 = self.sw.get(LEACHED[self.x]) / 1e4  # kg ha-1 -> kg m-2, the day
             if np.isnan(kg_m2).any():
@@ -122,6 +165,10 @@ class SurfaceMass:
         else:
             kg_m2 = self.sw.get(AQUIFER_RECHARGE.format(x=self.x)) * DAY / self.source_area
         made = float(np.sum(kg_m2 * self.source_area))
+        if land_kg is not None:
+            if self.source != "hru":
+                raise ValueError("land sources go into the recharge HRU by HRU ([recharge] source = \"hru\")")
+            kg_m2 = kg_m2 + np.asarray(land_kg, float) / self.source_area
         area = mf6.cell_area
         cell_kg = link.map.to_cells(kg_m2, area) * area
         cell_m3 = link.map.to_cells(link.rate, area) * area

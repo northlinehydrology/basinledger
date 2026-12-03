@@ -181,6 +181,12 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   losses SWAT+'s own (needs add_transport's stream_mass on rivers, drains)
     point_sources = {quarry = 0.001}    #   kg m-3 SWAT+'s point source load takes for water no user or system
                                         #   reports [A] (the systems' plants and reporting users load it themselves)
+    sources = [{name = "septic", rate = "septic_n.csv", by = "landuse", timing = "uniform"}]  # optional, with
+                                        #   recharge "swatplus": mass SWAT+ has no path for, kg m-2 of the HRU a
+                                        #   year in [salt]'s forms (uniform or 12 monthly weights), held below the roots
+                                        #   until the HRU recharges, then into its recharge [A]
+    multipliers = {septic = 1.0}        #   on each source group's mass (calibration: model transport, target
+                                        #   <species>:<group>)
 
     [salt.chloride]                     # optional: a conservative species through the land, the aquifer's
     precipitation = 0.0003              #   [transport.<species>] (its recharge and stream then come from here) and the
@@ -846,9 +852,28 @@ def load(path: str | Path) -> ExampleConfig:
             continue
         if not isinstance(t, dict) or "recharge" not in t:
             raise ValueError(f"{path}: [transport.{sp}] needs recharge (kg m-3, or \"swatplus\")")
-        known = {"recharge", "stream", "model", "surface", "point_sources", "et_takes_mass"}
+        known = {"recharge", "stream", "model", "surface", "point_sources", "et_takes_mass", "sources", "multipliers"}
         if set(t) - known:
             raise ValueError(f"{path}: [transport.{sp}] unknown settings {sorted(set(t) - known)}")
+        if "sources" in t or "multipliers" in t:  # land sources into the recharge (surface_mass.LandSources)
+            from .salt import _land_source
+            if t.get("recharge") != "swatplus" or rch.get("source") != "hru":
+                raise ValueError(f"{path}: [transport.{sp}] sources go into each HRU's recharge with SWAT+'s leached "
+                                 "mass: they need recharge = \"swatplus\" and [recharge] source = \"hru\"")
+            t["sources"] = [_land_source(sp, x, base) for x in t.get("sources", [])]
+            names = [x.name for x in t["sources"]]
+            if len(set(names)) != len(names):
+                raise ValueError(f"{path}: [transport.{sp}] sources: each needs a name of its own")
+            if any(x.timing == "fertilizer" for x in t["sources"]):
+                raise ValueError(f"{path}: [transport.{sp}] sources: timing is \"uniform\" or 12 monthly weights "
+                                 "(SWAT+ applies its own fertilizer)")
+            mult = t.get("multipliers", {})
+            groups = {x.group for x in t["sources"]}
+            if not isinstance(mult, dict) or set(mult) - groups:
+                raise ValueError(f"{path}: [transport.{sp}] multipliers: no source group "
+                                 f"{sorted(set(mult) - groups) if isinstance(mult, dict) else mult} "
+                                 f"(groups: {sorted(groups)})")
+            t["multipliers"] = {k: float(v) for k, v in mult.items()}
         if "point_sources" in t:
             t["point_sources"] = _concentrations(path, f"[transport.{sp}] point_sources", t["point_sources"])
         if "stream" in t and "exchange" not in c:

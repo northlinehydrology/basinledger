@@ -110,8 +110,8 @@ class Parameter:
     transform: str = "none"
 
     def __post_init__(self):
-        if self.model not in ("swatplus", "modflow6", "user", "salt"):
-            raise ValueError(f"parameter {self.name}: model must be swatplus, modflow6, user or salt")
+        if self.model not in ("swatplus", "modflow6", "user", "salt", "transport"):
+            raise ValueError(f"parameter {self.name}: model must be swatplus, modflow6, user, salt or transport")
         if not self.lower <= self.value <= self.upper:
             raise ValueError(f"parameter {self.name}: {self.value} outside [{self.lower}, {self.upper}]")
 

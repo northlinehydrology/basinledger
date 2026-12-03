@@ -1245,6 +1245,23 @@ order [A]).
   ms per species a day, all but 1.3 ms of it in MODFLOW 6's transport solve (TVD advection, the solver's settings in
   `add_transport`). Sorption costs no more than decay. On a large basin each species is a second groundwater solve
   a day; the solver's settings (`ims`) and the advection scheme are the levers.
+- **Land sources of nitrate and phosphorus** (asked by the Virginia study, built Dec 2, 2026). Salt has land
+  sources; the nutrients had none, and SWAT+ in the study's project has no septic systems, so rural septic nitrogen
+  and phosphorus had no path. `[transport.<species>] sources` takes salt's form (`name`, `rate` in kg per m2 of the
+  HRU a year as a number, by HRU, by land use with `by = "landuse"`, or by calendar year; `timing` uniform or 12
+  monthly weights; `group`; `outside_routes`), with `multipliers = {group = factor}` and calibration parameters of
+  model `transport`, target `<species>:<group>`. Needs `recharge = "swatplus"` and HRU recharge. Each HRU's mass is
+  held below the root zone until the HRU recharges; on a day it sends water to the aquifer all it holds goes into
+  its recharge mass beside SWAT+'s leached mass, mapped to the cells with the water [A]. Nothing is lost on dry days
+  and nothing reaches the aquifer without water. It doesn't pass through SWAT+'s soil, so no plant uptake or soil
+  denitrification acts on it: a rate is what reaches the water table (CAST's septic load delivered, say). Ledger:
+  `transport:<sp>:land:source:<name>`, `land:sources` = `land:to_recharge` + `land:held_change`, `land:held`, and
+  `recharge:due` = `recharge:made` (SWAT+'s) + `land:to_recharge` = `recharge:sent` + `recharge:no_water`, every day;
+  nitrate's made is still held to SWAT+'s own aquifer recharge mass. A source in group `septic` beside septic water on
+  ground: routes needs `outside_routes = true`, as salt's does. Restarts carry the held store. Tests
+  (`tests/test_land_sources.py`): the held store closes and releases only with recharge; the config's refusals; on
+  the synthetic nitrate example a uniform source enters whole, every pair holds, the aquifer receives it, a
+  calibration multiplier scales it, and a restart is the unbroken run.
 - **Not in stage 2:** a user's return loads to SWAT+'s point sources (built in 0.17.0 with the water systems'
   outfalls: Mass through the human-system routes); nitrate or P in irrigation pumped from wells (its mass leaves the aquifer with the
   well and isn't put on the HRU: swatplus-bmi has no way to set it); SFR, several groundwater models and

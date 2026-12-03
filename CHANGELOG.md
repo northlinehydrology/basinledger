@@ -29,6 +29,12 @@
   salt closure takes the recharge's difference out as `salt:<sp>:aquifer:record_rounding`. A run and a float64 replay
   book neither and are unchanged (bit for bit). Tests replay the synthetic salt example and the coupled town from
   16-bit records.
+- Land sources for nitrate and soluble phosphorus (`[transport.<species>] sources`, `multipliers`; calibration model
+  `transport`, target `<species>:<group>`): salt's land-source forms, for mass SWAT+ has no path for (rural septic N
+  and P where the project has no septic systems). Each HRU's mass is held below the roots until it recharges, then
+  goes into its recharge beside SWAT+'s leached mass, with its own ledger lines (`land:source:<name>`,
+  `land:to_recharge`, `land:held`, `recharge:due`) closed every day. `salt.source_rates` is shared by both.
+  `tests/test_land_sources.py`.
 
 ## 0.26.0 (2026-12-02)
 
