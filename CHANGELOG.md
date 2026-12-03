@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.27.0 (2026-12-02)
 
 - A nested site's mass and heat (docs/design.md, A nested site's mass and heat). `[[sites]] species` maps Basin
   Ledger species to SWMM pollutants, and each day the outfalls' loads go into SWAT+'s point sources with their water.
