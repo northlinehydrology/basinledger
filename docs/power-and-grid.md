@@ -150,10 +150,32 @@ overstates a plant's availability for a day. Iterating within the day (solve, pl
 again), the way MODFLOW 6's XMI loop settles the exchange, is added only if a test shows the lag changes a finding.
 Predict the direction first.
 
-**Stream temperature in the loop.** Today `temperature.py` runs after the run and reads SWAT+'s printed
-`lsunit_wb`. Derating from water temperature needs it each day from values in memory. This is the largest change to
-Basin Ledger. **[decide]** Either move it into the day now, or derate from air temperature alone at first (design
-0008's curve takes both) and move it in for the first study.
+**Stream temperature in the loop (decided by Andrew, Dec 3, 2026: move it into the day now, as round T1, before
+the grid slot).** Today `temperature.py` runs after the run and reads SWAT+'s printed `channel_sd_day` and
+`lsunit_wb`. Derating from water temperature needs it each day from values in memory.
+
+Why not derate from air temperature first: air temperature can't tell a cold, groundwater-fed reach from a warm, slow
+one. That difference is the study's core case, so air-only derating would be wrong exactly where it matters, and it
+would be thrown away later.
+
+What T1 takes:
+- **swatplus-bmi, a minor release.** Three read-only HRU outputs from SWAT+'s daily HRU water balance (`hwb_d`):
+  surface runoff (`surq_gen`), lateral flow (`latq`) and snowmelt (`snomlt`). These are the terms the heat balance now
+  reads from `lsunit_wb`, and they sit beside the percolation and ET the wrapper already reads. Channel inflow and
+  outflow and the weather records are already exposed. The wrapper stays faithful.
+- **Basin Ledger.**
+  - A daily stepper around the existing `reach_heat_balance`, run after MODFLOW 6 each day. It keeps the 2-, 5- and
+    10-day air temperature history `ch_temp`'s lags need, and takes the routing units' membership from the project
+    files at start-up, as now.
+  - The groundwater exchange comes from the day's ledger in memory.
+- **A parity test.** An existing coupled run gives the same daily reach temperatures in the day as the after-run
+  module, to rounding.
+- **Temperature for rules.** Reach temperature becomes state that rules can read. A rule can then cut a user's
+  surface withdrawal, or switch it to dry mode, when a reach passes a temperature standard. This is useful in studies
+  with no grid.
+
+The lag stays one day: day d's temperature, computed after SWAT+ and MODFLOW 6 step day d, derates plants on day
+d + 1.
 
 **The ledger.** Plant water is booked like any user's: the withdrawal route, and the return route with its heat
 (`route:<p>:heat_m3C`). Electricity gets its own family, `grid:`, in MWh each day:
@@ -243,10 +265,11 @@ water-energy literature) is reviewed in `prior-art.md` before any claim of novel
 
 | Round | What | Where |
 |---|---|---|
+| T1 | stream temperature in the day: swatplus-bmi's three HRU outputs, the daily stepper, the parity test, temperature for rules | swatplus-bmi, Basin Ledger |
 | P1 | `pypsa-bmi` 0.1: the wrapper, energy-balance tests, bmi-tester, CI, an example | new repo |
 | P2 | the thermal plant water user, with factors matched to the tier-1 grid component | waterledger-models |
-| P3 | the grid slot: maps, two-pass users, the `grid:` accounts, derating with a one-day lag (air temperature first if that's the decision) | Basin Ledger |
-| P4 | stream temperature in the day; derating from reach temperature and flow | Basin Ledger |
+| P3 | the grid slot: maps, two-pass users, the `grid:` accounts | Basin Ledger |
+| P4 | derating from reach temperature and flow, with a one-day lag | Basin Ledger |
 | P5 | the first study: the Rappahannock in PJM, on a `tamu` build clustered around it | study repo |
 | P6 | water-aware dispatch, then joint optimization | wrapper option, then study |
 
@@ -254,9 +277,12 @@ Before each round, predict the sign of its effect on the study's targets.
 
 ## Decisions for Andrew
 
+Decided: stream temperature moves into the day now, as round T1 (Dec 3, 2026; see the grid slot).
+
+Open:
+
 - Window variables as entity × hour arrays, or hourly steps.
 - Window and look-ahead defaults (24 h and 24 h).
-- Stream temperature into the day now, or derating from air temperature first.
 - Plants outside the basin booked at tier-1 factors to `offsite:`.
 - The thermal plant type in waterledger-models (recommended) or its own package.
 - Water-aware dispatch as a wrapper option, or kept in Basin Ledger.
