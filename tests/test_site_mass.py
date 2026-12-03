@@ -166,3 +166,29 @@ def test_site_config_reads_mass_and_heat(tmp_path):
                 {"species": {"a": "X", "b": "X"}}, {"temperature": True}):
         with pytest.raises(ValueError):
             site_config(tmp_path / "c.toml", tmp_path, {**base, **bad}, lambda b, p: b / p)
+
+
+# ---------- hardening ----------
+def test_monthly_temperatures_change_on_the_first(swatplus):
+    """Twelve monthly temperatures: each day's heat at its own month's, January's to the 31st, February's from the 1st."""
+    months = [5.0 + m for m in range(12)]
+    cfg = load(temperature=months)
+    cfg.days = 40
+    b = run(cfg, "site-mass-months")
+    t = b.ledger.table()
+    water = t["site:campus:outfall:OUT1"] + t["site:campus:flooding"]
+    want = np.array([months[0]] * 31 + [months[1]] * 9) * water
+    np.testing.assert_allclose(t["route:swat:point_source:campus:heat_m3C"], want, rtol=1e-12)
+    assert water[31:].sum() > 0 and water[:31].sum() > 0
+
+
+def test_species_on_outfalls_sent_offsite_send_nothing_to_swat(swatplus):
+    """A site's species with its water sent offsite: its loads are booked as leaving, none reach SWAT+'s point
+    source, and no temperature is needed for water that reaches no point source."""
+    cfg = load(outfalls={"OUT1": "offsite:creek"}, flooding="offsite:creek", temperature=None)
+    cfg.outputs = {**cfg.outputs, "temperature": True}
+    b = run(cfg, "site-mass-offsite")
+    t = b.ledger.table()
+    assert t["site:campus:outfall:OUT1:TSS:kg"].sum() > 0
+    assert np.nansum(t.get(K + "point_source:campus:sent", np.zeros(1))) == 0.0
+    assert "route:swat:point_source:campus:heat_m3C" not in t
