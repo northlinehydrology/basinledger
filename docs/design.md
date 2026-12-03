@@ -2379,6 +2379,9 @@ ledger-only routes.
   own wells, an intake or a route as `backup`; `sewer` returns to the plant it takes from.
 - *Ground:* a `[[ground]]` entry over the footprint's cells (or the point's cell), top active layer, by area.
 - *Weather:* the station of the HRU with the most land under the footprint, unless the record names one.
+- *A pond's water:* `swmm:<site>:<unit>` as the supply draws from a storage unit a site lists in `withdrawals`, or
+  `swmm:<name>:ST1` from the record's own land's pond (with `detention_m3` and the land settings'
+  `withdraw_min_depth_m`).
 
 **Refused, with the reason:** too few cells for the wells (and how many failed which test); a footprint more than 1%
 outside the grid or over inactive columns; more than `lake_tolerance` of it on a lake's cells; land under it that no

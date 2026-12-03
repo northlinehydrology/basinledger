@@ -198,6 +198,15 @@ def test_a_site_alone():
             P.place(P.record(_row(**kw)), c, _rules())
 
 
+def test_drawing_from_a_sites_pond():
+    c = P.context_from_example(EX / "site_reuse.toml")
+    assert c.site_withdrawals == {"campus": {"ST1"}}
+    row = dict(x=None, y=None, area_m2=None, supply="swmm:campus:ST1", **{"return": "outfall:u"})
+    assert P.place(P.record(_row(**row)), c, _rules()).tables["users"][0]["withdrawal"] == "swmm:campus:ST1"
+    with pytest.raises(P.PlacementError, match="draw only from the storage units"):
+        P.place(P.record(_row(**{**row, "supply": "swmm:campus:J3"})), c, _rules())
+
+
 def test_a_site_over_modflow6():
     c = P.context_from_example(SITE_GW)
     assert c.modflow6 and not c.swatplus and "campus" in c.sites
@@ -214,6 +223,8 @@ def test_users_alone():
     assert list(p.tables) == ["users"]
     with pytest.raises(P.PlacementError, match="needs MODFLOW 6"):
         P.place(P.record(_row(supply="wells")), c, _rules())
+    with pytest.raises(P.PlacementError, match="neither MODFLOW 6 nor SWAT"):   # a footprint nothing would use
+        P.place(P.record(_row(x=None, y=None, supply="offsite:x", **{"return": "outfall:y"})), c, _rules())
 
 
 @pytest.mark.parametrize("example,row", [
@@ -223,8 +234,6 @@ def test_users_alone():
     (SITE_GW, dict(x=700, y=700, supply="wells", **{"return": "swmm:campus:J3"})),
     (ALONE, dict(x=None, y=None, area_m2=None, supply="offsite:x", **{"return": "outfall:y"})),
 ], ids=["swatplus-modflow6", "modflow6", "site", "site-modflow6", "users-alone"])
-    with pytest.raises(P.PlacementError, match="neither MODFLOW 6 nor SWAT"):   # a footprint nothing would use
-        P.place(P.record(_row(x=None, y=None, supply="offsite:x", **{"return": "outfall:y"})), c, _rules())
 def test_each_combination_passes_the_start_up_checks(libmf6, example, row, tmp_path):
     """A placed record's case passes Basin Ledger's own start-up checks on each kind of run (no day run)."""
     if example in (SITE, SITE_GW):
@@ -358,6 +367,17 @@ def test_land_files(basin_ctx, tmp_path):
                               **{"return": "outfall:u"})), c, _rules())
     _, src, off = L.site(q, c, tmp_path / "off", dt.date(2010, 1, 1), dt.date(2010, 3, 2))
     assert "ST1" not in open(tmp_path / "off" / "u1.inp").read() and "no detention" in off[1]
+    # reusing its own pond's water: the site lists the pond with the stated minimum depth
+    own = P.place(P.record(_row(x=x, y=y, area_m2=8000, supply="swmm:u1:ST1", impervious=0.6, detention_m3=300,
+                                release_m3s=0.01, storm_to="stream:cha01", **{"return": "outfall:u"})), c, _rules())
+    with pytest.raises(P.PlacementError, match="withdraw_min_depth_m"):
+        L.site(own, c, tmp_path / "own", dt.date(2010, 1, 1), dt.date(2010, 3, 2))
+    t, _, _ = L.site(own, c, tmp_path / "own", dt.date(2010, 1, 1), dt.date(2010, 3, 2),
+                     L.SiteDesign(withdraw_min_depth_m=0.3))
+    assert t["withdrawals"] == {"ST1": 0.3}
+    with pytest.raises(P.PlacementError, match="needs detention_m3"):
+        P.place(P.record(_row(x=x, y=y, area_m2=8000, supply="swmm:u1:ST1", impervious=0.6,
+                              **{"return": "outfall:u"})), c, _rules())
     # without SWAT+ a site has no footprint and needs the run's forcing for its rain
     sg = P.context_from_example(SITE_GW)
     r = P.place(P.record(_row(x=700, y=700, supply="offsite:x", impervious=0.5, **{"return": "outfall:u"})), sg,

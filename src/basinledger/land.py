@@ -52,6 +52,7 @@ class SiteDesign:
     weir_head_m: float = 0.4             # the weir passes the peak inflow at this head
     peak_mm_h: float = 100.0             # the peak runoff rate the weir and channel are sized to pass
     seepage_mm_h: float = 0.0            # the pond's bottom seepage (0: none)
+    withdraw_min_depth_m: float | None = None  # the pond's minimum depth for a user drawing from it (a study's)
     routing_step_s: int = 15
     rain: str | None = None              # the gage's rain: "swatplus" (beside SWAT+, the default) or "forcing:<place>"
     temperature: float | list | None = None  # the outfalls' water, C ([[sites]] temperature)
@@ -272,6 +273,12 @@ def site(p: Placement, ctx: Context, folder: str | Path, start: dt.date, end: dt
                 for col, a in sorted(under.items()):
                     w.writerow([unit, *ctx.cell(int(ctx.top[col]), col), f"{a / total * size:.6f}"])
         t["recharge_map"] = str(rm)
+    if r.supply == f"swmm:{r.name}:ST1":  # the user reuses its own pond's water
+        if not pond:
+            raise PlacementError(f"{where}: it draws from its pond, ST1, and has no detention (detention_m3)")
+        if design.withdraw_min_depth_m is None:
+            raise PlacementError(f"{where}: it draws from its pond: give the land settings' withdraw_min_depth_m")
+        t["withdrawals"] = {"ST1": design.withdraw_min_depth_m}
     if design.temperature is not None:
         t["temperature"] = design.temperature
     t.update(design.extra)

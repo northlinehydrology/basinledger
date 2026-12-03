@@ -26,6 +26,8 @@
   the user's day is scaled by the share it got, its return held overnight. Alone, over MODFLOW 6 and beside SWAT+;
   restarts replay it. A withdrawal from a junction, from a unit water is also put into, or with a variable routing
   step is refused. Example `site_reuse.toml`.
+- A placed record may draw from a storage unit a site lists in `withdrawals`, or from its own land's pond
+  (`swmm:<name>:ST1`, with `detention_m3` and the land settings' `withdraw_min_depth_m`).
 - `basinledger capture`: a capture map on a steady MODFLOW 6 model, for candidate well cells, each well's water by
   stream reach (the exchange map's channels) and other boundary, one solve per cell in its own process.
 

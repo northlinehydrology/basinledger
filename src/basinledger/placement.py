@@ -72,6 +72,7 @@ class Context:
     channels: set = field(default_factory=set)
     reservoirs: set = field(default_factory=set)
     sites: dict = field(default_factory=dict)       # site -> its nodes
+    site_withdrawals: dict = field(default_factory=dict)  # site -> the storage units users may draw from
     systems: set = field(default_factory=set)
     streams: dict = field(default_factory=dict)     # column -> channels
     lakes: set = field(default_factory=set)         # columns under a lake
@@ -174,7 +175,9 @@ def context_from_example(example: str | Path, workspace: str | Path | None = Non
     cfg = C.load(example)
     base = Path(example).resolve().parent
     ctx = dict(crs=crs, length_units=cfg.mf6_length_units, swatplus=cfg.surface == "swatplus",
-               sites={s.name: inp_nodes(s.inp) for s in cfg.sites}, systems={u["name"] for u in cfg.utilities})
+               sites={s.name: inp_nodes(s.inp) for s in cfg.sites},
+               site_withdrawals={s.name: set(s.withdrawals) for s in cfg.sites},
+               systems={u["name"] for u in cfg.utilities})
     if ctx["swatplus"] and cfg.swat_project is not None and Path(cfg.swat_project).exists():
         from .coupling.swatplus import _channels, _reservoirs
         project = Path(cfg.swat_project)
@@ -698,12 +701,18 @@ def _check_route(r: Record, ctx: Context, route: str, withdrawal: bool, own_site
     elif k == "swmm":
         site, _, node = name.partition(":")
         if site == r.name and own_site:
+            if withdrawal and (node != "ST1" or r.detention_m3 is None):
+                raise PlacementError(f"{where}: {route}: its own land's site is drawn from at its pond, ST1, which "
+                                     "needs detention_m3")
             return  # its own land's site, made with the scenario (land.py)
         if site not in ctx.sites:
             raise PlacementError(f"{where}: route {route}: the run has no SWMM site {site!r}"
                                  + (f" (it has {', '.join(sorted(ctx.sites))})" if ctx.sites else ""))
         if node not in ctx.sites[site]:
             raise PlacementError(f"{where}: route {route}: site {site!r} has no node {node!r}")
+        if withdrawal and node not in ctx.site_withdrawals.get(site, set()):
+            raise PlacementError(f"{where}: route {route}: users draw only from the storage units a site lists in "
+                                 f"withdrawals; {site!r} lists {sorted(ctx.site_withdrawals.get(site, ()))}")
     elif k == "outfall" and withdrawal:
         raise PlacementError(f"{where}: {route} is a return; a withdrawal from outside the basin is offsite:<name>")
     elif k == "utility" and name not in ctx.systems:
@@ -822,6 +831,10 @@ def place(r: Record, ctx: Context, rules: Rules | None = None) -> Placement:
     else:
         _check_route(r, ctx, d, False, own_site)
         returns = d
+    if fp is not None and r.impervious is None and not ctx.modflow6 and not ctx.swatplus:
+        raise PlacementError(f"{where}: a footprint places wells, a return to the ground and SWAT+'s land, and this "
+                             "run has neither MODFLOW 6 nor SWAT+; give impervious to make its land a SWMM site, or "
+                             "leave the area out")
     user = {"name": n, "component": component, "withdrawal": withdrawal, "return": returns}
     config = r.config or (str(rules.config) if rules.config is not None else None)
     if config is not None:
@@ -831,10 +844,6 @@ def place(r: Record, ctx: Context, rules: Rules | None = None) -> Placement:
         big = max(fp.hru_m2, key=fp.hru_m2.get)
         station = ctx.stations.get(big)
         if station:
-    if fp is not None and r.impervious is None and not ctx.modflow6 and not ctx.swatplus:
-        raise PlacementError(f"{where}: a footprint places wells, a return to the ground and SWAT+'s land, and this "
-                             "run has neither MODFLOW 6 nor SWAT+; give impervious to make its land a SWMM site, or "
-                             "leave the area out")
             notes.append(f"weather from SWAT+ station {station}, {big}'s (the HRU with the most land under it)")
     if station:
         user["forcing"] = {"source": "swatplus", "station": station}
