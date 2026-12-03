@@ -831,6 +831,10 @@ def place(r: Record, ctx: Context, rules: Rules | None = None) -> Placement:
         big = max(fp.hru_m2, key=fp.hru_m2.get)
         station = ctx.stations.get(big)
         if station:
+    if fp is not None and r.impervious is None and not ctx.modflow6 and not ctx.swatplus:
+        raise PlacementError(f"{where}: a footprint places wells, a return to the ground and SWAT+'s land, and this "
+                             "run has neither MODFLOW 6 nor SWAT+; give impervious to make its land a SWMM site, or "
+                             "leave the area out")
             notes.append(f"weather from SWAT+ station {station}, {big}'s (the HRU with the most land under it)")
     if station:
         user["forcing"] = {"source": "swatplus", "station": station}

@@ -223,6 +223,8 @@ def test_users_alone():
     (SITE_GW, dict(x=700, y=700, supply="wells", **{"return": "swmm:campus:J3"})),
     (ALONE, dict(x=None, y=None, area_m2=None, supply="offsite:x", **{"return": "outfall:y"})),
 ], ids=["swatplus-modflow6", "modflow6", "site", "site-modflow6", "users-alone"])
+    with pytest.raises(P.PlacementError, match="neither MODFLOW 6 nor SWAT"):   # a footprint nothing would use
+        P.place(P.record(_row(x=None, y=None, supply="offsite:x", **{"return": "outfall:y"})), c, _rules())
 def test_each_combination_passes_the_start_up_checks(libmf6, example, row, tmp_path):
     """A placed record's case passes Basin Ledger's own start-up checks on each kind of run (no day run)."""
     if example in (SITE, SITE_GW):
