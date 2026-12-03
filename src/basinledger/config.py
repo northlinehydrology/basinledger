@@ -279,6 +279,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     flooding = "swat:point_source:campus"            # where flooded water goes, unless SWMM ponds it
     recharge_map = "maps/campus.csv"    # subcatchments and storage units -> cells (area_m2), for MODFLOW 6
     rain = {RG1 = "forcing:campus"}     # each rain gage's rain: a [forcing] place, or "swatplus" (coupling/swmm.py)
+    species = {nitrate = "NO3"}         # optional: the SWMM pollutant carrying each species, into point sources
+    recharge_concentration = {nitrate = 0.002}  # kg m-3 in its recharge [A]: every species, with transport
+    temperature = 18.0                  # optional: its outfalls' water, C (or 12 monthly); with stream temperature
 
     [forcing]                           # optional: the run's hourly forcing, by place (forcing.py): for SWMM sites'
     campus = "weather/campus.csv"       #   rain, and users' weather in a run without a surface model

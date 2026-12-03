@@ -131,7 +131,9 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   (its loads booked beside it), flooded water on a route, infiltration and pond seepage into MODFLOW 6's recharge on
   the cells under them, and SWMM's own balance booked term by term, its error as its own account. Every outfall must
   have a route, and the site's area in the map is held to SWMM's. Ponds that seep to MODFLOW 6 need a fixed routing
-  step, so each pond's seepage is what left it (with a variable step SWMM's own sum per pond is short). The site's land is handed from SWAT+ to SWMM in the
+  step, so each pond's seepage is what left it (with a variable step SWMM's own sum per pond is short). Its outfalls'
+  loads go into SWAT+'s point sources (`species`), its recharge carries a stated concentration into MODFLOW 6's
+  transport (`recharge_concentration`) and its outfalls' water a stated temperature (`temperature`). The site's land is handed from SWAT+ to SWMM in the
   run's copy (`footprint`): the HRUs under it keep their area and calibration, and their routing units pass on only
   the part outside the site, so no land is counted twice. The site's rain is the run's one forcing (`rain`): an
   hourly `[forcing]` place, or SWAT+'s rain on its land, written into the run's copy of its .inp and held each day to
@@ -165,7 +167,7 @@ Still to come ([docs/design.md](docs/design.md)):
 - SWAT+ built on the NextGen hydrofabric, for water quality on the same catchments;
 - AORC forcing;
 - USGS groundwater levels as observations;
-- for nested SWMM sites: sites under a NextGen replay, outfall loads into SWAT+'s point sources, restarts, and SWMM's own aquifer linked to MODFLOW 6.
+- for nested SWMM sites: sites under a NextGen replay, several sites in one run, SWMM's own aquifer linked to MODFLOW 6, the outfalls' runoff temperature modelled rather than stated (designed: docs/design.md, A nested site's mass and heat), and pond seepage at SWMM's own pond concentration.
 
 ## How it works
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- A nested site's mass and heat (docs/design.md, A nested site's mass and heat). `[[sites]] species` maps Basin
+  Ledger species to SWMM pollutants, and each day the outfalls' loads go into SWAT+'s point sources with their water.
+  With transport, a site recharging MODFLOW 6 states `recharge_concentration` [A], and each recharge entry's
+  concentration is now all the mass sent to its cell over all its water: before, a site's water on SWAT+'s cells
+  took SWAT+'s concentration with no mass booked, and the transport's recharge pair would have failed. `temperature`
+  [A] gives its outfalls' water heat for the stream temperature, required when the site's water reaches a point
+  source and stream temperature is an output (before, the reach's temperature was NaN that day). Salt with a site is
+  refused. The synthetic `build` takes `transport` too.
+- Restarts with a nested SWMM site. The save keeps the site's inputs so far (each gage's rain and each node's inflow as
+  set, the routes' last rates, the rules' view of it, its .inp's hash), and the restart replays the site through
+  those days before carrying on, so it continues to the byte (`test_a_site_restarts_as_the_unbroken_run`: beside
+  SWAT+ and MODFLOW 6, with a user's water into a node, and alone). SWMM's hotstart file isn't used: it keeps node
+  and link state as 4-byte floats and no LID state. A site whose .inp changed since the save is refused.
+
 ## 0.26.0 (2026-12-02)
 
 - A site whose ponds seep to MODFLOW 6 needs a fixed routing step (`VARIABLE_STEP 0`), refused at start-up otherwise.

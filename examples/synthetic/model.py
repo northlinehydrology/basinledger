@@ -19,10 +19,13 @@ RIVER_STAGE = 88.0
 WELL = (0, 20, 28)
 
 
-def build(workspace: str | Path, days: int, start: dt.date, recharge: bool = True, monthly: bool = False) -> Path:
+def build(workspace: str | Path, days: int, start: dt.date, recharge: bool = True, monthly: bool = False,
+          transport: dict | None = None) -> Path:
     """``recharge=False``: no recharge package of the model's own (site_groundwater.toml, whose site recharges
     through a package Basin Ledger adds). ``monthly=True``: one stress period of one step per calendar month, the
-    last cut at the run's end (monthly.toml, MODFLOW 6 at its own steps)."""
+    last cut at the run's end (monthly.toml, MODFLOW 6 at its own steps). ``transport``: species ->
+    ``add_transport`` settings, a transport model per species with recharge and the river as its sources (a site's
+    mass into the aquifer, tests/test_site_mass.py)."""
     ws = Path(workspace)
     sim = flopy.mf6.MFSimulation(sim_name="synthetic", sim_ws=ws, exe_name="mf6")
     periods = [(float(days), days, 1.0)]
@@ -51,6 +54,10 @@ def build(workspace: str | Path, days: int, start: dt.date, recharge: bool = Tru
                                                          for r in range(NROW)]}, pname="riv")
     flopy.mf6.ModflowGwfoc(gwf, budget_filerecord="gwf.cbc", head_filerecord="gwf.hds",
                            saverecord=[("HEAD", "ALL"), ("BUDGET", "ALL")], printrecord=[("BUDGET", "ALL")])
+    if transport:
+        from basinledger.coupling.transport import add_transport
+        for species, settings in transport.items():
+            add_transport(sim, gwf, species, sources=[("rch", species), ("riv", species)], **settings)
     sim.write_simulation(silent=True)
     return ws
 
