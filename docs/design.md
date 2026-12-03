@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 3, 2026, release 0.28.0). Built and tested on synthetic examples:
+Status (Dec 3, 2026, release 0.29.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -57,11 +57,13 @@ Status (Dec 3, 2026, release 0.28.0). Built and tested on synthetic examples:
 - the ledger, the command line (with `basinledger check`, every problem the start-up finds), and calibration:
   records, statistics, the forward model, parameters written into SWAT+'s `calibration.cal` and MODFLOW 6's
   packages, and PEST++ IES files (Calibration);
-- a nested EPA SWMM 5 site through epaswmm-bmi 0.2, its land handed from SWAT+, its outfalls on routes into channels,
+- nested EPA SWMM 5 sites through epaswmm-bmi 0.3, several in a run, each in a worker process of its own (Several
+  sites, each in a process of its own), its land handed from SWAT+, its outfalls on routes into channels,
   its infiltration and seepage to MODFLOW 6, and water into its nodes on routes (A nested site: EPA SWMM 5;
   docs/components-and-links.md, round B); its outfalls' loads into SWAT+'s point sources, its recharge's mass into
   MODFLOW 6's transport, its outfalls' heat at a stated temperature, and restarts that replay it (A nested site's
-  mass and heat); users drawing from its storage units (epaswmm-bmi 0.3.0);
+  mass and heat), and its outfalls' nitrate and soluble phosphorus into SWAT+'s point sources without transport
+  (Outfall loads into SWAT+'s point sources without transport); users drawing from its storage units;
 - placing water users from a table on whatever models the run has, a footprint's land as a SWMM site, and a capture
   map (Placing water users); a block of a finished run for the cutaway (A block of a run for the cutaway);
 - any model alone or with others: the surface model optional, a run giving its own clock, MODFLOW 6 at its own stress
@@ -470,7 +472,7 @@ note on the coupling is `docs/basinledger-coupling.md` there.
     phosphorus and salt ions on a point source);
   - a site's outfall into another site's node (below).
 
-### Several sites, each in a process of its own (designed and built Dec 2, 2026, for the Little River study; ported to 0.28.0 Dec 3)
+### Several sites, each in a process of its own (designed and built Dec 2, 2026, for the Little River study; ported to 0.28.0 Dec 3; released in 0.29.0)
 
 A study of a corridor has a SWMM model per campus, several on one creek, at every scenario level. swmm-toolkit holds
 one model per process (its solver's state is the library's globals), so each `[[sites]]` entry runs in a worker
@@ -630,7 +632,7 @@ nothing in the code depends on which kind it is.
 once, so Basin Ledger uses NextGen's geography, not its runtime. Because results are keyed to nexus ids, a Basin Ledger
 result can be handed to ngen at a nexus, as an upstream inflow.
 
-### Outfall loads into SWAT+'s point sources without transport (designed and built Dec 2, 2026; ported to 0.28.0 Dec 3)
+### Outfall loads into SWAT+'s point sources without transport (designed and built Dec 2, 2026; ported to 0.28.0 Dec 3; released in 0.29.0)
 
 A site's outfalls carry SWMM's pollutants (runoff quality, construction sediment). Where an outfall drains to a SWAT+
 point source, the loads a study maps go into SWAT+ with the water, the same day. 0.27.0 passes a site's mass into a

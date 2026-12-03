@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.28.0).** Built and tested:
+**Status: early (0.29.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -142,8 +142,10 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   SWMM's precipitation and to SWAT+'s. Water goes into its nodes on a route (`swmm:<site>:<node>`: a user's return,
   a utility's outfall), booked as SWMM took it with what its ramp left on the way at midnight; users draw from the
   storage units it lists (`withdrawals`, each down to a minimum depth; epaswmm-bmi 0.3.0), and rules read its
-  outfalls, flooding and storage depths. CSDMS's BMI conformance tests (bmi-tester) run on
-  the Python components Basin Ledger couples: the synthetic user, `CoolingWaterBmi` and `SwmmBmi`;
+  outfalls, flooding and storage depths. Several sites run in one basin, each in a worker process of its own, and
+  a site's nitrate and soluble phosphorus go into SWAT+'s point sources without transport too (`loads`). CSDMS's
+  BMI conformance tests (bmi-tester) run on the Python components Basin Ledger couples: the synthetic user,
+  `CoolingWaterBmi` and `SwmmBmi`;
 - any of these models alone or with the others, the surface model optional (`[run] start` and `days` give the
   run's clock without one): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone (their weather
   from a `[forcing]` place). A study can be
@@ -163,7 +165,7 @@ Examples:
 
 - **synthetic:** SWAT+'s Osu_1hru with small MODFLOW 6 models, for the tests; `site.toml` adds a small SWMM campus;
   `groundwater.toml`, `site_alone.toml`, `site_groundwater.toml`, `site_user.toml` (a user returning into the
-  campus's drainage, and a rule reading the campus) and `users_alone.toml` run without a surface model;
+  campus's drainage, and a rule reading the campus), `campuses.toml` (two campuses on one channel) and `users_alone.toml` run without a surface model;
 - **[Plaster Creek](examples/plaster-creek/), Michigan:** the worked example below;
 - **[Michigan cold-stream screen](examples/michigan-cold-streams/):** a script that scores Michigan's gaged basins for
   a cold-stream study from public data. A worked example on the Dowagiac River, a groundwater-fed trout stream in
