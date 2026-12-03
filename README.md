@@ -40,7 +40,7 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 - water systems (towns as systems): sources by share or priority (reuse of a plant's effluent among them), customers
   by class with daily or monthly demand, losses and leaks, sewer, septic and consumption, the plant's outfall, a
   shortfall scaling the day and returns the next day;
-- feedback rules: curtailment, dry mode, drawdown limit;
+- feedback rules: curtailment, dry mode, drawdown limit, and dry mode or a cap above a reach temperature;
 - SWAT+ recharge into MODFLOW 6 (one-way), per aquifer or HRU by HRU (each HRU's percolation on the cells under its
   ground, from swatplus-bmi 0.6.0), and the two-way stream-aquifer exchange through MODFLOW 6's river, drain or
   streamflow routing (SFR) packages, with SFR's reaches built from SWAT+'s channel lines, and lakes at a fixed stage
@@ -98,7 +98,7 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   series per gage from a CSV, gridded data mapped to gages, and a scenario's change (wetter, drier, warmer; monthly
   factors and shifts);
 - stream temperature as a reach heat balance, with groundwater inflow and users' returns at their own temperatures,
-  computed during the run each day from the models' values in memory (swatplus-bmi 0.20.0);
+  computed during the run each day from the models' values in memory (swatplus-bmi 0.20.0), so rules can read it;
 - groundwater transport (MODFLOW 6 GWT): each species' mass in the ledger every day, and a user's intake
   concentration from the aquifer at its well; nitrate and soluble phosphorus carried with the water through every
   link between SWAT+ and MODFLOW 6 (SWAT+'s leached mass into the aquifer HRU by HRU, the aquifer's concentration
@@ -363,6 +363,13 @@ cell = [0, 20, 28]
 head_min = 88.3
 limit = 0.002
 
+[[rules]]                      # needs [outputs] temperature = true: the reach heat balance during the run
+name = "plant dry when warm"
+kind = "temperature_dry_mode"  # or temperature_curtailment, with limit (m3 s-1)
+user = "plant"
+channel = "cha01"
+above = 24.0                   # C, yesterday's outflow temperature
+
 [weather]                      # optional: series written into SWAT+'s gage records, a CSV per variable
 precipitation = "weather/pcp.csv"
 change = {temperature = 2.0}   # a scenario's change, on the series or the project's own records
@@ -477,7 +484,7 @@ and returns that share the next day. See [docs/design.md](docs/design.md#water-u
 | The whole basin | SWAT+'s land, channel and lake budgets, the links and MODFLOW 6's close together over a run |
 | Capture | a well's pumping equals the extra release from storage, the water the streams lose and the extra boundary inflow, every day |
 | Depletion | MODFLOW 6 through the coupling within 2% of Glover and Balmer (1954) for a well beside a straight river |
-| Stream temperature | each reach's heat balance closes, and the reaches' heat in the ledger every day; a return mixes at its own temperature; during the run equals the after-run module to the printed files' rounding; restarts carry it |
+| Stream temperature | each reach's heat balance closes, and the reaches' heat in the ledger every day; a return mixes at its own temperature; during the run equals the after-run module to the printed files' rounding; a rule runs a user dry the day after its reach is warmer than stated; restarts carry it |
 | Salt | for each of two species, the land's store, every water body and the whole system (with GWT's storage) close every day; conductance from both species; each calendar year's road salt and each source's amount applied whole, on its days; multipliers scale an input group's mass; land to streams, recharge to GWT, the streams' losses to the aquifer's source and the soil link sent = received; the precipitation's concentration (raised by evapotranspiration, as the chloride mass balance has it) and a uniform inflow concentration reached at steady state; recharge mass placed on the cells as the water is; a pulse of road salt arrives in the stream and the rest stays in the land and the aquifer, the difference from a run without it adding to the pulse every day; gains reach the stream the next day; lakes at a fixed stage carry it; restarts bit for bit |
 | Replay | from a float64 record, the coupled run's concentrations, salt, transport and user lines bit for bit every day (dry cells too); from float32, within 1e-6; from 16 bits, every pair within the record's booked precision and every account closed; a salt multiplier changes only the salt; porosity and weathering may change; a SWAT+ or MODFLOW 6 parameter, the flow model's files, the users, starting heads or too many days refused; restarts bit for bit, from a replay's state or a full run's; a recording run restarted carries its record on day for day; the forward model replays |
 | Weather | a series equal to the files' records gives the files' run bit for bit; a run's first days are written into its files, other columns kept; a change reaches SWAT+'s records from the run's first day; a case from a warm-up takes its own weather from the first day that can be set; users read the series; a series that ends early stops the run |

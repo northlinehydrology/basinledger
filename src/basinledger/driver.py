@@ -636,7 +636,7 @@ class Basin:
         self.pools = OP.pools(swat_dir) if swat_dir is not None else {}
         self.restricted = {}  # system -> its classes behind a restriction
         # stream temperature during the run ([outputs] temperature = true): the reach heat balance each day after
-        # MODFLOW 6, from the models' values in memory (temperature.Stepper)
+        # MODFLOW 6, from the models' values in memory (temperature.Stepper); rules read it the next day
         self.stream_temperature = None
         if cfg.outputs.get("temperature"):
             self._part("[outputs] temperature", lambda: self._stream_temperature(swat_dir, saved))
@@ -1104,7 +1104,8 @@ class Basin:
             return
         if users and settings.get("user") not in users_by_name:
             raise KeyError(f"rule {r.get('name', r['kind'])}: no user {settings.get('user')!r}")
-        need = {"curtailment": "limit", "drawdown_limit": "limit", "dry_mode": "dry_mode"}.get(r["kind"])
+        need = {"curtailment": "limit", "drawdown_limit": "limit", "dry_mode": "dry_mode",
+                "temperature_curtailment": "limit", "temperature_dry_mode": "dry_mode"}.get(r["kind"])
         if users and need and need not in users_by_name[settings["user"]].control_vars:
             raise KeyError(f"rule {r.get('name')}: user {settings['user']!r} takes no {need!r} input")
         if "channel" in settings and self.swat is None:
@@ -1112,6 +1113,12 @@ class Basin:
                              "has no surface model")
         if "cell" in settings and self.mf6 is None:
             raise ValueError(f"rule {r.get('name', r['kind'])}: reads a cell's head, and the run has no [modflow6]")
+        if r["kind"] in R.READS_TEMPERATURE:
+            if self.stream_temperature is None:
+                raise ValueError(f"rule {r.get('name', r['kind'])}: reads reach temperature, which the run computes "
+                                 "only with [outputs] temperature = true")
+            if settings.get("channel") not in self.stream_temperature.R.channels:
+                raise KeyError(f"rule {r.get('name', r['kind'])}: channel {settings.get('channel')!r} not in SWAT+")
         if "cell" in settings and self.mf6 is not None:
             self.mf6.node(*settings["cell"])  # the cell is checked now, not on the first day it's read
         self.rules.append(R.Rule(r.get("name", r["kind"]), fn, settings))
@@ -2428,9 +2435,11 @@ class Basin:
             volumes = dict(zip(self.sw.names(LK.VOLUME), self.sw.get(LK.VOLUME)))
         flows = dict(zip(self.sw.names(S.QOUT), q)) if self.sw is not None else {}
         sites = {f"{name}:{k}": v for name, st in getattr(self, "_site_state", {}).items() for k, v in st.items()}
+        temps = dict(self.stream_temperature.temperature) if self.stream_temperature is not None else None
         return R.State(day=self.day, flows=flows, head_at=head_at,
                        memory=self.rule_memory, volumes=volumes, pools=self.pools,
-                       capacities={n: t.capacity for n, t in self.transfers.items()}, sites=sites)
+                       capacities={n: t.capacity for n, t in self.transfers.items()}, sites=sites,
+                       temperatures=temps)
 
     def step(self):
         d = self.day

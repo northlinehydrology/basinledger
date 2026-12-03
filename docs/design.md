@@ -1390,15 +1390,16 @@ in at the transfer hydrograph's temperature, and it mixes HRU water yields in mm
 
 ### Stream temperature during the run (round T1, Andrew, Dec 3, 2026)
 
-The power design (round T1) needs a reach's temperature each day, to derate a thermal plant the next day. Air
-temperature can't stand in: it can't tell a cold, groundwater-fed reach from a warm, slow one. So the heat balance
-moved into the day.
+The power design (round T1) needs a reach's temperature each day, to derate a thermal plant the next day, and rules
+need it to cut a user or run it dry above a temperature standard. Air temperature can't stand in: it can't tell a
+cold, groundwater-fed reach from a warm, slow one. So the heat balance moved into the day.
 
 - **One day, two callers.** `reach_day` is every reach's heat balance for one day, upstream first.
   `stream_temperature(run)` calls it after the run from SWAT+'s printed files and `ledger.csv`; `Stepper` calls it
   during the run from the models' values in memory. The physics and its assumptions are the ones above, unchanged.
 - **When.** After SWAT+ and MODFLOW 6 (and the utilities' and land's end of day), before the outputs (the day's
-  order, components-and-links.md). Day *d*'s temperature is known before day *d* + 1: the same one-day lag as flow and heads.
+  order, components-and-links.md). Day *d*'s temperature is what rules read before day *d* + 1: the same one-day lag
+  as flow and heads.
 - **What it reads.**
   - The land's water: each HRU's surface runoff, lateral flow and snowmelt (swatplus-bmi 0.20.0's
     `land_surface_water__runoff_rate`, `soil_water__lateral_flow_rate`, `snowpack__melt_rate`) and its precipitation
@@ -1422,6 +1423,9 @@ moved into the day.
   also refuses a day on which any one reach's terms don't close.
 - **Outputs.** `temperature.csv` (every channel, each day, C) and `temperature:<c>` in `series.csv` for the output
   channels.
+- **Rules.** `State.temperatures` holds yesterday's outflow temperature of each channel; `state.temperature(c, rule)`
+  reads it. Built in: `temperature_dry_mode` (user, channel, above, C) and `temperature_curtailment` (user, channel,
+  above, limit). A temperature rule in a run without `[outputs] temperature = true` is refused at start-up.
 - **Parity** (`tests/test_temperature_in_run.py`, 730 days of the synthetic two-way run and of the surface run with
   users' returns). The two differ only where SWAT+'s printed files round what it holds: `lsunit_wb` prints mm to 3
   decimals and `channel_sd` 4 significant digits. Two-way: under 0.001 C on 707 of 730 days, mean 0.0005 C, at most

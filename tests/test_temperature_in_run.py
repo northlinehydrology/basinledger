@@ -218,3 +218,33 @@ def test_restart_carries_temperature(swatplus):
     b.finalize()
     assert r["dates"] == a["dates"]
     np.testing.assert_array_equal(r["temperature"], a["temperature"])
+
+
+def test_a_rule_runs_a_user_dry_above_a_temperature(swatplus):
+    """``temperature_dry_mode``: the plant runs dry the day after cha01's outflow is warmer than stated, and only
+    then. The threshold is the run's median summer temperature, so some days trigger and some don't."""
+    cfg = config("two_way.toml")
+    base, _, _ = run(cfg, "temperature-rule-base", 365)
+    t = base["temperature"][:, base["channels"].index("cha01")]
+    above = float(np.median(t[150:240]))
+    cfg = config("two_way.toml")
+    cfg.rules = [{"name": "warm", "kind": "temperature_dry_mode", "user": "plant", "channel": "cha01",
+                  "above": above}]
+    got, ledger, _ = run(cfg, "temperature-rule", 365)
+    t = got["temperature"][:, got["channels"].index("cha01")]
+    active = ledger["rule:warm:active"]
+    assert active[0] == 0.0
+    np.testing.assert_array_equal(active[1:], (t[:-1] > above).astype(float))
+    assert 0 < active.sum() < 365
+    # dry: the synthetic user consumes 20% of what it takes, not 70%
+    share = ledger["user:plant:consumption"] / ledger["user:plant:withdrawal"]
+    np.testing.assert_allclose(share[active == 1], 0.2)
+    np.testing.assert_allclose(share[active == 0], 0.7)
+
+
+def test_a_temperature_rule_needs_stream_temperature(swatplus):
+    cfg = C.load(ROOT / "examples" / "synthetic" / "two_way.toml")
+    cfg.run_folder = RUNS
+    cfg.rules = [{"name": "warm", "kind": "temperature_dry_mode", "user": "plant", "channel": "cha01", "above": 20.0}]
+    with pytest.raises(ValueError, match=r"\[outputs\] temperature = true"):
+        Basin(cfg, run="temperature-rule-refused", days=2)
