@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Stream temperature and the basin balance read SWAT+'s connections by id, for names of any width. `temperature.py`
+  built each channel's name as `cha{id:03d}` and its routing unit as `"rtu" + name[3:]`, and `balance.py`'s channel
+  inflow used the same `03d` names; a project with other widths (the Virginia study's `cha0075`, `rtu00010`) lost its
+  upstream and land inflows, so most reaches sat at equilibrium with the air (Fredericksburg 7.3 C against 11.8-12.9
+  at the gages above it). The synthetic example's `cha01` (routing unit `rtu001`) never got its land's water either.
+  Now `chandeg.con`, `reservoir.con`, `recall.con`, `rout_unit.con` (with `.def` and `.ele`, nested units included)
+  and `hru.con` are read by the salt balance's routing reader (`salt.routing`): a body's downstream objects and shares
+  by id, each landscape unit's surface and lateral water to the channels as its HRUs route it (weighted by their share
+  of the unit's area [A]; exact where they share one routing, as SWAT+'s editor writes them), and each point source's
+  channel. A routing SWAT+ can't express in those terms (runon to HRUs, a unit sending water to an aquifer's surface)
+  is now refused with the salt balance's message rather than ignored. `tests/test_temperature_names.py`.
+
 ## 0.26.0 (2026-12-02)
 
 - A site whose ponds seep to MODFLOW 6 needs a fixed routing step (`VARIABLE_STEP 0`), refused at start-up otherwise.

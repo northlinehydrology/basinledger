@@ -1271,6 +1271,10 @@ in at the transfer hydrograph's temperature, and it mixes HRU water yields in mm
   `ch_temp`'s coefficients were set with it, which is one reason the coefficients need checking against measured
   temperature in each example.
 - An example asks for it with `[outputs] temperature = true`: SWAT+ then prints `lsunit_wb` daily in the run's copy.
+- **The routing is read from the connection files by id** (`chandeg.con`, `reservoir.con`, `recall.con`, `rout_unit.*`,
+  `hru.con`, through `salt.routing`), so channel and routing unit names of any width work. Each landscape unit's
+  surface and lateral water reaches the channels its HRUs route to, weighted by their share of its area [A]. Until Dec
+  2, 2026 the names were built (`cha{id:03d}`, `"rtu" + name[3:]`), which fit only 3-digit projects.
 
 ## Salt: chloride and weathering's ions through land, aquifer and streams (designed and built Nov 22, 2026)
 
