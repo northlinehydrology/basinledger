@@ -30,6 +30,12 @@
   (`swmm:<name>:ST1`, with `detention_m3` and the land settings' `withdraw_min_depth_m`).
 - `basinledger capture`: a capture map on a steady MODFLOW 6 model, for candidate well cells, each well's water by
   stream reach (the exchange map's channels) and other boundary, one solve per cell in its own process.
+- `basinledger block <spec.toml>`: a block of a finished run's cells for Basinworks' block cutaway (docs/design.md, A
+  block of a run for the cutaway). From the run: the saved day's grid, heads and specific discharge from the face
+  flows (each cell's balance checked), the flows through the top by the config's package roles, the named wells, and
+  for a coupled run SWAT+'s soil, channels, reservoirs, water balance, nitrate in recharge and the ledger's daily
+  series. From the spec: the box, the geometry, the gage panels, the views and the study's words. On the Nov 30
+  sketch's Rappahannock block the page's data came out identical, apart from the stations used and rounding.
 
 ## 0.27.0 (2026-12-02)
 
