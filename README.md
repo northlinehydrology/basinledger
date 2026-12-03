@@ -167,7 +167,7 @@ Still to come ([docs/design.md](docs/design.md)):
 - SWAT+ built on the NextGen hydrofabric, for water quality on the same catchments;
 - AORC forcing;
 - USGS groundwater levels as observations;
-- for nested SWMM sites: sites under a NextGen replay, outfall loads into SWAT+'s point sources, restarts, and SWMM's own aquifer linked to MODFLOW 6.
+- for nested SWMM sites: sites under a NextGen replay, several sites in one run, SWMM's own aquifer linked to MODFLOW 6, the outfalls' runoff temperature modelled rather than stated (designed: docs/design.md, A nested site's mass and heat), and pond seepage at SWMM's own pond concentration.
 
 ## How it works
 

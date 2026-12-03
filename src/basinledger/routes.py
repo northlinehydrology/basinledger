@@ -303,11 +303,13 @@ class Router:
                                  "half the step, and SWMM reports external inflow for the whole system only")
 
     def apply_swmm(self, site):
-        """Before the site's day: each node route's request as its node's inflow rate for the day."""
-        from epaswmm_bmi import INPUT_INFLOW
+        """Before the site's day: each node route's request as its node's inflow rate for the day (kept by the site
+        for a restart's replay)."""
+        rates = {}
         for r in self._swmm_routes(site):
             _, i = self._swmm_node(r)
-            site.bmi.set_value_at_indices(INPUT_INFLOW, np.array([i]), np.array([self.req.get(r, 0.0) / DAY]))
+            rates[i] = rates.get(i, 0.0) + self.req.get(r, 0.0) / DAY
+        site.set_inflows(rates)
 
     def read_swmm(self, site, external: float):
         """After the site's day: what each node route delivered. One route: SWMM's external inflow (its system's,

@@ -70,13 +70,17 @@ beside them; routes into several nodes need a fixed routing step.
 the rules (``State.site``, e.g. ``"campus:storage:ST1"``) and each storage unit's depth goes to the outputs
 (``site:<name>:depth:<storage>``, m).
 
-What isn't built yet (docs/design.md, "A nested site"): sites under a NextGen replay, outfall loads into SWAT+'s point sources (they are booked, not sent), SWMM's own aquifer under a
-coupled MODFLOW 6 (refused: one owner per process), and restarts with a site.
+**Restarts.** A save keeps the site's inputs so far, and a restart replays it through those days before carrying on, so
+it continues to the byte (``replay``); SWMM's hotstart file keeps 4-byte state and no LIDs.
+
+What isn't built yet (docs/design.md, "A nested site"): sites under a NextGen replay, several sites in one run, SWMM's
+own aquifer under a coupled MODFLOW 6 (refused: one owner per process), and a modelled runoff temperature.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -272,6 +276,38 @@ class SwmmSite:
             self.finalize()
             raise
         self.map: AreaMap | None = None
+        self._prev = self._cumulative_residuals()
+        self.inflows_set: list[dict[int, float]] = []   # each day's node inflow rates as set, for a restart's replay
+
+    # ---------- restarts: the site replayed (docs/design.md, A nested site's mass and heat, part 4) ----------
+    def set_inflows(self, rates: dict[int, float]):
+        """The day's inflow rate (m3 s-1) into each node a route reaches, set before its day and kept."""
+        from epaswmm_bmi import INPUT_INFLOW
+        for i, q in rates.items():
+            self.bmi.set_value_at_indices(INPUT_INFLOW, np.array([i]), np.array([q]))
+        self.inflows_set.append(dict(rates))
+
+    def inp_hash(self) -> str:
+        return hashlib.sha256(self.cfg.inp.read_bytes()).hexdigest()
+
+    def saved_state(self) -> tuple[dict, dict[str, np.ndarray]]:
+        """What a restart needs to replay the site: the .inp's hash, each day's inflows as set (JSON), and each
+        gage's hourly rain as set so far (arrays)."""
+        days = len(self.inflows_set)
+        meta = {"inp_sha256": self.inp_hash(), "days": days,
+                "inflows": [[[int(i), float(q)] for i, q in d.items()] for d in self.inflows_set]}
+        return meta, {g: r[:days] for g, r in self.rain.items()}
+
+    def replay(self, meta: dict):
+        """Run SWMM through the saved days with their inputs, unbooked, so its state is the unbroken run's: the same
+        steps (update_until each midnight) from the same start with the same rain (in the run's copy) and inflows."""
+        if meta["inp_sha256"] != self.inp_hash():
+            raise ValueError(f"site {self.name}: its .inp ({self.cfg.inp}) changed since the state was saved; a "
+                             "restart replays the site's warm-up, which would be another site's")
+        b = self.bmi
+        for day, rates in enumerate(meta["inflows"]):
+            self.set_inflows({int(i): float(q) for i, q in rates})
+            b.update_until(min((day + 1) * DAY, b.get_end_time()))
         self._prev = self._cumulative_residuals()
 
     def _check(self, start: dt.date, days: int):

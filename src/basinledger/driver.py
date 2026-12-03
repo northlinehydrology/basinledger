@@ -27,7 +27,8 @@ same as the exchange's. On the first day it is the starting concentration.
 
 ``save(folder)`` writes the state at the pause after a day: SWAT+'s saved state (swatplus-bmi), MODFLOW 6's heads and
 concentrations, the ledger, and the exchange due. ``Basin(..., restart=folder)`` carries on from there. SWAT+ and
-MODFLOW 6 continue exactly, and the users are stepped forward to the restart day.
+MODFLOW 6 continue exactly, the users are stepped forward to the restart day, and a nested SWMM site is replayed
+through the saved days with the inputs it was given, so it continues exactly too.
 """
 
 from __future__ import annotations
@@ -551,16 +552,23 @@ class Basin:
                 self._part(f"user {u.name}", lambda u=u: self._add_user(u, L))
         # nested SWMM sites (coupling/swmm.py)
         self.sites = []
+        # a restart replays each site through the saved days (docs/design.md, A nested site's mass and heat, part 4)
+        self._sites_saved = (saved or {}).get("sites", {})
+        self._restart_dir = Path(restart) if restart else None
+        if saved and cfg.sites:
+            missing = [s.name for s in cfg.sites if s.name not in self._sites_saved]
+            if missing:
+                self._problem(ValueError(f"sites {missing} aren't in the saved state {restart}: a restart carries on "
+                                         "the warm-up's sites"))
         if cfg.sites:
-            if saved:
-                raise NotImplementedError("a restart with a [[sites]] SWMM model: SWMM's state isn't saved yet")
             if len(cfg.sites) > 1:
                 self._problem(ValueError("one [[sites]] SWMM model per run: swmm-toolkit holds one model per process"))
             for s in cfg.sites[:1]:
                 self._part(f"site {s.name}", lambda s=s: self._add_site(s, L))
         # water into the sites' nodes (routes.py, swmm:<site>:<node>), checked once the sites exist
         self.router.sites = {site.name: site for site in self.sites}
-        self._site_state = {site.name: site.state() for site in self.sites}
+        self._site_state = {site.name: (self._sites_saved[site.name]["state"] if site.name in self._sites_saved
+                                        else site.state()) for site in self.sites}
         self._part("routes into SWMM", self.router.check_swmm)
         if self.recharge is not None and getattr(self, "mf6_steps", None):
             # what the senders sent today is received at the step's end or held till then
@@ -865,8 +873,23 @@ class Basin:
     def _add_site(self, s, L):
         from .coupling.swmm import INFLOWS, OUTFLOWS, SwmmSite
         rain, rain_bound = self._site_rain(s)
+        saved = self._sites_saved.get(s.name)
+        if saved is not None:  # the warm-up's rain as it was set (a scenario's change starts at the restart)
+            with np.load(self._restart_dir / f"site_{s.name}.npz") as z:
+                for g in rain:
+                    if f"rain:{g}" not in z.files:
+                        raise ValueError(f"site {s.name}: gage {g} has no rain in the saved state")
+                    rain[g] = rain[g].copy()
+                    rain[g][: saved["days"]] = z[f"rain:{g}"]
         site = SwmmSite(s, self.start, self.days, self.folder, modflow=self.mf6 is not None, rain=rain)
         self.sites.append(site)
+        if saved is not None:
+            if saved["days"] != self.day:
+                raise ValueError(f"site {s.name}: the saved state has {saved['days']} of its days; the restart is "
+                                 f"at day {self.day}")
+            site.replay(saved)
+            for r, q in saved["swmm_rate"].items():
+                self.router.swmm_rate[r] = q
         for route in set(s.outfalls.values()) | ({s.flooding} if s.flooding else set()):
             self.router.check(route)
         k = f"site:{s.name}:"
@@ -3141,8 +3164,6 @@ class Basin:
     # ---------- restarts ----------
     def save(self, folder: str | Path):
         """The state at the pause after the last day run, for ``Basin(..., restart=folder)``."""
-        if self.sites:
-            raise NotImplementedError("saving a run with a [[sites]] SWMM model: SWMM's state isn't saved yet")
         if getattr(self, "mf6_steps", None):
             raise NotImplementedError("saving a run with [modflow6] steps = \"own\" isn't built")
         folder = Path(folder)
@@ -3162,6 +3183,14 @@ class Basin:
             np.savez(folder / f"salt_{sp}.npz", **s.state())
         if getattr(getattr(self, "gw_soil", None), "pieces", False):  # the per-row report's totals
             np.savez(folder / "gw_soil_pieces.npz", **self.gw_soil.pieces_state())
+        sites = {}
+        for site in self.sites:  # what a restart needs to replay it: its inputs so far, and the rules' view of it
+            meta, rain = site.saved_state()
+            prefix = f"swmm:{site.name}:"
+            meta["swmm_rate"] = {r: q for r, q in self.router.swmm_rate.items() if r.startswith(prefix)}
+            meta["state"] = self._site_state[site.name]
+            sites[site.name] = meta
+            np.savez(folder / f"site_{site.name}.npz", **{f"rain:{g}": r for g, r in rain.items()})
         (folder / "basin.json").write_text(json.dumps({
             "day": self.day, "ledger": self.ledger.state(), "series": self.series,
             "rule_memory": self.rule_memory,
@@ -3176,6 +3205,7 @@ class Basin:
             "utilities_held": {n: c.held for n, c in self.utilities.items()},
             "transfers_held": {n: tr.state() for n, tr in self.transfers.items()},
             **({"routing_fix": self.cfg.routing_fix} if self.cfg.routing_fix is not None else {}),
+            **({"sites": sites} if sites else {}),
             **({"hru_water": self.hru_water.state()} if getattr(self, "hru_water", None) is not None else {}),
         }))
 

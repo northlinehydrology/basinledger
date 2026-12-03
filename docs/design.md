@@ -555,7 +555,7 @@ nothing in the code depends on which kind it is.
 once, so Basin Ledger uses NextGen's geography, not its runtime. Because results are keyed to nexus ids, a Basin Ledger
 result can be handed to ngen at a nexus, as an upstream inflow.
 
-## A nested site's mass and heat (asked Dec 2, 2026; designed before the build)
+## A nested site's mass and heat (asked Dec 2, 2026; designed before the build; parts 1, 2, 4 and part 3's stated temperature built Dec 2)
 
 Andrew (Dec 2): the site's loads and heat must reach the streams, and its scenarios branch from a warm-up. Until now
 a site's outfall loads were only booked, its water reached a point source with no heat (the stream temperature read
