@@ -263,15 +263,31 @@ def reach_heat_balance(parts, tave: float, rhum: float, wind: float, solar: floa
             "out_J": out, "volume_m3": vol, "travel_s": tau, "depth_m": dep_flow}
 
 
-def stream_temperature(run: str | Path, coef: Coefficients | None = None) -> dict:
-    """Each channel's outflow temperature each day of a finished run (``run`` holds ``swatplus/`` and
-    ``outputs/ledger.csv``). Returns {"dates": [...], "channels": [...], "temperature": array days x channels, C,
-    "swat_ch_temp": SWAT+'s own ch_temp result for comparison, "sources": volumes by source, m3}."""
-    coef = coef or Coefficients()
-    run = Path(run)
-    swat = run / "swatplus"
+@dataclass
+class Reaches:
+    """What the heat balance needs of the project, read once from its files: each channel's station, geometry and
+    drainage area; the routing (``Links``); each landscape unit's area (m2) and HRUs with their share of its area; the
+    channels each channel takes water from; whether a reservoir or lake feeds it; each station's latitude and gage
+    files."""
+    links: Links
+    wst: dict[str, str]
+    geo: dict[str, dict]
+    area_ha: dict[str, float]
+    lsu_area: dict[str, float]
+    lsu_hrus: dict[str, list[tuple[str, float]]]
+    ups_of: dict[str, list[tuple[str, float]]]
+    has_lake: dict[str, bool]
+    files: dict[str, dict[str, str]]
 
-    # channels: station, geometry; the land draining to each and the routing, from the connection files by id
+    @property
+    def channels(self) -> list[str]:
+        return self.links.channels
+
+
+def reaches(swat: Path) -> Reaches:
+    """Read the project's channels, routing units and stations (``chandeg.con``, ``hyd-sed-lte.cha``,
+    ``channel-lte.cha``, ``ls_unit.def`` and ``.ele``, the connection files, ``weather-sta.cli``)."""
+    swat = Path(swat)
     head, rows = _rows(swat / "chandeg.con")
     links = _links(swat)
     chans = links.channels
@@ -285,12 +301,115 @@ def stream_temperature(run: str | Path, coef: Coefficients | None = None) -> dic
     area_ha = {r[1]: float(r[head.index("area")]) for r in rows}  # the channel's drainage area, for the peak rate
     col_of = set(chans)
     lsu_area = {}
-    hl, rl = _rows(swat / "ls_unit.def", skip=2)
+    _, rl = _rows(swat / "ls_unit.def", skip=2)
     for r in rl:
         lsu_area[r[1]] = float(r[2]) * 1e4  # m2
-    down, order = links.down, links.order
+    down = links.down
     ups_of = {c: [(x, s) for x, dn in down.items() for y, s in dn if y == c and x in col_of] for c in chans}
     has_lake = {c: any(y == c for x, dn in down.items() if x not in col_of for y, _ in dn) for c in chans}
+    lines = (swat / "weather-sta.cli").read_text().splitlines()
+    whead = lines[1].split()
+    files = {}
+    for ln in lines[2:]:
+        f = ln.split()
+        if f and f[0] in set(wst.values()):
+            files[f[0]] = dict(zip(whead, f))
+    return Reaches(links, wst, geo, area_ha, lsu_area, _ls_units(swat), ups_of, has_lake, files)
+
+
+def _lagged(tave_on, d: dt.date, n: int) -> float:
+    """The mean air temperature over day ``d`` and the ``n - 1`` days before it, as far back as there are days
+    (``tave_on(date)`` is None where there's none)."""
+    vals = []
+    for k in range(n):
+        t = tave_on(d - dt.timedelta(days=k))
+        if t is None:
+            break
+        vals.append(t)
+    return float(np.mean(vals))
+
+
+SOURCES = ("upstream", "lakes", "surface", "lateral", "snowmelt", "groundwater", "returns")
+HEAT = ("in_J", "exchanged_J", "out_J", "floor_J")
+
+
+def reach_day(R: Reaches, coef: Coefficients, d: dt.date, weather: dict, tave_on: dict, t_gw: dict, lat: dict,
+              flow: dict, lsu_day: dict, gw: dict, seep_before: dict, returns: dict) -> dict:
+    """Every reach on day ``d``, upstream first.
+
+    ``weather[station]``: tmax, tmin (C), slr (MJ m-2), hmd (a fraction), wnd (m/s); ``tave_on[station](date)``: the
+    mean air temperature that day, for ``ch_temp``'s lags; ``t_gw[station]``: groundwater's temperature, C;
+    ``lat[station]``: its latitude;
+    ``flow[c]``: (inflow, outflow), m3/s; ``lsu_day[unit]``: precip, snofall, snomlt, surq_gen, latq, mm over the
+    unit; ``gw[c]``: groundwater into the channel (the ledger's ``exchange:<c>:applied``), m3; ``seep_before[c]``: the
+    drains' seepage booked the day before (``exchange:<c>:seepage``), m3; ``returns[c]``: (m3, m3 C) of users'
+    returns through point sources, the heat NaN where none was given.
+
+    Returns {channel: (heat balance, [(m3, C) per source in ``SOURCES`` order])}."""
+    out = {}
+    temp_today = {}
+    for c in R.links.order:
+        st = R.wst[c]
+        w = weather[st]
+        tave = 0.5 * (w["tmax"] + w["tmin"])
+        t_surf = max(0.01, _lagged(tave_on[st], d, coef.surf_lag)) * coef.surf_lag_coef
+        t_lat = max(0.01, _lagged(tave_on[st], d, coef.lat_lag)) * coef.lat_lag_coef
+        t_sno = min(2.5, max(0.01, _lagged(tave_on[st], d, coef.sno_lag))) * coef.surf_lag_coef
+        t_lake = 5.0 + 0.75 * tave
+        v_surf = v_lat = v_melt = 0.0  # the land's water into this reach, by the routing's shares
+        for unit, s_sur, s_lat in R.links.land[c]:
+            u = lsu_day.get(unit)
+            if u is None:
+                continue
+            a = R.lsu_area.get(unit, 0.0)
+            vs, vl = u["surq_gen"] / 1000 * a * s_sur, u["latq"] / 1000 * a * s_lat
+            rain = max(u["precip"] - u["snofall"], 0.0)
+            melt = u["snomlt"] / (u["snomlt"] + rain) if (u["snomlt"] + rain) > 0 else 0.0
+            v_surf += (1 - melt) * vs
+            v_lat += (1 - melt) * vl
+            v_melt += melt * (vs + vl)
+        v_gw = max(gw.get(c, 0.0), 0.0)
+        # yesterday's seepage arrives today with the rest of the exchange (the one-day lag)
+        v_seep = min(max(seep_before.get(c, 0.0), 0.0), v_gw) if coef.seepage_as_runoff else 0.0
+        v_gw -= v_seep
+        ups = R.ups_of[c]
+        v_up = sum(flow[x][1] * 86400 * s for x, s in ups)
+        t_up = (sum(flow[x][1] * 86400 * s * temp_today[x] for x, s in ups) / v_up) if v_up > 0 else 0.0
+        v_in = flow[c][0] * 86400
+        v_ret, heat_ret = returns.get(c, (0.0, 0.0))
+        t_ret = heat_ret / v_ret if v_ret > 0 and np.isfinite(heat_ret) else t_surf  # [A] if no temperature given
+        v_lake = max(v_in - v_up - v_surf - v_lat - v_melt - v_gw - v_seep - v_ret, 0.0) if R.has_lake[c] else 0.0
+        parts = [(v_up, t_up), (v_lake, t_lake), (v_surf + v_seep, t_surf), (v_lat, t_lat), (v_melt, t_sno),
+                 (v_gw, t_gw[st]), (v_ret, t_ret)]
+        jd = d.timetuple().tm_yday
+        r = reach_heat_balance(parts, tave, w["hmd"], w["wnd"], w["slr"], _solradmx(lat[st], jd), R.geo[c],
+                               flow[c][0], flow[c][1], R.area_ha[c], coef)
+        temp_today[c] = r["t_out"]
+        out[c] = (r, parts)
+    return out
+
+
+def _station_files(swat: Path, R: Reaches, coef: Coefficients) -> tuple[dict, dict, dict]:
+    """Each station's series from its gage files, groundwater's temperature (``coef.gw_temperature``, or the
+    station's mean air temperature over its files' days [A]) and the station's latitude."""
+    stations = {s: _weather(swat, s, coef.humidity_if_generated) for s in set(R.wst.values())}
+    t_gw = {}
+    for name, st in stations.items():
+        t_gw[name] = coef.gw_temperature if coef.gw_temperature is not None else float(
+            np.mean([0.5 * (w["tmax"] + w["tmin"]) for w in st["days"].values()]))
+    return stations, t_gw, {name: st["lat"] for name, st in stations.items()}
+
+
+def stream_temperature(run: str | Path, coef: Coefficients | None = None) -> dict:
+    """Each channel's outflow temperature each day of a finished run (``run`` holds ``swatplus/`` and
+    ``outputs/ledger.csv``), from SWAT+'s printed files. Returns {"dates": [...], "channels": [...], "temperature":
+    array days x channels, C, "swat_ch_temp": SWAT+'s own ch_temp result for comparison, "sources": volumes by
+    source, m3}."""
+    coef = coef or Coefficients()
+    run = Path(run)
+    swat = run / "swatplus"
+    R = reaches(swat)
+    chans = R.channels
 
     # SWAT+ outputs by day
     def daily(path, key_col, cols):
@@ -308,7 +427,7 @@ def stream_temperature(run: str | Path, coef: Coefficients | None = None) -> dic
     for r in rc:  # ch_temp's own result is the unlabeled column before water_temp (ch_out_d%temp)
         d = dt.date(int(r[3]), 1, 1) + dt.timedelta(days=int(r[0]) - 1)
         swat_t.setdefault(d, {})[r[hc.index("name")]] = float(r[-2])
-    lsu = daily(swat / "lsunit_wb_day.txt", "name", ["precip", "snofall", "snomlt", "surq_gen", "latq"])
+    lsu = daily(swat / "lsunit_wb_day.txt", "name", list(LSU_COLUMNS))
     ledger, seep_made = {}, {}
     with open(run / "outputs" / "ledger.csv", newline="") as f:
         for r in csv.DictReader(f):
@@ -318,8 +437,8 @@ def stream_temperature(run: str | Path, coef: Coefficients | None = None) -> dic
     dates = sorted(set(cha) & set(lsu) & set(ledger))
     # water users' returns into channels through point sources: volume and heat (m3 C) per channel and day
     returns = {}
-    if links.points:
-        to_ch = links.points
+    if R.links.points:
+        to_ch = R.links.points
         with open(run / "outputs" / "ledger.csv", newline="") as f:
             for r in csv.DictReader(f):
                 d = dt.date.fromisoformat(r["date"])
@@ -328,79 +447,40 @@ def stream_temperature(run: str | Path, coef: Coefficients | None = None) -> dic
                     if v in (None, "", "nan") or float(v) <= 0:
                         continue
                     h = r.get(f"route:swat:point_source:{name}:heat_m3C")
-                    vol, heat = returns.get((d, ch), (0.0, 0.0))
-                    returns[(d, ch)] = (vol + float(v), heat + (float(h) if h not in (None, "", "nan") else np.nan))
-    stations = {s: _weather(swat, s, coef.humidity_if_generated) for s in set(wst.values())}
+                    day = returns.setdefault(d, {})
+                    vol, heat = day.get(ch, (0.0, 0.0))
+                    day[ch] = (vol + float(v), heat + (float(h) if h not in (None, "", "nan") else np.nan))
+    stations, t_gw_of, lat = _station_files(swat, R, coef)
 
-    def lagged(st, d, n):
-        vals = []
-        for k in range(n):
-            w = st["days"].get(d - dt.timedelta(days=k))
-            if w is None:
-                break
-            vals.append(0.5 * (w["tmax"] + w["tmin"]))
-        return float(np.mean(vals))
+    def tave_of(st):
+        def f(day):
+            w = st["days"].get(day)
+            return None if w is None else 0.5 * (w["tmax"] + w["tmin"])
+        return f
+    tave_on = {name: tave_of(st) for name, st in stations.items()}
 
     T = np.zeros((len(dates), len(chans)))
     S = np.zeros_like(T)
-    names = ("upstream", "lakes", "surface", "lateral", "snowmelt", "groundwater", "returns")
-    src = {k: np.zeros_like(T) for k in names}
-    heat = {k: np.zeros_like(T) for k in ("in_J", "exchanged_J", "out_J", "floor_J")}
+    src = {k: np.zeros_like(T) for k in SOURCES}
+    heat = {k: np.zeros_like(T) for k in HEAT}
     col = {c: j for j, c in enumerate(chans)}
-    t_gw_of = {}
-    for name, st in stations.items():  # groundwater: the station's mean annual air temperature over the run [A]
-        t_gw_of[name] = coef.gw_temperature if coef.gw_temperature is not None else float(
-            np.mean([0.5 * (w["tmax"] + w["tmin"]) for w in st["days"].values()]))
     for i, d in enumerate(dates):
-        temp_today = {}
-        lsu_day = lsu[d]
-        for c in order:
-            st = stations[wst[c]]
-            w = st["days"][d]
-            tave = 0.5 * (w["tmax"] + w["tmin"])
-            t_surf = max(0.01, lagged(st, d, coef.surf_lag)) * coef.surf_lag_coef
-            t_lat = max(0.01, lagged(st, d, coef.lat_lag)) * coef.lat_lag_coef
-            t_sno = min(2.5, max(0.01, lagged(st, d, coef.sno_lag))) * coef.surf_lag_coef
-            t_lake = 5.0 + 0.75 * tave
-            v_surf = v_lat = v_melt = 0.0  # the land's water into this reach, by the routing's shares
-            for unit, s_sur, s_lat in links.land[c]:
-                u = lsu_day.get(unit)
-                if u is None:
-                    continue
-                a = lsu_area.get(unit, 0.0)
-                vs, vl = u["surq_gen"] / 1000 * a * s_sur, u["latq"] / 1000 * a * s_lat
-                rain = max(u["precip"] - u["snofall"], 0.0)
-                melt = u["snomlt"] / (u["snomlt"] + rain) if (u["snomlt"] + rain) > 0 else 0.0
-                v_surf += (1 - melt) * vs
-                v_lat += (1 - melt) * vl
-                v_melt += melt * (vs + vl)
-            v_gw = max(ledger[d].get(c, 0.0), 0.0)
-            # yesterday's seepage arrives today with the rest of the exchange (the one-day lag)
-            v_seep = min(max(seep_made.get(d - dt.timedelta(days=1), {}).get(c, 0.0), 0.0), v_gw) \
-                if coef.seepage_as_runoff else 0.0
-            v_gw -= v_seep
-            ups = ups_of[c]
-            v_up = sum(cha[d][x]["flo_out"] * 86400 * s for x, s in ups)
-            t_up = (sum(cha[d][x]["flo_out"] * 86400 * s * temp_today[x] for x, s in ups) / v_up) if v_up > 0 else 0.0
-            v_in = cha[d][c]["flo_in"] * 86400
-            v_ret, heat_ret = returns.get((d, c), (0.0, 0.0))
-            t_ret = heat_ret / v_ret if v_ret > 0 and np.isfinite(heat_ret) else t_surf  # [A] if no temperature given
-            v_lake = max(v_in - v_up - v_surf - v_lat - v_melt - v_gw - v_seep - v_ret, 0.0) if has_lake[c] else 0.0
-            parts = [(v_up, t_up), (v_lake, t_lake), (v_surf + v_seep, t_surf), (v_lat, t_lat), (v_melt, t_sno),
-                     (v_gw, t_gw_of[wst[c]]), (v_ret, t_ret)]
-            jd = d.timetuple().tm_yday
-            r = reach_heat_balance(parts, tave, w["hmd"], w["wnd"], w["slr"], _solradmx(st["lat"], jd), geo[c],
-                                   cha[d][c]["flo_in"], cha[d][c]["flo_out"], area_ha[c], coef)
-            temp_today[c] = r["t_out"]
+        res = reach_day(R, coef, d, {n: st["days"][d] for n, st in stations.items()}, tave_on, t_gw_of, lat,
+                        {c: (v["flo_in"], v["flo_out"]) for c, v in cha[d].items()}, lsu[d], ledger[d],
+                        seep_made.get(d - dt.timedelta(days=1), {}), returns.get(d, {}))
+        for c, (r, parts) in res.items():
             j = col[c]
             T[i, j] = r["t_out"]
             S[i, j] = swat_t.get(d, {}).get(c, np.nan)
-            for k, (v, _) in zip(names, parts):
+            for k, (v, _) in zip(SOURCES, parts):
                 src[k][i, j] = v
             for k in heat:
                 heat[k][i, j] = r[k]
     return {"dates": [d.isoformat() for d in dates], "channels": chans, "temperature": T, "swat_ch_temp": S,
             "sources": src, "heat": heat, "groundwater_temperature": t_gw_of}
+
+
+LSU_COLUMNS = ("precip", "snofall", "snomlt", "surq_gen", "latq")  # what the heat balance reads of lsunit_wb, mm
 
 
 def write(result: dict, path: str | Path):
