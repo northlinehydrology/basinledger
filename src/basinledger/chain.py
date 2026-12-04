@@ -58,6 +58,7 @@ import datetime as dt
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .temperature import stated_temperature
 from .units import DAY
 
 EFFLUENT = "effluent:"
@@ -186,6 +187,7 @@ class UtilityChain:
     shares: list = field(default_factory=list)  # [(date, {route: share}), ...] sorted, each held to the next date
     effluent: dict = field(default_factory=dict)         # species -> Quality: the plant's outflow
     septic_effluent: dict = field(default_factory=dict)  # species -> Quality: septic water at the water table
+    temperature: list | None = None  # the plant's outflow, C, 12 months, for the stream temperature (none: the ground's)
     # the day, between plan and settle
     _withdrawals: float = field(default=0.0, repr=False)
     _returns: float = field(default=0.0, repr=False)          # users' returns to this sewer, scaled (settle)
@@ -274,7 +276,8 @@ class UtilityChain:
                    leaks=float(leaks.get("share", 0.0)), leaks_to=leaks.get("to"), shares=shares,
                    effluent=_qualities(f"utility {name}: effluent", c.get("effluent", {}), base, (SEWER,)),
                    septic_effluent=_qualities(f"utility {name}: septic_effluent", c.get("septic_effluent", {}), base,
-                                              (TAP,)))
+                                              (TAP,)),
+                   temperature=stated_temperature(f"utility {name}: temperature", c.get("temperature")))
 
     # ---------- routes ----------
     def routes(self) -> list[str]:
