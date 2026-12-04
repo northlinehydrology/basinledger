@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import math
 from decimal import Decimal
 
 import numpy as np
@@ -119,8 +120,8 @@ def test_inputs_match_the_printed_files(parity):
         def booked(m):  # the ledger's accounts by channel; a channel with no account is 0 in both
             return {c: v for c, v in m.items() if v}
         assert x["t_gw"] == a["t_gw"] and set(x["returns"]) == set(a["returns"])
-        for c, (v, h) in x["returns"].items():  # NaN heat where a return without a temperature shares the channel
-            assert v == a["returns"][c][0] and (h == a["returns"][c][1] or (np.isnan(h) and np.isnan(a["returns"][c][1])))
+        assert x["returns"] == a["returns"]  # (m3, m3 C stated, m3 the heat is for), all finite
+        assert all(np.isfinite(v).all() for v in x["returns"].values())
         assert booked(x["gw"]) == booked(a["gw"]) and booked(x["seep"]) == booked(a["seep"])
         for st, lags in x["lags"].items():  # the history the stepper keeps, against the gage files
             for g, f in zip(lags, a["lags"][st]):
@@ -161,7 +162,7 @@ def test_in_run_equals_after_run_with_the_printed_values(parity):
 
 def test_the_difference_is_reported(parity):
     """The raw difference, for the record (two-way: 0.18 C on one nearly dry day, under 0.001 C on 707 of 730 days;
-    surface: 0.00035 C at most)."""
+    surface: 0.00045 C at most)."""
     d = np.abs(parity["inrun"]["temperature"] - parity["after"]["temperature"])
     bound = {"two_way.toml": 0.2, "surface.toml": 0.001}[parity["example"]]
     assert d.max() <= bound
@@ -188,19 +189,35 @@ def test_outputs(parity):
 
 def test_returns_carry_their_heat(parity):
     """On the surface example the mill returns through a point source with its heat, and the city's treated
-    wastewater through another into the same channel without a temperature. The stepper takes both volumes from the
-    day's ledger; the heat sums to NaN, so the return mixes at the runoff's temperature [A], as after the run (a
-    return without a temperature hides the others' heat in its channel: a follow-up)."""
+    wastewater through another into the same channel with no temperature. The mill's heat is carried whole (before
+    Dec 4, 2026 the wastewater's missing heat made the channel's sum NaN and both mixed at the runoff's temperature);
+    the wastewater takes the ground's temperature, groundwater's [A]."""
     if parity["example"] != "surface.toml":
         pytest.skip("no point-source returns in this example")
     t = parity["ledger"]
-    mill = t["route:swat:point_source:mill_outfall:delivered"]
-    assert (np.isfinite(t["route:swat:point_source:mill_outfall:heat_m3C"][mill > 0])).all()
+    p = "route:swat:point_source:"
+    mill = t[p + "mill_outfall:delivered"]
+    wwtp = t[p + "wwtp:delivered"]
+    assert (mill > 0).any() and ((mill > 0) & (wwtp > 0)).any()
+    # the heat is for all of the mill's water: booked on what it returned, delivered as SWAT+ took it (4-byte reals)
+    np.testing.assert_allclose(t[p + "mill_outfall:heat_m3"][mill > 0], mill[mill > 0], rtol=1e-6)
+    assert p + "wwtp:heat_m3C" not in t
     seen = parity["seen"]["in"]
+    station = T.reaches(RUNS / parity["tag"] / "swatplus").wst["cha01"]
+    both = 0
     for i, (d, x) in enumerate(sorted(seen.items())):
-        v = sum(t[f"route:swat:point_source:{p}:delivered"][i] for p in ("mill_outfall", "wwtp")
-                if f"route:swat:point_source:{p}:delivered" in t and t[f"route:swat:point_source:{p}:delivered"][i] > 0)
-        assert x["returns"].get("cha01", (0.0, 0.0))[0] == pytest.approx(v, rel=1e-12)
+        m, w = max(mill[i], 0.0), max(wwtp[i], 0.0)
+        v, heat, stated = x["returns"].get("cha01", (0.0, 0.0, 0.0))
+        assert v == pytest.approx(m + w, rel=1e-12)
+        assert stated == pytest.approx(m, rel=1e-12)
+        h = t[p + "mill_outfall:heat_m3C"][i] * m / t[p + "mill_outfall:heat_m3"][i] if m > 0 else 0.0
+        assert heat == pytest.approx(h, rel=1e-12)
+        if w > 0:
+            both += m > 0
+            v_ret, t_ret = x["sources"]["cha01"][-1]
+            t_ground = x["t_gw"][station]
+            assert v_ret * t_ret == pytest.approx(heat + (v - stated) * t_ground, rel=1e-12)
+    assert both > 0
 
 
 def test_restart_carries_temperature(swatplus):
@@ -248,3 +265,34 @@ def test_a_temperature_rule_needs_stream_temperature(swatplus):
     cfg.rules = [{"name": "warm", "kind": "temperature_dry_mode", "user": "plant", "channel": "cha01", "above": 20.0}]
     with pytest.raises(ValueError, match=r"\[outputs\] temperature = true"):
         Basin(cfg, run="temperature-rule-refused", days=2)
+
+
+def test_a_reach_that_is_not_a_number_stops_the_run(swatplus, monkeypatch):
+    """A temperature that isn't a finite number stops the run on its day, naming the reach and the day; it is never
+    written, kept for the rules or carried to the next day."""
+    plain = T.reach_heat_balance
+    calls = {"d": None, "bad": None}
+
+    def poisoned(parts, *a, **k):
+        r = plain(parts, *a, **k)
+        return {**r, "t_out": math.nan} if calls["d"] == calls["bad"] else r
+
+    def spy_day(R, coef, d, *a, **k):
+        calls["d"] = d
+        return plain_day(R, coef, d, *a, **k)
+
+    plain_day = T.reach_day
+    monkeypatch.setattr(T, "reach_heat_balance", poisoned)
+    monkeypatch.setattr(T, "reach_day", spy_day)
+    b = Basin(config("two_way.toml"), run="temperature-nan", days=10)
+    bad_day = calls["bad"] = b.start + dt.timedelta(days=5)
+    try:
+        with pytest.raises(ValueError, match=rf"{bad_day}: reach cha\d+: t_out nan isn't a finite number"):
+            b.run()
+        st = b.stream_temperature
+        assert [r[0] for r in st.rows] == [(b.start + dt.timedelta(days=k)).isoformat() for k in range(len(st.rows))]
+        assert len(st.rows) == 5 and st.rows[-1][0] < bad_day.isoformat()
+        assert all(math.isfinite(v) for v in st.temperature.values())
+        assert all(math.isfinite(v) for r in st.rows for v in r[1:])
+    finally:
+        b.finalize()

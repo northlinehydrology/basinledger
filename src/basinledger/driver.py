@@ -1153,10 +1153,12 @@ class Basin:
                 self._point_add(sp, route, d.loads[(o, pol)], d.outfalls[o])
         if s.temperature is not None:  # the outfalls' water at the stated temperature [A], flooded water's too
             t_c = s.temperature[(self.start + dt.timedelta(days=self.day)).month - 1]
-            for o, route in into:
+            for o, route in into:  # the heat, and the water it is for (beside water stated nowhere)
                 L.enter(f"route:{route}:heat_m3C", d.outfalls[o] * t_c)
+                L.enter(f"route:{route}:heat_m3", d.outfalls[o])
             if d.terms["flooding"] and s.flooding and kind(s.flooding)[0] == "swat:point_source":
                 L.enter(f"route:{s.flooding}:heat_m3C", d.terms["flooding"] * t_c)
+                L.enter(f"route:{s.flooding}:heat_m3", d.terms["flooding"])
         if site.map is not None:
             L.enter(k + "recharge:made", float(d.recharge.sum()))
             self._site_recharge.append((site, d))
@@ -2632,11 +2634,15 @@ class Basin:
                     rt.request(route, vol)
                     if not is_return:
                         continue
+                    # heat, m3 C, for the stream temperature, and the water it is for: a route may also carry water
+                    # with no stated temperature (another user's, a site's, a plant's), which the stream takes apart
                     if held is not None:
-                        if held["heat"] is not None:  # heat, m3 C, for the stream temperature
+                        if held["heat"] is not None:
                             L.enter(f"route:{route}:heat_m3C", held["heat"])
+                            L.enter(f"route:{route}:heat_m3", vol)
                     elif use.return_temperature is not None:
                         L.enter(f"route:{route}:heat_m3C", vol * use.return_temperature)
+                        L.enter(f"route:{route}:heat_m3", vol)
         today = self.start + dt.timedelta(days=d)
         for chain in self.utilities.values():  # what each system asks of its sources (chain.py)
             for route, vol in chain.plan(L, today, self.utilities).items():

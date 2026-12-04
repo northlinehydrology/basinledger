@@ -6,8 +6,10 @@ Each reach, each day, upstream first:
 1. **Mixing.** The water entering the reach is mixed by volume (m3), each source at its temperature [A]:
    upstream reaches at the temperature this module gave them; lakes at ``5 + 0.75 x`` the day's air temperature
    (what SWAT+ gives any inflow that isn't a channel); water users' returns through point sources at their own
-   temperature (the ledger's ``route:<point source>:heat_m3C`` over its volume); surface runoff, lateral flow and
-   snowmelt at
+   temperature (the ledger's ``route:<point source>:heat_m3C`` over the water it is for, ``:heat_m3``), and returned
+   water with no stated temperature (a utility plant's outfall, a user or site without one) at the ground's, the
+   temperature groundwater takes below [A]: it has run through buried mains, sewers and a plant, and treated
+   wastewater sits near it (Andrew, Dec 4, 2026); surface runoff, lateral flow and snowmelt at
    ``ch_temp.f90``'s lagged air temperatures (0.75 x the 5-, 10- and 2-day means, melt capped at 2.5 C); and
    **groundwater from MODFLOW 6 at a stated temperature**, by default the mean annual air temperature at the reach's
    station over the run [A] (shallow groundwater tracks the mean annual air temperature, typically within 1 to 2 C;
@@ -24,7 +26,8 @@ Each reach, each day, upstream first:
 3. **Energy.** ``reach_heat_balance`` returns the heat each source brings, the heat exchanged and the heat leaving,
    in J relative to 0 C; they close by construction and a test holds them to it. Water at 0 C stays at least
    0.001 C (as ``ch_temp``); the heat that floor adds is returned too (ice isn't modelled). A loss to the aquifer
-   leaves at the mixed temperature and doesn't change it.
+   leaves at the mixed temperature and doesn't change it. A temperature or heat that isn't a finite number stops the
+   run, naming the reach and the day: it is never carried forward, written or read by a rule.
 
 During the run it reads the models' values in memory and the day's ledger (``Stepper``; swatplus-bmi 0.20.0). After
 the run it reads SWAT+'s printed outputs and ``ledger.csv``, and needs SWAT+ to print ``lsunit_wb`` and
@@ -36,6 +39,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import math
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -333,6 +337,46 @@ def _lagged(tave_on, d: dt.date, n: int) -> float:
 
 
 SOURCES = ("upstream", "lakes", "surface", "lateral", "snowmelt", "groundwater", "returns")
+
+
+class UnstatedReturnTemperature(UserWarning):
+    """Water returned through a point source with no stated temperature: it enters the reach at the reach's [A]."""
+
+
+def point_returns(points: dict, get, warned: set, day=None) -> dict:
+    """One day's water returned through point sources, by channel: {c: (m3, m3 C stated, m3 the heat is for)}.
+
+    ``points``: point source -> channel; ``get(account, default)``: the day's ledger entry. A point source's heat
+    (``route:<p>:heat_m3C``) is for ``route:<p>:heat_m3`` of its water (a ledger from before Dec 4, 2026 has no
+    ``heat_m3``: the heat is taken as for all of it). Water with none stated is warned of once per point source
+    (``warned`` holds those already named) and takes the ground's temperature in ``reach_day``. Heat booked for some
+    water that isn't a finite number is refused, naming the point source and ``day``."""
+    out = {}
+    for name, c in points.items():
+        k = f"route:swat:point_source:{name}:"
+        v = get(k + "delivered", math.nan)
+        if not v > 0:
+            continue
+        h = get(k + "heat_m3C", math.nan)
+        hv = get(k + "heat_m3", math.nan)
+        if not math.isfinite(h):
+            if math.isfinite(hv) and hv > 0:  # heat booked for this water, and it isn't a number
+                raise ValueError(f"{day}: point source {name}: the heat stated for {hv!r} m3 of its water is {h!r}; "
+                                 "the stream temperature stops here rather than carry it")
+            h = hv = 0.0  # no heat booked today: none of its water has a stated temperature
+        elif not math.isfinite(hv):  # an older ledger
+            hv = v
+        elif abs(hv - v) <= 1e-6 * v:  # the same water: SWAT+ gives back what it took in 4-byte reals
+            h, hv = h * v / hv, v
+        if hv < v and name not in warned:
+            warned.add(name)
+            warnings.warn(f"point source {name}: water returned into {c} with no stated temperature enters it at the "
+                          "ground's temperature, groundwater's [A]; state the user's or site's temperature to carry "
+                          "its own heat", UnstatedReturnTemperature,
+                          stacklevel=3)
+        vol, heat, stated = out.get(c, (0.0, 0.0, 0.0))
+        out[c] = (vol + v, heat + h, stated + hv)
+    return out
 HEAT = ("in_J", "exchanged_J", "out_J", "floor_J")
 
 
@@ -345,10 +389,12 @@ def reach_day(R: Reaches, coef: Coefficients, d: dt.date, weather: dict, tave_on
     ``lat[station]``: its latitude;
     ``flow[c]``: (inflow, outflow), m3/s; ``lsu_day[unit]``: precip, snofall, snomlt, surq_gen, latq, mm over the
     unit; ``gw[c]``: groundwater into the channel (the ledger's ``exchange:<c>:applied``), m3; ``seep_before[c]``: the
-    drains' seepage booked the day before (``exchange:<c>:seepage``), m3; ``returns[c]``: (m3, m3 C) of users'
-    returns through point sources, the heat NaN where none was given.
+    drains' seepage booked the day before (``exchange:<c>:seepage``), m3; ``returns[c]``: (m3, m3 C, m3) of the
+    water returned through point sources, the heat stated for it and the water that heat is for; the rest takes the
+    ground's temperature, groundwater's ``t_gw`` [A].
 
-    Returns {channel: (heat balance, [(m3, C) per source in ``SOURCES`` order])}."""
+    Returns {channel: (heat balance, [(m3, C) per source in ``SOURCES`` order])}. Raises ValueError, naming the reach
+    and the day, where an input, the temperature or a heat term isn't a finite number."""
     out = {}
     temp_today = {}
     for c in R.links.order:
@@ -379,14 +425,36 @@ def reach_day(R: Reaches, coef: Coefficients, d: dt.date, weather: dict, tave_on
         v_up = sum(flow[x][1] * 86400 * s for x, s in ups)
         t_up = (sum(flow[x][1] * 86400 * s * temp_today[x] for x, s in ups) / v_up) if v_up > 0 else 0.0
         v_in = flow[c][0] * 86400
-        v_ret, heat_ret = returns.get(c, (0.0, 0.0))
-        t_ret = heat_ret / v_ret if v_ret > 0 and np.isfinite(heat_ret) else t_surf  # [A] if no temperature given
+        v_ret, heat_stated, v_stated = returns.get(c, (0.0, 0.0, 0.0))
+        if not v_ret > 0:
+            v_ret = heat_stated = v_stated = 0.0
+        elif v_stated > v_ret:  # less delivered than the heat was stated for: the heat in proportion
+            heat_stated, v_stated = heat_stated * v_ret / v_stated, v_ret
+        v_stated = max(v_stated, 0.0)
         v_lake = max(v_in - v_up - v_surf - v_lat - v_melt - v_gw - v_seep - v_ret, 0.0) if R.has_lake[c] else 0.0
         parts = [(v_up, t_up), (v_lake, t_lake), (v_surf + v_seep, t_surf), (v_lat, t_lat), (v_melt, t_sno),
-                 (v_gw, t_gw[st]), (v_ret, t_ret)]
+                 (v_gw, t_gw[st])]
+        # returned water with no stated temperature at the ground's, groundwater's [A] (Andrew, Dec 4, 2026)
+        t_ret = (heat_stated + (v_ret - v_stated) * t_gw[st]) / v_ret if v_ret > 0 else 0.0
+        parts.append((v_ret, t_ret))
+        bad = [f"{k} {v!r} m3 at {t!r} C" for k, (v, t) in zip(SOURCES, parts) if not (math.isfinite(v)
+                                                                                         and math.isfinite(t))]
+        # the flows and weather too: max() and min() pass a NaN by silently (max(0.01, nan) is 0.01)
+        bad += [f"{k} {x!r}" for k, x in (("inflow", flow[c][0]), ("outflow", flow[c][1]),
+                                         *((f"{k} at {st}", w[k]) for k in ("tmax", "tmin", "slr", "hmd", "wnd")))
+                if not math.isfinite(x)]
+        if bad:
+            raise ValueError(f"{d}: reach {c}: water or weather that isn't a finite number ({'; '.join(bad)}); the "
+                             "stream temperature stops here rather than carry it")
         jd = d.timetuple().tm_yday
         r = reach_heat_balance(parts, tave, w["hmd"], w["wnd"], w["slr"], _solradmx(lat[st], jd), R.geo[c],
                                flow[c][0], flow[c][1], R.area_ha[c], coef)
+        bad = [f"{k} {r[k]!r}" for k in ("t_out", *HEAT) if not math.isfinite(r[k])]
+        if bad:
+            raise ValueError(f"{d}: reach {c}: {', '.join(bad)} isn't a finite number (air {tave!r} C, humidity "
+                             f"{w['hmd']!r}, wind {w['wnd']!r} m/s, solar {w['slr']!r} MJ/m2, inflow {flow[c][0]!r} "
+                             f"and outflow {flow[c][1]!r} m3/s); the stream temperature stops here rather than carry "
+                             "it")
         temp_today[c] = r["t_out"]
         out[c] = (r, parts)
     return out
@@ -398,8 +466,12 @@ def _station_files(swat: Path, R: Reaches, coef: Coefficients) -> tuple[dict, di
     stations = {s: _weather(swat, s, coef.humidity_if_generated) for s in set(R.wst.values())}
     t_gw = {}
     for name, st in stations.items():
-        t_gw[name] = coef.gw_temperature if coef.gw_temperature is not None else float(
-            np.mean([0.5 * (w["tmax"] + w["tmin"]) for w in st["days"].values()]))
+        days = [0.5 * (w["tmax"] + w["tmin"]) for w in st["days"].values()]
+        t_gw[name] = coef.gw_temperature if coef.gw_temperature is not None else (
+            float(np.mean(days)) if days else math.nan)
+        if not math.isfinite(t_gw[name]):
+            raise ValueError(f"station {name}: groundwater's temperature is {t_gw[name]!r} (its gage files hold "
+                             f"{len(days)} days to average); state Coefficients.gw_temperature")
     return stations, t_gw, {name: st["lat"] for name, st in stations.items()}
 
 
@@ -438,21 +510,16 @@ def stream_temperature(run: str | Path, coef: Coefficients | None = None) -> dic
             ledger[d] = {c: float(r[f"exchange:{c}:applied"]) for c in chans if f"exchange:{c}:applied" in r}
             seep_made[d] = {c: float(r[f"exchange:{c}:seepage"]) for c in chans if f"exchange:{c}:seepage" in r}
     dates = sorted(set(cha) & set(lsu) & set(ledger))
-    # water users' returns into channels through point sources: volume and heat (m3 C) per channel and day
-    returns = {}
+    # water returned into channels through point sources: volume, the heat stated (m3 C) and the water it is for
+    returns, unstated = {}, set()
     if R.links.points:
-        to_ch = R.links.points
         with open(run / "outputs" / "ledger.csv", newline="") as f:
             for r in csv.DictReader(f):
+                def get(account, default, r=r):
+                    v = r.get(account)
+                    return default if v in (None, "") else float(v)
                 d = dt.date.fromisoformat(r["date"])
-                for name, ch in to_ch.items():
-                    v = r.get(f"route:swat:point_source:{name}:delivered")
-                    if v in (None, "", "nan") or float(v) <= 0:
-                        continue
-                    h = r.get(f"route:swat:point_source:{name}:heat_m3C")
-                    day = returns.setdefault(d, {})
-                    vol, heat = day.get(ch, (0.0, 0.0))
-                    day[ch] = (vol + float(v), heat + (float(h) if h not in (None, "", "nan") else np.nan))
+                returns[d] = point_returns(R.links.points, get, unstated, d)
     stations, t_gw_of, lat = _station_files(swat, R, coef)
 
     def tave_of(st):
@@ -517,12 +584,13 @@ class Stepper:
     - each channel's inflow and outflow;
     - each gage's record for the day (a gage SWAT+ generates humidity for takes ``humidity_if_generated`` [A]);
     - the ledger's groundwater into each channel (``exchange:<c>:applied``), yesterday's drain seepage
-      (``exchange:<c>:seepage``) and users' returns through point sources with their heat
-      (``route:swat:point_source:<p>:delivered``, ``:heat_m3C``).
+      (``exchange:<c>:seepage``) and water returned through point sources with its heat and the water the heat is
+      for (``route:swat:point_source:<p>:delivered``, ``:heat_m3C``, ``:heat_m3``; ``point_returns``).
 
     It books the day's heat, summed over the reaches, as ``temperature:reaches:<term>`` (J relative to 0 C), paired
     so the ledger holds in + exchanged + floor = out every day, and refuses a day on which any reach's own terms
-    don't close. ``temperature`` holds the day's outflow temperature of each channel, which rules read the next
+    don't close, or on which a reach's temperature or heat isn't a finite number (``reach_day``: nothing is written
+    or kept that day). ``temperature`` holds the day's outflow temperature of each channel, which rules read the next
     day."""
 
     def __init__(self, swat_dir: Path, sw, start: dt.date, coef: Coefficients | None = None,
@@ -572,6 +640,7 @@ class Stepper:
             self.seep_before = dict(saved["seepage"])
             self.temperature = dict(saved["temperature"])
             self.rows = [list(r) for r in saved["rows"]]
+            self.unstated = set(saved.get("unstated", ()))  # point sources already warned of
         else:  # the days before the run, from the gage files, for the lags on the first days
             self.history = {}
             for st, w in stations.items():
@@ -581,6 +650,7 @@ class Stepper:
             self.seep_before = {}
             self.temperature = {}
             self.rows = []
+            self.unstated = set()
         self.n_lag = n_lag
 
     def declare(self, L):
@@ -611,14 +681,7 @@ class Stepper:
         q_in, q_out = sw.get(QIN)[self.ch_in], sw.get(QOUT)[self.ch]
         flow = {c: (float(q_in[j]), float(q_out[j])) for j, c in enumerate(R.channels)}
         gw = {c: L.today(f"exchange:{c}:applied") for c in R.channels}
-        returns = {}
-        for name, c in R.links.points.items():
-            v = L.today(f"route:swat:point_source:{name}:delivered", math.nan)
-            if not v > 0:
-                continue
-            h = L.today(f"route:swat:point_source:{name}:heat_m3C", math.nan)
-            vol, heat = returns.get(c, (0.0, 0.0))
-            returns[c] = (vol + v, heat + h)
+        returns = point_returns(R.links.points, L.today, self.unstated, d)
         res = reach_day(R, self.coef, d, weather, tave_on, self.t_gw, self.lat, flow, lsu_day, gw, self.seep_before,
                         returns)
         tot = dict.fromkeys(HEAT, 0.0)
@@ -642,7 +705,8 @@ class Stepper:
 
     def state(self) -> dict:
         return {"history": {st: {x.isoformat(): t for x, t in h.items()} for st, h in self.history.items()},
-                "seepage": self.seep_before, "temperature": self.temperature, "rows": self.rows}
+                "seepage": self.seep_before, "temperature": self.temperature, "rows": self.rows,
+                "unstated": sorted(self.unstated)}
 
     def result(self) -> dict:
         """The run's temperatures so far, as ``stream_temperature`` gives them (dates, channels, temperature)."""
