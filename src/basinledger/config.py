@@ -233,8 +233,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     name = "city"
     sources = [{route = "well:pw1", share = 1.0}]
     outfall = "swat:point_source:wwtp"
-    temperature = [9, 9, 10, 12, 15, 18, 20, 21, 19, 16, 13, 10]   # optional: the plant's outflow, C (or one value);
-                                        #   with stream temperature, state it: unstated, it takes the ground's [A]
+    temperature = [9, 9, 10, 12, 15, 18, 20, 21, 19, 16, 13, 10]   # optional: the plant's outflow, C (or one value),
+                                        #   for an outfall to a SWAT+ point source; with stream temperature, state
+                                        #   it: unstated, it takes the ground's [A]
     effluent = {chloride = 0.1}         # with transport, kg m-3: the plant's outflow, and septic_effluent, what septic
                                         #   water carries to the water table (chain.py; a constant, 12 monthly
                                         #   values, a dated CSV, or "sewer" / "tap")
@@ -279,8 +280,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # forcing = {source = "forcing", place = "campus"}            or, with no surface model, a [forcing] place
     # inputs = {water_user_intake_water_chloride__mass_concentration = 0.012}   constant inputs [A]
     # report = {unremoved_heat_MWh = "data_center__unremoved_heat_power"}      booked as user:<name>:<key> daily
-    # return_temperature = 14.0       its returned water, C (or 12 monthly), for a component that reports none; with
-    #                                   stream temperature, unstated returned water takes the ground's [A]
+    # return_temperature = 14.0       its returned water, C (or 12 monthly), for a component that reports none and a
+    #                                   return to a SWAT+ point source; with stream temperature, unstated returned
+    #                                   water takes the ground's [A]
     # phases = [{from = "2027-01-01", mw = 60}, {from = "2030-01-01", mw = 300}]  its size on a dated schedule, off
     #                                   before the first: mw (CoolingWaterBmi's it_capacity_mw), config = {key = value}
     #                                   (the component's config for the phase) or multiplier (phases.py)

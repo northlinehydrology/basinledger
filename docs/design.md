@@ -1581,8 +1581,10 @@ cold, groundwater-fed reach from a warm, slow one. So the heat balance moved int
   - *Overrides* (Andrew, Dec 4: "option 2 with overrides and the report"). Any return can state its own temperature,
     C, one value or 12 monthly: a user `return_temperature` (for a component that reports none; beside one that does,
     refused at start-up), a site `temperature` (its SWMM outfalls' water and its flooding), a utility `temperature`
-    (its plant's outflow). Each books its heat with the water it is for. A wastewater plant should state its
-    effluent's temperature: monthly operating records usually hold it.
+    (its plant's outflow). Each books its heat with the water it is for. A user's or a utility's is refused where its
+    water reaches no stream (a return or outfall that isn't a SWAT+ point source: a sewer's water leaves at its
+    plant's temperature). A wastewater plant should state its effluent's temperature: monthly operating records
+    usually hold it.
   - *The report.* Each run with stream temperature writes `temperature_defaulted.csv`: the reach-days where returned
     water at the ground's temperature is more than half the reach's water, with the share; `summary.json`'s
     `temperature_defaulted` counts them and names the reaches and the point sources with unstated water. These are
