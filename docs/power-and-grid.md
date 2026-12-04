@@ -54,7 +54,7 @@ elsewhere.
 - Carry the storage state of charge, and unit status where unit commitment is on, into the next window.
 - One step is one window. Time units are hours.
 
-**Variables.** Window arrays are entity × hour, on rank-2 grids (entity index × hour of the window) **[decide]**. The
+**Variables.** Window arrays are entity × hour, on rank-2 grids (entity index × hour of the window), decided Dec 4, 2026. The
 alternative is hourly steps that solve when a new window starts, which would need the window's inputs before its
 first hour anyway.
 
@@ -314,13 +314,19 @@ study's targets.
 
 ## Decisions for Andrew
 
-Decided: stream temperature moves into the day now, as round T1 (Dec 3, 2026; see the grid slot).
+Decided:
+
+- Stream temperature moves into the day now, as round T1 (Dec 3, 2026; see the grid slot).
+- The thermal plant type lives in waterledger-models (Dec 3, 2026; built as round P2, waterledger design 0026).
+- The mass and energy balance wins over published power plant water factors (Dec 3-4, 2026). Values come from the
+  balance on EIA fleet heat rates. Macknick and others' ranges stay as a reference check that never changes a number.
+- Window variables are entity × hour arrays on rank-2 grids (Dec 4, 2026).
+- Window and look-ahead defaults are 24 h and 24 h, configurable (Dec 4, 2026).
+- The name is `pypsa-bmi` (Dec 4, 2026).
 
 Open:
 
-- Window variables as entity × hour arrays, or hourly steps.
-- Window and look-ahead defaults (24 h and 24 h).
 - Plants outside the basin booked at tier-1 factors to `offsite:`.
-- The thermal plant type in waterledger-models (recommended) or its own package.
 - Water-aware dispatch as a wrapper option, or kept in Basin Ledger.
-- The name `pypsa-bmi`.
+- Where once-through cooling's downstream evaporation is booked in a coupled run: at the plant or in the reach heat
+  balance, never both (with P4).
