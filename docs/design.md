@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 3, 2026, release 0.29.0). Built and tested on synthetic examples:
+Status (Dec 4, 2026, release 0.30.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -42,7 +42,9 @@ Status (Dec 3, 2026, release 0.29.0). Built and tested on synthetic examples:
 - water systems with customers (towns as systems): customers by class, sources by share or priority with reuse,
   shortfall and next-day returns (Water systems with customers);
 - scenarios from a shared warm-up, and restarts;
-- stream temperature as a reach heat balance, with users' returns carrying their heat;
+- stream temperature as a reach heat balance, during the run each day from the models' values in memory, rules
+  reading it; returns at their stated temperatures, returned water with none at the ground's [A], and the reach-days
+  where that default is most of a reach's water reported (Stream temperature during the run);
 - water quality: groundwater transport (MODFLOW 6 GWT) with each species' mass in the ledger, and users' intake
   concentrations from the aquifer; nitrate and soluble phosphorus across every SWAT+-MODFLOW 6 link with decay and
   sorption (Water quality across links, stage 2; a user's returned loads still to come); dispersion with or without
@@ -703,8 +705,9 @@ site's point source takes a species from neither.
 
 - *Now, stated [A]:* ``[[sites]] temperature`` (C) for the outfalls' water, a constant or a monthly list of 12, and
   each day's heat on a point source route is volume times it (``route:<p>:heat_m3C``), as a user's
-  ``return_temperature``. The stream heat balance then mixes it. Without it a site's water into a point source has no
-  heat and the reach's temperature is NaN that day, as before (unknown is reported as unknown).
+  ``return_temperature``, with the water it is for (``route:<p>:heat_m3``). The stream heat balance then mixes it.
+  Without it a site's water into a point source has no stated temperature and takes the ground's, groundwater's [A]
+  (Stream temperature during the run, Returned water with no stated temperature).
 - *Next, a runoff-temperature component (designed, not built):* summer runoff off pavement into a cold stream is the
   thermal question a campus raises, and a constant can't show a storm's first flush of warm water. A component beside
   SWMM, hourly on the run's one forcing: a surface energy balance per land cover (pavement, roof, turf) for the
@@ -1490,11 +1493,122 @@ in at the transfer hydrograph's temperature, and it mixes HRU water yields in mm
 - **Dew point:** `tave - (100 - RH%) / 5` (Lawrence 2005). SWAT+'s `tave - (1 - rhum) / 5` takes RH as a fraction;
   `ch_temp`'s coefficients were set with it, which is one reason the coefficients need checking against measured
   temperature in each example.
-- An example asks for it with `[outputs] temperature = true`: SWAT+ then prints `lsunit_wb` daily in the run's copy.
+- An example asks for it with `[outputs] temperature = true`. Since Dec 3, 2026 it runs **during the run** (below);
+  SWAT+ still prints `lsunit_wb` and `channel_sd` daily in the run's copy, so `stream_temperature(run)` can check it
+  after the run.
 - **The routing is read from the connection files by id** (`chandeg.con`, `reservoir.con`, `recall.con`, `rout_unit.*`,
   `hru.con`, through `salt.routing`), so channel and routing unit names of any width work. Each landscape unit's
   surface and lateral water reaches the channels its HRUs route to, weighted by their share of its area [A]. Until Dec
   2, 2026 (fixed in 0.28.0) the names were built (`cha{id:03d}`, `"rtu" + name[3:]`), which fit only 3-digit projects.
+
+### Stream temperature during the run (round T1, Andrew, Dec 3, 2026; released in 0.30.0)
+
+The power design (round T1) needs a reach's temperature each day, to derate a thermal plant the next day, and rules
+need it to cut a user or run it dry above a temperature standard. Air temperature can't stand in: it can't tell a
+cold, groundwater-fed reach from a warm, slow one. So the heat balance moved into the day.
+
+- **One day, two callers.** `reach_day` is every reach's heat balance for one day, upstream first.
+  `stream_temperature(run)` calls it after the run from SWAT+'s printed files and `ledger.csv`; `Stepper` calls it
+  during the run from the models' values in memory. The physics and its assumptions are the ones above, unchanged.
+- **When.** After SWAT+ and MODFLOW 6 (and the utilities' and land's end of day), before the outputs (the day's
+  order, components-and-links.md). Day *d*'s temperature is what rules read before day *d* + 1: the same one-day lag
+  as flow and heads.
+- **What it reads.**
+  - The land's water: each HRU's surface runoff, lateral flow and snowmelt (swatplus-bmi 0.20.0's
+    `land_surface_water__runoff_rate`, `soil_water__lateral_flow_rate`, `snowpack__melt_rate`) and its precipitation
+    and snowfall (the generated reads `hru_wb:precip`, `hru_wb:snofall`), summed to the routing units by each HRU's
+    share of the unit's area (`ls_unit.ele`'s `sub_frac`) over the unit's area (`ls_unit.def`). That is how SWAT+
+    builds `lsunit_wb` (`lsu_output.f90`).
+  - The channels' inflow and outflow (`channel_water__volume_inflow_rate`, `__volume_outflow_rate`).
+  - The day's weather from the gages' records through swatplus-bmi, so a run with `[weather]` series is heated with
+    the weather SWAT+ ran on. The after-run module reads the gage files, which hold a `[weather]` series' first days
+    only, so it heats such a run with the project's own weather after them; groundwater's default temperature still
+    comes from the files [A].
+  - From the day's ledger: groundwater into each channel (`exchange:<c>:applied`), yesterday's drain seepage
+    (`exchange:<c>:seepage`) and users' returns through point sources with their heat.
+- **At start-up**, from the project's files, as before: the routing, the routing units' HRUs and shares, each
+  station's gage files. From the gage files it takes the days before the run, so `ch_temp`'s 2-, 5- and 10-day air
+  temperature lags have their days on the first days of a run, and groundwater's default temperature, the station's
+  mean over its files' days [A]. After that it keeps the lags' days itself. A restart carries them, yesterday's
+  seepage and the temperatures so far.
+- **Heat closes in the ledger.** Each day the reaches' heat terms, summed, are booked as `temperature:reaches:in_J`,
+  `:exchanged_J`, `:floor_J` and `:out_J` (J relative to 0 C) and paired: in + exchanged + floor = out. The stepper
+  also refuses a day on which any one reach's terms don't close.
+- **Outputs.** `temperature.csv` (every channel, each day, C) and `temperature:<c>` in `series.csv` for the output
+  channels; `temperature_defaulted.csv`, the reach-days where returned water at the ground's
+  temperature is more than half the reach's water (Returned water with no stated temperature, below).
+- **Rules.** `State.temperatures` holds yesterday's outflow temperature of each channel; `state.temperature(c, rule)`
+  reads it. Built in: `temperature_dry_mode` (user, channel, above, C) and `temperature_curtailment` (user, channel,
+  above, limit). A temperature rule in a run without `[outputs] temperature = true` is refused at start-up.
+- **Parity** (`tests/test_temperature_in_run.py`, 730 days of the synthetic two-way run and of the surface run with
+  users' returns). The two differ only where SWAT+'s printed files round what it holds: `lsunit_wb` prints mm to 3
+  decimals and `channel_sd` 4 significant digits. Two-way: under 0.001 C on 707 of 730 days, mean 0.0005 C, at most
+  0.18 C on 2010-02-24, a nearly dry day (the channel takes 5.6e-7 m3/s; the unit's 0.00048 mm of runoff prints as 0.000, and
+  its 0.048 m3 at 3.4 C is most of the reach's water). Surface: at most 0.00045 C (0.00035 C before returned water with
+  no stated temperature took the ground's, Dec 4). The test holds, with no tolerance on the temperature itself: every
+  input that isn't printed identical, the printed ones within half a unit of the last digit printed, and the stepper's
+  inputs with the printed values put in their place giving the after-run temperatures to 1e-5 C (measured 1.4e-6 C, from
+  the gage files' decimals against SWAT+'s 4-byte records). The values in memory are the more precise ones. Refactoring
+  `stream_temperature` onto `reach_day` left its result on the two-way run bit for bit what it was.
+- **Where SWAT+ and `lsunit_wb` differ.** SWAT+ 62.0.1's `lsu_output.f90` takes the element number as the HRU's
+  number (`hwb_d(ihru)` with `ihru = lsu_out(ilsu)%num(ielem)`), not the element's `obj_typ_no`. The stepper (and
+  `stream_temperature`) take the HRU each element names. They agree wherever element *i* is HRU *i*, as SWAT+'s editor
+  writes `ls_unit.ele`; a hand-built project that numbers them otherwise gets a different `lsunit_wb` from SWAT+.
+- **Returned water with no stated temperature** (found Dec 3, 2026; fixed Dec 4, Andrew: "Fix the nan bug first").
+  - *Cause.* Heat was booked by point source (`route:<p>:heat_m3C`), and only for a return with a stated temperature
+    (a user's `return_temperature`, a site's `temperature`); a utility plant's outfall, a user without one and a site
+    without one book none. Reading a day's returns, a point source with no heat booked read NaN, and the channel's
+    summed heat with it. `reach_day` then put the whole return, the stated part too, at the runoff's temperature [A]:
+    the reach's temperature stayed finite, but the stated heat was dropped. On the surface example that was every day
+    the city's plant discharged beside the mill: the mill's heat went missing. A second case gave no NaN at all: a
+    point source carrying both stated and unstated water (two users, or a user and a site, on one route) had heat for
+    part of its volume over all of it, so the unstated water counted at 0 C. One return with no temperature, or a
+    site's outfall with none, alone in its channel, mixed at the runoff's temperature [A] (finite, not NaN).
+    Groundwater always had a temperature (stated, or the station's mean air temperature), except at a station whose
+    gage files hold no days, where its mean was NaN and the reach's would have been too.
+  - *Now.* Each heat booking also books the water it is for (`route:<p>:heat_m3`), so a point source's stated and
+    unstated water are told apart (`point_returns`; a ledger without `heat_m3`, from before, takes the heat as for all
+    of it). Stated water carries its heat. Water with none stated takes the ground's temperature, the one groundwater
+    takes (`Coefficients.gw_temperature`, or the station's mean air temperature) [A] (Andrew, Dec 4, 2026). Each point
+    source with such water is named once in a warning (`UnstatedReturnTemperature`, carried in the saved state).
+  - *Why the ground's.* A first try gave it the reach's temperature, the mix of the reach's other water, so it added
+    no heat. That fails where it matters: below a wastewater plant the effluent is most of the reach's water, and the
+    reach's temperature is the effluent's. On the surface example on 2010-03-14 cha01 took 181 m3 of the city's
+    wastewater and 0.06 m3 of runoff; the rule gave the wastewater the runoff's 3.3 C during the run, and after it,
+    where the printed runoff rounds to 0, yesterday's 5.1 C (0.10 C apart; 72 of 730 days over 0.001 C). Water that
+    has run through buried mains, sewers and a plant sits near the ground's temperature; treated wastewater in a
+    northern winter is near 8 to 12 C, not a near-freezing stream's. The ground's is stable and needs no other water.
+    It misses effluent's seasonal swing (warmer in summer); a long-lagged air temperature floored at the ground's
+    would follow it, with more [A]. Stating the plant's or user's temperature is the fix where it matters.
+  - *Overrides* (Andrew, Dec 4: "option 2 with overrides and the report"). Any return can state its own temperature,
+    C, one value or 12 monthly: a user `return_temperature` (for a component that reports none; beside one that does,
+    refused at start-up), a site `temperature` (its SWMM outfalls' water and its flooding), a utility `temperature`
+    (its plant's outflow). Each books its heat with the water it is for. A user's or a utility's is refused where its
+    water reaches no stream (a return or outfall that isn't a SWAT+ point source: a sewer's water leaves at its
+    plant's temperature). A wastewater plant should state its effluent's temperature: monthly operating records
+    usually hold it.
+  - *The report.* Each run with stream temperature writes `temperature_defaulted.csv`: the reach-days where returned
+    water at the ground's temperature is more than half the reach's water, with the share; `summary.json`'s
+    `temperature_defaulted` counts them and names the reaches and the point sources with unstated water. These are
+    where the default decides the answer. The surface example's city states none: cha01 is listed on 599 of 730 days
+    (2010-03-14 at 0.9997).
+  - *A possible later change, option 3 (not built; Andrew, Dec 4: "Make a note though incase we have to move to 3 once
+    we see how this all works for real").* For a wastewater plant's outflow with no stated temperature: the air
+    temperature lagged by weeks (a 30- to 60-day mean, as a sewer and plant damp and delay the season), floored at the
+    ground's. Effluent follows the season, warmer in summer, but never falls toward a winter stream's. The case it
+    answers is 2010-03-14 on the surface example: 181 m3 of wastewater and 0.06 m3 of runoff in cha01, where whatever
+    the effluent's temperature is, the reach's is. Decide after real studies. The trigger: measured effluent
+    temperatures (plant operating records, discharge monitoring reports) that differ from the ground's by more than a
+    set amount, say 3 C, in winter months, or that swing through the year more than the ground's allows, at plants
+    whose reaches the report lists. Until then the ground's temperature stands, with the report showing where it
+    matters.
+  - *Nothing that isn't a number is carried.* `reach_day` refuses, naming the reach and the day, any source volume or
+    temperature, flow or weather value, outflow temperature or heat term that isn't finite (`max()` and `min()` pass
+    a NaN by silently: a NaN inflow gave a finite, meaningless temperature). Heat booked as NaN for water (a user
+    model's NaN temperature) is refused by point source, and groundwater's temperature at a station with no days to
+    average is refused at start-up. The stepper keeps nothing from a refused day: no row, no temperature for the
+    rules, no carried state. Tested in `tests/test_temperature_returns.py` and
+    `test_a_reach_that_is_not_a_number_stops_the_run`.
 
 ## Salt: chloride and weathering's ions through land, aquifer and streams (designed and built Nov 22, 2026)
 

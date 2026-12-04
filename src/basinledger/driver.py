@@ -124,6 +124,7 @@ def add_et_leaves_mass(cfg: C.ExampleConfig, ws: Path) -> list[str]:
 
 class Basin:
     areas = area_budget = None  # [budget] areas (budget.py): none without the section, and in a replay (no flow solved)
+    stream_temperature = None  # [outputs] temperature: the reach heat balance during the run (temperature.Stepper)
     _record_rel = 0.0  # a replay's record precision (replay.Precision.rel): 0 in a run and from a float64 record
 
     def __init__(self, cfg: C.ExampleConfig, run: str = "base", users: bool = True, days: int | None = None,
@@ -638,6 +639,11 @@ class Basin:
             self._part(f"transfer {x['name']}", lambda x=x: self._add_transfer(x, held_t.get(x["name"], 0.0), L))
         self.pools = OP.pools(swat_dir) if swat_dir is not None else {}
         self.restricted = {}  # system -> its classes behind a restriction
+        # stream temperature during the run ([outputs] temperature = true): the reach heat balance each day after
+        # MODFLOW 6, from the models' values in memory (temperature.Stepper); rules read it the next day
+        self.stream_temperature = None
+        if cfg.outputs.get("temperature"):
+            self._part("[outputs] temperature", lambda: self._stream_temperature(swat_dir, saved))
         self.rules = []
         for r in cfg.rules:
             self._part(f"rule {r.get('name', r['kind'])}", lambda r=r: self._add_rule(r, users, users_by_name))
@@ -695,6 +701,8 @@ class Basin:
             for c in self._river_objects(cfg.rivers):
                 self.series[f"baseflow:{c}"] = []
         self.series.update({f"head:{n}": [] for n, _ in self.out_heads})
+        if self.stream_temperature is not None:  # each output channel's outflow temperature, C
+            self.series.update({f"temperature:{c}": [] for c in self.out_channels})
         for sp in self.salt:  # each output channel's concentration (mg/L) and conductance (uS/cm)
             self.series.update({f"{sp}_mg_l:{c}": [] for c in self.out_channels})
         if self.salt and cfg.salt_conductance is not None:
@@ -731,6 +739,17 @@ class Basin:
             msg = e.args[0] if isinstance(e, KeyError) and e.args else str(e)
             self._problems.append(msg if msg.startswith(where) else f"{where}: {msg}")
             return None
+
+    def _stream_temperature(self, swat_dir, saved):
+        """``[outputs] temperature = true``: the reach heat balance during the run (temperature.Stepper)."""
+        from .temperature import Stepper
+        if self.cfg.outputs["temperature"] is not True:
+            raise ValueError(f"[outputs] temperature is true or left out; got {self.cfg.outputs['temperature']!r}")
+        if swat_dir is None:
+            raise ValueError("[outputs] temperature reads SWAT+'s channels and HRUs; the surface model isn't SWAT+")
+        self.stream_temperature = Stepper(swat_dir, self.sw, self.start,
+                                          saved=saved.get("temperature") if saved else None)
+        self.stream_temperature.declare(self.ledger)
 
     def _hru_water(self, cfg, swat_dir, saved):
         """``[outputs] recirculation = true``: each HRU's percolation, groundwater into the soil and where the soil's
@@ -829,6 +848,9 @@ class Basin:
                        variables=u.variables or None, constituents=u.constituents,
                        report=u.report or None)
         wu.inputs = self._forcing(u, comp)  # after initialize, when a component's inputs are known
+        if u.return_temperature is not None and "temperature" in wu.var:
+            raise ValueError(f"user {u.name}: return_temperature is stated, and its component reports the returned "
+                             f"water's temperature ({wu.var['temperature']}); one or the other")
         if kind(u.withdrawal)[0] == "swmm":  # from a storage unit the site lists in withdrawals (checked once built)
             if u.withdrawal in [x.returns for x in self.cfg.users] + [
                     r for x in self.cfg.utilities for r in [x.get("outfall")] if r]:
@@ -1139,10 +1161,12 @@ class Basin:
                 self._point_add(sp, route, d.loads[(o, pol)], d.outfalls[o])
         if s.temperature is not None:  # the outfalls' water at the stated temperature [A], flooded water's too
             t_c = s.temperature[(self.start + dt.timedelta(days=self.day)).month - 1]
-            for o, route in into:
+            for o, route in into:  # the heat, and the water it is for (beside water stated nowhere)
                 L.enter(f"route:{route}:heat_m3C", d.outfalls[o] * t_c)
+                L.enter(f"route:{route}:heat_m3", d.outfalls[o])
             if d.terms["flooding"] and s.flooding and kind(s.flooding)[0] == "swat:point_source":
                 L.enter(f"route:{s.flooding}:heat_m3C", d.terms["flooding"] * t_c)
+                L.enter(f"route:{s.flooding}:heat_m3", d.terms["flooding"])
         if site.map is not None:
             L.enter(k + "recharge:made", float(d.recharge.sum()))
             self._site_recharge.append((site, d))
@@ -1174,7 +1198,8 @@ class Basin:
             return
         if users and settings.get("user") not in users_by_name:
             raise KeyError(f"rule {r.get('name', r['kind'])}: no user {settings.get('user')!r}")
-        need = {"curtailment": "limit", "drawdown_limit": "limit", "dry_mode": "dry_mode"}.get(r["kind"])
+        need = {"curtailment": "limit", "drawdown_limit": "limit", "dry_mode": "dry_mode",
+                "temperature_curtailment": "limit", "temperature_dry_mode": "dry_mode"}.get(r["kind"])
         if users and need and need not in users_by_name[settings["user"]].control_vars:
             raise KeyError(f"rule {r.get('name')}: user {settings['user']!r} takes no {need!r} input")
         if "channel" in settings and self.swat is None:
@@ -1182,6 +1207,12 @@ class Basin:
                              "has no surface model")
         if "cell" in settings and self.mf6 is None:
             raise ValueError(f"rule {r.get('name', r['kind'])}: reads a cell's head, and the run has no [modflow6]")
+        if r["kind"] in R.READS_TEMPERATURE:
+            if self.stream_temperature is None:
+                raise ValueError(f"rule {r.get('name', r['kind'])}: reads reach temperature, which the run computes "
+                                 "only with [outputs] temperature = true")
+            if settings.get("channel") not in self.stream_temperature.R.channels:
+                raise KeyError(f"rule {r.get('name', r['kind'])}: channel {settings.get('channel')!r} not in SWAT+")
         if "cell" in settings and self.mf6 is not None:
             self.mf6.node(*settings["cell"])  # the cell is checked now, not on the first day it's read
         self.rules.append(R.Rule(r.get("name", r["kind"]), fn, settings))
@@ -2519,9 +2550,11 @@ class Basin:
             volumes = dict(zip(self.sw.names(LK.VOLUME), self.sw.get(LK.VOLUME)))
         flows = dict(zip(self.sw.names(S.QOUT), q)) if self.sw is not None else {}
         sites = {f"{name}:{k}": v for name, st in getattr(self, "_site_state", {}).items() for k, v in st.items()}
+        temps = dict(self.stream_temperature.temperature) if self.stream_temperature is not None else None
         return R.State(day=self.day, flows=flows, head_at=head_at,
                        memory=self.rule_memory, volumes=volumes, pools=self.pools,
-                       capacities={n: t.capacity for n, t in self.transfers.items()}, sites=sites)
+                       capacities={n: t.capacity for n, t in self.transfers.items()}, sites=sites,
+                       temperatures=temps)
 
     def step(self):
         d = self.day
@@ -2557,8 +2590,11 @@ class Basin:
         self._point_kg, self._point_m3 = {}, {}  # species -> point source route -> the reported kg and its water
         self._site_point = {}  # SWAT+ constituent -> point source route -> the sites' kg into it today (loads)
         self._land_kg = {}  # species -> land route -> kg onto the fields today
+        month = (self.start + dt.timedelta(days=d)).month
         for u, wu in self.users:
             use = wu.advance_day(d)
+            if u.return_temperature is not None and use.returned > 0:  # stated in the config [A]
+                use.return_temperature = u.return_temperature[month - 1]
             self._uses[u.name] = use
             k = f"user:{u.name}:"
             L.enter(k + "withdrawal", use.withdrawal)
@@ -2609,11 +2645,15 @@ class Basin:
                     rt.request(route, vol)
                     if not is_return:
                         continue
+                    # heat, m3 C, for the stream temperature, and the water it is for: a route may also carry water
+                    # with no stated temperature (another user's, a site's, a plant's), which the stream takes apart
                     if held is not None:
-                        if held["heat"] is not None:  # heat, m3 C, for the stream temperature
+                        if held["heat"] is not None:
                             L.enter(f"route:{route}:heat_m3C", held["heat"])
+                            L.enter(f"route:{route}:heat_m3", vol)
                     elif use.return_temperature is not None:
                         L.enter(f"route:{route}:heat_m3C", vol * use.return_temperature)
+                        L.enter(f"route:{route}:heat_m3", vol)
         today = self.start + dt.timedelta(days=d)
         for chain in self.utilities.values():  # what each system asks of its sources (chain.py)
             for route, vol in chain.plan(L, today, self.utilities).items():
@@ -2624,6 +2664,10 @@ class Basin:
         for chain in self.utilities.values():  # yesterday's plant outflow, less reuse, and septic water and leaks
             for route, vol in chain.release(L).items():
                 rt.request(route, vol)
+            out = L.today(f"utility:{chain.name}:outfall")
+            if chain.temperature is not None and out > 0:  # the plant's outflow at its stated temperature [A]
+                L.enter(f"route:{chain.outfall}:heat_m3C", out * chain.temperature[month - 1])
+                L.enter(f"route:{chain.outfall}:heat_m3", out)
         for chain in self.utilities.values():  # and their mass (chain.py, mass_release)
             if self._system_species:
                 self._systems_release(L, chain, today)
@@ -2668,7 +2712,13 @@ class Basin:
         if self._land_cfg and self.transport:
             self._land_hold(L)
 
-        # 6. outputs and checks
+        # 6. stream temperature, after MODFLOW 6: the day's reach heat balance from the values in memory
+        if self.stream_temperature is not None:
+            self.stream_temperature.day(L, today)
+            for c in self.out_channels:
+                self.series[f"temperature:{c}"].append(self.stream_temperature.temperature[c])
+
+        # 7. outputs and checks
         q = self.sw.get(S.QOUT) if self._ch_index or self._nexus else None  # a project of HRUs only has no channels
         for c, i in self._ch_index.items():
             self.series[f"flow:{c}"].append(float(q[i]))
@@ -3456,6 +3506,7 @@ class Basin:
             **({"routing_fix": self.cfg.routing_fix} if self.cfg.routing_fix is not None else {}),
             **({"sites": sites} if sites else {}),
             **({"hru_water": self.hru_water.state()} if getattr(self, "hru_water", None) is not None else {}),
+            **({"temperature": self.stream_temperature.state()} if self.stream_temperature is not None else {}),
         }))
 
     # ---------- outputs ----------
@@ -3544,6 +3595,17 @@ class Basin:
             self.hru_water.write(out / HRU_FILE)
         if getattr(self, "river_floors", None):
             self._write_stage_floors(out / "stage_floor.csv")
+        if self.stream_temperature is not None:  # every channel's outflow temperature, each day (temperature.py)
+            from .temperature import DEFAULTED_SHARE, write_defaulted
+            from .temperature import write as write_temperature
+            result = self.stream_temperature.result()
+            write_temperature(result, out / "temperature.csv")
+            # where returned water with no stated temperature, at the ground's [A], is most of a reach's water
+            write_defaulted(result["defaulted"], out / "temperature_defaulted.csv")
+            summary["temperature_defaulted"] = {
+                "share_over": DEFAULTED_SHARE, "reach_days": len(result["defaulted"]),
+                "reaches": sorted({r[1] for r in result["defaulted"]}),
+                "unstated_point_sources": sorted(self.stream_temperature.unstated)}
         (out / "summary.json").write_text(json.dumps(summary, indent=2))
         return out
 

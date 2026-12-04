@@ -13,6 +13,13 @@ Built-in rules (``[[rules]]`` in an example's config):
     kind = "drawdown_limit"   user, cell [layer, row, col] or [layer, icell2d] (DISV), head_min (m),
                               limit (m3 s-1, default 0)
                               cap the user's withdrawal the day after the head in that cell was below head_min
+    kind = "temperature_dry_mode"     user, channel, above (C)
+                              run the user dry the day after the channel's outflow was warmer than ``above``
+    kind = "temperature_curtailment"  user, channel, above (C), limit (m3 s-1, default 0)
+                              cap the user's withdrawal the day after the channel's outflow was warmer than ``above``
+
+The temperature rules read the reach heat balance computed during the run (temperature.Stepper), so they need
+``[outputs] temperature = true``; a study's own rule reads it with ``state.temperature(channel, rule)``.
 
 Operating rules (docs/design.md, "Operating rules for systems and reservoirs"); a transfer's rate is 0 on a day no
 rule sets it, and a reservoir's pool is its normal volume (``pool`` m3, or SWAT+'s principal spillway volume):
@@ -57,11 +64,24 @@ class State:
     capacities: dict[str, float] = field(default_factory=dict)  # transfer -> its capacity, m3 s-1
     sites: dict[str, float] = field(default_factory=dict)  # "<site>:outfall:<o>", ":flooding" (m3 yesterday),
     #                                                         ":storage:<unit>" (depth, m, at the end of yesterday)
+    temperatures: dict[str, float] | None = None  # channel -> outflow temperature, C, yesterday (temperature.Stepper);
+    #                                               None when the run doesn't compute stream temperature
 
     def flow(self, channel: str, rule: str) -> float:
         if channel not in self.flows:
             raise KeyError(f"{rule}: channel {channel!r} not in SWAT+")
         return self.flows[channel]
+
+    def temperature(self, channel: str, rule: str) -> float:
+        """A channel's outflow temperature yesterday, C, from the reach heat balance during the run."""
+        if self.temperatures is None:
+            raise KeyError(f"{rule}: reads reach temperature, which the run computes only with [outputs] "
+                           "temperature = true")
+        if channel not in self.temperatures:
+            if self.day == 0:
+                raise KeyError(f"{rule}: no reach temperature before the first day")
+            raise KeyError(f"{rule}: channel {channel!r} not in SWAT+")
+        return self.temperatures[channel]
 
     def site(self, key: str, rule: str) -> float:
         """A SWMM site's state at the end of yesterday: ``"<site>:outfall:<o>"`` and ``"<site>:flooding"`` (m3 over
@@ -98,6 +118,19 @@ def drawdown_limit(state: State, *, user: str, cell, head_min: float, limit: flo
         return {}
     h = state.head_at(tuple(cell))
     return {user: {"limit": float(limit)}} if h < head_min else {}
+
+
+def temperature_dry_mode(state: State, *, user: str, channel: str, above: float):
+    if state.day == 0:
+        return {}
+    return {user: {"dry_mode": 1.0}} if state.temperature(channel, "temperature_dry_mode") > above else {}
+
+
+def temperature_curtailment(state: State, *, user: str, channel: str, above: float, limit: float = 0.0):
+    if state.day == 0:
+        return {}
+    t = state.temperature(channel, "temperature_curtailment")
+    return {user: {"limit": float(limit)}} if t > above else {}
 
 
 DAY = 86400.0
@@ -143,7 +176,9 @@ def restriction(state: State, *, utility: str, stages: list):
 
 
 BUILT_IN = {"curtailment": curtailment, "dry_mode": dry_mode, "drawdown_limit": drawdown_limit,
+            "temperature_dry_mode": temperature_dry_mode, "temperature_curtailment": temperature_curtailment,
             "pumped_storage": pumped_storage, "release": release, "restriction": restriction}
+READS_TEMPERATURE = {"temperature_dry_mode", "temperature_curtailment"}  # need the reach heat balance in the run
 TARGET = {"pumped_storage": "transfer", "release": "transfer", "restriction": "utility"}  # what else a rule acts on
 
 

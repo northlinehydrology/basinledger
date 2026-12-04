@@ -102,8 +102,9 @@ The order is today's, with absent components skipped:
 5. sites;
 6. the surface model;
 7. MODFLOW 6;
-8. outputs;
-9. the ledger's checks.
+8. stream temperature (`[outputs] temperature = true`): the reach heat balance from the day's values in memory;
+9. outputs;
+10. the ledger's checks.
 
 A link's lag (the exchange applied the next day, groundwater into the soil the next day) is a property of this order.
 Keeping it fixed means each lag is written once in design.md and doesn't depend on which models a run has.

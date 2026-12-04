@@ -47,9 +47,10 @@ class Ledger:
         else:
             col.append(float(value))
 
-    def today(self, account: str) -> float:
+    def today(self, account: str, default: float = 0.0) -> float:
+        """The account's entry today, or ``default`` if it has none yet."""
         col = self.rows.get(account, [])
-        return col[-1] if len(col) > self.days else 0.0
+        return col[-1] if len(col) > self.days else default
 
     def close_day(self):
         bad = []
