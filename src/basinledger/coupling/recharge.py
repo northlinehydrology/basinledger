@@ -19,6 +19,15 @@ Both are read through swatplus-bmi after the day, and the cells' rates go into t
 source's, sent differs from made, and the difference is booked as ``recharge:by_the_map``: water the map added
 (positive) or couldn't place (negative). The area check (``[recharge] area_rtol``, 1e-6 unless the example turns it
 off with ``area_check = false`` and says why) holds it to a tolerance.
+
+**A delay between the soil's bottom and the water table** (``[recharge.delay]``, off unless set; ``RechargeDelay``).
+Without it, no time passes between the two: water out of the bottom of SWAT+'s profile is MODFLOW 6's recharge the
+same day. With it, each cell's recharge passes through a linear store first, its outflow the store over ``tau``
+(days, per cell), solved exactly over the day. Only the surface model's recharge is delayed: groundwater the soil
+didn't take (it is at the water table already) and a nested site's infiltration and seepage go straight in [A]. The
+store is booked in the ledger (``recharge:delay:released``, ``recharge:delay:store_change``, and
+``recharge:delay:in_store`` at the end of each day), so ``recharge:sent`` = released + the store's change, and the
+water in transit is in a restart's state.
 """
 
 from __future__ import annotations
@@ -38,11 +47,112 @@ SOURCES = {"aquifer": RECHARGE, "hru": PERCOLATION}
 AQUIFER_RTOL = 1e-5
 
 
+class RechargeDelay:
+    """A linear store per cell between the bottom of the soil profile and the water table.
+
+    dS/dt = i - S / tau, with the day's inflow i at a constant rate over the day, solved exactly over one day:
+
+        S1 = S0 e^(-1/tau) + I tau (1 - e^(-1/tau))       (I the day's inflow, m3; tau in days)
+        released = S0 + I - S1                             (the day's outflow, m3: the integral of S / tau)
+
+    so the store's water balance closes each day to rounding, and released is never negative when the inflow isn't.
+    tau = 0 passes the day's inflow straight through. To a steady annual cycle of inflow the store keeps
+    1 / sqrt(1 + (w tau)^2) of the swing and lags it by atan(w tau) / w, w = 2 pi / 365.25 d: 89% and 27.7 d at
+    tau = 30 d (docs/design.md, A delay between the soil and the water table).
+
+    ``tau``: days per cell (reduced node), the configured value times any calibration multiplier. ``store``: m3 per
+    cell at the start (a restart's), else empty. ``start``: what the run's first day began with, m3 (carried through
+    restarts for the summary)."""
+
+    def __init__(self, tau: np.ndarray, store: np.ndarray | None = None, start: float | None = None):
+        tau = np.asarray(tau, float)
+        if not np.all(np.isfinite(tau)) or np.any(tau < 0):
+            raise ValueError("[recharge.delay] tau must be finite and at least 0 days in every cell")
+        self.tau = tau
+        x = np.divide(1.0, tau, out=np.full_like(tau, np.inf), where=tau > 0)
+        self.keep = np.exp(-x)                                           # e^(-1/tau); 0 where tau = 0
+        self.take = np.where(tau > 0, -tau * np.expm1(-x), 0.0)          # tau (1 - e^(-1/tau)), each day's inflow kept
+        self.store = np.zeros_like(tau) if store is None else np.asarray(store, float).copy()
+        if self.store.shape != tau.shape:
+            raise ValueError(f"[recharge.delay] a saved store of {self.store.shape[0]} cells; the grid has "
+                             f"{tau.shape[0]}")
+        self.start = float(np.sum(self.store)) if start is None else float(start)
+        self.released = self.change = 0.0
+
+    def step(self, inflow: np.ndarray) -> np.ndarray:
+        """One day: ``inflow`` m3 per cell in, the store updated, and the m3 per cell released returned."""
+        inflow = np.asarray(inflow, float)
+        before = self.store
+        after = before * self.keep + inflow * self.take
+        out = before + inflow - after
+        self.store = after
+        self.released = float(np.sum(out))
+        self.change = float(np.sum(after) - np.sum(before))
+        return out
+
+    def in_store(self) -> float:
+        return float(np.sum(self.store))
+
+    def state(self) -> dict:
+        return {"store": self.store.copy(), "start": self.start}
+
+
+def delay_tau(spec: dict, n_cells: int, node_of, mapped: np.ndarray, multipliers: dict | None = None) -> np.ndarray:
+    """Each cell's tau, days, from ``[recharge.delay]`` (config.py's ``_recharge_delay``): one value for every cell, a
+    value per zone (``zones``, a CSV of cells and zone), or a value per cell (``map``, a CSV of cells and tau_days);
+    cells as the recharge map gives them (mapping.py). Every cell the recharge map reaches (``mapped``, nodes) needs
+    a tau. ``multipliers``: calibration's, ``all`` or a zone's (``zone=<id>``), each multiplying its cells' tau."""
+    import csv
+    from ..mapping import cell_node
+    multipliers = multipliers or {}
+    tau = np.full(n_cells, np.nan)
+    zone = None
+    if spec.get("map") is not None:
+        with open(spec["map"], newline="") as f:
+            for r in csv.DictReader(f):
+                tau[cell_node(r, node_of, "[recharge.delay] map")] = float(r["tau_days"])
+    elif spec.get("zones") is not None:
+        values = spec["tau_days"]
+        zone = np.full(n_cells, None, dtype=object)
+        with open(spec["zones"], newline="") as f:
+            for r in csv.DictReader(f):
+                z = str(r["zone"])
+                if z not in values:
+                    raise ValueError(f"[recharge.delay] zones: zone {z!r} has no tau_days (zones given: "
+                                     f"{sorted(values)})")
+                n = cell_node(r, node_of, "[recharge.delay] zones")
+                zone[n], tau[n] = z, float(values[z])
+        unused = set(values) - {z for z in zone if z is not None}
+        if unused:
+            raise ValueError(f"[recharge.delay] tau_days for zones {sorted(unused)}, which no cell is in")
+    else:
+        tau[:] = float(spec["tau_days"])
+    for where, m in multipliers.items():
+        if where == "all":
+            tau = tau * m
+        elif where.startswith("zone="):
+            if zone is None:
+                raise ValueError(f"a recharge delay parameter for {where} needs [recharge.delay] zones")
+            z = where.removeprefix("zone=")
+            if not np.any(zone == z):
+                raise ValueError(f"a recharge delay parameter for {where}: no cells in zone {z!r}")
+            tau = np.where(zone == z, tau * m, tau)
+        else:
+            raise ValueError(f"a recharge delay parameter's target is delay.tau:all or delay.tau:zone=<id>, not "
+                             f"delay.tau:{where}")
+    missing = np.unique(mapped)[np.isnan(tau[np.unique(mapped)])]
+    if len(missing):
+        raise ValueError(f"[recharge.delay]: {len(missing)} cells the recharge map reaches have no tau (first, node "
+                         f"{int(missing[0])})")
+    return np.nan_to_num(tau, nan=0.0)  # cells no recharge reaches: nothing to hold
+
+
 class RechargeLink:
     def __init__(self, swat, mf6: Modflow6, amap: AreaMap, package: str = "rch", source_area: np.ndarray | None = None,
-                 var: str = RECHARGE):
+                 var: str = RECHARGE, delay: RechargeDelay | None = None):
         self.swat, self.mf6, self.map, self.package, self.var = swat, mf6, amap, package, var
         self.source_area = amap.mapped_area() if source_area is None else np.asarray(source_area, float)
+        self.delay = delay
         self.made = 0.0
         grid = swat.get_var_grid(var)
         self._buf = np.empty(swat.get_grid_size(grid), dtype=np.float32)
@@ -63,12 +173,18 @@ class RechargeLink:
         if not getattr(self, "_checked", False):
             self.check_package()
             self._checked = True
-        cells = self.map.to_cells(rate, self.mf6.cell_area)
+        cells = self._through_delay(self.map.to_cells(rate, self.mf6.cell_area))
         if extra is not None:
             cells = cells + np.asarray(extra, float) / self.mf6.cell_area
         self.mf6.set_recharge(self.package, cells)
         self.made = float(np.sum(rate * self.source_area))  # what the surface model made, one day
         return self.map.volume(rate)  # one day
+
+    def _through_delay(self, cells: np.ndarray) -> np.ndarray:
+        """The day's recharge per cell (m d-1) through the delay's store, if there is one: what it releases."""
+        if self.delay is None:
+            return cells
+        return self.delay.step(cells * self.mf6.cell_area) / self.mf6.cell_area
 
     def hold(self, extra: np.ndarray | None = None) -> float:
         """At MODFLOW 6's own steps (round D): read the day's recharge and add it to the step's, held until
@@ -76,7 +192,7 @@ class RechargeLink:
         self.swat.get_value(self.var, self._buf)
         rate = self._buf.astype(np.float64) * DAY
         self.rate = rate
-        cells = self.map.to_cells(rate, self.mf6.cell_area)
+        cells = self._through_delay(self.map.to_cells(rate, self.mf6.cell_area))
         if extra is not None:
             cells = cells + np.asarray(extra, float) / self.mf6.cell_area
         self.held = cells if getattr(self, "held", None) is None else self.held + cells
