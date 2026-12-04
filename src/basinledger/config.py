@@ -508,8 +508,19 @@ def _user(path: Path, base: Path, u: dict) -> UserConfig:
         withdrawal=u["withdrawal"], returns=u["return"],
         variables=u.get("variables", {}), constituents=u.get("constituents"), forcing=u.get("forcing"),
         inputs=u.get("inputs", {}), report=u.get("report", {}), phases=phases,
-        return_temperature=stated_temperature(f"{path}: user {u.get('name')!r} return_temperature",
-                                              u.get("return_temperature")))
+        return_temperature=_return_temperature(path, u))
+
+
+def _return_temperature(path: Path, u: dict) -> list | None:
+    """A user's stated return temperature: only for a return to a SWAT+ point source, the one route whose heat reaches
+    a stream (a sewer's water leaves at its plant's temperature, a site's at the site's)."""
+    where = f"{path}: user {u.get('name')!r} return_temperature"
+    t = stated_temperature(where, u.get("return_temperature"))
+    if t is not None and not str(u.get("return", "")).startswith("swat:point_source:"):
+        raise ValueError(f"{where}: stated for a return to {u.get('return')!r}; only a return to a SWAT+ point source "
+                         "carries its heat to a stream (a sewer's water takes its plant's temperature, a utility's "
+                         "temperature)")
+    return t
 
 
 def _cell(path: Path, where: str, cell) -> tuple[int, ...]:

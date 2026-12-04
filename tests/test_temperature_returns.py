@@ -223,3 +223,23 @@ def test_a_stated_temperature_beside_a_reported_one_is_refused(tmp_path):
     cfg = _users_alone(tmp_path, return_temperature=[12.0] * 12)
     with pytest.raises(ValueError, match="user plant: return_temperature is stated, and its component reports"):
         Basin(cfg, run="stated-twice", days=2)
+
+
+def test_a_stated_temperature_that_reaches_no_stream_is_refused():
+    """A user's return_temperature and a utility's temperature are for water into a SWAT+ point source; on a return to
+    a sewer, the ground or a ledger-only outfall they would be booked and never read, so they are refused."""
+    from pathlib import Path
+
+    from basinledger.chain import UtilityChain
+    from basinledger.config import _return_temperature
+    p = Path("basin.toml")
+    assert _return_temperature(p, {"name": "mill", "return": "swat:point_source:mill",
+                                   "return_temperature": 14.0}) == [14.0] * 12
+    assert _return_temperature(p, {"name": "mill", "return": "utility:city"}) is None
+    for ret in ("utility:city", "ground:field", "outfall:creek"):
+        with pytest.raises(ValueError, match=f"user 'mill' return_temperature: stated for a return to '{ret}'"):
+            _return_temperature(p, {"name": "mill", "return": ret, "return_temperature": 14.0})
+    city = {"name": "city", "sources": [{"route": "well:pw1", "share": 1.0}], "temperature": 12.0}
+    assert UtilityChain.from_config({**city, "outfall": "swat:point_source:wwtp"}, p).temperature == [12.0] * 12
+    with pytest.raises(ValueError, match="utility city: temperature is stated for an outfall to 'outfall:river'"):
+        UtilityChain.from_config({**city, "outfall": "outfall:river"}, p)
