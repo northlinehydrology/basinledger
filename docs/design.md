@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 3, 2026, release 0.29.0). Built and tested on synthetic examples:
+Status (Dec 4, 2026, release 0.30.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -40,7 +40,9 @@ Status (Dec 3, 2026, release 0.29.0). Built and tested on synthetic examples:
 - water systems with customers (towns as systems): customers by class, sources by share or priority with reuse,
   shortfall and next-day returns (Water systems with customers);
 - scenarios from a shared warm-up, and restarts;
-- stream temperature as a reach heat balance, with users' returns carrying their heat;
+- stream temperature as a reach heat balance, during the run each day from the models' values in memory, rules
+  reading it; returns at their stated temperatures, returned water with none at the ground's [A], and the reach-days
+  where that default is most of a reach's water reported (Stream temperature during the run);
 - water quality: groundwater transport (MODFLOW 6 GWT) with each species' mass in the ledger, and users' intake
   concentrations from the aquifer; nitrate and soluble phosphorus across every SWAT+-MODFLOW 6 link with decay and
   sorption (Water quality across links, stage 2; a user's returned loads still to come); dispersion with or without
@@ -1497,7 +1499,7 @@ in at the transfer hydrograph's temperature, and it mixes HRU water yields in mm
   surface and lateral water reaches the channels its HRUs route to, weighted by their share of its area [A]. Until Dec
   2, 2026 (fixed in 0.28.0) the names were built (`cha{id:03d}`, `"rtu" + name[3:]`), which fit only 3-digit projects.
 
-### Stream temperature during the run (round T1, Andrew, Dec 3, 2026)
+### Stream temperature during the run (round T1, Andrew, Dec 3, 2026; released in 0.30.0)
 
 The power design (round T1) needs a reach's temperature each day, to derate a thermal plant the next day, and rules
 need it to cut a user or run it dry above a temperature standard. Air temperature can't stand in: it can't tell a
@@ -1579,8 +1581,10 @@ cold, groundwater-fed reach from a warm, slow one. So the heat balance moved int
   - *Overrides* (Andrew, Dec 4: "option 2 with overrides and the report"). Any return can state its own temperature,
     C, one value or 12 monthly: a user `return_temperature` (for a component that reports none; beside one that does,
     refused at start-up), a site `temperature` (its SWMM outfalls' water and its flooding), a utility `temperature`
-    (its plant's outflow). Each books its heat with the water it is for. A wastewater plant should state its
-    effluent's temperature: monthly operating records usually hold it.
+    (its plant's outflow). Each books its heat with the water it is for. A user's or a utility's is refused where its
+    water reaches no stream (a return or outfall that isn't a SWAT+ point source: a sewer's water leaves at its
+    plant's temperature). A wastewater plant should state its effluent's temperature: monthly operating records
+    usually hold it.
   - *The report.* Each run with stream temperature writes `temperature_defaulted.csv`: the reach-days where returned
     water at the ground's temperature is more than half the reach's water, with the share; `summary.json`'s
     `temperature_defaulted` counts them and names the reaches and the point sources with unstated water. These are

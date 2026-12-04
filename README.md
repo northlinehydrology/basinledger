@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.29.0).** Built and tested:
+**Status: early (0.30.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -177,6 +177,8 @@ Examples:
 Still to come ([docs/design.md](docs/design.md)):
 
 - SWAT+ built on the NextGen hydrofabric, for water quality on the same catchments;
+- power and the grid: PyPSA dispatch through a pypsa-bmi wrapper, thermal plants as water users, and a grid slot
+  linking campuses' electricity to plants' water (proposed: [docs/power-and-grid.md](docs/power-and-grid.md));
 - AORC forcing;
 - USGS groundwater levels as observations;
 - a placed footprint's land converted on its online date (it is in place from the run's first day: needs an HRU's

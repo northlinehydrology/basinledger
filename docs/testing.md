@@ -98,7 +98,7 @@ not the basin.
 | restarts | | | yes (bit for bit) | | | |
 | weather into SWAT+'s records | yes (series, changes, grid to gages) | | yes (Osu_1hru: the files' run from their own records, first days in the run's files, changes read back from the first day, cases from a warm-up) | | | |
 | scenarios from a shared warm-up | | | yes (G5) | | | study |
-| stream temperature | yes (energy closes) | | yes (G4) | energy | | study |
+| stream temperature | yes (energy closes; a return at its stated temperature, returned water with none at the ground's; a value that isn't a finite number refused, naming the reach and the day; a stated return temperature beside a reported one refused) | yes (the reaches' heat paired every day; each return's heat booked with its water) | yes (G4; during the run on the two-way and surface examples, 730 days; restarts; temperature rules; the reach-days where the ground's temperature decides) | energy; the after-run module on the printed files (to their rounding) | | study |
 | whole-basin balance | | | yes (G3) | | | study |
 | NextGen replay | yes | yes | yes | | | Plaster Creek |
 | groundwater transport: mass ledger, intake from a well | yes (builder, Ogata and Banks) | yes | yes (coupled two-way, restarts) | Ogata and Banks; uniform steady state | start-up checks | |

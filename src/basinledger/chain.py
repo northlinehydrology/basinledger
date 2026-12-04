@@ -172,6 +172,16 @@ def _customers(system: str, c: dict, base: Path | None) -> Customers:
                      _qualities(f"{where} septic_effluent", c.get("septic_effluent", {}), base, (TAP,)))
 
 
+def _plant_temperature(name: str, c: dict) -> list | None:
+    """A utility's stated plant outflow temperature: only for an outfall to a SWAT+ point source, where its heat
+    reaches a stream."""
+    t = stated_temperature(f"utility {name}: temperature", c.get("temperature"))
+    if t is not None and not str(c.get("outfall", "")).startswith("swat:point_source:"):
+        raise ValueError(f"utility {name}: temperature is stated for an outfall to {c.get('outfall')!r}; only an "
+                         "outfall to a SWAT+ point source carries its heat to a stream")
+    return t
+
+
 @dataclass
 class UtilityChain:
     name: str
@@ -277,7 +287,7 @@ class UtilityChain:
                    effluent=_qualities(f"utility {name}: effluent", c.get("effluent", {}), base, (SEWER,)),
                    septic_effluent=_qualities(f"utility {name}: septic_effluent", c.get("septic_effluent", {}), base,
                                               (TAP,)),
-                   temperature=stated_temperature(f"utility {name}: temperature", c.get("temperature")))
+                   temperature=_plant_temperature(name, c))
 
     # ---------- routes ----------
     def routes(self) -> list[str]:
