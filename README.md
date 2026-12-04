@@ -177,6 +177,8 @@ Examples:
 Still to come ([docs/design.md](docs/design.md)):
 
 - SWAT+ built on the NextGen hydrofabric, for water quality on the same catchments;
+- power and the grid: PyPSA dispatch through a pypsa-bmi wrapper, thermal plants as water users, and a grid slot
+  linking campuses' electricity to plants' water (proposed: [docs/power-and-grid.md](docs/power-and-grid.md));
 - AORC forcing;
 - USGS groundwater levels as observations;
 - a placed footprint's land converted on its online date (it is in place from the run's first day: needs an HRU's

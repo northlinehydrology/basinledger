@@ -33,6 +33,11 @@
   finite stops the day, naming the reach and the date (Python's `max()` had passed a NaN inflow by as a finite
   temperature); NaN heat booked for water, and a station with no days to average for groundwater's temperature, are
   refused.
+- Docs: the power and grid design note (docs/power-and-grid.md, proposed, nothing built): PyPSA through a pypsa-bmi
+  rolling-window dispatch wrapper, a thermal plant as a water user, a grid slot with two-pass users, and a heat ledger
+  tying grid electricity, rejected heat and evaporation (#61). Prior art (docs/prior-art.md): SWATGenX, a SWAT+ fork
+  calling MODFLOW 6, and how Basin Ledger differs; Basin Ledger's row brought up to date; Bailey et al. 2025 cited by
+  its GMD publication (#14).
 
 ## 0.29.0 (2026-12-03)
 
