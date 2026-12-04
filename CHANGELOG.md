@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.30.0 (2026-12-04)
+
+- Stream temperature during the run (docs/design.md, "Stream temperature during the run"; round T1): with
+  `[outputs] temperature = true` the reach heat balance runs each day after MODFLOW 6, from the models' values in
+  memory rather than SWAT+'s printed files, so rules can read it. Each reach's heat terms are booked and paired in the
+  ledger (`temperature:reaches:{in,exchanged,floor,out}_J`), each output channel gets a `temperature:<c>` series,
+  `temperature.csv` is written, and restarts carry it. `temperature.reach_day` is the one day of every reach, shared by
+  the stepper and the after-run `stream_temperature(run)`; over 730 days the two agree to the printed files' rounding.
+  New rules `temperature_dry_mode` and `temperature_curtailment` act on a user the day after a channel's outflow was
+  warmer than `above` (C); a study's own rule reads `state.temperature(channel, rule)`.
+- swatplus-bmi 0.20.0 required (from 0.18.0): the stepper reads its HRU runoff, lateral flow and snowmelt. The
+  darwin-arm64 references were recorded again on its build, every column identical to the byte.
+- Returned water with no stated temperature at the ground's temperature [A] (docs/design.md, "Returned water with no
+  stated temperature"). Until now heat was booked by point source and only for returns with a stated temperature, so
+  a channel with a stated and an unstated return (the surface example's mill beside the city's plant) read NaN heat
+  and both mixed at the runoff's temperature, dropping the stated heat; a point source carrying both counted the
+  unstated water at 0 C. Each heat booking now books the water it is for (`route:<p>:heat_m3`, a new ledger column in
+  the 17 references whose returns book heat; every other column unchanged), the stated heat is kept whole, and the rest
+  enters at the temperature groundwater takes. Each point source with unstated water is named once
+  (`UnstatedReturnTemperature`).
+- Stated return temperatures, one value or 12 monthly (C): a user's `return_temperature`, for a component that
+  reports none (beside one that does, refused); a utility's `temperature`, its plant's outflow; and a site's
+  `temperature`, as before. Each is refused where its water reaches no stream (a user returning to anything but a
+  SWAT+ point source, a plant whose outfall isn't one). Wastewater plants should state theirs.
+- The report of where the default decides: each run with stream temperature writes `temperature_defaulted.csv`, the
+  reach-days where returned water at the ground's temperature is more than half the reach's water, with the share,
+  and `summary.json`'s `temperature_defaulted` counts them and names the reaches and point sources. On the surface
+  example, cha01 on 599 of 730 days, the city stating no temperature. A possible later change, effluent at a
+  weeks-lagged air temperature floored at the ground's, is written down with its trigger (docs/ideas.md, 10).
+- Nothing that isn't a number is carried: a source, flow, weather value, outflow temperature or heat term that isn't
+  finite stops the day, naming the reach and the date (Python's `max()` had passed a NaN inflow by as a finite
+  temperature); NaN heat booked for water, and a station with no days to average for groundwater's temperature, are
+  refused.
+
 ## 0.29.0 (2026-12-03)
 
 - Several SWMM sites in a run (docs/design.md, "Several sites, each in a process of its own"): each `[[sites]]` entry
