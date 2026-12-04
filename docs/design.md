@@ -1531,7 +1531,8 @@ cold, groundwater-fed reach from a warm, slow one. So the heat balance moved int
   `:exchanged_J`, `:floor_J` and `:out_J` (J relative to 0 C) and paired: in + exchanged + floor = out. The stepper
   also refuses a day on which any one reach's terms don't close.
 - **Outputs.** `temperature.csv` (every channel, each day, C) and `temperature:<c>` in `series.csv` for the output
-  channels.
+  channels; `temperature_defaulted.csv`, the reach-days where returned water at the ground's
+  temperature is more than half the reach's water (Returned water with no stated temperature, below).
 - **Rules.** `State.temperatures` holds yesterday's outflow temperature of each channel; `state.temperature(c, rule)`
   reads it. Built in: `temperature_dry_mode` (user, channel, above, C) and `temperature_curtailment` (user, channel,
   above, limit). A temperature rule in a run without `[outputs] temperature = true` is refused at start-up.
@@ -1575,6 +1576,26 @@ cold, groundwater-fed reach from a warm, slow one. So the heat balance moved int
     northern winter is near 8 to 12 C, not a near-freezing stream's. The ground's is stable and needs no other water.
     It misses effluent's seasonal swing (warmer in summer); a long-lagged air temperature floored at the ground's
     would follow it, with more [A]. Stating the plant's or user's temperature is the fix where it matters.
+  - *Overrides* (Andrew, Dec 4: "option 2 with overrides and the report"). Any return can state its own temperature,
+    C, one value or 12 monthly: a user `return_temperature` (for a component that reports none; beside one that does,
+    refused at start-up), a site `temperature` (its SWMM outfalls' water and its flooding), a utility `temperature`
+    (its plant's outflow). Each books its heat with the water it is for. A wastewater plant should state its
+    effluent's temperature: monthly operating records usually hold it.
+  - *The report.* Each run with stream temperature writes `temperature_defaulted.csv`: the reach-days where returned
+    water at the ground's temperature is more than half the reach's water, with the share; `summary.json`'s
+    `temperature_defaulted` counts them and names the reaches and the point sources with unstated water. These are
+    where the default decides the answer. The surface example's city states none: cha01 is listed on 599 of 730 days
+    (2010-03-14 at 0.9997).
+  - *A possible later change, option 3 (not built; Andrew, Dec 4: "Make a note though incase we have to move to 3 once
+    we see how this all works for real").* For a wastewater plant's outflow with no stated temperature: the air
+    temperature lagged by weeks (a 30- to 60-day mean, as a sewer and plant damp and delay the season), floored at the
+    ground's. Effluent follows the season, warmer in summer, but never falls toward a winter stream's. The case it
+    answers is 2010-03-14 on the surface example: 181 m3 of wastewater and 0.06 m3 of runoff in cha01, where whatever
+    the effluent's temperature is, the reach's is. Decide after real studies. The trigger: measured effluent
+    temperatures (plant operating records, discharge monitoring reports) that differ from the ground's by more than a
+    set amount, say 3 C, in winter months, or that swing through the year more than the ground's allows, at plants
+    whose reaches the report lists. Until then the ground's temperature stands, with the report showing where it
+    matters.
   - *Nothing that isn't a number is carried.* `reach_day` refuses, naming the reach and the day, any source volume or
     temperature, flow or weather value, outflow temperature or heat term that isn't finite (`max()` and `min()` pass
     a NaN by silently: a NaN inflow gave a finite, meaningless temperature). Heat booked as NaN for water (a user

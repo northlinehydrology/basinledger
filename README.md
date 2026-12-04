@@ -98,8 +98,9 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   series per gage from a CSV, gridded data mapped to gages, and a scenario's change (wetter, drier, warmer; monthly
   factors and shifts);
 - stream temperature as a reach heat balance, with groundwater inflow and users' returns at their own temperatures
-  (returned water with none stated, as a utility plant's, at the ground's temperature [A]), computed during the run each day from the
-  models' values in memory (swatplus-bmi 0.20.0), so rules can read it; a value that isn't a number stops the run;
+  (returned water with none stated at the ground's temperature [A]; a user, site or utility can state its own, and
+  each run lists the reach-days where the default is most of a reach's water), computed during the run each day from
+  the models' values in memory (swatplus-bmi 0.20.0), so rules can read it; a value that isn't a number stops the run;
 - groundwater transport (MODFLOW 6 GWT): each species' mass in the ledger every day, and a user's intake
   concentration from the aquifer at its well; nitrate and soluble phosphorus carried with the water through every
   link between SWAT+ and MODFLOW 6 (SWAT+'s leached mass into the aquifer HRU by HRU, the aquifer's concentration

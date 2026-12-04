@@ -13,6 +13,7 @@ import datetime as dt
 import math
 import warnings
 
+import numpy as np
 import pytest
 
 import basinledger.temperature as T
@@ -161,3 +162,64 @@ def test_groundwater_needs_a_temperature(tmp_path, monkeypatch):
         T._station_files(tmp_path, reaches(), T.Coefficients())
     _, t_gw, _ = T._station_files(tmp_path, reaches(), T.Coefficients(gw_temperature=10.0))
     assert t_gw == {ST: 10.0}
+
+
+# ---------- stated temperatures (overrides) and the report ----------
+
+def test_a_stated_temperature_is_one_value_or_twelve():
+    assert T.stated_temperature("x", None) is None
+    assert T.stated_temperature("x", 14) == [14.0] * 12
+    months = [9, 9, 10, 12, 15, 18, 20, 21, 19, 16, 13, 10]
+    assert T.stated_temperature("x", months) == [float(m) for m in months]
+    for bad in ([1, 2], "warm", True, math.nan, 150.0, [10] * 11 + ["x"]):
+        with pytest.raises(ValueError, match="x: the returned water's temperature in C"):
+            T.stated_temperature("x", bad)
+
+
+def test_the_report_lists_where_the_default_decides():
+    """Reach-days where returned water at the ground's temperature is more than half the reach's water."""
+    res = {"cha01": ({"unstated_m3": 181.1, "volume_m3": 181.2}, []),
+           "cha02": ({"unstated_m3": 40.0, "volume_m3": 100.0}, []),
+           "cha03": ({"unstated_m3": 0.0, "volume_m3": 0.0}, [])}
+    rows = T.defaulted("2010-03-14", res)
+    assert rows == [["2010-03-14", "cha01", 181.1, 181.2, pytest.approx(181.1 / 181.2)]]
+    got = day(returns_of(ledger(none={"delivered": 5.0e6})))[0]
+    assert got["unstated_m3"] == 5.0e6 and T.defaulted(D, {"cha01": (got, [])})[0][4] > 0.5
+    assert day(returns_of(ledger(hot=HOT)))[0]["unstated_m3"] == 0.0
+
+
+def _users_alone(tmp_path, **user):
+    from basinledger import config as C
+    from conftest import ROOT
+    cfg = C.load(ROOT / "examples" / "synthetic" / "users_alone.toml")
+    cfg.run_folder = tmp_path
+    for k, v in user.items():
+        setattr(cfg.users[0], k, v)
+    return cfg
+
+
+def test_a_user_states_its_return_temperature(tmp_path):
+    """A component that reports no temperature: the config's, by month, booked with the water it is for."""
+    from basinledger.driver import Basin
+    cfg = _users_alone(tmp_path)
+    b = Basin(cfg, run="stated-user", days=40)
+    try:
+        u, wu = b.users[0]
+        wu.var.pop("temperature")  # as a component with none
+        u.return_temperature = T.stated_temperature("t", [5.0, 7.0] + [10.0] * 10)
+        b.run()
+        t = b.ledger.table()
+    finally:
+        b.finalize()
+    ret = t["user:plant:return"]
+    heat, water = t["route:outfall:creek:heat_m3C"], t["route:outfall:creek:heat_m3"]
+    assert (ret > 0).all()
+    np.testing.assert_allclose(water, ret, rtol=1e-12)
+    np.testing.assert_allclose(heat, ret * np.array([5.0] * 31 + [7.0] * 9), rtol=1e-12)
+
+
+def test_a_stated_temperature_beside_a_reported_one_is_refused(tmp_path):
+    from basinledger.driver import Basin
+    cfg = _users_alone(tmp_path, return_temperature=[12.0] * 12)
+    with pytest.raises(ValueError, match="user plant: return_temperature is stated, and its component reports"):
+        Basin(cfg, run="stated-twice", days=2)

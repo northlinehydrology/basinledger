@@ -843,6 +843,9 @@ class Basin:
                        variables=u.variables or None, constituents=u.constituents,
                        report=u.report or None)
         wu.inputs = self._forcing(u, comp)  # after initialize, when a component's inputs are known
+        if u.return_temperature is not None and "temperature" in wu.var:
+            raise ValueError(f"user {u.name}: return_temperature is stated, and its component reports the returned "
+                             f"water's temperature ({wu.var['temperature']}); one or the other")
         if kind(u.withdrawal)[0] == "swmm":  # from a storage unit the site lists in withdrawals (checked once built)
             if u.withdrawal in [x.returns for x in self.cfg.users] + [
                     r for x in self.cfg.utilities for r in [x.get("outfall")] if r]:
@@ -2582,8 +2585,11 @@ class Basin:
         self._point_kg, self._point_m3 = {}, {}  # species -> point source route -> the reported kg and its water
         self._site_point = {}  # SWAT+ constituent -> point source route -> the sites' kg into it today (loads)
         self._land_kg = {}  # species -> land route -> kg onto the fields today
+        month = (self.start + dt.timedelta(days=d)).month
         for u, wu in self.users:
             use = wu.advance_day(d)
+            if u.return_temperature is not None and use.returned > 0:  # stated in the config [A]
+                use.return_temperature = u.return_temperature[month - 1]
             self._uses[u.name] = use
             k = f"user:{u.name}:"
             L.enter(k + "withdrawal", use.withdrawal)
@@ -2653,6 +2659,10 @@ class Basin:
         for chain in self.utilities.values():  # yesterday's plant outflow, less reuse, and septic water and leaks
             for route, vol in chain.release(L).items():
                 rt.request(route, vol)
+            out = L.today(f"utility:{chain.name}:outfall")
+            if chain.temperature is not None and out > 0:  # the plant's outflow at its stated temperature [A]
+                L.enter(f"route:{chain.outfall}:heat_m3C", out * chain.temperature[month - 1])
+                L.enter(f"route:{chain.outfall}:heat_m3", out)
         for chain in self.utilities.values():  # and their mass (chain.py, mass_release)
             if self._system_species:
                 self._systems_release(L, chain, today)
@@ -3530,8 +3540,16 @@ class Basin:
         if getattr(self, "river_floors", None):
             self._write_stage_floors(out / "stage_floor.csv")
         if self.stream_temperature is not None:  # every channel's outflow temperature, each day (temperature.py)
+            from .temperature import DEFAULTED_SHARE, write_defaulted
             from .temperature import write as write_temperature
-            write_temperature(self.stream_temperature.result(), out / "temperature.csv")
+            result = self.stream_temperature.result()
+            write_temperature(result, out / "temperature.csv")
+            # where returned water with no stated temperature, at the ground's [A], is most of a reach's water
+            write_defaulted(result["defaulted"], out / "temperature_defaulted.csv")
+            summary["temperature_defaulted"] = {
+                "share_over": DEFAULTED_SHARE, "reach_days": len(result["defaulted"]),
+                "reaches": sorted({r[1] for r in result["defaulted"]}),
+                "unstated_point_sources": sorted(self.stream_temperature.unstated)}
         (out / "summary.json").write_text(json.dumps(summary, indent=2))
         return out
 

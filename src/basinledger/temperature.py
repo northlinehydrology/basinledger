@@ -339,6 +339,45 @@ def _lagged(tave_on, d: dt.date, n: int) -> float:
 SOURCES = ("upstream", "lakes", "surface", "lateral", "snowmelt", "groundwater", "returns")
 
 
+def stated_temperature(where: str, v) -> list[float] | None:
+    """A temperature stated in the config for returned water, C: one value, or 12 monthly values (January first).
+    Returns the 12 months, or None when none is stated."""
+    if v is None:
+        return None
+    months = [v] if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+    if not isinstance(months, list) or len(months) not in (1, 12) or not all(
+            isinstance(t, (int, float)) and not isinstance(t, bool) and math.isfinite(t) and -5 <= t <= 100
+            for t in months):
+        raise ValueError(f"{where}: the returned water's temperature in C: one value or 12 monthly values, each "
+                         f"between -5 and 100; got {v!r}")
+    return [float(t) for t in months] * (12 if len(months) == 1 else 1)
+
+
+DEFAULTED_SHARE = 0.5  # the report lists reach-days where returned water at the ground's temperature is over this
+
+
+def defaulted(d, res: dict) -> list[list]:
+    """The day's reaches where returned water with no stated temperature (at the ground's [A]) is more than half the
+    reach's water: [date, channel, that water m3, the reach's water m3, share]. Where these are, the default decides
+    the reach's temperature."""
+    out = []
+    for c, (r, _) in res.items():
+        v = r.get("unstated_m3", 0.0)
+        if v > 0 and r["volume_m3"] > 0 and v / r["volume_m3"] > DEFAULTED_SHARE:
+            out.append([str(d), c, v, r["volume_m3"], v / r["volume_m3"]])
+    return out
+
+
+def write_defaulted(rows: list, path: str | Path):
+    """temperature_defaulted.csv: the reach-days where returned water at the ground's temperature [A] is more than
+    half the reach's water (``defaulted``), with the share."""
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["date", "channel", "defaulted_m3", "reach_m3", "share"])
+        for d, c, v, tot, share in rows:
+            w.writerow([d, c, f"{v:.6g}", f"{tot:.6g}", f"{share:.4f}"])
+
+
 class UnstatedReturnTemperature(UserWarning):
     """Water returned through a point source with no stated temperature: it enters the reach at the reach's [A]."""
 
@@ -393,8 +432,9 @@ def reach_day(R: Reaches, coef: Coefficients, d: dt.date, weather: dict, tave_on
     water returned through point sources, the heat stated for it and the water that heat is for; the rest takes the
     ground's temperature, groundwater's ``t_gw`` [A].
 
-    Returns {channel: (heat balance, [(m3, C) per source in ``SOURCES`` order])}. Raises ValueError, naming the reach
-    and the day, where an input, the temperature or a heat term isn't a finite number."""
+    Returns {channel: (heat balance, [(m3, C) per source in ``SOURCES`` order])}, the heat balance carrying
+    ``unstated_m3``, the returned water at the ground's temperature. Raises ValueError, naming the reach and the day,
+    where an input, the temperature or a heat term isn't a finite number."""
     out = {}
     temp_today = {}
     for c in R.links.order:
@@ -455,6 +495,7 @@ def reach_day(R: Reaches, coef: Coefficients, d: dt.date, weather: dict, tave_on
                              f"{w['hmd']!r}, wind {w['wnd']!r} m/s, solar {w['slr']!r} MJ/m2, inflow {flow[c][0]!r} "
                              f"and outflow {flow[c][1]!r} m3/s); the stream temperature stops here rather than carry "
                              "it")
+        r["unstated_m3"] = v_ret - v_stated  # returned water at the ground's temperature [A], for the report
         temp_today[c] = r["t_out"]
         out[c] = (r, parts)
     return out
@@ -531,6 +572,7 @@ def stream_temperature(run: str | Path, coef: Coefficients | None = None) -> dic
 
     T = np.zeros((len(dates), len(chans)))
     S = np.zeros_like(T)
+    rows_defaulted = []
     src = {k: np.zeros_like(T) for k in SOURCES}
     heat = {k: np.zeros_like(T) for k in HEAT}
     col = {c: j for j, c in enumerate(chans)}
@@ -538,6 +580,7 @@ def stream_temperature(run: str | Path, coef: Coefficients | None = None) -> dic
         res = reach_day(R, coef, d, {n: st["days"][d] for n, st in stations.items()}, tave_on, t_gw_of, lat,
                         {c: (v["flo_in"], v["flo_out"]) for c, v in cha[d].items()}, lsu[d], ledger[d],
                         seep_made.get(d - dt.timedelta(days=1), {}), returns.get(d, {}))
+        rows_defaulted += defaulted(d.isoformat(), res)
         for c, (r, parts) in res.items():
             j = col[c]
             T[i, j] = r["t_out"]
@@ -547,7 +590,7 @@ def stream_temperature(run: str | Path, coef: Coefficients | None = None) -> dic
             for k in heat:
                 heat[k][i, j] = r[k]
     return {"dates": [d.isoformat() for d in dates], "channels": chans, "temperature": T, "swat_ch_temp": S,
-            "sources": src, "heat": heat, "groundwater_temperature": t_gw_of}
+            "sources": src, "heat": heat, "groundwater_temperature": t_gw_of, "defaulted": rows_defaulted}
 
 
 LSU_COLUMNS = ("precip", "snofall", "snomlt", "surq_gen", "latq")  # what the heat balance reads of lsunit_wb, mm
@@ -641,6 +684,7 @@ class Stepper:
             self.temperature = dict(saved["temperature"])
             self.rows = [list(r) for r in saved["rows"]]
             self.unstated = set(saved.get("unstated", ()))  # point sources already warned of
+            self.defaulted = [list(r) for r in saved.get("defaulted", [])]
         else:  # the days before the run, from the gage files, for the lags on the first days
             self.history = {}
             for st, w in stations.items():
@@ -651,6 +695,7 @@ class Stepper:
             self.temperature = {}
             self.rows = []
             self.unstated = set()
+            self.defaulted = []  # reach-days where the ground's temperature decides (``defaulted``)
         self.n_lag = n_lag
 
     def declare(self, L):
@@ -698,6 +743,7 @@ class Stepper:
         self.seep_before = {c: L.today(f"exchange:{c}:seepage") for c in R.channels}
         self.temperature = {c: res[c][0]["t_out"] for c in R.channels}
         self.rows.append([d.isoformat(), *(self.temperature[c] for c in R.channels)])
+        self.defaulted += defaulted(d.isoformat(), res)
         for st, h in self.history.items():  # only the lags' days are kept
             for old in [x for x in h if (d - x).days >= self.n_lag - 1]:
                 del h[old]
@@ -706,11 +752,11 @@ class Stepper:
     def state(self) -> dict:
         return {"history": {st: {x.isoformat(): t for x, t in h.items()} for st, h in self.history.items()},
                 "seepage": self.seep_before, "temperature": self.temperature, "rows": self.rows,
-                "unstated": sorted(self.unstated)}
+                "unstated": sorted(self.unstated), "defaulted": self.defaulted}
 
     def result(self) -> dict:
         """The run's temperatures so far, as ``stream_temperature`` gives them (dates, channels, temperature)."""
-        return {"dates": [r[0] for r in self.rows], "channels": self.R.channels,
+        return {"dates": [r[0] for r in self.rows], "channels": self.R.channels, "defaulted": self.defaulted,
                 "temperature": np.array([r[1:] for r in self.rows], float).reshape(len(self.rows),
                                                                                    len(self.R.channels))}
 

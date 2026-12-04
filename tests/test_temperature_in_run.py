@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import json
 import math
+import warnings
 from decimal import Decimal
 
 import numpy as np
@@ -294,5 +296,50 @@ def test_a_reach_that_is_not_a_number_stops_the_run(swatplus, monkeypatch):
         assert len(st.rows) == 5 and st.rows[-1][0] < bad_day.isoformat()
         assert all(math.isfinite(v) for v in st.temperature.values())
         assert all(math.isfinite(v) for r in st.rows for v in r[1:])
+    finally:
+        b.finalize()
+
+
+def test_the_report_lists_where_the_ground_temperature_decides(parity):
+    """temperature_defaulted.csv: the reach-days where returned water with no stated temperature, at the ground's
+    [A], is more than half the reach's water. On the surface example the city's wastewater is nearly all of cha01's
+    water on dry days (2010-03-14: 181 m3 against 0.06 m3 of runoff); the after-run module reports the same days."""
+    if parity["example"] != "surface.toml":
+        pytest.skip("no returns without a temperature in this example")
+    tag = parity["tag"]
+    with open(RUNS / tag / "outputs" / "temperature_defaulted.csv", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert rows and all(float(r["share"]) > 0.5 and r["channel"] == "cha01" for r in rows)
+    by_day = {r["date"]: float(r["share"]) for r in rows}
+    assert by_day["2010-03-14"] > 0.99
+    after = {r[0] for r in parity["after"]["defaulted"]}
+    near = {r["date"] for r in rows if abs(float(r["share"]) - 0.5) > 1e-3}  # away from the line the rounding moves
+    assert near <= after
+    summary = json.loads((RUNS / tag / "outputs" / "summary.json").read_text())["temperature_defaulted"]
+    assert summary["reach_days"] == len(rows) and summary["reaches"] == ["cha01"]
+    assert summary["unstated_point_sources"] == ["wwtp"]
+
+
+def test_a_plant_states_its_outflow_temperature(swatplus):
+    """[[utilities]] temperature: the plant's outflow at its month's temperature, booked with its water; nothing is
+    left to the ground's temperature, so nothing is reported or warned of."""
+    cfg = config("surface.toml")
+    months = [9.0, 9.0, 10.0, 12.0, 15.0, 18.0, 20.0, 21.0, 19.0, 16.0, 13.0, 10.0]
+    cfg.utilities = [dict(u, temperature=months) for u in cfg.utilities]
+    b = Basin(cfg, run="temperature-plant-stated", days=60)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", T.UnstatedReturnTemperature)
+            b.run()
+        t = b.ledger.table()
+        st = b.stream_temperature
+        out = t["utility:city:outfall"]
+        month = np.array([(b.start + dt.timedelta(days=k)).month for k in range(60)])
+        on = out > 0
+        assert on.any()
+        np.testing.assert_allclose(t["route:swat:point_source:wwtp:heat_m3C"][on],
+                                   out[on] * np.array(months)[month[on] - 1], rtol=1e-12)
+        np.testing.assert_allclose(t["route:swat:point_source:wwtp:heat_m3"][on], out[on], rtol=1e-12)
+        assert st.defaulted == [] and st.unstated == set()
     finally:
         b.finalize()

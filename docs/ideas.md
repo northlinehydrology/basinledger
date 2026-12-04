@@ -184,3 +184,16 @@ BMI exists for either.
    5. HMS, mainly as an event comparison against Calvin University's existing Plaster Creek HMS model (to confirm).
 
    Each wrapper would likely be its own repository, like swatplus-bmi, with Basin Ledger using it.
+
+## 10. Effluent temperature as a lagged air temperature (possible later change, Andrew, December 4, 2026)
+
+Returned water with no stated temperature now enters a reach at the ground's temperature, groundwater's [A], and any
+return can state its own (design.md, Stream temperature during the run, Returned water with no stated temperature).
+A possible later change for a wastewater plant's outflow with none stated: the air temperature lagged by weeks (a 30-
+to 60-day mean), floored at the ground's, so the effluent follows the season without falling toward a winter stream's.
+The case: the surface example's cha01 on 2010-03-14, 181 m3 of the city's wastewater against 0.06 m3 of runoff, where
+the effluent's temperature is the reach's. Decide after real studies. The trigger: measured effluent temperatures
+(operating records, discharge monitoring reports) differing from the ground's by more than a set amount, say 3 C, in
+winter, or swinging through the year more than the ground's allows, at plants whose reaches `temperature_defaulted.csv`
+lists.
+
