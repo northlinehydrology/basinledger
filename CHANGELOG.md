@@ -8,8 +8,9 @@
   `kettles`, target the class). A depression whose water table reaches its floor (`floor_m`) takes nothing that day,
   so a channel the aquifer also feeds can't send its water round without end. Booked as `kettles:due`, `:taken`,
   `:sent` and `:flooded`, `kettles:sent` a sender in `recharge:received`; the whole-basin balance takes
-  `channels_to_kettles` out of the channels. Needs swatplus-bmi 0.21.0 (`channel_water__outflow_taken_fraction`, not
-  yet released); refused with transport, salt and replays for now. For the Dowagiac study's 511 kettle outlets.
+  `channels_to_kettles` out of the channels. Refused with transport, salt and replays for now. For the Dowagiac
+  study's 511 kettle outlets.
+- swatplus-bmi 0.21.0 required (from 0.20.0): the kettles set `channel_water__outflow_taken_fraction`.
 
 ## 0.30.0 (2026-12-04)
 
