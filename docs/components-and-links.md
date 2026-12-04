@@ -121,8 +121,9 @@ their meaning.
 | channel flow, depth | SWAT+, NextGen | read | rules, outputs, the exchange's limit |
 | recharge (aquifer or HRU) | SWAT+, NextGen | sends | recharge link |
 | groundwater exchange, soil, reservoirs, HRU irrigation | SWAT+ | both | exchange, groundwater to soil, lakes, irrigation |
+| a share of a channel's outflow | SWAT+ | sends | kettles link (`[kettles]`, swatplus-bmi 0.21.0) |
 | well | MODFLOW 6 | receives a request, reports what it pumped | `well:<n>` |
-| recharge | MODFLOW 6 | receives | recharge link (from the surface model and sites) |
+| recharge | MODFLOW 6 | receives | recharge link (from the surface model, sites and kettles) |
 | heads | MODFLOW 6 | read | rules, outputs |
 | river, SFR, LAK, drains | MODFLOW 6 | both | exchange, lakes, groundwater to soil |
 | outfall, flooding | SWMM site | sends | to any discharge route |

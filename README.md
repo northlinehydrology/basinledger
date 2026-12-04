@@ -80,6 +80,10 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 - riparian groundwater ET at stream cells (`[riparian_et]`, opt-in): an EVT package of Basin Ledger's own on the
   stream cells, its surface the stream bed's top, its daily rate the riparian strip's share of the unmet demand
   SWAT+'s HRUs left (max(0, PET - ET)), beside the groundwater-to-soil link without counting a plant's demand twice;
+- closed depressions (`[kettles]`, opt-in; swatplus-bmi 0.21.0): a share of each kettle channel's outflow taken out of
+  SWAT+'s routing each day and set as recharge on the MODFLOW 6 cells under the depression, the share set per class
+  (0 behaves as filled, 1 as closed) and open to calibration, and a depression whose water table reaches its floor
+  taking nothing that day;
 - swatplus-bmi's fix for SWAT+'s daily Muskingum routing passed through (`[swatplus] routing_fix =
   "muskingum_daily"`; swatplus-bmi 0.18.0), off unless set;
 - conservation across every link: recharge kept on each aquifer's own area, water from outside the models booked as
@@ -393,6 +397,11 @@ cells = "riparian.csv"         #   layer, row, col (or layer, icell2d), surface_
 width_m = 30.0                 #   the strip a side: its share 2 x width_m x length_m / cell area, held to HRU ground
 extinction_depth = 3.0         #   m below the bed; the rate each day the share x max(0, PET - ET) of SWAT+'s HRUs
 
+[kettles]                      # optional: closed depressions whose inflow recharges MODFLOW 6 under them
+depressions = "kettles.csv"    #   channel (the SWAT+ channel the depression's catchment ends in), class, floor_m
+map = "kettle_cells.csv"       #   the footprints: object (the channel), the cell as a [recharge] map, area_m2
+share = { outwash = 1.0, till = 0.5 }  # the share of each class's outflow taken into the ground, 0 to 1
+
 [soil_cover]                   # optional: the soil cover SWAT+'s soil evaporation sees on the HRUs named
 rule = "leaves"                #   "leaves" (leaves + residue) or "swat" (SWAT+'s own, set back: a check)
 land_uses = ["frst_lum"]       #   and/or hrus = ["hru0001"]
@@ -491,6 +500,7 @@ and returns that share the next day. See [docs/design.md](docs/design.md#water-u
 | Soil drain per HRU piece | pieces at one profile bottom share a drain and a whole cell keeps the `drain` rule's; the soil package rewritten in the run's copy, every period, and what it can't carry refused; a bottom below layer 1 clipped and counted; the low piece takes water first and the high one once the head passes its bottom; each piece's water is its drain's in MODFLOW 6's budget and they add to what was sent; the column closes every day; pieces at the cell's land surface are the run as built bit for bit (`drain` and `water_table`); a restart bit for bit with the pieces' totals |
 | Budgets by area | on a two-layer model alone and in coupled runs: each area's budget closes every day, its closure MODFLOW 6's own residual in its cells; a shared face's flow is equal and opposite in the two areas; the areas' terms add up to the model's; the sides are the budget file's face flows; cells in no area are outside; a column of cells, inactive cells left out; overlaps, bad names and forms refused. Channel areas: a column to the area holding more than half of its HRU ground, through routing units and reservoirs; a gage's increment its upstream less the gages above it |
 | Riparian ET | share 0 is the run without it, bit for bit; the take never above the strip's area times SWAT+'s PET - ET, all of it with the head above the bed, none below the extinction depth; libmf6 solves with the rate, surface and depth set in memory; beside the soil drain both flow on the same days, each booked once, the drain sending less up; the column and the whole basin close; an area's budget has it as its own term; a restart bit for bit; the model's own EVT refused on a riparian cell or with the link |
+| Closed depressions | the share taken is the share of the outflow before it, every day, and the depression's cells get all of it in MODFLOW 6's recharge the same day; share 0 is the run without the link, bit for bit; share 1 leaves nothing at the outlet; the heads under the depression rise with the share; the whole basin closes with the water taken out of the channels; with a river loss on the same channel, the loss comes from what the take leaves; a depression at its floor takes nothing; calibration's share replaces the config's |
 | Routing fix | the setting reaches swatplus-bmi's start file and SWAT+ routes a Muskingum channel differently; unset, no start file; refused before swatplus-bmi 0.18.0; a restart against another setting refused, with the same one bit for bit |
 | Restarts and scenarios | saved after a warm-up and carried on, runs match unbroken runs bit for bit; a case with no change matches the baseline |
 | Start-up warnings | soils that start empty, and a warm-up whose soils haven't settled, are warned of, not stopped |
