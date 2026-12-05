@@ -241,9 +241,6 @@ class Basin:
                 S.records_every_year(swat_dir)  # the leached mass is read from SWAT+'s daily records
             if cfg.outputs.get("recirculation"):
                 S.records_every_year(swat_dir)  # each HRU's day, read from SWAT+'s daily records (balance.HruWater)
-            from .coupling.swmm import SEDIMENT, load_pairs
-            if any(x in SEDIMENT for s in cfg.sites for _, x, _, _ in load_pairs(s.loads)):
-                S.records_every_year(swat_dir)  # the sites' sediment's channels, read from SWAT+'s daily records
             problems = S.coupling_problems(swat_dir, two_way=bool(ex))
             if problems:
                 self._problem(ValueError("SWAT+ isn't set up to be coupled:\n- " + "\n- ".join(problems)))
@@ -1206,22 +1203,10 @@ class Basin:
             L.pair(a + "from_sites:kg", passed)
             L.pair(a + "set:kg", a + "from_sites:kg")
             L.pair(a + "set:kg", a + "received:kg", rtol=FLOAT32)
-        # sediment's books in SWAT+'s channels: what SWAT+ reports of each channel the sites' sediment reaches
+        # sediment's books in SWAT+'s channels: each channel the sites' sediment reaches, its budget as SWAT+ reports it
         self._sed_channels = self._site_sediment_channels()
-        self._sed_reads = {}
-        missing = []
-        for c, fields in self._sed_channels.items():
-            for x in fields:
-                for col in ("in", "out", "stor"):
-                    var = f"channel_sd:{x}_{col}"
-                    if not self.sw.has(var):
-                        missing.append(var)
-                        continue
-                    self._sed_reads[(c, x, col)] = (var, list(self.sw.names(var)).index(c))
-        if missing:
-            raise ValueError(f"the sites' sediment into SWAT+'s channels: the installed swatplus-bmi offers no "
-                             f"{', '.join(missing[:3])}{' ...' if len(missing) > 3 else ''} (its reads of "
-                             "channel_sd_day), which the ledger books it by")
+        if self._sed_channels:
+            self._sediment_setup(L)
 
     def _site_loads_check(self, site, L):
         """A site's ``loads``: each mapped pollutant SWMM's, each constituent one SWAT+ takes on a point source and no
@@ -1791,34 +1776,69 @@ class Basin:
                 if x2 == x:
                     L.enter(f"point_source:{p}:{x}:received:kg", float(got[p]))
 
-    def _site_sediment_channels(self) -> dict[str, list[str]]:
-        """The channels the sites' sediment reaches through their point sources, each with the sediment fields
-        (``sed``, size classes) passed into it: the channels whose sediment the ledger books from SWAT+'s day."""
+    # each channel's sediment budget, as SWAT+ reports it (swatplus-bmi 0.22.0; docs/design.md, Sediment's ledger)
+    SED = "channel_water_sed__"
+    # (account, variable, sign): in = what entered (inflow, the bank's erosion), out = what left or stayed (the gain in
+    # storage, deposition on the floodplain and the bed, outflow, seepage, the outflow share, a groundwater loss: the
+    # exchange is reported negative out of the channel, so its loss is the exchange's negative)
+    SED_IN = (("in", "inflow_mass_rate", 1.0), ("bank_erosion", "bank_erosion_mass_rate", 1.0))
+    SED_OUT = (("floodplain_deposition", "floodplain_deposition_mass_rate", 1.0),
+               ("bed_deposition", "bed_deposition_mass_rate", 1.0), ("out", "outflow_mass_rate", 1.0),
+               ("seepage", "seepage_mass_rate", 1.0), ("outflow_taken", "outflow_taken_mass_rate", 1.0),
+               ("groundwater_loss", "groundwater_mass_exchange_rate", -1.0))
+
+    def _site_sediment_channels(self) -> list[str]:
+        """The channels the sites' sediment (``sed`` or a size class) reaches through their point sources: the
+        channels whose sediment budget the ledger books from SWAT+'s day."""
         from .coupling.swmm import SEDIMENT
         dest = dict(self.cfg.point_sources)
-        out: dict[str, list[str]] = {}
-        for p, x in self._site_loads:
-            to = dest.get(p)
-            if x in SEDIMENT and to is not None and not to.startswith("res:"):
-                out.setdefault(to, [])
-                if x not in out[to]:
-                    out[to].append(x)
-        return {c: sorted(xs, key=SEDIMENT.index) for c, xs in sorted(out.items())}
+        return sorted({dest[p] for p, x in self._site_loads
+                       if x in SEDIMENT and p in dest and not dest[p].startswith("res:")})
+
+    def _sediment_setup(self, L):
+        """Each channel's sediment budget declared: what entered paired with the gain in storage and what left, every
+        day, to SWAT+'s 4-byte reals; the bed's erosion booked beside, as reported (SWAT+ 62.0.1 never adds it to the
+        water). The storage the day before: what SWAT+ holds now (its start, or a restart's saved day)."""
+        names = [f"{self.SED}{v}" for _, v, _ in self.SED_IN + self.SED_OUT] + [
+            f"{self.SED}bed_erosion_mass_rate", f"{self.SED}mass"]
+        missing = [v for v in names if not self.sw.has(v)]
+        if missing:
+            raise ValueError(f"the sites' sediment into SWAT+'s channels {self._sed_channels}: the installed "
+                             f"swatplus-bmi offers no {', '.join(missing[:3])}{' ...' if len(missing) > 3 else ''} "
+                             "(a channel's sediment budget, swatplus-bmi 0.22.0), which the ledger books it by")
+        cha = list(self.sw.names(f"{self.SED}mass"))
+        unknown = [c for c in self._sed_channels if c not in cha]
+        if unknown:
+            raise ValueError(f"point sources drain to channels {unknown}, which SWAT+ doesn't have")
+        self._sed_index = np.array([cha.index(c) for c in self._sed_channels])
+        self._sed_mass = self.sw.get(f"{self.SED}mass").astype(np.float64)[self._sed_index]
+        for c in self._sed_channels:
+            k = f"channel:{c}:sed:"
+            L.pair(k + "entered:kg", [k + a + ":kg" for a, _, _ in self.SED_IN])
+            L.pair(k + "entered:kg", [k + "storage_change:kg"] + [k + a + ":kg" for a, _, _ in self.SED_OUT],
+                   rtol=FLOAT32, bound=k + "precision:kg")
 
     def _site_sediment_read(self, L):
-        """SWAT+'s own sediment in each channel the sites' sediment reaches, as SWAT+ booked its day (swatplus-bmi's
-        reads of ``channel_sd_day``, metric tons, booked in kg): what came in (the sites' with the rest), what went
-        out, and what it holds. Booked, not computed: its deposition and scour aren't offered by swatplus-bmi
-        (``channel_sdmorph``), so nothing here closes the channel's sediment (docs/design.md, Sediment's ledger)."""
-        for c, fields in self._sed_channels.items():
-            for x in fields:
-                for col, acct in (("in", "in"), ("out", "out"), ("stor", "storage")):
-                    v = self._sed_reads[(c, x, col)]
-                    t = float(self.sw.get(v[0])[v[1]])
-                    if not np.isfinite(t):
-                        raise ValueError(f"channel {c}: SWAT+ has no daily record of {v[0]} for the day (print.prt's "
-                                         "nyskip years)")
-                    L.enter(f"channel:{c}:{x}:{acct}:kg", t * 1000.0)
+        """Each channel's sediment budget for the day just done, as SWAT+ reports it (kg s-1 over the day, kg),
+        booked, never computed: the storage's change is SWAT+'s storage today less yesterday's."""
+        got = {v: self.sw.get(f"{self.SED}{v}").astype(np.float64)[self._sed_index]
+               for _, v, _ in self.SED_IN + self.SED_OUT}
+        bed = self.sw.get(f"{self.SED}bed_erosion_mass_rate").astype(np.float64)[self._sed_index]
+        mass = self.sw.get(f"{self.SED}mass").astype(np.float64)[self._sed_index]
+        for i, c in enumerate(self._sed_channels):
+            k = f"channel:{c}:sed:"
+            terms = {a: sign * got[v][i] * DAY for a, v, sign in self.SED_IN + self.SED_OUT}
+            if not all(np.isfinite(x) for x in terms.values()) or not np.isfinite(mass[i]):
+                raise ValueError(f"channel {c}: SWAT+'s sediment budget isn't a number on day {self.day}")
+            for a, x in terms.items():
+                L.enter(k + a + ":kg", float(x))
+            L.enter(k + "entered:kg", float(sum(terms[a] for a, _, _ in self.SED_IN)))
+            L.enter(k + "storage:kg", float(mass[i]))
+            L.enter(k + "storage_change:kg", float(mass[i] - self._sed_mass[i]))
+            L.enter(k + "bed_erosion_reported:kg", float(bed[i] * DAY))   # beside: not in SWAT+'s water
+            # SWAT+'s 4-byte reals: the storage's last places, on each side of the change
+            L.enter(k + "precision:kg", FLOAT32 * float(abs(mass[i]) + abs(self._sed_mass[i])))
+        self._sed_mass = mass
 
     def _point_add(self, sp: str, route: str, kg: float, m3: float):
         self._point_kg.setdefault(sp, {})[route] = self._point_kg.get(sp, {}).get(route, 0.0) + kg

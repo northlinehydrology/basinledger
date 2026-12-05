@@ -34,10 +34,12 @@
   refused as no load (SWAT+ 62.0.1 replaces it); a constituent the installed swatplus-bmi doesn't set is refused
   with the release that does. Users' and systems' returns reach a point source only through a `[transport]`
   species, which the new fields aren't, so they're unchanged.
-- Sediment's ledger line: each channel the sites' sediment reaches is booked from SWAT+'s day as SWAT+ reports it
-  (`channel:<c>:<x>:in:kg`, `:out:kg`, `:storage:kg`, from swatplus-bmi's `channel_sd` reads), never computed. Its
-  deposition and scour aren't offered by swatplus-bmi, so the channel's sediment isn't closed. SWAT+ then makes its
-  daily records from the first year (`nyskip` 0, printing only).
+- Sediment's ledger line: each channel the sites' sediment reaches books its sediment budget as SWAT+ reports it
+  (swatplus-bmi 0.22.0's `channel_water_sed__*`), never computed, and closes every day: what entered
+  (`channel:<c>:sed:in:kg`, `:bank_erosion:kg`) paired with the gain in storage (`:storage_change:kg`, from
+  `:storage:kg`) and what left (`:floodplain_deposition:kg`, `:bed_deposition:kg`, `:out:kg`, `:seepage:kg`,
+  `:outflow_taken:kg`, `:groundwater_loss:kg`), to SWAT+'s 4-byte reals. The bed's erosion is booked beside
+  (`:bed_erosion_reported:kg`): SWAT+ 62.0.1 reports it but never adds it to the water.
 - A site's land handed from SWAT+ to SWMM on a date (`[[sites]] from`; docs/design.md, "A dated handover of a site's
   land"; swatplus-bmi 0.22.0's `land_surface__area`): SWAT+'s land until then, the study's own scenario table
   (`hru_fr_update`) taking it out of the HRUs that morning, checked at start-up in the table's files and on the day

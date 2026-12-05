@@ -154,8 +154,8 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   a site's nitrate and soluble phosphorus go into SWAT+'s point sources without transport too (`loads`), and, with
   swatplus-bmi 0.22.0, the rest of the point source's record: sediment and its size classes, organic N and P,
   ammonium, nitrite, chlorophyll a, CBOD and dissolved oxygen, one SWMM pollutant as several (TSS as sediment and its
-  size classes), the sediment's channel booked from SWAT+'s day (in, out, held; not closed, since swatplus-bmi
-  doesn't offer its deposition and scour). A site's land can be handed over on a date (`from`): SWAT+'s until then,
+  size classes), and the sediment's channel closing its budget as SWAT+ reports it (in, the bank's erosion, deposition,
+  out, seepage, storage) every day. A site's land can be handed over on a date (`from`): SWAT+'s until then,
   the study's own scenario table taking it out of the HRUs that morning, held to the footprint on the day, the water
   SWAT+ held on it booked, and SWMM run from then (swatplus-bmi 0.22.0; docs/design.md, A dated handover of a site's
   land). CSDMS's

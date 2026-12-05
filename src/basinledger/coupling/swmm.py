@@ -90,7 +90,7 @@ sites' footprints on one HRU must fit within its area.
 a list (TSS as sediment and its size classes); each day that share of each outfall's load on a ``swat:point_source:``
 route goes into SWAT+ with its water. Each outfall's load is paired with what went on and what didn't; each point
 source's constituent with the sites' loads on it, and with what SWAT+'s point source carried. Sediment is booked in
-each channel it reaches as SWAT+ reports it (in, out, held), never computed. It is for a constituent no
+each channel it reaches, its budget as SWAT+ reports it closing every day, never computed. It is for a constituent no
 ``[transport]`` species carries: where one does, ``species`` passes the site's mass with the transport's, and ``loads``
 on that constituent is refused, so no point source's load is set twice.
 

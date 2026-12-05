@@ -130,14 +130,14 @@ def test_the_rest_of_the_record_needs_swatplus_bmi_0_22(swatplus, monkeypatch, x
     assert no_workers_left()
 
 
-def test_sediment_books_need_swatplus_bmis_channel_reads(swatplus_022, monkeypatch):
-    """The sites' sediment is booked in its channel from swatplus-bmi's reads of channel_sd_day; without them, refused
-    by name rather than left unbooked."""
+def test_sediment_books_need_swatplus_bmis_channel_budget(swatplus_022, monkeypatch):
+    """The sites' sediment is booked in its channel from swatplus-bmi's sediment budget; without it, refused by name
+    rather than left unbooked."""
     from basinledger.coupling import swatplus as S
     has = S.Swat.has
-    monkeypatch.setattr(S.Swat, "has", lambda self, v: False if v.startswith("channel_sd:") else has(self, v))
-    with pytest.raises(ValueError, match=r"the sites' sediment into SWAT\+'s channels: the installed swatplus-bmi "
-                                         r"offers no channel_sd:sed_in, channel_sd:sed_out, channel_sd:sed_stor"):
+    monkeypatch.setattr(S.Swat, "has", lambda self, v: False if v.startswith("channel_water_sed__") else has(self, v))
+    with pytest.raises(ValueError, match=r"the sites' sediment into SWAT\+'s channels \['cha01'\]: the installed "
+                                         r"swatplus-bmi offers no channel_water_sed__inflow_mass_rate"):
         run(with_loads(TSS="sed"), 1)
     assert no_workers_left()
 
@@ -249,33 +249,33 @@ def test_every_field_reaches_its_point_source_the_same_day(swatplus_022, loads):
     assert no_workers_left()
 
 
-def test_sediment_enters_the_channel_the_same_day_and_is_booked(swatplus_022, tmp_path):
+SED_TERMS = ("in", "bank_erosion", "floodplain_deposition", "bed_deposition", "out", "seepage", "outflow_taken",
+             "groundwater_loss")
+
+
+def test_sediment_enters_the_channel_the_same_day_and_closes(swatplus_022):
     """The sites' sediment reaches the channel the same day: cha01's sediment in, against a run without loads (the
     water identical, so the land's sediment too), is higher by what the point source carried, to SWAT+'s 4-byte reals.
-    The channel's sediment is booked as SWAT+ reports it (in, out, held), never computed."""
-    import shutil
-
-    from basinledger.coupling import swatplus as S
-    project = tmp_path / "Osu_1hru"   # SWAT+'s records from the first year in both runs, as a sediment run has them
-    shutil.copytree(swatplus_022 / "Osu_1hru", project)
-    S.records_every_year(project)
-    base = _channel_sed_in(with_loads(load(swat_project=project)), 30, "sed-plain")
-    loaded = run(with_loads(load(swat_project=project), TSS=["sed", {"constituent": "sil", "share": 0.6}]), 30,
-                 "sed-loaded")
-    t = loaded.ledger.table()
+    The channel's budget, as SWAT+ reports it, closes every day: what entered (inflow, the bank's erosion) is the gain
+    in storage and what left (deposition on the floodplain and the bed, outflow, seepage, the outflow share, a
+    groundwater loss); the bed's erosion is beside it, as reported."""
+    base = _channel_sed_in(with_loads(), 30, "sed-plain")
+    t = run(with_loads(TSS=["sed", {"constituent": "sil", "share": 0.6}]), 30, "sed-loaded").ledger.table()
     got = t["point_source:east:sed:received:kg"]
     assert got.sum() > 1.0
-    # booked from SWAT+'s day, in kg (its metric tons x 1000), for the channel the sediment reaches
-    for x in ("sed", "sil"):
-        for acct in ("in", "out", "storage"):
-            assert f"channel:cha01:{x}:{acct}:kg" in t, (x, acct)
-    # the land's sediment is the same in both runs (no water changed), so cha01 took in the point source's on its day
-    np.testing.assert_allclose(t["channel:cha01:sed:in:kg"] - base, got, rtol=1e-5, atol=1e-3)
-    assert (t["channel:cha01:sed:out:kg"] >= 0).all() and (t["channel:cha01:sed:storage:kg"] >= 0).all()
+    k = "channel:cha01:sed:"
+    np.testing.assert_allclose(t[k + "in:kg"] - base, got, rtol=1e-5, atol=1e-3)
+    entered = t[k + "in:kg"] + t[k + "bank_erosion:kg"]
+    left = t[k + "storage_change:kg"] + sum(t[k + a + ":kg"] for a in SED_TERMS[2:])
+    np.testing.assert_allclose(entered, left, rtol=1e-6, atol=1e-3 + 1e-6 * t[k + "storage:kg"].max())
+    np.testing.assert_array_equal(t[k + "entered:kg"], entered)
+    assert k + "bed_erosion_reported:kg" in t
+    assert (t[k + "out:kg"] > 0).any() and (t[k + "storage:kg"] >= 0).all()
+    assert not any(c.startswith("channel:cha01:sil") for c in t)
 
 
 def _channel_sed_in(cfg, days, name) -> np.ndarray:
-    """cha01's sediment in each day of a run, kg, read from swatplus-bmi after each day (channel_sd:sed_in, t)."""
+    """cha01's sediment in each day of a run, kg, read from swatplus-bmi after each day."""
     import warnings
 
     from basinledger.driver import Basin
@@ -283,11 +283,12 @@ def _channel_sed_in(cfg, days, name) -> np.ndarray:
         warnings.simplefilter("ignore")
         b = Basin(cfg, run=name, days=days)
     out = []
+    var = "channel_water_sed__inflow_mass_rate"
     try:
-        i = list(b.sw.names("channel_sd:sed_in")).index("cha01")
+        i = list(b.sw.names(var)).index("cha01")
         for _ in range(days):
             b.step()
-            out.append(float(b.sw.get("channel_sd:sed_in")[i]) * 1000.0)
+            out.append(float(b.sw.get(var)[i]) * 86400.0)
     finally:
         b.finalize()
     return np.array(out)

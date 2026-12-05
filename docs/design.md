@@ -681,15 +681,27 @@ built.
   through a `[transport]` species (its MODFLOW 6 transport's species, `no3` and `solp`); sediment, organic N and P and
   the rest aren't species MODFLOW 6 carries, so those routes stay as they were. A user's or system's sediment would
   need a `loads` of its own, as a site's: not asked for yet.
-- **Sediment's ledger (Dec 5, 2026).** The sites' sediment is booked as it passes (each outfall, each point source,
-  what SWAT+'s recall object carried), and then as SWAT+ reports each channel it reaches, from swatplus-bmi's reads of
-  `channel_sd_day` (metric tons, booked in kg): `channel:<c>:<x>:in:kg` (all the channel took in, the sites' with the
-  land's and the upstream channels'), `:out:kg` and `:storage:kg`, for `sed` and each size class passed. Nothing is
-  computed: SWAT+'s deposition and scour are in its channel morphology (`ch_morph`, `channel_sdmorph_day`) and
-  budget (`ch_sed_bud`), which swatplus-bmi doesn't offer, so the ledger can't close a channel's sediment; it books
-  what the models report until it can. SWAT+ makes these records only after `print.prt`'s `nyskip` years, so a run
-  passing sediment sets it to 0 in the run's copy (printing only), and a NaN read stops the run. A point source on a
-  reservoir isn't booked this way.
+- **Sediment's ledger (Dec 5, 2026; closed with swatplus-bmi 0.22.0's budget).** The sites' sediment is booked as it
+  passes (each outfall, each point source, what SWAT+'s recall object carried), and then in each channel it reaches,
+  from the channel's sediment budget as SWAT+ reports it (swatplus-bmi's `channel_water_sed__*`, from `ch_sed_bud`
+  and the channel's and floodplain's stored sediment; kg s-1 over the day, booked in kg):
+
+  | Account (`channel:<c>:sed:`) | What SWAT+ reports |
+  |---|---|
+  | `in:kg` | the day's inflow (the sites' with the land's and the upstream channels') |
+  | `bank_erosion:kg` | the bank's erosion |
+  | `floodplain_deposition:kg`, `bed_deposition:kg` | deposited on the floodplain, and the bed load of the bank's erosion |
+  | `out:kg` | the outflow, after the outflow share and a groundwater loss |
+  | `seepage:kg` | what SWAT+'s transmission loss took from the channel's storage |
+  | `outflow_taken:kg`, `groundwater_loss:kg` | what the outflow share and a groundwater loss took (the reported exchange, negative out of the channel, with its sign turned) |
+  | `storage:kg`, `storage_change:kg` | stored in the channel and its floodplain at the day's end, and its change since the day before |
+  | `bed_erosion_reported:kg` | the bed's erosion, beside the balance: SWAT+ 62.0.1 reports it and never adds it to the water |
+
+  Pairs every day: `entered:kg` = `in` + `bank_erosion`, and `entered:kg` = `storage_change` + the six that left, to
+  SWAT+'s 4-byte reals (a bound of their last places on the storage's two days). Nothing is computed: the storage's
+  change is SWAT+'s storage today less yesterday's (its start, or a restart's saved day). Only `sed` has a budget;
+  the size classes passed are booked at the outfall and the point source. A point source on a reservoir isn't
+  booked this way.
 - **Tested** (`tests/test_site_loads.py`): every refusal; the east campus's nitrate and 40% of its phosphorus into its
   point source on cha01 for 40 days, each outfall's load, each link and SWAT+'s carried mass closing every day; two
   campuses' nitrate on one point source; the water identical to the byte with and without loads; loads on transport's
