@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import shutil
+import importlib.util
 import sys
 import warnings
 from pathlib import Path
@@ -27,8 +28,11 @@ from basinledger.driver import Basin  # noqa: E402
 from conftest import RUNS  # noqa: E402
 
 EX = Path(__file__).resolve().parents[1] / "examples" / "synthetic"
-sys.path.insert(0, str(EX))
-import handover as H  # noqa: E402
+# loaded by its path, not by putting examples/synthetic on sys.path: that folder has its own model.py, which would
+# shadow other examples' modules of the same name for the rest of the session (Plaster Creek's model.py)
+_spec = importlib.util.spec_from_file_location("handover", EX / "handover.py")
+H = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(H)
 
 HANDOVER = (H.DATE - dt.date(2010, 1, 1)).days   # day 31, from 0
 
