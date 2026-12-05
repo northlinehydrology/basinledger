@@ -124,6 +124,7 @@ def add_et_leaves_mass(cfg: C.ExampleConfig, ws: Path) -> list[str]:
 
 class Basin:
     areas = area_budget = None  # [budget] areas (budget.py): none without the section, and in a replay (no flow solved)
+    grid = None  # [grid]: the grid slot (grid.GridSlot)
     stream_temperature = None  # [outputs] temperature: the reach heat balance during the run (temperature.Stepper)
     _record_rel = 0.0  # a replay's record precision (replay.Precision.rel): 0 in a run and from a float64 record
 
@@ -149,6 +150,9 @@ class Basin:
         for site in getattr(self, "sites", None) or []:
             with contextlib.suppress(Exception):
                 site.finalize()
+        if getattr(self, "grid", None) is not None:
+            with contextlib.suppress(Exception):
+                self.grid.finalize()
         for name in ("mf6", "swat"):
             model = getattr(self, name, None)
             if model is not None:
@@ -578,6 +582,11 @@ class Basin:
         if users:
             for u in cfg.users:
                 self._part(f"user {u.name}", lambda u=u: self._add_user(u, L))
+        # the grid slot ([grid], grid.py): a PyPSA network between the users who use its electricity and the plants
+        # that make it, its maps checked once the users exist (before a restart replays the plants' days)
+        self.grid = None
+        if cfg.grid is not None:
+            self._part("[grid]", lambda: self._start_grid(cfg, users, saved, restart, L))
         # nested SWMM sites (coupling/swmm.py)
         self.sites = []
         # a restart replays each site through the saved days (docs/design.md, A nested site's mass and heat, part 4)
@@ -913,6 +922,36 @@ class Basin:
             if not (supply == "utility" and back == "utility"):
                 self._held[u.name] = self._held_saved.get(u.name) or {"vol": 0.0, "kg": {}, "heat": None}
                 L.pair(k + "return_due", [k + "return_sent", k + "return_held_gain"])
+
+    def _start_grid(self, cfg, users: bool, saved, restart, L):
+        """The grid slot: every demand user at a bus, every plant user at a generator, every generator at a basin bus
+        mapped or said to use no water (grid.GridSlot). Its links are all through users, so a run without them
+        leaves the grid out."""
+        if not users:
+            warnings.warn("[grid] is left out of a run without its water users: its links are all through them",
+                          EX.TakeoverNote, stacklevel=2)
+            return
+        from .grid import GridSlot
+        self.grid = GridSlot(cfg.grid, self.start, self.days, self.day, self.users, L, self._problem,
+                             saved=(saved or {}).get("grid"), restart=restart)
+
+    def _day_users(self, d: int):
+        """The users in the day's order. Without a grid, as configured. With one: the demand users (any user not
+        mapped to a generator), then the grid's window on their hourly electricity, then the plants with their
+        generation set from its dispatch, and their heat and fuel booked (docs/power-and-grid.md, Day order with a
+        grid). Each user's day is booked by the caller's loop as it is yielded."""
+        if self.grid is None:
+            yield from self.users
+            return
+        plants = {m.name for m in self.grid.plants}
+        for uw in self.users:
+            if uw[0].name not in plants:
+                yield uw
+        self.grid.window(d, self._uses, self.ledger)
+        for uw in self.users:
+            if uw[0].name in plants:
+                yield uw
+        self.grid.after_plants(d, self._uses, self.ledger)
 
     def _footprints(self, cfg, swat_dir):
         """Each nested site's land, taken from SWAT+'s routing in the run's copy (swatplus.replace_land): its HRUs'
@@ -2621,7 +2660,7 @@ class Basin:
         self._site_point = {}  # SWAT+ constituent -> point source route -> the sites' kg into it today (loads)
         self._land_kg = {}  # species -> land route -> kg onto the fields today
         month = (self.start + dt.timedelta(days=d)).month
-        for u, wu in self.users:
+        for u, wu in self._day_users(d):  # with a [grid]: demand users, the grid's window, then plants
             use = wu.advance_day(d)
             if u.return_temperature is not None and use.returned > 0:  # stated in the config [A]
                 use.return_temperature = u.return_temperature[month - 1]
@@ -3551,6 +3590,7 @@ class Basin:
             **({"sites": sites} if sites else {}),
             **({"hru_water": self.hru_water.state()} if getattr(self, "hru_water", None) is not None else {}),
             **({"temperature": self.stream_temperature.state()} if self.stream_temperature is not None else {}),
+            **({"grid": self.grid.state(folder)} if getattr(self, "grid", None) is not None else {}),
         }))
 
     # ---------- outputs ----------
@@ -3660,6 +3700,9 @@ class Basin:
                 "share_over": DEFAULTED_SHARE, "reach_days": len(result["defaulted"]),
                 "reaches": sorted({r[1] for r in result["defaulted"]}),
                 "unstated_point_sources": sorted(self.stream_temperature.unstated)}
+        if getattr(self, "grid", None) is not None:  # each generator's day, and the grid's totals (grid.py)
+            self.grid.write_generators(out / "grid_generators.csv", dates)
+            summary["grid"] = self.grid.summary(self.ledger)
         (out / "summary.json").write_text(json.dumps(summary, indent=2))
         return out
 
@@ -3681,6 +3724,8 @@ class Basin:
         if getattr(self, "recorder", None) is not None:
             steps.append(self.recorder.close)
         steps += [wu.finalize for _, wu in self.users] + [site.finalize for site in self.sites]
+        if getattr(self, "grid", None) is not None:
+            steps.append(self.grid.finalize)
         steps += [m.finalize for m in (self.mf6, self.swat) if m is not None]
         first = None
         for step in steps:
