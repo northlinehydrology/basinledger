@@ -254,6 +254,25 @@ def test_a_restart_carries_the_storages_state_of_charge(tmp_path):
     assert t["grid:storage:charging"].sum() > 0 and t["grid:storage:discharging"].sum() > 0
 
 
+def test_a_restart_on_another_network_is_refused(tmp_path):
+    """The network's state is pypsa-bmi's own (get_state, set_state), which refuses a state of another network."""
+    from basinledger.driver import Basin
+    w = Basin(config(), run="grid-other-warm", days=6)
+    try:
+        w.run(2)
+        w.save(RUNS / "grid-other-state")
+    finally:
+        w.finalize()
+    assert (RUNS / "grid-other-state" / "grid_network.json").exists()
+    n = build_network.build(days=build_network.DAYS)
+    n.add("Generator", "London Gas", bus="London", carrier="gas", p_nom=100.0, efficiency=0.5, marginal_cost=1.0)
+    n.export_to_netcdf(tmp_path / "more.nc")
+    (tmp_path / "more.toml").write_text('network = "more.nc"\n[solver_options]\noutput_flag = false\nthreads = 1\n')
+    other = config(grid={**config().grid, "network": tmp_path / "more.toml"})
+    with pytest.raises(ValueError, match="another network or config"):
+        Basin(other, run="grid-other-restarted", days=6, restart=RUNS / "grid-other-state")
+
+
 def test_a_restart_carries_unit_status(tmp_path):
     cfg = config(grid={"network": network(tmp_path, "uc", committable=("Frankfurt Gas", "Norway Gas")),
                        "basin_buses": ["Frankfurt"], "without_water": ["Frankfurt Wind"]})

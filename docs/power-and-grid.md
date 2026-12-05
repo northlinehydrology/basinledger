@@ -239,7 +239,8 @@ checks the ledger. Plant physics (heat rates, rejected heat and its split into e
 water) is the plant user components' (`GasPlantBmi`, `ThermalPlantBmi`), and the grid's is PyPSA's through
 `pypsa-bmi`. The ties below only convert units to check what the components report; they change no number.
 
-**Install.** `basinledger[grid]` adds `pypsa-bmi>=0.1.1` (and PyPSA, linopy, HiGHS). Without the extra a `[grid]` is
+**Install.** `basinledger[grid]` adds `pypsa-bmi>=0.1.2` (and PyPSA, linopy, HiGHS); 0.1.2's `get_state` and
+`set_state` carry restarts, so pypsa-bmi 0.1.2 is released before the Basin Ledger release that has the slot. Without the extra a `[grid]` is
 refused naming it. Without a `[grid]` every run is as before: the reference runs are identical to the byte.
 
 **Config** (`grid.py`, `config.py`):
@@ -306,9 +307,9 @@ on its return route (held overnight and scaled by the share delivered on a SWAT+
 
 **Restarts** carry the network's hours PyPSA reads before the next window (storage state of charge, unit status and
 dispatch, as many hours as the longest minimum up or down time), the plants' hourly dispatch (to replay them to the
-pause) and their availability, and each generator's days. pypsa-bmi 0.1 has no saved state of its own, so Basin
-Ledger writes the hours into its network and sets its window count; a `save_state`/`load_state` in pypsa-bmi would
-replace that.
+pause) and their availability, and each generator's days. The network's part is pypsa-bmi's own `get_state` and
+`set_state` (pypsa-bmi 0.1.2; `grid_network.json` in the saved folder), which refuses a state of another network or
+config; Basin Ledger doesn't reach into the wrapper.
 
 **Choices made where the note left them open or said [decide]:**
 - `basin_buses` names the basin's buses (required); a generator there with no water use is listed in

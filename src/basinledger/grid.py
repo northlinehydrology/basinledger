@@ -35,8 +35,8 @@ conversions (L(T) over a range, water's density and heat capacity) to check what
 no number.
 
 The plant's per-day dispatch is kept, so a restart replays a plant to the day it carries on from, and the network's
-state at the last hour solved (storage state of charge, unit status and dispatch for minimum up and down times and
-ramp limits) is saved and set back (``state``, ``load``).
+state (storage state of charge, unit status and dispatch for minimum up and down times and ramp limits, the window
+count) is saved and set back through pypsa-bmi's own ``get_state`` and ``set_state`` (``state``, ``load``).
 """
 
 from __future__ import annotations
@@ -111,6 +111,9 @@ def pypsa_bmi():
     except ImportError as e:
         raise ImportError("[grid] needs pypsa-bmi: install Basin Ledger with its grid extra "
                           "(pip install 'basinledger[grid]', or uv sync --extra grid)") from e
+    if not hasattr(PypsaBmi, "get_state"):  # restarts save and set the network's state through it
+        raise ImportError("[grid] needs pypsa-bmi 0.1.2 or later (get_state and set_state): "
+                          "pip install -U 'basinledger[grid]'")
     return PypsaBmi
 
 
@@ -507,68 +510,39 @@ class GridSlot:
                             f"{int(self.gen_bus[i] in self.basin)},{_csv(plant)},{float(di[i])!r},{float(el[i])!r},"
                             f"{float(fu[i])!r},{float(fu[i]) * MMBTU_PER_MWH!r},{float(fu[i]) * self.co2[i]!r}\n")
 
-    def history_rows(self) -> int:
-        """How many hours before a window PyPSA reads: unit commitment's minimum up and down times, one for ramp
-        limits and the storage's state of charge."""
-        n = self.bmi.network
-        h = 1
-        for c in ("Generator", "Link"):
-            df = n.components[c].static
-            if "committable" in df and df["committable"].any():
-                com = df[df["committable"]]
-                h = max(h, int(com[["min_up_time", "min_down_time"]].to_numpy().max()) + 1)
-        return h
-
-    RESULTS = (("Generator", "p"), ("Generator", "status"), ("Link", "p0"), ("Link", "status"),
-               ("StorageUnit", "state_of_charge"))
-
     def state(self, folder: Path) -> dict:
-        """The grid at the pause: the hours before the next window that PyPSA reads, the plants' dispatch so far and
-        yesterday's availability, and each generator's days; arrays to ``grid.npz``, the rest returned."""
-        n = self.bmi.network
-        s = int(self.bmi.get_current_time())
-        h = min(self.history_rows(), s)
-        arrays, frames = {}, {}
-        for comp, attr in self.RESULTS:
-            df = n.components[comp].dynamic[attr]
-            if df.empty or not h:
-                continue
-            frames[f"{comp}.{attr}"] = [str(c) for c in df.columns]
-            arrays[f"net|{comp}.{attr}"] = df.iloc[s - h:s].to_numpy(float)
+        """The grid at the pause: the network's own state (pypsa-bmi's ``get_state``: the window count, storage state
+        of charge, unit status and dispatch, its variables) to ``grid_network.json``, and the plants' dispatch so far,
+        yesterday's availability and each generator's days to ``grid.npz``; the rest returned."""
+        folder = Path(folder)
+        (folder / "grid_network.json").write_text(self.bmi.get_state())
+        arrays = {}
         for name, days in self.dispatch.items():
             arrays[f"dispatch|{name}"] = np.array(days, float).reshape(-1, 24)
         for name, a in self.available.items():
             arrays[f"available|{name}"] = a
         for k, rows in self.by_generator.items():
             arrays[f"by_generator|{k}"] = np.array(rows, float).reshape(-1, len(self.ids["generator"]))
-        np.savez(Path(folder) / "grid.npz", **arrays)
-        return {"hour": s, "history": h, "frames": frames, "unserved_days": self.unserved_days}
+        np.savez(folder / "grid.npz", **arrays)
+        return {"hour": int(self.bmi.get_current_time()), "unserved_days": self.unserved_days}
 
     def load(self, saved: dict, restart: Path):
-        """Set the network back to the saved pause (pypsa-bmi 0.1 has no state of its own to save: the hours PyPSA
-        reads are written into the network, and the wrapper's window count set)."""
-        import pandas as pd
-        b = self.bmi
-        n = b.network
-        s, h = int(saved["hour"]), int(saved["history"])
-        if not hasattr(b, "_k"):
-            raise RuntimeError("this pypsa-bmi has no window count to set back (built for pypsa-bmi 0.1)")
-        with np.load(Path(restart) / "grid.npz") as z:
-            for key, cols in saved["frames"].items():
-                comp, attr = key.split(".")
-                frame = pd.DataFrame(0.0, index=n.snapshots, columns=pd.Index(cols, name="name"))
-                frame.iloc[s - h:s] = z[f"net|{key}"]
-                frame.index.name = "snapshot"
-                n.components[comp].dynamic[attr] = frame
+        """Set the grid back to the saved pause: the network through pypsa-bmi's ``set_state``, which refuses a state
+        of another network or config, and the plants' days."""
+        restart = Path(restart)
+        self.bmi.set_state((restart / "grid_network.json").read_text())
+        s = int(saved["hour"])
+        if self.bmi.get_current_time() != s:
+            raise ValueError(f"the saved grid is at hour {self.bmi.get_current_time():g}, its record at {s}")
+        with np.load(restart / "grid.npz") as z:
             for f in z.files:
                 kind, _, name = f.partition("|")
-                if kind == "dispatch":
+                if kind == "dispatch" and name in self.dispatch:
                     self.dispatch[name] = list(z[f])
                 elif kind == "available":
                     self.available[name] = z[f].copy()
                 elif kind == "by_generator":
                     self.by_generator[name] = list(z[f])
-        b._k = s // int(b.get_time_step())
         self.unserved_days = list(saved.get("unserved_days", []))
         missing = sorted(name for name, days in self.dispatch.items() if len(days) * 24 != s)
         if missing:

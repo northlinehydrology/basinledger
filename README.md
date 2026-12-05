@@ -187,8 +187,8 @@ Examples:
 Still to come ([docs/design.md](docs/design.md)):
 
 - SWAT+ built on the NextGen hydrofabric, for water quality on the same catchments;
-- power and the grid: PyPSA dispatch through a pypsa-bmi wrapper, thermal plants as water users, and a grid slot
-  linking campuses' electricity to plants' water (proposed: [docs/power-and-grid.md](docs/power-and-grid.md));
+- power and the grid, after the grid slot: derating plants from reach flow and temperature (P4), plants outside
+  the basin booked to `offsite:`, water-aware dispatch ([docs/power-and-grid.md](docs/power-and-grid.md));
 - AORC forcing;
 - USGS groundwater levels as observations;
 - a placed footprint's land converted on its online date (it is in place from the run's first day: needs an HRU's
@@ -267,7 +267,7 @@ The extras:
 - **`users`:** the water-user models from `waterledger-models` (`CoolingWaterBmi`);
 - **`nextgen`:** netCDF4, for reading NextGen runs;
 - **`gis`:** shapely, for building SFR's reaches from channel lines (`coupling/sfr.py`);
-- **`grid`:** pypsa-bmi, for the grid slot (`[grid]`): a PyPSA network dispatched a day at a time.
+- **`grid`:** pypsa-bmi (0.1.2 or later), for the grid slot (`[grid]`): a PyPSA network dispatched a day at a time.
 
 Elsewhere (macOS 14 or older, an Intel Mac, Linux on ARM or with an older glibc), pip installs the packages without
 the models, and they come separately, once:
