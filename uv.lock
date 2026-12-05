@@ -128,7 +128,7 @@ requires-dist = [
     { name = "pyproj", marker = "extra == 'gis'", specifier = ">=3.6" },
     { name = "pyyaml", marker = "extra == 'users'", specifier = ">=6" },
     { name = "shapely", marker = "extra == 'gis'", specifier = ">=2" },
-    { name = "swatplus-bmi", specifier = ">=0.20.0" },
+    { name = "swatplus-bmi", specifier = ">=0.21.0" },
     { name = "waterledger-models", marker = "extra == 'users'", specifier = ">=3.11" },
 ]
 provides-extras = ["users", "nextgen", "gis", "swmm"]
@@ -2703,7 +2703,7 @@ wheels = [
 
 [[package]]
 name = "swatplus-bmi"
-version = "0.20.0"
+version = "0.21.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bmipy" },
@@ -2711,12 +2711,12 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a6/c5/c79b5dfc6bcc3fe065057b4d05a9356da5393feb9d7d666b648bf591d6d9/swatplus_bmi-0.20.0.tar.gz", hash = "sha256:e00c8b2b34c8d0b75b9b5383a027ac58707b3fb432f928939f98dfc80a406310", size = 823702, upload-time = "2026-12-03T20:53:52.464Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bc/86/8ce177b2b52d456386b382d14e124d05cfa5dfdcae6737c9ede4b2f4011e/swatplus_bmi-0.21.0.tar.gz", hash = "sha256:9dba5ae4f95c6d92701950f97dcb2c5c1365fd81f2fd657c4a6f50cc697e1e81", size = 828926, upload-time = "2026-12-04T22:39:33.93Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b5/49/1a15bda582a9689cc4b76b01107fee38f169852db7a23a484649c73ea596/swatplus_bmi-0.20.0-py3-none-any.whl", hash = "sha256:d208757d3006fb7993da12650ab7ded60e2a8ae842d96727bd81a29748756f09", size = 155524, upload-time = "2026-12-03T20:53:44.101Z" },
-    { url = "https://files.pythonhosted.org/packages/9e/32/6de3b50796a96476bcb93810181ee62e74a5b38818cb45f1aeacb650016a/swatplus_bmi-0.20.0-py3-none-macosx_15_0_arm64.whl", hash = "sha256:8d8337c2127c84cb3057d60255a4e9cdde75a3eb0e83210c5252af79b23ae3dd", size = 4680131, upload-time = "2026-12-03T20:53:45.676Z" },
-    { url = "https://files.pythonhosted.org/packages/3f/b8/801c70e4782714405a88371fd706e43941956666f2d0ba9b9979276fa01a/swatplus_bmi-0.20.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:69e7af769ec682408d4f449cf4584460c7801d3cae3d66f0a29c17fa497b7fc5", size = 5666439, upload-time = "2026-12-03T20:53:47.174Z" },
-    { url = "https://files.pythonhosted.org/packages/b2/14/87dc5fa803446e730622d8b9a4dec891755538562d0e42f033c5ddfc9c34/swatplus_bmi-0.20.0-py3-none-win_amd64.whl", hash = "sha256:3bd5c5fcc1ca827936b753631f9025e1fb13a4524197f5cb651fd921eea11884", size = 5500973, upload-time = "2026-12-03T20:53:50.193Z" },
+    { url = "https://files.pythonhosted.org/packages/40/de/5cad43beb8e911b2c1af3a70f0144494dd93d79c7851bf168766f32eed20/swatplus_bmi-0.21.0-py3-none-any.whl", hash = "sha256:84179dc7640530c39d4fb283033a3130c61305d12dbb16ed437db96998de5901", size = 156707, upload-time = "2026-12-04T22:39:25.915Z" },
+    { url = "https://files.pythonhosted.org/packages/54/ad/6f61ecbda5b32661440736026ee714b4d119298a4ccc5d2b869006fc9c47/swatplus_bmi-0.21.0-py3-none-macosx_15_0_arm64.whl", hash = "sha256:5ba90e200ece1cc41774c71c7f42a2f18c8763c93a4b40bdebd758787354ce90", size = 4682427, upload-time = "2026-12-04T22:39:27.9Z" },
+    { url = "https://files.pythonhosted.org/packages/19/7b/cffb3bd5d822a089a8c41c61dfa61c45e4eb3b7866b7b30c96ceec4cd865/swatplus_bmi-0.21.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:671db46a5d9ee2642dc1b6c4fa8a75b4a570bab22d9802f2f84c44f54f153372", size = 5670382, upload-time = "2026-12-04T22:39:29.855Z" },
+    { url = "https://files.pythonhosted.org/packages/d9/08/72d7ff802e89face8b6b0b05623c46b9898ea4362beb0ce98b5243b2fc83/swatplus_bmi-0.21.0-py3-none-win_amd64.whl", hash = "sha256:388c7869d74e949857ef3b167453be299c715ce2751608d234864cd62d8fb082", size = 5504493, upload-time = "2026-12-04T22:39:32.028Z" },
 ]
 
 [[package]]

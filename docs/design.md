@@ -34,6 +34,8 @@ Status (Dec 4, 2026, release 0.30.0). Built and tested on synthetic examples:
   channels, and the increments between gages (Groundwater budgets by area);
 - riparian groundwater ET at stream cells, the strip's share of the unmet demand SWAT+'s HRUs leave, beside the
   groundwater-to-soil link (Riparian groundwater ET at stream cells);
+- closed depressions (kettles): a share of each kettle channel's outflow recharging MODFLOW 6 under the depression,
+  set by class and open to calibration (Closed depressions (kettles));
 - intakes on any channel or reservoir, several to one served senior first, a user returning only the share its intake
   delivered, the next day, and SWAT+'s own irrigation from its channels and reservoirs booked by source
   (swatplus-bmi 0.14.0; Irrigation from surface water), and users' returns to the ground, into an aquifer cell;
@@ -4039,6 +4041,122 @@ budget has the strip's ET as its own term (`riparian_et`), the ledger's, and clo
 
 Not tested here: a one-cell grid's `[budget] areas` fails (the grid has no connections). That was there before this
 build, and the area test runs on the 10 x 10 aquifer instead.
+
+## Closed depressions (kettles) (asked Dec 4, 2026, for the Dowagiac study; built, not released)
+
+### Why
+
+- **The Dowagiac's kettles.** About 3,500 closed depressions in glacial outwash drain 43% of the study's domain
+  (dowagiac-basin-study, QSWAT_BUILD.md). Most floors sit 3 m or more above the water table, so the runoff that ponds
+  in them can only soak in or evaporate: focused recharge.
+- **The DEM keeps them.** Andrew decided on Dec 4 not to fill or burn the DEM: breach only under embankments, keep
+  the kettles, and give each dry kettle with at least 1 km2 upstream an outlet of its own, so its catchment ends in its
+  own SWAT+ channel (511 on the breached DEM). Whether a kettle acts filled or closed is then set in the coupled run,
+  and calibration tests it against the gages' storm peaks and recessions.
+- **SWAT+'s connection files can't do it here.** Routing a kettle channel's outflow to an aquifer object in
+  `chandeg.con` would put the water in SWAT+'s aquifer. Under `[recharge] source = "hru"` the driver holds each HRU's
+  percolation equal to SWAT+'s aquifer recharge, so the routed water would break that pair; and under `source =
+  "aquifer"` it would be spread over the whole aquifer's cells, not set at the kettle.
+
+### The setting
+
+```toml
+[kettles]
+depressions = "kettles.csv"            # channel, class, floor_m (optional); other columns kept by the study, not read
+map = "kettle_cells.csv"               # object (the channel), layer, row, col | layer, icell2d | node, area_m2
+share = { outwash = 1.0, till = 0.5 }  # each class's share of its channels' outflow taken into the ground, 0 to 1
+```
+
+- `depressions`: one row per depression, with the SWAT+ channel its catchment ends in, its class, and optionally its
+  floor elevation (`floor_m`, m, MODFLOW 6's datum; blank for none).
+- `map`: each depression's footprint on MODFLOW 6's cells, in the form of a `[recharge]` map, the channel as the
+  object. The areas place the water; they don't scale it: each channel's take is spread over its rows by their share
+  of its mapped area, so the cells get exactly what was taken.
+- `share`: by class. 0 behaves as filled (all of it flows on), 1 as closed (all of it soaks in).
+- Needs SWAT+ with swatplus-bmi 0.21.0, MODFLOW 6 and `[recharge]` (the water goes into its package, as a site's
+  infiltration does). Steps daily or at MODFLOW 6's own steps (held with the recharge).
+- Refused for now: with `[transport]`, `[salt]` or a replay record. The take carries the outflow's share of its
+  nitrate, phosphorus and salt out of SWAT+ (swatplus-bmi reads it as `channel_water_<sp>__outflow_taken_mass_rate`),
+  but nothing puts that mass into the recharge's yet.
+
+### How it works
+
+- **SWAT+'s side** (swatplus-bmi 0.21.0, `channel_water__outflow_taken_fraction`). Before SWAT+'s day the driver sets
+  each kettle channel's share for that day. In `sd_channel_control3`, after routing and water allocation, the share
+  comes off the day's outflow with the same share of its sediment, nutrients and salt; a groundwater loss set the same
+  day comes from what is left. SWAT+ counts the take in the channel's seepage, so its printed channel balance closes.
+  It uses the hook the groundwater loss already has; no new hook in SWAT+. A share of 0 every day is stock SWAT+.
+- **The same day into MODFLOW 6.** After SWAT+'s day the driver reads what was taken
+  (`channel_water__outflow_taken_volume_rate`), spreads it over the depression's cells by area and adds it to the
+  recharge set that day, as a site's infiltration is (`RechargeLink.transfer(extra)`).
+- **The floor.** Recharge has no limit on head. A depression the water table has reached would go on taking water,
+  and where the aquifer feeds the same channel (through a river or drains) the water goes round and the head climbs
+  without end: on the synthetic two-way example, to the 100 m land surface in two years at share 0.5, past 5,000 m at
+  share 1. With `floor_m`, a depression whose water table, yesterday's head under its footprint by area, is at or
+  above its floor takes nothing that day; it is wet, a pond, and its water flows on [A]. A dry cell under it counts as
+  below the floor.
+- **Calibration.** A parameter with model `kettles` and target a class sets that class's share over the config's
+  (`[calibration] parameters`, and PEST++'s values through the forward model). Bounds within 0-1.
+
+### Ledger
+
+| Account | What |
+|---|---|
+| `kettles:due` | each kettle channel's share times its outflow before the take (the outflow read, what was taken and a groundwater loss after it) |
+| `kettles:taken` | what SWAT+ took, read after its day (float32) |
+| `kettles:<class>:taken` | the same by class |
+| `kettles:sent` | what was set on the depressions' cells |
+| `kettles:flooded` | depressions at their floor that day, taking nothing (with floors) |
+
+Pairs: `kettles:due` = `kettles:taken` (SWAT+'s float32), `kettles:taken` = `kettles:sent` (1e-9), and `kettles:sent`
+is a sender in `recharge:received` (or in `recharge:sent_to_groundwater` at MODFLOW 6's own steps). The whole-basin
+balance (balance.py) takes the water out of the channels as `channels_to_kettles`.
+
+### Assumptions and limits [A]
+
+- One number per class stands for the depression's whole fate. Ponding, evaporation from the pond, the time water
+  takes to soak in and the spill when it fills aren't modelled: the water taken is recharge the same day. The
+  unsaturated zone below the soil (median 10.8 m under the land draining first into a closed depression) passes it
+  straight to the water table, as the rest of the recharge link does.
+- The share applies to the channel's outflow, so the kettle channel's own routing (its storage, evaporation and
+  seepage) is SWAT+'s, ahead of the depression.
+- Only depressions with an outlet of their own are taken. Kettles under the outlet threshold (less than 1 km2
+  upstream in the Dowagiac's build) stay inside larger catchments as the filled DEM routes them.
+- The floor switches a whole depression on a one-day lag; a depression near its floor can switch day to day.
+
+### How a study sets it up
+
+1. In the QSWAT+ build, put an outlet point at each kettle to take (the Dowagiac: each dry kettle with at least
+   1 km2 upstream, `kettle_outlets_breach.gpkg`), so each one's catchment ends in its own channel.
+2. After the build, match each outlet to the channel QSWAT+ gave it (the channel whose downstream end is the outlet)
+   and write `kettles.csv`: channel, class, the depression's floor (its lowest DEM cell, m, in MODFLOW 6's datum)
+   and any columns the study keeps (depression id, upstream km2).
+3. Intersect each depression's polygon with MODFLOW 6's top-layer cells and write `kettle_cells.csv` (object = the
+   channel, the cell, area_m2), as for a `[recharge]` map. The cells must be in the recharge package.
+4. Add `[kettles]` with a share per class; for calibration, a row per class in the parameters table:
+   `kettle_<class>,kettles,<class>,<start>,0,1,none`.
+5. Look at `kettles:taken` by class and `kettles:flooded` in the ledger, and `channels_to_kettles` in the balance.
+
+### Tests (`tests/test_kettles.py`, 26)
+
+Without models: the depressions file (floors, refusals); each class's share set on its channels and none on others;
+what was taken spread over each depression's cells by area, all of it; the share due with a loss after the take; a
+depression at its floor takes nothing, a dry cell counts as below it; the link's refusals (a class with no share, a
+share outside 0-1, a channel SWAT+ doesn't have, a depression with no cells, swatplus-bmi before 0.21.0) and the
+config's.
+
+On the models, Osu_1hru's one channel cha01 as one kettle over two cells and half of a third:
+- the synthetic one-way example at shares 0, 0.5 and 1: the ledger's pairs every day, the take the share of the
+  outflow before it, the whole basin closing with `channels_to_kettles`; share 0 the run without `[kettles]` bit for
+  bit (flows, recharge, heads); share 1 nothing at the outlet; heads under the depression rising with the share;
+  the outlet short by exactly what was taken; calibration's share in place of the config's;
+- the two-way example at share 0.5 with a floor 1 m above the starting head: the depression at its floor on some days
+  and not others, the water table held within half a metre of the floor, the river's loss on its losing days after
+  the take, and the basin closing.
+
+swatplus-bmi's side has its own tests (`tests/test_outflow_taken.py` there): shares 0, 0.5 and 1 against a run with
+nothing set, 0 every day stock to the byte, the loss after the share, nutrients and salt with the share and apart from
+the exchange, one day only, saved and loaded, refusals, and the bounds-checked build.
 
 ## Extending an existing MODFLOW 6 model (decided Nov 14, 2026; first step built)
 

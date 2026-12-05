@@ -6,8 +6,8 @@ recorded on this machine's platform. Bit-for-bit only holds on the same builds, 
 (the platform, the libmf6 and SWAT+ binaries' hashes, the packages that compute) and the test skips, saying why, when
 this machine's differs.
 
-The references for darwin-arm64 were recorded with a SWAT+ built for swatplus-bmi 0.20.0 and kept apart from the shared
-and studies' builds, at ``~/.cache/basinledger/swatplus-bmi-0.20.0/bin/swatplus-62.0.1-exchange`` (built with
+The references for darwin-arm64 were recorded with a SWAT+ built for swatplus-bmi 0.21.0 and kept apart from the shared
+and studies' builds, at ``~/.cache/basinledger/swatplus-bmi-0.21.0/bin/swatplus-62.0.1-exchange`` (built with
 ``SWATPLUS_BMI_HOME=<a folder> swatplus-bmi build``, then copied there): point ``SWATPLUS_EXCHANGE`` at it to compare.
 
 Recording, on a commit whose numbers are the reference (in a commit of its own, saying why the numbers changed):

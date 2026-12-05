@@ -18,7 +18,8 @@ Over the area the surface model covers:
 - **channels and lakes**: runoff + groundwater SWAT+'s channels received (the exchange as applied, gains less
   losses) + precipitation on lakes and channels + water users' returns to the streams + inflow from elsewhere =
   evaporation from lakes and channels + withdrawals from the streams + irrigation from the streams and lakes +
-  outflow at the outlet + the gain in lake and channel storage + a residual. Precipitation, evaporation and storage come from the lakes' and channels' daily
+  outflow at the outlet + what closed depressions took into the ground (``[kettles]``, ``channels_to_kettles``,
+  which MODFLOW 6's recharge received) + the gain in lake and channel storage + a residual. Precipitation, evaporation and storage come from the lakes' and channels' daily
   files (else the average annual ones times the run's years, with no storage term). Inflow from elsewhere is what
   SWAT+'s channels report taking in beyond their upstream channels, the lakes' releases, the land's runoff, the
   groundwater they gained and Basin Ledger's returns: the project's own point sources (recall objects), for one,
@@ -113,6 +114,8 @@ def basin_balance(run: str | Path, outlet: str) -> dict[str, float]:
         "groundwater_storage_release": float(np.nansum(_sum(t, "groundwater:storage_release"))),
         "groundwater_to_streams": float(np.nansum(_sum(t, "exchange:", ":to_stream"))),
         "groundwater_into_channels": float(np.nansum(_sum(t, "exchange:", ":applied"))),
+        # [kettles]: the share of the kettle channels' outflow taken after routing, recharged under the depressions
+        "channels_to_kettles": float(np.nansum(t["kettles:taken"])) if "kettles:taken" in t else 0.0,
         "pumping": float(np.nansum(_sum(t, "route:well:", ":delivered"))),
         "returns_to_ground": float(np.nansum(_sum(t, "route:ground:", ":delivered"))),
         "returns_to_streams": float(np.nansum(_sum(t, "route:swat:point_source:", ":delivered"))),
@@ -167,7 +170,8 @@ def basin_balance(run: str | Path, outlet: str) -> dict[str, float]:
                               + b["precipitation_channels"] + b["returns_to_streams"]
                               + b["inflow_from_elsewhere"] - b["evaporation_lakes"]
                               - b["evaporation_channels"] - b["withdrawals_from_streams"]
-                              - b["irrigation_from_streams"] - b["irrigation_from_lakes"] - b["outflow"])
+                              - b["irrigation_from_streams"] - b["irrigation_from_lakes"] - b["outflow"]
+                              - b["channels_to_kettles"])
     return b
 
 

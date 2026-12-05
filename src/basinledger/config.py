@@ -112,6 +112,16 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   and [recharge] source = "hru"; with [groundwater_to_soil] too. One model;
                                         #   not with transport, salt or a replay record (yet)
 
+    [kettles]                           # optional: closed depressions whose inflow recharges MODFLOW 6 under them
+    depressions = "kettles.csv"         #   (coupling/kettles.py): channel (the SWAT+ channel a depression's
+    map = "kettle_cells.csv"            #   catchment ends in), class; and the depressions' footprints on MODFLOW 6's
+    share = { outwash = 1.0, till = 0.5 }  # cells (object = the channel; columns as a [recharge] map). Each day the
+                                        #   class's share of each channel's outflow is taken out of SWAT+'s routing
+                                        #   and set on its cells in the [recharge] package: 0 behaves as filled, 1
+                                        #   as closed. Calibration sets a class's share (model kettles, target the
+                                        #   class). Needs SWAT+ (swatplus-bmi 0.21.0), MODFLOW 6 and [recharge];
+                                        #   not with transport, salt or a replay record (yet)
+
     [[wells]]
     name = "pw1"
     package = "wel"
@@ -594,6 +604,7 @@ class ExampleConfig:
     replay_specific_discharge: bool = True  # recorded, for dispersion
     budget_areas: list = field(default_factory=list)  # [budget] areas: files of areas, a budget for each (budget.py)
     riparian_et: dict | None = None  # [riparian_et]: cells (a path), width_m, extinction_depth, package (riparian.py)
+    kettles: dict | None = None  # [kettles]: depressions, map (paths), share by class (coupling/kettles.py)
 
     @property
     def surface(self) -> str | None:
@@ -681,7 +692,7 @@ def load(path: str | Path) -> ExampleConfig:
     known = {"name", "description", "run", "swatplus", "modflow6", "recharge", "wells", "users", "calibration",
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
              "groundwater_to_soil", "irrigation", "lakes", "salt", "replay", "ground", "transfers", "land",
-             "soil_cover", "budget", "riparian_et", "sites", "forcing"}
+             "soil_cover", "budget", "riparian_et", "sites", "forcing", "kettles"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
     mf = c.get("modflow6", {})
@@ -989,6 +1000,7 @@ def load(path: str | Path) -> ExampleConfig:
         if not files or not all(isinstance(x, str) for x in files):
             raise ValueError(f"{path}: [budget] areas is a CSV file of areas, or a list of them")
     riparian = _riparian(path, base, c)
+    kettles = _kettles(path, base, c)
     users = [_user(path, base, u) for u in c.get("users", [])]
     from .coupling.swmm import site_config
     sites = [site_config(path, base, s, _path) for s in c.get("sites", [])]
@@ -1067,9 +1079,42 @@ def load(path: str | Path) -> ExampleConfig:
         replay_specific_discharge=_flag(path, "[replay] specific_discharge", rp.get("specific_discharge", True)),
         budget_areas=[_path(base, x) for x in files] if "budget" in c else [],
         riparian_et=riparian,
+        kettles=kettles,
         sites=sites,
         forcing={k: _path(base, v) for k, v in forcing.items()},
     )
+
+
+def _kettles(path: Path, base: Path, c: dict) -> dict | None:
+    """``[kettles]`` (coupling/kettles.py; docs/components-and-links.md, Closed depressions)."""
+    if "kettles" not in c:
+        return None
+    k = c["kettles"]
+    where = f"{path}: [kettles]"
+    known = {"depressions", "map", "share"}
+    if set(k) - known:
+        raise ValueError(f"{where} unknown settings {sorted(set(k) - known)} (it takes {sorted(known)})")
+    missing = [x for x in sorted(known) if x not in k]
+    if missing:
+        raise ValueError(f"{where} needs {missing}")
+    for x in ("depressions", "map"):
+        if not isinstance(k[x], str) or not k[x]:
+            raise ValueError(f"{where} {x} is a CSV file")
+    share = k["share"]
+    if not isinstance(share, dict) or not share:
+        raise ValueError(f"{where} share is {{<class> = 0 to 1}}, one per class")
+    for cl, v in share.items():
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0.0 <= v <= 1.0:
+            raise ValueError(f"{where} share of class {cl!r} is a fraction, 0 to 1; got {v!r}")
+    if "swatplus" not in c or "modflow6" not in c or "recharge" not in c:
+        raise ValueError(f"{where} needs SWAT+, MODFLOW 6 and [recharge]: the water goes from SWAT+'s channels into "
+                         "the recharge package")
+    with_ = [x for x in ("transport", "salt", "replay") if x in c]
+    if with_:
+        raise ValueError(f"{where} is not built with {', '.join('[' + x + ']' for x in with_)} yet: the water "
+                         "goes to the ground and the mass it carries isn't carried with it")
+    return {"depressions": _path(base, k["depressions"]), "map": _path(base, k["map"]),
+            "share": {str(cl): float(v) for cl, v in share.items()}}
 
 
 def _riparian(path: Path, base: Path, c: dict) -> dict | None:

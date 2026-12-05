@@ -175,6 +175,8 @@ class Basin:
         own = read_parameters(cfg.calibration_parameters) if cfg.calibration_parameters else []
         self.parameters = merged(own, parameters or [])
         ours = {"user"} | ({"salt"} if cfg.salt else set())  # a user's, or salt's input multipliers
+        if cfg.kettles:
+            ours.add("kettles")  # the share of each kettle class's inflow taken into the ground (coupling/kettles.py)
         if any(t.get("sources") for t in cfg.transport.values()):
             ours.add("transport")  # a transport species' land sources' multipliers
         unused = sorted({q.model for q in self.parameters} - set(cfg.models) - ours)
@@ -466,9 +468,12 @@ class Basin:
         self.riparian = None  # [riparian_et]: riparian groundwater ET at stream cells (coupling/riparian.py)
         self.hru_water = None  # [outputs] recirculation: each HRU's water over the run (balance.HruWater)
         self.recharge = None
+        self.kettles = None  # [kettles]: closed depressions' inflow into MODFLOW 6's recharge (coupling/kettles.py)
         self._recharge_senders = []
         if self.mf6 is not None and self.swat is not None:
             self._part("[recharge]", lambda: self._recharge(cfg, swat_dir, saved))
+            if cfg.kettles:
+                self._part("[kettles]", lambda: self._kettles(cfg))
             if cfg.riparian_et and getattr(self, "ground_map", None) is not None:
                 self._part("[riparian_et]", lambda: self._riparian(cfg))
         if cfg.outputs.get("recirculation"):
@@ -2748,6 +2753,11 @@ class Basin:
             L.enter(f"site:{site.name}:recharge:sent", float(np.sum(v)))
             to_gw += float(np.sum(v))
             extra = v if extra is None else extra + v
+        if self.kettles is not None:
+            v = self.kettles.cells()
+            L.enter("kettles:sent", float(np.sum(v)))
+            to_gw += float(np.sum(v))
+            extra = v if extra is None else extra + v
         if self.recharge is not None:
             before = self.recharge.held_volume()
             sent = self.recharge.hold(extra)
@@ -2837,6 +2847,11 @@ class Basin:
             self.sw.set(S.GW_EXCHANGE, np.array([self.due.get(c, 0.0) / DAY for c in names]))
         if self.lakes is not None:  # yesterday's lake leakage, on the reservoirs today
             self.lakes.before_swat()
+        if self.kettles is not None:  # each kettle channel's share of today's outflow, taken after routing; none
+            # where yesterday's water table reached the depression's floor
+            self.kettles.before_swat(self.mf6.head() if self.kettles.has_floor else None)
+            if self.kettles.has_floor:
+                L.enter("kettles:flooded", float(self.kettles.flooded))
         for sp, sm in self.surface.items():  # the mass with yesterday's gains and groundwater into the soil
             mass, soil = sm.before_swat(self.due if self.direct_exchange else {})
             for c, m in mass.items():
@@ -2845,6 +2860,11 @@ class Basin:
                 L.enter(f"transport:{sp}:gw_soil:due", soil)
         self.swat.update()
         rt.read_swat()
+        if self.kettles is not None:  # what SWAT+ took from the kettle channels, for MODFLOW 6's day
+            L.enter("kettles:taken", self.kettles.after_swat())
+            L.enter("kettles:due", self.kettles.due)
+            for c, v in self.kettles.by_class().items():
+                L.enter(f"kettles:{c}:taken", v)
         if self._site_loads:
             self._site_point_received(L)
         if self._land_cfg and self.surface:
@@ -2882,6 +2902,38 @@ class Basin:
         if self.transfers:
             self._transfers_after(L)
 
+    def _kettles(self, cfg):
+        """``[kettles]``: each kettle channel's share of its outflow taken out of SWAT+'s routing and set on its
+        depression's cells in the recharge package, the same day (coupling/kettles.py). Calibration's shares (model
+        ``kettles``, target the class) over the config's."""
+        from .coupling import kettles as KT
+        if self.recharge is None:
+            raise ValueError("[kettles] puts the water in [recharge]'s package; this run has no recharge link")
+        k = cfg.kettles
+        depressions = KT.read_depressions(k["depressions"])
+        shares = dict(k["share"])
+        for q in self.parameters:
+            if q.model == "kettles":
+                if q.target not in shares:
+                    raise ValueError(f"parameter {q.name}: no [kettles] share for class {q.target!r} (target is a "
+                                     f"class: {sorted(shares)})")
+                if not 0.0 <= q.value <= 1.0:
+                    raise ValueError(f"parameter {q.name}: a share is 0 to 1; got {q.value}")
+                shares[q.target] = q.value
+        amap = AreaMap.from_csv(k["map"], [d[0] for d in depressions], self.mf6.node)
+        amap.check(self.mf6.cell_area)
+        self.kettles = KT.KettleLink(self.swat, self.sw, depressions, amap, shares, len(self.mf6.cell_area),
+                                     exchange=self.direct_exchange)
+        off = np.setdiff1d(self.kettles.nodes(), self.mf6.package_nodes(cfg.recharge_package))
+        if len(off):
+            raise ValueError(f"[kettles] {len(off)} of the depressions' cells have no entry in MODFLOW 6's "
+                             f"{cfg.recharge_package} package")
+        L = self.ledger
+        # SWAT+ took its share of each channel's outflow (float32 reads); the cells got all of it; MODFLOW 6 took it
+        L.pair("kettles:due", "kettles:taken", rtol=FLOAT32)
+        L.pair("kettles:taken", "kettles:sent")
+        self._recharge_senders.append("kettles:sent")
+
     def _riparian(self, cfg):
         """``[riparian_et]``: SWAT+'s side now, MODFLOW 6's on the first day (coupling/riparian.py). The package's
         cells were read when it was written into the run's copy."""
@@ -2917,6 +2969,10 @@ class Basin:
             L.enter(f"site:{site.name}:recharge:sent", float(np.sum(v)))
             back = v if back is None else back + v
             self._site_cells.append((site, v))
+        if self.kettles is not None:  # the kettles' water on their depressions' cells, m3 per cell
+            v = self.kettles.cells()
+            L.enter("kettles:sent", float(np.sum(v)))
+            back = v if back is None else back + v
         if self.recharge is not None:
             sent = self.recharge.transfer(back)
         if self.swat is not None and self.recharge is not None:  # the surface model's recharge

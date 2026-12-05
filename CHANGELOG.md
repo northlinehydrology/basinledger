@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Closed depressions (`[kettles]`; docs/design.md, "Closed depressions (kettles)"; `coupling/kettles.py`): a share of
+  each kettle channel's outflow taken out of SWAT+'s routing each day and set as recharge on the MODFLOW 6 cells under
+  the depression the same day, the share by class (0 behaves as filled, 1 as closed) and open to calibration (model
+  `kettles`, target the class). A depression whose water table reaches its floor (`floor_m`) takes nothing that day,
+  so a channel the aquifer also feeds can't send its water round without end. Booked as `kettles:due`, `:taken`,
+  `:sent` and `:flooded`, `kettles:sent` a sender in `recharge:received`; the whole-basin balance takes
+  `channels_to_kettles` out of the channels. Refused with transport, salt and replays for now. For the Dowagiac
+  study's 511 kettle outlets.
+- swatplus-bmi 0.21.0 required (from 0.20.0): the kettles set `channel_water__outflow_taken_fraction`.
+
 ## 0.30.0 (2026-12-04)
 
 - Stream temperature during the run (docs/design.md, "Stream temperature during the run"; round T1): with
