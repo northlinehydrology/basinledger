@@ -3522,16 +3522,16 @@ wheels = [
 
 [[package]]
 name = "waterledger-models"
-version = "3.22.0"
+version = "3.25.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numba" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a5/6a/f5a7bbb3613ff3b789aa69e861e2309c496aca3ed4f6ab457838c984f8a2/waterledger_models-3.22.0.tar.gz", hash = "sha256:3d574dc3b0c6bfe818bd87db0e3294f3dc610eb184d2a7f140ccc49d4b52d7e0", size = 109138, upload-time = "2026-11-13T13:02:34.193Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/69/9f/54cabc01b55013a1f2847744b11cf01ef75d27c8e72ce5975adf7bd105fb/waterledger_models-3.25.0.tar.gz", hash = "sha256:2db5f3807299bef5c7e63fba33a5c160891679c755c39209924f9ae38f4f6292", size = 128015, upload-time = "2026-11-19T13:29:10.759Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/31/da/3791a2fe5373ebc4d755129aad0809dbb8494ab2978090859094b3860a55/waterledger_models-3.22.0-py3-none-any.whl", hash = "sha256:e430ca641ff80c83e22f60a8f528e8038e500e8ee31d2eab88d3809ebdb6d763", size = 127138, upload-time = "2026-11-13T13:02:32.752Z" },
+    { url = "https://files.pythonhosted.org/packages/b4/26/edee2edb3820285ba1d657d25ab4faf0b83270dd7a95f05174a70dabe3af/waterledger_models-3.25.0-py3-none-any.whl", hash = "sha256:7482baf0afc6b845d6efea8af9aa0145d35466943e030c1264cff5c728f6c329", size = 146285, upload-time = "2026-11-19T13:29:08.873Z" },
 ]
 
 [[package]]
