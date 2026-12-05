@@ -24,6 +24,29 @@
   pypsa-bmi's own `get_state` and `set_state`.
 - The dev lock takes waterledger-models 3.25.0 (GasPlantBmi); pypsa-bmi is locked once 0.1.2 is on PyPI.
 - docs/power-and-grid.md: public outputs may name public plants; CEII and anything under an NDA stay out.
+- A site's loads onto the rest of SWAT+'s point-source record (docs/design.md, "Outfall loads into SWAT+'s point
+  sources without transport"; swatplus-bmi 0.22.0, not released): `[[sites]] loads` maps a SWMM pollutant to `sed`,
+  the size classes `san`, `sil`, `cla`, `sag`, `lag`, `grv`, `orgn`, `sedp`, `nh3`, `no2`, `chla`, `cbod` and `dox`
+  as it did to `no3` and `solp`, each outfall's load paired with what went on and what didn't, and each point
+  source's constituent with the sites' loads and what SWAT+ carried, the same day. One pollutant can be passed as
+  several constituents, a list (`TSS = ["sed", {constituent = "sil", share = 0.6}]`), its accounts named
+  `outfall:<o>:<p>:<x>:`; the size classes from one pollutant take at most its mass. A point source's temperature is
+  refused as no load (SWAT+ 62.0.1 replaces it); a constituent the installed swatplus-bmi doesn't set is refused
+  with the release that does. Users' and systems' returns reach a point source only through a `[transport]`
+  species, which the new fields aren't, so they're unchanged.
+- Sediment's ledger line: each channel the sites' sediment reaches is booked from SWAT+'s day as SWAT+ reports it
+  (`channel:<c>:<x>:in:kg`, `:out:kg`, `:storage:kg`, from swatplus-bmi's `channel_sd` reads), never computed. Its
+  deposition and scour aren't offered by swatplus-bmi, so the channel's sediment isn't closed. SWAT+ then makes its
+  daily records from the first year (`nyskip` 0, printing only).
+- A site's land handed from SWAT+ to SWMM on a date (`[[sites]] from`; docs/design.md, "A dated handover of a site's
+  land"; swatplus-bmi 0.22.0's `land_surface__area`): SWAT+'s land until then, the study's own scenario table
+  (`hru_fr_update`) taking it out of the HRUs that morning, checked at start-up in the table's files and on the day
+  (each footprint HRU's drop paired with the land the sites hand over, `swat:hru:<h>:area_handed`). The water SWAT+
+  held on the land is booked from its values (`site:<n>:handover:swat_storage`: soil water, snow, its lag stores, a
+  wetland's water), with SWMM's start (`:swmm_storage`) and what neither carries on (`:not_carried`). The site runs
+  from its day (its .inp starting then) and restarts carry it. Refused with HRU-by-HRU recharge, routes into the
+  site, and `from` on the run's first day. Example `campus_handover.toml` (`handover.py` writes its project).
+  Without `from` every run is as before.
 
 ## 0.32.0 (2026-12-04)
 

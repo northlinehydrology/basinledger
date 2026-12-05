@@ -472,8 +472,6 @@ note on the coupling is `docs/basinledger-coupling.md` there.
   - the footprint under a NextGen replay (the footprint's share of its catchment's output taken off afterward: an
     approximation, undecided);
   - sites under a NextGen replay;
-  - sediment and organic N and P from a site's outfalls into SWAT+ (swatplus-bmi sets only nitrate, soluble
-    phosphorus and salt ions on a point source);
   - a site's outfall into another site's node (below).
 
 ### Several sites, each in a process of its own (designed and built Dec 2, 2026, for the Little River study; ported to 0.28.0 Dec 3; released in 0.29.0)
@@ -646,17 +644,26 @@ built.
 
 - **What SWAT+ takes.** swatplus-bmi 0.18.0 sets a point source's day's load for nitrate (`no3`) and soluble
   phosphorus (`solp`), `point_source_water_<x>__mass_flow_rate` in kg s-1, and for the salt ions of SWAT+'s salt
-  model. Sediment, organic N and P, ammonium, nitrite, CBOD and the rest are in SWAT+'s recall records but not
-  settable through swatplus-bmi: mapped, they're refused by name, saying it's swatplus-bmi's to add. Salt ions go
-  through salt.py's own point-source accounting and aren't built for sites yet.
+  model. swatplus-bmi 0.22.0 (Dec 5, 2026) sets the rest of the recall record the same way: sediment (`sed`) and its
+  size classes (`san`, `sil`, `cla`, `sag`, `lag`, `grv`), organic N and P (`orgn`, `sedp`), ammonium (`nh3`),
+  nitrite (`no2`), chlorophyll a (`chla`), CBOD (`cbod`) and dissolved oxygen (`dox`), all in kg s-1. SWAT+ doesn't
+  make the size classes add up to `sed`; each is the column as set. The record's temperature isn't a load: SWAT+
+  62.0.1 replaces a channel inflow's temperature with one from the air, so it's refused, and the site's heat goes
+  with its stated `temperature`. Salt ions go through salt.py's own point-source accounting and aren't built for
+  sites yet.
 - **The mapping**, per site, a declared choice: `loads = {<SWMM pollutant> = "<constituent>"}`, or
   `{constituent = "solp", share = 0.4}` where only part of the pollutant's mass is the constituent (phosphorus
   dissolved, nitrogen as N in nitrate modeled as NO3) [A]. SWAT+'s no3 is nitrate as N and its solp phosphorus as P,
-  so `share` says how the pollutant's mass becomes the constituent's.
+  so `share` says how the pollutant's mass becomes the constituent's. One pollutant can go to several constituents as
+  a list, `TSS = ["sed", {constituent = "sil", share = 0.6}, {constituent = "cla", share = 0.3}]`: SWMM carries one
+  TSS, and SWAT+ wants the sediment and its size classes. Each constituent still takes one pollutant, and the size
+  classes from one pollutant take at most its mass together (more would make sediment); `sed` is apart from them.
 - **The ledger**, every day:
   - `site:<n>:outfall:<o>:<p>:kg`, SWMM's load (as before), is paired with what went on: `...:<p>:passed:kg` (to
     SWAT+'s constituent) and `...:<p>:not_passed:kg` (the rest of a share; the whole load of an outfall on an
     `outfall:` or `offsite:` route, booked as leaving);
+  - a pollutant passed as a list has accounts for each constituent, `...:<p>:<x>:passed:kg` and
+    `...:<p>:<x>:not_passed:kg`, each pair summing to the pollutant's whole load;
   - each point source and constituent: `point_source:<ps>:<x>:from_sites:kg` is paired with the sum of the sites'
     `passed` accounts on it and with `point_source:<ps>:<x>:set:kg` (what Basin Ledger set, as kg s-1 for the
     day), and `set` with `point_source:<ps>:<x>:received:kg`, SWAT+'s recall object's mass that day read back
@@ -666,13 +673,32 @@ built.
   through `species`; `loads` on that constituent is refused at start-up, naming the species to map the pollutant to
   instead. `loads` on a constituent no species carries (soluble P beside transport's nitrate) runs beside it.
 - **Refused at start-up:** a mapped pollutant SWMM's .inp doesn't have; a constituent SWAT+ doesn't take, or that the
-  installed swatplus-bmi doesn't offer; a pollutant in counts (`#/L`); two pollutants on one constituent at one site;
-  a share outside (0, 1]; loads at a site with no outfall on a SWAT+ point source; loads in a run without SWAT+;
-  loads on a constituent a transport species carries.
+  installed swatplus-bmi doesn't offer (naming the release that does); the record's temperature; a pollutant in
+  counts (`#/L`); two pollutants on one constituent at one site; a share outside (0, 1]; a list naming a constituent
+  twice, empty, or with size classes over the pollutant's mass; loads at a site with no outfall on a SWAT+ point
+  source; loads in a run without SWAT+; loads on a constituent a transport species carries.
+- **Other routes onto a point source.** A user's return and a water system's outfall reach a point source's load only
+  through a `[transport]` species (its MODFLOW 6 transport's species, `no3` and `solp`); sediment, organic N and P and
+  the rest aren't species MODFLOW 6 carries, so those routes stay as they were. A user's or system's sediment would
+  need a `loads` of its own, as a site's: not asked for yet.
+- **Sediment's ledger (Dec 5, 2026).** The sites' sediment is booked as it passes (each outfall, each point source,
+  what SWAT+'s recall object carried), and then as SWAT+ reports each channel it reaches, from swatplus-bmi's reads of
+  `channel_sd_day` (metric tons, booked in kg): `channel:<c>:<x>:in:kg` (all the channel took in, the sites' with the
+  land's and the upstream channels'), `:out:kg` and `:storage:kg`, for `sed` and each size class passed. Nothing is
+  computed: SWAT+'s deposition and scour are in its channel morphology (`ch_morph`, `channel_sdmorph_day`) and
+  budget (`ch_sed_bud`), which swatplus-bmi doesn't offer, so the ledger can't close a channel's sediment; it books
+  what the models report until it can. SWAT+ makes these records only after `print.prt`'s `nyskip` years, so a run
+  passing sediment sets it to 0 in the run's copy (printing only), and a NaN read stops the run. A point source on a
+  reservoir isn't booked this way.
 - **Tested** (`tests/test_site_loads.py`): every refusal; the east campus's nitrate and 40% of its phosphorus into its
   point source on cha01 for 40 days, each outfall's load, each link and SWAT+'s carried mass closing every day; two
   campuses' nitrate on one point source; the water identical to the byte with and without loads; loads on transport's
   constituent refused, and soluble P passed beside transport's nitrate, both closing.
+  Since Dec 5: every field of the rest of the record across two 30-day runs of the east campus's three pollutants
+  (TSS as sediment and every size class, nitrate as ammonium and nitrite, phosphorus as organic P and N; TSS as
+  chlorophyll a, CBOD and dissolved oxygen), each share passed, set and read back from SWAT+'s recall object the same
+  day; cha01's sediment in higher than a run without loads by exactly what the point source carried, every day, to
+  SWAT+'s 4-byte reals; the new refusals, and each field and the channel reads refused by name without them.
 - **Flooded water** carries no loads into SWAT+: epaswmm-bmi gives no mass with it. Its mass is in SWMM's own quality
   balance (the report), not the ledger.
 
@@ -730,6 +756,108 @@ start through the saved days with those inputs, unbooked, then carries on. The s
 run's, LIDs included. A site whose .inp changed since the save is refused (its warm-up would be another site's).
 Checks: saved at day N and restarted, the site's accounts and the basin's are the unbroken run's to the byte, as for
 SWAT+ and MODFLOW 6 (``test_restart``).
+
+## A dated handover of a site's land (asked Dec 5, 2026, for the Little River study; designed before the build, built Dec 5)
+
+Andrew (Dec 5): runoff and its sediment and nutrients matter in most studies, even where the land change is small. The
+Little River study puts data center campuses and solar arrays on Brushy Creek, before and after buildout, with
+construction sediment. Until now a site's land was SWMM's from the run's first day (The footprint). A campus that is
+pasture for three years, graded bare for one and built after needs its land to be SWAT+'s until the built-out day and
+SWMM's from it. Basin Ledger stays a coupler: the land use change and its erosion (pre, construction as bare and
+graded, built out) are the study's SWAT+ input (`lu_change` and `hru_fr_update` in its scenario decision tables) and
+the study's SWMM model. Basin Ledger hands the land over on the date and books what moves with it.
+
+### The setting
+
+```toml
+[[sites]]
+name = "campus"
+from = "2027-04-01"          # the day the land is SWMM's: SWAT+'s before it, the site's from it
+footprint = "maps/campus_footprint.csv"
+```
+
+Without `from` nothing changes: the land is SWMM's from the run's first day, handed over in the run's copy as before.
+
+### The options
+
+- **A. Basin Ledger lowers the HRU's routed share on the date** (the footprint's `replace_land`, at run time). The
+  HRU keeps its area and its calibration, as the footprint does now. It needs a setter for a routing unit element's
+  share in swatplus-bmi, which there isn't, and a mid-run change to an aquifer's area, which SWAT+ holds as storage
+  per area (a smaller area would lose water). Not possible now.
+- **B. SWAT+'s own scenario table moves the land, Basin Ledger checks and books it (chosen).** The study's
+  `scen_lu.dtl` takes the site's land out of its HRUs on the date with `hru_fr_update`, which reads new
+  `ls_unit.ele` and `rout_unit.ele` files and sets each HRU's area from its basin fraction (`hru_fr_change.f90`). It
+  runs with the day's other scenario tables before the command loop, so SWAT+ computes the whole day on the new
+  area, and swatplus-bmi's saved states carry it. Shrinking an HRU at startup was refused because SWAT+ takes its
+  channel length from its area (`time_conc_init.f90`); `hru_fr_change` doesn't run that again, so at run time the
+  rest of the HRU drains as the whole did: less of the same land. swatplus-bmi 0.22.0 reads each HRU's area as SWAT+
+  holds it (`land_surface__area`), so Basin Ledger can hold the change to the footprint on the day.
+- **C. Basin Ledger writes the scenario table into the run's copy.** Self-contained, but Basin Ledger would be
+  changing SWAT+'s land, and its table would collide with the study's own `scen_lu.dtl` (the land use changes the
+  study schedules in the same file). Refused.
+
+### What Basin Ledger does (option B)
+
+- **Before `from`** the SWMM site doesn't run and its footprint isn't handed over in the run's copy (no
+  `replace_land`): SWAT+ routes the whole HRU. SWMM's .inp starts on `from` at 00:00 (its initial state is the
+  built-out site's), and the site's rain is the run's forcing from that day.
+- **The change, checked at start-up.** Each footprint HRU's `rout_unit.ele` elements in every `hru_fr_update` file
+  pair of the project's `scen_lu.dtl` must route the HRU's new area: an element that takes the HRU's whole output
+  (`frac` 1 or more) stays so, and one that takes a share (`frac` below 1, a factor `frac x unit area / HRU area` in
+  `ru_control.f90`, which doesn't fall with the HRU's area) must fall with the basin fraction. Otherwise SWAT+ would
+  route the land's water after the handover too, and SWMM's on top: refused, with the share it needs.
+- **The change, checked on the day.** Before each of SWAT+'s days the driver reads every HRU's area. On a site's
+  `from` day each footprint HRU's area must have dropped since the day before by the land the sites hand over that
+  day (`swat:hru:<h>:area_handed` paired with each site's `site:<n>:handover:<h>:m2`, within the files' 4-byte
+  precision of the HRU's area). An area change a day early or late, or by another amount, stops the run with the
+  dates and areas.
+- **What SWAT+ held on the land.** SWAT+ keeps an HRU's water as depths, so when its area drops, the water on the land
+  leaves SWAT+'s books. Basin Ledger books it from SWAT+'s values, never computing it: the soil water and the snow
+  (`soil_water__depth`, `snowpack__liquid-equivalent_depth`), the surface runoff, lateral flow and saturation excess
+  in SWAT+'s lag stores and a wetland's water (`hru_wb:lagsurf`, `laglatq`, `lagsatex`, `wet_stor`), each times the
+  land handed, at the pause before the day (`site:<n>:handover:swat_storage`, paired with the terms). SWMM starts
+  with its own storage (`site:<n>:handover:swmm_storage`, the .inp's initial state), and what neither model carries
+  on is booked as its own account (`site:<n>:handover:not_carried`, the first less the second), as SWMM's own error
+  is. Canopy storage isn't offered by swatplus-bmi and isn't booked.
+- **Mass on the land.** SWAT+'s soil nitrate, phosphorus and organic matter on the land go with the area too. They
+  aren't offered by swatplus-bmi (only the day's fluxes are), so the ledger can't book them; listed for swatplus-bmi.
+  From `from` the site's loads go on its outfalls (Outfall loads).
+- **Closing on the day.** The day's rain on the land is SWMM's alone: SWAT+ computes the day on the new area, and
+  the site runs from 00:00. `site:<n>:swat_land:*` (what SWAT+ computes per area on the land, for comparison) is booked
+  from `from`.
+- **Restarts.** SWAT+'s saved state carries its areas. Basin Ledger saves the areas the last day ran on, so a
+  restart on the handover day still sees the drop, and replays the site from `from` through its saved days.
+- **Refused for now:** `from` on or before the run's first day (leave it out); `[recharge] source = "hru"` with a
+  dated site (each HRU's recharge map would need its before and after rows); water into the site's nodes or drawn
+  from its storage units (`swmm:` routes); swatplus-bmi before 0.22.0; a site placed from a table with an online date
+  (placement.py still hands its land over from the first day).
+
+### Sign, predicted before the build
+
+From `from` SWAT+'s routed water from the HRU falls by the land's share, the aquifer's recharge with it, and the
+site's outfalls add SWMM's runoff from the built land: the channel's storm peaks up, its base flow down over time. On
+the handover day SWAT+'s storage drops by the land's water (`swat_storage` above 0), and a SWMM campus starting dry
+holds next to none, so `not_carried` is about `swat_storage`.
+
+### As built (Dec 5, 2026), against the prediction
+
+On the example (`campus_handover.toml`, 3.25 of Osu_1hru's 10 ha handed over on Feb 1, 2010, day 31): the HRU's area
+dropped by 32,500 m2 on day 31 and on no other day; SWAT+ held 692 m3 on the land (692.2 of soil water, 0.0014 in its
+lag stores, no snow) and SWMM's campus started with 81 m3 in its pond (0.2 m deep), so 611 m3 are booked as not
+carried on, the sign predicted. Against the same project with no site and no table, SWAT+'s channel is identical to the byte
+before the day, and the HRU per area (percolation, soil water) identical every day before and after: less of the same
+land. swatplus-bmi reads the new area after the day before: its scenario tables run before the pause that ends that
+day, which is why the driver reads the areas at the pause before each day.
+
+### Tests (`tests/test_site_handover.py`, 12)
+
+`from` read and refused; the study's table checked (none, one that doesn't lower the HRU, an element taking a share
+that doesn't fall with the area, an element turned from whole to a share); refused at start-up (`from` on the first
+day, SWMM starting on another day, HRU-by-HRU recharge, swatplus-bmi without the area); a table a day late or a day
+early stops the run on the day; the handover closing on its day, every pair every day, the site's accounts only from
+it; SWAT+ the same land before and less of it after, the water booked the HRU's own soil water times the land;
+restarts saved six days before, on the day (the save's last day the one before) and four days after, every ledger
+column and series the unbroken run's to the byte.
 
 ## Forcing: AORC
 
