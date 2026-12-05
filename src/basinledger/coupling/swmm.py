@@ -32,6 +32,9 @@ The config, one ``[[sites]]`` table per site::
                                                      #   each with its minimum depth, m
     # loads = {NO3 = "no3", TP = {constituent = "solp", share = 0.4}}   # SWMM pollutant -> SWAT+'s point source,
                                                      #   for a constituent no [transport] species carries
+    # loads = {TSS = ["sed", {constituent = "sil", share = 0.6}]}     # one pollutant as several constituents
+    # from = 2027-04-01                              # its land SWAT+'s until then, SWMM's from then (and SWMM's .inp
+                                                     #   starts that day)
 
 **Its mass and heat** (docs/design.md, A nested site's mass and heat). Each day each outfall on a
 ``swat:point_source:`` route adds its SWMM load of each mapped species to the point source's load, so SWAT+ carries it
@@ -82,15 +85,21 @@ it continues to the byte (``replay``); SWMM's hotstart file keeps 4-byte state a
 sites' footprints on one HRU must fit within its area.
 
 **Loads into SWAT+ without transport.** ``loads`` maps a SWMM pollutant to a constituent SWAT+ takes on a point source
-(``no3``, ``solp``), with the share of its mass that is the constituent [A]; each day that share of each outfall's load
-on a ``swat:point_source:`` route goes into SWAT+ with its water. Each outfall's load is paired with what went on and
-what didn't; each point source's constituent with the sites' loads on it, and with what SWAT+'s point source carried.
-It is for a constituent no ``[transport]`` species carries: where one does, ``species`` passes the site's mass with
-the transport's, and ``loads`` on that constituent is refused, so no point source's load is set twice.
+(``no3``, ``solp``; with swatplus-bmi 0.22.0 the rest of its record: ``sed`` and its size classes, ``orgn``, ``sedp``,
+``nh3``, ``no2``, ``chla``, ``cbod``, ``dox``), with the share of its mass that is the constituent [A], or to several as
+a list (TSS as sediment and its size classes); each day that share of each outfall's load on a ``swat:point_source:``
+route goes into SWAT+ with its water. Each outfall's load is paired with what went on and what didn't; each point
+source's constituent with the sites' loads on it, and with what SWAT+'s point source carried. Sediment is booked in
+each channel it reaches as SWAT+ reports it (in, out, held), never computed. It is for a constituent no
+``[transport]`` species carries: where one does, ``species`` passes the site's mass with the transport's, and ``loads``
+on that constituent is refused, so no point source's load is set twice.
 
-What isn't built yet (docs/design.md, "A nested site"): sites under a NextGen replay, sediment and organic N and P into
-SWAT+ (swatplus-bmi can't set them), SWMM's own aquifer under a coupled MODFLOW 6 (refused: one owner per process), and
-a modelled runoff temperature.
+**A dated handover** (``from``; docs/design.md, A dated handover of a site's land). The site's land is SWAT+'s until
+``from``, when the study's own scenario table (``hru_fr_update``) takes it out of the HRUs; the driver holds that drop
+to the footprint on the day, books the water SWAT+ held on the land, and starts SWMM, whose .inp starts that day.
+
+What isn't built yet (docs/design.md, "A nested site"): sites under a NextGen replay, SWMM's own aquifer under a
+coupled MODFLOW 6 (refused: one owner per process), and a modelled runoff temperature.
 """
 
 from __future__ import annotations

@@ -65,6 +65,11 @@ Two more configs use the same SWAT+ project:
   (`site/campus_east.inp`, the same land with nitrate and phosphorus), each in a worker process of its own, each on its
   own point source and cells. `site_alone.toml`, `site_groundwater.toml`, `site_user.toml` and `site_reuse.toml` run a
   campus without SWAT+.
+- **`campus_handover.toml`:** the east campus's land handed from SWAT+ to SWMM on Feb 1, 2010 (`[[sites]] from`;
+  docs/design.md, A dated handover of a site's land). Its SWAT+ project is Osu_1hru with a scenario table taking the
+  3.25 ha out of the HRU that morning: `uv run python examples/synthetic/handover.py` writes it to
+  `runs/swatplus-projects/`. From then the campus's TSS goes into SWAT+ as sediment, silt and clay, and its nitrate
+  as nitrate (swatplus-bmi 0.22.0).
 
 Run it:
 

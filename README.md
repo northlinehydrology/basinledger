@@ -151,7 +151,14 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   a utility's outfall), booked as SWMM took it with what its ramp left on the way at midnight; users draw from the
   storage units it lists (`withdrawals`, each down to a minimum depth; epaswmm-bmi 0.3.0), and rules read its
   outfalls, flooding and storage depths. Several sites run in one basin, each in a worker process of its own, and
-  a site's nitrate and soluble phosphorus go into SWAT+'s point sources without transport too (`loads`). CSDMS's
+  a site's nitrate and soluble phosphorus go into SWAT+'s point sources without transport too (`loads`), and, with
+  swatplus-bmi 0.22.0, the rest of the point source's record: sediment and its size classes, organic N and P,
+  ammonium, nitrite, chlorophyll a, CBOD and dissolved oxygen, one SWMM pollutant as several (TSS as sediment and its
+  size classes), the sediment's channel booked from SWAT+'s day (in, out, held; not closed, since swatplus-bmi
+  doesn't offer its deposition and scour). A site's land can be handed over on a date (`from`): SWAT+'s until then,
+  the study's own scenario table taking it out of the HRUs that morning, held to the footprint on the day, the water
+  SWAT+ held on it booked, and SWMM run from then (swatplus-bmi 0.22.0; docs/design.md, A dated handover of a site's
+  land). CSDMS's
   BMI conformance tests (bmi-tester) run on the Python components Basin Ledger couples: the synthetic user,
   `CoolingWaterBmi` and `SwmmBmi`;
 - any of these models alone or with the others, the surface model optional (`[run] start` and `days` give the
@@ -174,6 +181,7 @@ Examples:
 - **synthetic:** SWAT+'s Osu_1hru with small MODFLOW 6 models, for the tests; `site.toml` adds a small SWMM campus;
   `groundwater.toml`, `site_alone.toml`, `site_groundwater.toml`, `site_user.toml` (a user returning into the
   campus's drainage, and a rule reading the campus), `campuses.toml` (two campuses on one channel) and `users_alone.toml` run without a surface model;
+  `campus_handover.toml` hands a campus's land from SWAT+ to SWMM mid-run and passes its sediment;
 - **[Plaster Creek](examples/plaster-creek/), Michigan:** the worked example below;
 - **[Michigan cold-stream screen](examples/michigan-cold-streams/):** a script that scores Michigan's gaged basins for
   a cold-stream study from public data. A worked example on the Dowagiac River, a groundwater-fed trout stream in
@@ -186,8 +194,8 @@ Still to come ([docs/design.md](docs/design.md)):
   linking campuses' electricity to plants' water (proposed: [docs/power-and-grid.md](docs/power-and-grid.md));
 - AORC forcing;
 - USGS groundwater levels as observations;
-- a placed footprint's land converted on its online date (it is in place from the run's first day: needs an HRU's
-  routing share settable through swatplus-bmi);
+- a placed footprint's land converted on its online date (a `[[sites]]` entry can hand its land over on a date now;
+  `basinledger place` still puts it in place from the run's first day);
 - for nested SWMM sites: sites under a NextGen replay, a site's outfall into another site's node, SWMM's own aquifer linked to MODFLOW 6, the outfalls' runoff temperature modelled rather than stated (designed: docs/design.md, A nested site's mass and heat), and pond seepage at SWMM's own pond concentration.
 
 ## How it works
