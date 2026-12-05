@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- The grid slot (`[grid]`, `basinledger[grid]`; docs/power-and-grid.md, round P3, approved by Andrew Dec 5, 2026, for
+  the Little River study; `grid.py`): a PyPSA network dispatched a day at a time through pypsa-bmi 0.1.1. Demand
+  users at buses (`bus = "..."`) put their hourly electricity on the grid; plant users at generators
+  (`generator = "..."`) take their generation from its dispatch, through one interface that waterledger-models'
+  `GasPlantBmi` (on-site gas at a campus's bus) and `ThermalPlantBmi` (the existing fleet, unreleased) both fit. The
+  maps are checked at start-up, and every generator at a basin bus must be mapped to a plant user or listed as using
+  no water. Users step in two passes around the grid's window. The `grid:` accounts close the network's energy
+  balance each day (generation + unserved + storage discharging = load + losses + storage charging) and tie it to
+  the users' electricity and the plants' electricity made; the `heat:` accounts close each plant's fuel and each
+  demand user's electricity on their heat, with latent heat tied to the water evaporated and sensible heat to the
+  return's heat above its intake. Fuel and CO2 by carrier in the ledger, and by generator in
+  `outputs/grid_generators.csv`: a mapped plant's own fuel, booked once; any other generator's at the network's
+  efficiency. A plant's availability reaches the grid a day late; what it couldn't make of the dispatch is booked
+  (`grid:not_made`), never smoothed. Restarts carry the network's storage and unit status, to the byte. Off unless
+  set: without `[grid]` every run is as before. Example `examples/synthetic/grid_alone.toml` and `grid.toml` (PyPSA's
+  `ac_dc_meshed` on the synthetic run's clock); tests `tests/test_grid.py`.
+- The dev lock takes waterledger-models 3.25.0 (GasPlantBmi), and pypsa-bmi 0.1.1.
+- docs/power-and-grid.md: public outputs may name public plants; CEII and anything under an NDA stay out.
+
 ## 0.32.0 (2026-12-04)
 
 - A delay between the soil and the water table (docs/design.md, "A delay between the soil and the water table";

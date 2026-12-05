@@ -154,6 +154,11 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   a site's nitrate and soluble phosphorus go into SWAT+'s point sources without transport too (`loads`). CSDMS's
   BMI conformance tests (bmi-tester) run on the Python components Basin Ledger couples: the synthetic user,
   `CoolingWaterBmi` and `SwmmBmi`;
+- the grid slot (`[grid]`, `basinledger[grid]`; docs/power-and-grid.md, round P3; not yet released): a PyPSA network
+  through pypsa-bmi, dispatched a day at a time between the users who use its electricity (a campus at a bus) and the
+  plants that make it (a plant user at a generator: waterledger-models' `GasPlantBmi` or `ThermalPlantBmi`). The
+  network's energy balance, each plant's fuel and heat and each user's electricity close every day and tie to the
+  water each plant takes, evaporates and returns; fuel and CO2 by carrier and by generator; restarts to the byte;
 - any of these models alone or with the others, the surface model optional (`[run] start` and `days` give the
   run's clock without one): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone (their weather
   from a `[forcing]` place). A study can be
@@ -261,7 +266,8 @@ The extras:
 
 - **`users`:** the water-user models from `waterledger-models` (`CoolingWaterBmi`);
 - **`nextgen`:** netCDF4, for reading NextGen runs;
-- **`gis`:** shapely, for building SFR's reaches from channel lines (`coupling/sfr.py`).
+- **`gis`:** shapely, for building SFR's reaches from channel lines (`coupling/sfr.py`);
+- **`grid`:** pypsa-bmi, for the grid slot (`[grid]`): a PyPSA network dispatched a day at a time.
 
 Elsewhere (macOS 14 or older, an Intel Mac, Linux on ARM or with an older glibc), pip installs the packages without
 the models, and they come separately, once:
@@ -502,6 +508,7 @@ and returns that share the next day. See [docs/design.md](docs/design.md#water-u
 | Nitrate and phosphorus across links | with SWAT+ two-way, mass closes every day with decay and with sorption; a land source (septic) held until its HRU recharges, then entering whole with the recharge; the sorbed store's change is the ledger's sorbed release; each link's mass as sent and received, every day: recharge is SWAT+'s leached mass (and, for nitrate, its own aquifer recharge mass), placed on the cells its water goes to in the same shares; a gain's mass arrives in the channel; a loss takes the channel's own concentration and its mass reaches the aquifer; the soil link's mass is what left the cells; SWAT+'s aquifers send no nitrate or P; the steady start matches the transport model's own long run; restarts bit for bit |
 | Conservation across links | recharge keeps the surface model's volume; a channel never loses more than it carries; water from outside and the release from storage booked; wrong coupling settings refused at start-up |
 | The whole basin | SWAT+'s land, channel and lake budgets, the links and MODFLOW 6's close together over a run |
+| The grid slot | the network's energy balance closes every day; the users' electricity is the grid's added load; a plant's dispatch is what it made plus what it couldn't; its fuel closes on its heat, its latent heat on the water it evaporated and its sensible heat on its return's; a campus's load is served or shed MWh for MWh; derating reaches the grid a day late; fuel by generator sums to the carriers'; restarts to the byte with storage and unit commitment |
 | Capture | a well's pumping equals the extra release from storage, the water the streams lose and the extra boundary inflow, every day |
 | Depletion | MODFLOW 6 through the coupling within 2% of Glover and Balmer (1954) for a well beside a straight river |
 | Stream temperature | each reach's heat balance closes, and the reaches' heat in the ledger every day; a return mixes at its own temperature, and returned water with none stated enters at the ground's temperature; a temperature, heat or input that isn't a finite number stops the day, naming the reach; during the run equals the after-run module to the printed files' rounding; a rule runs a user dry the day after its reach is warmer than stated; restarts carry it |
