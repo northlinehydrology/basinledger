@@ -102,8 +102,9 @@ The order is today's, with absent components skipped:
 5. sites;
 6. the surface model;
 7. MODFLOW 6;
-8. outputs;
-9. the ledger's checks.
+8. stream temperature (`[outputs] temperature = true`): the reach heat balance from the day's values in memory;
+9. outputs;
+10. the ledger's checks.
 
 A link's lag (the exchange applied the next day, groundwater into the soil the next day) is a property of this order.
 Keeping it fixed means each lag is written once in design.md and doesn't depend on which models a run has.
@@ -121,8 +122,9 @@ their meaning.
 | channel flow, depth | SWAT+, NextGen | read | rules, outputs, the exchange's limit |
 | recharge (aquifer or HRU) | SWAT+, NextGen | sends | recharge link |
 | groundwater exchange, soil, reservoirs, HRU irrigation | SWAT+ | both | exchange, groundwater to soil, lakes, irrigation |
+| a share of a channel's outflow | SWAT+ | sends | kettles link (`[kettles]`, swatplus-bmi 0.21.0) |
 | well | MODFLOW 6 | receives a request, reports what it pumped | `well:<n>` |
-| recharge | MODFLOW 6 | receives | recharge link (from the surface model and sites) |
+| recharge | MODFLOW 6 | receives | recharge link (from the surface model, sites and kettles) |
 | heads | MODFLOW 6 | read | rules, outputs |
 | river, SFR, LAK, drains | MODFLOW 6 | both | exchange, lakes, groundwater to soil |
 | outfall, flooding | SWMM site | sends | to any discharge route |
