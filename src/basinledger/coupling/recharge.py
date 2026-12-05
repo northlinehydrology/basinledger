@@ -24,7 +24,8 @@ off with ``area_check = false`` and says why) holds it to a tolerance.
 Without it, no time passes between the two: water out of the bottom of SWAT+'s profile is MODFLOW 6's recharge the
 same day. With it, each cell's recharge passes through a linear store first, its outflow the store over ``tau``
 (days, per cell), solved exactly over the day. Only the surface model's recharge is delayed: groundwater the soil
-didn't take (it is at the water table already) and a nested site's infiltration and seepage go straight in [A]. The
+didn't take (it is at the water table already), a nested site's infiltration and seepage, and a closed depression's
+water (``[kettles]``) go straight in [A]. The
 store is booked in the ledger (``recharge:delay:released``, ``recharge:delay:store_change``, and
 ``recharge:delay:in_store`` at the end of each day), so ``recharge:sent`` = released + the store's change, and the
 water in transit is in a restart's state.

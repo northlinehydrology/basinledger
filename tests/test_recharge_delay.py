@@ -365,3 +365,42 @@ def test_hru_recharge_by_zone(swatplus, tmp_path):
     np.testing.assert_allclose(t["recharge:delay:in_store"][-1], w.in_store() + e.in_store(), rtol=1e-9)
     np.testing.assert_allclose(np.nansum(t["recharge:received"]), np.nansum(t["recharge:delay:released"]), rtol=1e-9)
     np.testing.assert_allclose(t["recharge:made"], t["recharge:swat_aquifers"], rtol=1e-5, atol=1e-9)
+
+
+@pytest.mark.slow
+def test_kettle_water_goes_straight_in_beside_the_delay(swatplus):
+    """[kettles] with the delay on: the depressions' water reaches MODFLOW 6 the day it's taken [A], the surface
+    model's recharge through the store, and MODFLOW 6 receives the two; every pair and the whole basin close."""
+    from basinledger.balance import basin_balance
+    from basinledger.driver import Basin
+    from test_kettles import DAYS, ONE_WAY, need_outflow_take, toy_files
+    need_outflow_take(swatplus)
+    name = "delay-kettles"
+    cfg = C.load(EX / "basin.toml")
+    cfg.run_folder = RUNS
+    cfg.outputs = dict(cfg.outputs, balance="cha01")
+    deps, cells = toy_files(RUNS / f"{name}-inputs", ONE_WAY)
+    cfg.kettles = {"depressions": deps, "map": cells, "share": {"outwash": 0.5}}
+    cfg.recharge_delay = {"tau_days": 30.0}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        b = Basin(cfg, run=name, days=DAYS)
+        try:
+            b.run()
+            b.write_outputs()
+            t = b.ledger.table()
+        finally:
+            b.finalize()
+    taken, sent = t["kettles:taken"], t["kettles:sent"]
+    assert np.nansum(taken) > 0
+    np.testing.assert_allclose(sent, taken, rtol=1e-12, atol=1e-9)  # not delayed
+    np.testing.assert_allclose(t["recharge:sent"], t["recharge:delay:released"] + t["recharge:delay:store_change"],
+                               rtol=1e-12, atol=1e-9)
+    np.testing.assert_allclose(t["recharge:received"], t["recharge:delay:released"] + sent, rtol=1e-9, atol=1e-6)
+    assert t["recharge:delay:in_store"][-1] > 0
+    r = basin_balance(RUNS / name, "cha01")
+    assert r["channels_to_kettles"] == pytest.approx(float(np.sum(taken)), rel=1e-12)
+    assert r["recharge_delay_storage_gain"] == pytest.approx(float(t["recharge:delay:in_store"][-1]), rel=1e-9)
+    assert abs(r["groundwater_residual"]) <= 1e-6 * r["recharge_received"]
+    assert abs(r["channels_residual"]) <= 0.001 * (r["outflow"] + r["channels_to_kettles"])
+    assert r["max_daily_closure_share"] <= 1e-6

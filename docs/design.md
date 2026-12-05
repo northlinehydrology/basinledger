@@ -865,7 +865,10 @@ unsaturated zone below the soil profile".
   configured tau (log transform is the natural one); the driver sets it as the run starts.
 - **What goes through it.** The surface model's recharge only. Groundwater the soil didn't take
   (`[groundwater_to_soil] rule = "water_table"`) is at the water table already, and a nested site's infiltration and
-  seepage go straight in [A: a site's footprint is small, and a basin study's tau isn't the site's].
+  seepage go straight in [A: a site's footprint is small, and a basin study's tau isn't the site's], as does a
+  closed depression's water (`[kettles]`, `kettles:sent`) [A: ponded water under a kettle drains through a floor that
+  is often near the water table, and a basin-wide tau isn't its travel time; a study that needs one delays it in its
+  own design].
 - **The ledger.** `recharge:sent` (what left the soil) = `recharge:delay:released` + `recharge:delay:store_change`,
   every day, and `recharge:received` is paired with the release in place of `recharge:sent`. `recharge:delay:in_store`
   is the store at each day's end, a state (not summed). The summary's `recharge_delay` gives tau's range over the
