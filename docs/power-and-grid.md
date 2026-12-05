@@ -294,8 +294,9 @@ water-energy literature) is reviewed in `prior-art.md` before any claim of novel
   - PyPSA-USA v1.0.0 (MIT) also offers ReEDS zonal networks (`reeds`) for capacity expansion.
   - Its generators are real EIA plants from PUDL.
 - **Tests and examples** in this repository use PyPSA's public example networks and a synthetic basin.
-- **Real networks and their results stay in study repositories.** Public outputs from a study report by reach, basin
-  or balancing authority, and don't name plants.
+- **Real networks and their results stay in study repositories.** Public outputs from a study may name public plants
+  (Andrew, Dec 4-5, 2026: anything public is fine). Critical energy infrastructure information (CEII) and anything
+  under a nondisclosure agreement stay out.
 
 ## Rounds
 
