@@ -167,3 +167,24 @@ def test_synthetic_user_returns_the_mass_it_takes_in(tmp_path):
     use = wu.advance_day(0)
     assert use.constituents["chloride"] == pytest.approx(0.012 * use.withdrawal, rel=1e-12)
     assert var not in SyntheticUser().get_input_var_names()  # only when asked for
+
+
+# ---------- what the grid slot tracks (WaterUser.track; grid.py) ----------
+def test_a_users_hours_add_up_to_its_day():
+    """The hourly electricity the grid slot puts at a bus sums to the day's MWh."""
+    wu = WaterUser("u", SyntheticUser())
+    wu.track(hourly={"power": ("water_user__electric_power", 1.0)})
+    for d in range(2):
+        use = wu.advance_day(d)
+        assert use.hourly["power"].shape == (24,)
+        assert use.hourly["power"].sum() == pytest.approx(use.energy, rel=1e-12)
+
+
+def test_steps_across_the_hour_split_by_time(tmp_path):
+    (tmp_path / "u.toml").write_text("time_step = 5400\n")
+    wu = WaterUser("u", SyntheticUser(), str(tmp_path / "u.toml"))
+    wu.track(hourly={"power": ("water_user__electric_power", 1.0)})
+    use = wu.advance_day(0)
+    assert np.allclose(use.hourly["power"], 50.0)  # 90-minute steps at 50 MW: 50 MWh in every hour
+    plain = WaterUser("u", SyntheticUser()).advance_day(0)
+    assert plain.hourly == {} and plain.integrals == {} and plain.heat_above_intake is None
