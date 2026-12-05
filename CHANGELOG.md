@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.31.0 (2026-12-04)
 
 - Closed depressions (`[kettles]`; docs/design.md, "Closed depressions (kettles)"; `coupling/kettles.py`): a share of
   each kettle channel's outflow taken out of SWAT+'s routing each day and set as recharge on the MODFLOW 6 cells under
