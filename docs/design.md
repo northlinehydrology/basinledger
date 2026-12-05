@@ -731,6 +731,88 @@ run's, LIDs included. A site whose .inp changed since the save is refused (its w
 Checks: saved at day N and restarted, the site's accounts and the basin's are the unbroken run's to the byte, as for
 SWAT+ and MODFLOW 6 (``test_restart``).
 
+## A dated handover of a site's land (asked Dec 5, 2026, for the Little River study; designed before the build)
+
+Andrew (Dec 5): runoff and its sediment and nutrients matter in most studies, even where the land change is small. The
+Little River study puts data center campuses and solar arrays on Brushy Creek, before and after buildout, with
+construction sediment. Until now a site's land was SWMM's from the run's first day (The footprint). A campus that is
+pasture for three years, graded bare for one and built after needs its land to be SWAT+'s until the built-out day and
+SWMM's from it. Basin Ledger stays a coupler: the land use change and its erosion (pre, construction as bare and
+graded, built out) are the study's SWAT+ input (`lu_change` and `hru_fr_update` in its scenario decision tables) and
+the study's SWMM model. Basin Ledger hands the land over on the date and books what moves with it.
+
+### The setting
+
+```toml
+[[sites]]
+name = "campus"
+from = "2027-04-01"          # the day the land is SWMM's: SWAT+'s before it, the site's from it
+footprint = "maps/campus_footprint.csv"
+```
+
+Without `from` nothing changes: the land is SWMM's from the run's first day, handed over in the run's copy as before.
+
+### The options
+
+- **A. Basin Ledger lowers the HRU's routed share on the date** (the footprint's `replace_land`, at run time). The
+  HRU keeps its area and its calibration, as the footprint does now. It needs a setter for a routing unit element's
+  share in swatplus-bmi, which there isn't, and a mid-run change to an aquifer's area, which SWAT+ holds as storage
+  per area (a smaller area would lose water). Not possible now.
+- **B. SWAT+'s own scenario table moves the land, Basin Ledger checks and books it (chosen).** The study's
+  `scen_lu.dtl` takes the site's land out of its HRUs on the date with `hru_fr_update`, which reads new
+  `ls_unit.ele` and `rout_unit.ele` files and sets each HRU's area from its basin fraction (`hru_fr_change.f90`). It
+  runs with the day's other scenario tables before the command loop, so SWAT+ computes the whole day on the new
+  area, and swatplus-bmi's saved states carry it. Shrinking an HRU at startup was refused because SWAT+ takes its
+  channel length from its area (`time_conc_init.f90`); `hru_fr_change` doesn't run that again, so at run time the
+  rest of the HRU drains as the whole did: less of the same land. swatplus-bmi 0.22.0 reads each HRU's area as SWAT+
+  holds it (`land_surface__area`), so Basin Ledger can hold the change to the footprint on the day.
+- **C. Basin Ledger writes the scenario table into the run's copy.** Self-contained, but Basin Ledger would be
+  changing SWAT+'s land, and its table would collide with the study's own `scen_lu.dtl` (the land use changes the
+  study schedules in the same file). Refused.
+
+### What Basin Ledger does (option B)
+
+- **Before `from`** the SWMM site doesn't run and its footprint isn't handed over in the run's copy (no
+  `replace_land`): SWAT+ routes the whole HRU. SWMM's .inp starts on `from` at 00:00 (its initial state is the
+  built-out site's), and the site's rain is the run's forcing from that day.
+- **The change, checked at start-up.** Each footprint HRU's `rout_unit.ele` elements in every `hru_fr_update` file
+  pair of the project's `scen_lu.dtl` must route the HRU's new area: an element that takes the HRU's whole output
+  (`frac` 1 or more) stays so, and one that takes a share (`frac` below 1, a factor `frac x unit area / HRU area` in
+  `ru_control.f90`, which doesn't fall with the HRU's area) must fall with the basin fraction. Otherwise SWAT+ would
+  route the land's water after the handover too, and SWMM's on top: refused, with the share it needs.
+- **The change, checked on the day.** Before each of SWAT+'s days the driver reads every HRU's area. On a site's
+  `from` day each footprint HRU's area must have dropped since the day before by the land the sites hand over that
+  day (`swat:hru:<h>:area_handed` paired with each site's `site:<n>:handover:<h>:m2`, within the files' 4-byte
+  precision of the HRU's area). An area change a day early or late, or by another amount, stops the run with the
+  dates and areas.
+- **What SWAT+ held on the land.** SWAT+ keeps an HRU's water as depths, so when its area drops, the water on the land
+  leaves SWAT+'s books. Basin Ledger books it from SWAT+'s values, never computing it: the soil water and the snow
+  (`soil_water__depth`, `snowpack__liquid-equivalent_depth`), the surface runoff, lateral flow and saturation excess
+  in SWAT+'s lag stores and a wetland's water (`hru_wb:lagsurf`, `laglatq`, `lagsatex`, `wet_stor`), each times the
+  land handed, at the pause before the day (`site:<n>:handover:swat_storage`, paired with the terms). SWMM starts
+  with its own storage (`site:<n>:handover:swmm_storage`, the .inp's initial state), and what neither model carries
+  on is booked as its own account (`site:<n>:handover:not_carried`, the first less the second), as SWMM's own error
+  is. Canopy storage isn't offered by swatplus-bmi and isn't booked.
+- **Mass on the land.** SWAT+'s soil nitrate, phosphorus and organic matter on the land go with the area too. They
+  aren't offered by swatplus-bmi (only the day's fluxes are), so the ledger can't book them; listed for swatplus-bmi.
+  From `from` the site's loads go on its outfalls (Outfall loads).
+- **Closing on the day.** The day's rain on the land is SWMM's alone: SWAT+ computes the day on the new area, and
+  the site runs from 00:00. `site:<n>:swat_land:*` (what SWAT+ computes per area on the land, for comparison) is booked
+  from `from`.
+- **Restarts.** SWAT+'s saved state carries its areas. Basin Ledger saves the areas the last day ran on, so a
+  restart on the handover day still sees the drop, and replays the site from `from` through its saved days.
+- **Refused for now:** `from` on or before the run's first day (leave it out); `[recharge] source = "hru"` with a
+  dated site (each HRU's recharge map would need its before and after rows); water into the site's nodes or drawn
+  from its storage units (`swmm:` routes); swatplus-bmi before 0.22.0; a site placed from a table with an online date
+  (placement.py still hands its land over from the first day).
+
+### Sign, predicted before the build
+
+From `from` SWAT+'s routed water from the HRU falls by the land's share, the aquifer's recharge with it, and the
+site's outfalls add SWMM's runoff from the built land: the channel's storm peaks up, its base flow down over time. On
+the handover day SWAT+'s storage drops by the land's water (`swat_storage` above 0), and a SWMM campus starting dry
+holds next to none, so `not_carried` is about `swat_storage`.
+
 ## Forcing: AORC
 
 All models use one weather source. Built now: a user can take its hourly weather from a NextGen run's own forcing
