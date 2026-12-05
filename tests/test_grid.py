@@ -315,7 +315,7 @@ def test_the_network_must_be_on_the_runs_clock(tmp_path):
     found = problems(config(grid={**config().grid, "network": other}))
     assert any("the network's first snapshot is 2010-01-02 00:00:00" in p for p in found), found
     short = tmp_path / "w12.toml"
-    short.write_text(f'network = "{SYNTHETIC / "grid" / "meshed.nc"}"\nwindow_hours = 12\n')
+    short.write_text(f'network = "{(SYNTHETIC / "grid" / "meshed.nc").as_posix()}"\nwindow_hours = 12\n')  # TOML: no backslashes
     found = problems(config(grid={**config().grid, "network": short}))
     assert any("window_hours is 12" in p for p in found), found
     from basinledger.driver import Basin
