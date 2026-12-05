@@ -1,0 +1,31 @@
+name = "synthetic-grid-alone"
+description = """The grid slot with no hydrologic model: a campus (the synthetic user) at the London bus of PyPSA's
+ac_dc_meshed example network, and a thermal plant (the synthetic plant, standing in for waterledger-models'
+ThermalPlantBmi) at its Frankfurt Gas generator, the basin's one thermal plant. Their water is ledger-only. For the
+engine's tests only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/synthetic-grid-alone"
+start = 2010-01-01
+days = 15
+
+[grid]
+network = "grid/meshed.toml"
+basin_buses = ["Frankfurt"]
+without_water = ["Frankfurt Wind"]
+
+[[users]]
+name = "campus"
+component = "basinledger.testing:SyntheticUser"
+config = "user.toml"
+withdrawal = "offsite:supply"
+return = "outfall:creek"
+bus = "London"
+
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticPlant"
+config = "grid/plant.toml"
+withdrawal = "offsite:river"
+return = "outfall:river"
+generator = "Frankfurt Gas"
