@@ -44,23 +44,11 @@ def synthetic_config(**changes):
 
 
 @pytest.fixture(scope="session")
-def swatplus_022(swatplus, tmp_path_factory):
-    """SWAT+ through a swatplus-bmi that sets the rest of a point source's record and reads each HRU's area
-    (0.22.0); skipped, saying so, with an older one."""
-    import shutil
-
-    from basinledger.coupling.swatplus import add_point_sources
-    from swatplus_bmi import SwatPlusBmi
-    run = tmp_path_factory.mktemp("swatplus-catalog") / "Osu_1hru"
-    shutil.copytree(swatplus / "Osu_1hru", run)
-    add_point_sources(run, [("ps", "cha01")])   # a point source's variables are there only with one
-    m = SwatPlusBmi()
-    m.initialize(str(run))
-    try:
-        names = set(m.get_output_var_names()) | set(m.get_input_var_names())
-    finally:
-        m.finalize()
-    if not {"point_source_water_sed__mass_flow_rate", "land_surface__area"} <= names:
-        pytest.skip("needs swatplus-bmi 0.22.0 (a point source's sediment and the rest of its record, an HRU's area "
-                    "now): a local build of its point-source-loads branch, until it is released")
+def swatplus_022(swatplus):
+    """SWAT+ through swatplus-bmi 0.22.0 or later (a point source's sediment and the rest of its record, a channel's
+    sediment budget, an HRU's area now); skipped, saying so, with an older one installed."""
+    from importlib.metadata import version
+    v = version("swatplus-bmi")
+    if tuple(int(x) for x in v.split(".")[:2]) < (0, 22):
+        pytest.skip(f"needs swatplus-bmi 0.22.0 (installed: {v})")
     return swatplus
