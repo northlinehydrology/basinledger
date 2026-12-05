@@ -60,7 +60,15 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     area_rtol = 1e-6                    # mapped area must match each object's area in the surface model (default 1e-6);
     area_check = false                  #   or no check, where an example maps more or less area on purpose (say why)
 
-    [weather]                           # optional, SWAT+ only: series written into its gage records (weather.py)
+    [recharge.delay]                    # optional, off unless given: a linear store per cell between the soil's
+    tau_days = 30                       #   bottom and the water table, released at store / tau, solved exactly over
+                                        #   the day (coupling/recharge.py). tau_days for every cell; or a table of
+    # zones = "maps/delay_zones.csv"    #   zone = days with zones (cells as the recharge map gives them, and zone);
+    # map = "maps/delay_tau.csv"        #   or map (cells and tau_days), without tau_days. Calibration multiplies it
+                                        #   (model recharge, target delay.tau:all or delay.tau:zone=<id>). Water only:
+                                        #   refused with [transport] or [salt]
+
+    [weather]                         # optional, SWAT+ only: series written into its gage records (weather.py)
     precipitation = "weather/pcp.csv"   # a date column, then one column per gage file, mm/day (temperature_max,
     change = {temperature = 2.0}        #   temperature_min, solar, humidity, wind); a scenario's change, on the
                                         #   series or the project's own records
@@ -326,6 +334,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import math
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -400,6 +409,39 @@ def _pilot_points(path, base, pp) -> dict | None:
         raise ValueError(f"{path}: [calibration] pilot_points is {{file, range, nugget}} (an exponential variogram's "
                          "range in the grid's length units; nugget optional, 0 to 1)")
     return {"file": _path(base, pp["file"]), "range": float(pp["range"]), "nugget": float(pp.get("nugget", 0.0))}
+
+
+def _recharge_delay(path, base, d, c) -> dict | None:
+    """``[recharge.delay]``: a linear store between the soil's bottom and the water table (coupling/recharge.py's
+    ``RechargeDelay``). One of: ``tau_days`` (days, every cell); ``tau_days`` a table of zone -> days with ``zones``
+    (a CSV of cells and zone); ``map`` (a CSV of cells and tau_days). Off when the section is absent."""
+    if d is None:
+        return None
+    where = f"{path}: [recharge.delay]"
+    carried = [f"[{s}]" for s in ("transport", "salt") if c.get(s)]
+    if carried:
+        raise ValueError(f"{where} delays the water only; with {', '.join(carried)} the recharge's mass would arrive "
+                         "with water it didn't leave the soil with. A solute's travel time through the unsaturated "
+                         "zone (years, not the water's weeks) is its own design, not built")
+    if not isinstance(d, dict) or set(d) - {"tau_days", "zones", "map"}:
+        raise ValueError(f"{where} takes tau_days (with zones, for a value per zone) or map; got {sorted(d)}")
+    if "map" in d:
+        if set(d) != {"map"}:
+            raise ValueError(f"{where}: map gives each cell's tau_days; tau_days and zones go without it")
+        return {"map": _path(base, d["map"])}
+    if "tau_days" not in d:
+        raise ValueError(f"{where}: give tau_days (days), or map")
+    tau = d["tau_days"]
+    days = lambda v: (isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+                      and math.isfinite(v) and v >= 0)
+    if "zones" in d:
+        if not isinstance(tau, dict) or not tau or not all(days(v) for v in tau.values()):
+            raise ValueError(f"{where}: with zones, tau_days is a table of zone = days (at least 0); got {tau!r}")
+        return {"zones": _path(base, d["zones"]), "tau_days": {str(k): float(v) for k, v in tau.items()}}
+    if not days(tau):
+        raise ValueError(f"{where}: tau_days is a number of days, at least 0 (or a table of zones, with zones); "
+                         f"got {tau!r}")
+    return {"tau_days": float(tau)}
 
 
 def _well(path: Path, w: dict) -> WellConfig:
@@ -580,6 +622,7 @@ class ExampleConfig:
     salt_conductance: dict | None = None  # {base, slopes: {species: uS/cm per mg/L}} (salt.conductance)
     recharge_source: str = "aquifer"   # or "hru"
     recharge_add: bool = False          # a recharge package Basin Ledger adds, for a model without one
+    recharge_delay: dict | None = None  # [recharge.delay]: tau_days (one, or per zone with zones), or map; off if None
     weather: dict | None = None        # kind -> CSV path, and change (weather.py)
     groundwater_to_soil: dict | None = None  # rule, cap, package (coupling/gwsoil.py)
     routing_fix: str | None = None     # [swatplus] routing_fix: swatplus-bmi's, into its start file; None unset
@@ -1065,6 +1108,7 @@ def load(path: str | Path) -> ExampleConfig:
         salt=salt,
         salt_conductance=salt_conductance,
         recharge_source=rch.get("source", "aquifer"),
+        recharge_delay=_recharge_delay(path, base, rch.get("delay"), c),
         weather=weather,
         groundwater_to_soil=dict(gs) if gs is not None else None,
         routing_fix=sw.get("routing_fix"),

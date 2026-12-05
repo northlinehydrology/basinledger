@@ -21,10 +21,13 @@ Not built yet (docs/design.md, Calibration):
 Tables:
 
     parameters.csv    name, model, target, value, lower, upper, transform
-                      model: swatplus | modflow6 | user | salt | transport | kettles; transform: none | log;
+                      model: swatplus | modflow6 | user | salt | transport | kettles | recharge;
+                      transform: none | log;
                       target: what the value changes
                       kettles: <class>, the share of that class's kettle channels' outflow taken into the ground
                         ([kettles] share, coupling/kettles.py), 0 (filled) to 1 (closed); lower and upper within 0-1
+                      recharge: delay.tau:all or delay.tau:zone=<id>, a multiplier on [recharge.delay]'s tau
+                        (its zones' ids, with zones), set by the driver as the run starts
                       salt: <species>:<group>, a multiplier on that input group's mass (salt.Settings), e.g.
                         chloride:road_salt
                       swatplus: <calibration.cal name>:<change>[:objects=1,2,...][:layers=1-2][:<condition>=<value>]
@@ -112,9 +115,9 @@ class Parameter:
     transform: str = "none"
 
     def __post_init__(self):
-        if self.model not in ("swatplus", "modflow6", "user", "salt", "transport", "kettles"):
-            raise ValueError(f"parameter {self.name}: model must be swatplus, modflow6, user, salt, transport or "
-                             "kettles")
+        if self.model not in ("swatplus", "modflow6", "user", "salt", "transport", "kettles", "recharge"):
+            raise ValueError(f"parameter {self.name}: model must be swatplus, modflow6, user, salt, transport, "
+                             "kettles or recharge")
         if not self.lower <= self.value <= self.upper:
             raise ValueError(f"parameter {self.name}: {self.value} outside [{self.lower}, {self.upper}]")
 

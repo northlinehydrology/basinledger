@@ -42,7 +42,8 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   shortfall scaling the day and returns the next day;
 - feedback rules: curtailment, dry mode, drawdown limit, and dry mode or a cap above a reach temperature;
 - SWAT+ recharge into MODFLOW 6 (one-way), per aquifer or HRU by HRU (each HRU's percolation on the cells under its
-  ground, from swatplus-bmi 0.6.0), and the two-way stream-aquifer exchange through MODFLOW 6's river, drain or
+  ground, from swatplus-bmi 0.6.0), optionally through a delay between the soil and the water table (a linear store
+  per cell, tau in days by cell or zone, calibratable; `[recharge.delay]`, off unless set), and the two-way stream-aquifer exchange through MODFLOW 6's river, drain or
   streamflow routing (SFR) packages, with SFR's reaches built from SWAT+'s channel lines, and lakes at a fixed stage
   coupled through their outlet channels; a floor under a river stage set from SWAT+'s depth, cell by cell from a
   column of the rivers' map (`[rivers] stage_floor`), for main stems whose bottom sits below the surveyed surface;
@@ -349,6 +350,9 @@ builder = "model:build"        # model.py writes the MODFLOW 6 simulation for th
 [recharge]
 map = "all:aqu001"             # SWAT+ aquifers to MODFLOW 6 cells by area, or a CSV map
 
+# [recharge.delay]             # optional: a linear store per cell between the soil and the water table,
+# tau_days = 30                #   released at store / tau (or tau by zone or by cell; docs/design.md)
+
 [[wells]]
 name = "pw1"
 cell = [0, 20, 28]             # layer, row, col; on a vertex grid (DISV), layer, icell2d
@@ -478,6 +482,7 @@ and returns that share the next day. See [docs/design.md](docs/design.md#water-u
 | MODFLOW 6 control | values set between prepare and solve are the ones MODFLOW 6 uses; daily steps enforced; a solve that returns non-finite heads stops the run at once |
 | Recharge | sent = received every day, against MODFLOW 6's budget file and SWAT+'s own printed recharge |
 | Recharge by HRU | pixels split exactly among cells; each HRU's percolation × its SWAT+ area reaches its own cells and no other, every day; the total equals SWAT+'s own aquifer recharge every day |
+| Recharge delay | the store closes every day and never releases less than nothing; a steady inflow fills it to inflow × tau; an annual cycle kept and lagged as 1 / sqrt(1 + (ωτ)²) and atan(ωτ) / ω (89% and 27.7 d at 30 d); on the models, sent = released + the store's change every day and MODFLOW 6 takes the release, each zone's cells their own store's; tau = 0 is the run without it; a restart bit for bit; MODFLOW 6 at its own steps; a calibration multiplier |
 | Wells | pumped = requested = the user's withdrawal, every day |
 | MODFLOW 6's budget | closes every day to 1e-7 of the gross flow, with and without pumping |
 | Physics | pumping draws down most at the well, and depletes the river by less than it pumps, more over time |

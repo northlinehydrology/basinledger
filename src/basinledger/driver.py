@@ -177,6 +177,8 @@ class Basin:
         ours = {"user"} | ({"salt"} if cfg.salt else set())  # a user's, or salt's input multipliers
         if cfg.kettles:
             ours.add("kettles")  # the share of each kettle class's inflow taken into the ground (coupling/kettles.py)
+        if cfg.recharge_delay is not None:
+            ours.add("recharge")  # the recharge delay's tau multipliers
         if any(t.get("sources") for t in cfg.transport.values()):
             ours.add("transport")  # a transport species' land sources' multipliers
         unused = sorted({q.model for q in self.parameters} - set(cfg.models) - ours)
@@ -789,7 +791,11 @@ class Basin:
                 prec = S.hru_area_precision(swat_dir)
                 self.aquifer_bound = np.array([prec[h] for h in self.sw.names(RC.PERCOLATION)])
                 L.pair("recharge:made", "recharge:swat_aquifers", rtol=RC.AQUIFER_RTOL, bound="recharge:precision")
-        self.recharge = RechargeLink(self.swat, self.mf6, self.map, cfg.recharge_package, source, var)
+        delay = self._recharge_delay(cfg, saved) if cfg.recharge_delay is not None else None
+        if delay is None and saved and saved.get("recharge_delay"):
+            raise ValueError("the saved state holds recharge in [recharge.delay]'s store, and this run has no delay: "
+                             "a restart carries on the warm-up's settings")
+        self.recharge = RechargeLink(self.swat, self.mf6, self.map, cfg.recharge_package, source, var, delay=delay)
         # groundwater up into the soil: SWAT+'s side now, MODFLOW 6's on the first day (coupling/gwsoil.py)
         if cfg.groundwater_to_soil:
             gs = cfg.groundwater_to_soil
@@ -831,10 +837,34 @@ class Basin:
         # recharge:received is paired with every sender once the sites are added (_add_site): the surface model's,
         # groundwater SWAT+'s soil didn't take, and each site's
         self._recharge_senders = ["recharge:sent"]
+        if delay is not None:  # through the store first: what left the soil = what the store let go + its change
+            L.pair("recharge:sent", ["recharge:delay:released", "recharge:delay:store_change"])
+            self._recharge_senders = ["recharge:delay:released"]
         if self.gw_soil is not None and self.gw_soil.rule == "water_table":
             self._recharge_senders.append("gw_soil:returned")
         # what the surface model made, and what the map added to it (+) or couldn't place (-): water from outside
         L.pair("recharge:sent", ["recharge:made", "recharge:by_the_map"])
+
+    def _recharge_delay(self, cfg, saved):
+        """[recharge.delay]: each cell's tau (the config's, times calibration's multipliers) and the store, empty
+        or a restart's (coupling/recharge.py's ``RechargeDelay``)."""
+        mult = {}
+        for q in self.parameters:  # model recharge, target delay.tau:all or delay.tau:zone=<id>
+            if q.model != "recharge":
+                continue
+            what, _, where = q.target.partition(":")
+            if what != "delay.tau" or not where:
+                raise ValueError(f"parameter {q.name}: a recharge parameter's target is delay.tau:all or "
+                                 f"delay.tau:zone=<id>, not {q.target!r}")
+            if where in mult:
+                raise ValueError(f"parameter {q.name}: a second parameter for delay.tau:{where}")
+            mult[where] = q.value
+        tau = RC.delay_tau(cfg.recharge_delay, len(self.mf6.cell_area), self.mf6.node, self.map.node, mult)
+        st = (saved or {}).get("recharge_delay")
+        if saved is not None and st is None:
+            raise ValueError("[recharge.delay]: the saved state has no delay store (its warm-up ran without the "
+                             "delay); a restart carries on the warm-up's settings")
+        return RC.RechargeDelay(tau, np.asarray(st["store"], float) if st else None, st["start"] if st else None)
 
     def _add_user(self, u, L):
         if u.phases:  # its size on a dated schedule: a component per phase's config, stepped together (phases.py)
@@ -2742,6 +2772,17 @@ class Basin:
         L.close_day()
         self.day += 1
 
+    def _book_delay(self, L, sent: float) -> float:
+        """The day's recharge through [recharge.delay]'s store, if there is one: what it let go to MODFLOW 6, its
+        change and what it holds at the day's end. Returns the volume on its way to MODFLOW 6 today."""
+        d = self.recharge.delay
+        if d is None:
+            return sent
+        L.enter("recharge:delay:released", d.released)
+        L.enter("recharge:delay:store_change", d.change)
+        L.enter("recharge:delay:in_store", d.in_store())  # a state, m3 at the day's end: not summed
+        return d.released
+
     def _modflow_own_day(self, L, rt):
         """MODFLOW 6 at its own steps (round D): each day the one-way links' water is booked and held; on the step's
         last day it's set as the step's mean rates and the step is solved. Held water is its own account, so every
@@ -2765,7 +2806,7 @@ class Basin:
                 L.enter("recharge:sent", sent)
                 L.enter("recharge:made", self.recharge.made)
                 L.enter("recharge:by_the_map", sent - self.recharge.made)
-                to_gw += sent
+                to_gw += self._book_delay(L, sent)
             L.enter("recharge:sent_to_groundwater", to_gw)
             L.enter("recharge:held_change", self.recharge.held_volume() - before)
         rt.hold_wells()
@@ -2979,6 +3020,7 @@ class Basin:
             L.enter("recharge:sent", sent)
             L.enter("recharge:made", self.recharge.made)
             L.enter("recharge:by_the_map", sent - self.recharge.made)
+            self._book_delay(L, sent)
         if self.aquifer_check is not None:
             L.enter("recharge:swat_aquifers", float(np.sum(self.sw.get(RC.RECHARGE) * DAY * self.aquifer_check)))
             L.enter("recharge:precision", float(np.sum(np.abs(self.sw.get(RC.PERCOLATION)) * DAY * self.aquifer_bound)))
@@ -3497,6 +3539,8 @@ class Basin:
             "lakes_due": self.lakes.due if self.lakes is not None else None,
             "gw_soil_due": self.gw_soil.due.tolist() if getattr(self, "gw_soil", None) is not None else None,
             "gw_soil_state": self.gw_soil.state() if getattr(self, "gw_soil", None) is not None else None,
+            **({"recharge_delay": {"store": d.store.tolist(), "start": d.start}}
+               if (d := getattr(getattr(self, "recharge", None), "delay", None)) is not None else {}),
             "surface_mass": {sp: sm.state() for sp, sm in self.surface.items()},
             "land_sources": {sp: ls.state() for sp, ls in self.land_sources.items()},
             "return_held": self._held,
@@ -3549,6 +3593,16 @@ class Basin:
         if self.weather:
             summary["weather"] = {k: {"from": w["from"].isoformat(), "to": w["to"].isoformat(), "gages": w["series"].gages}
                                   for k, w in self.weather.items()}
+        d = getattr(getattr(self, "recharge", None), "delay", None)
+        if d is not None:  # [recharge.delay]: the water between the soil and the water table, at the start and end
+            tot = self.ledger.totals()
+            mapped = d.tau[np.unique(self.recharge.map.node)]
+            summary["recharge_delay"] = {
+                "tau_days": {"min": float(mapped.min()), "median": float(np.median(mapped)),
+                             "max": float(mapped.max())},
+                "in_store_start_m3": d.start, "in_store_end_m3": d.in_store(),
+                "sent_m3": float(tot.get("recharge:sent", 0.0)),
+                "released_m3": float(tot.get("recharge:delay:released", 0.0))}
         if getattr(self, "gw_soil", None) is not None:
             summary["in_transit_gw_soil"] = self.gw_soil.due_volume()
             if self.gw_soil.rule == "water_table":  # the water-table link's own totals (docs/design.md)

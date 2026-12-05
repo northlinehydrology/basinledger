@@ -58,6 +58,7 @@ not the basin.
 |---|---|---|---|---|---|---|
 | recharge, one-way | yes | yes | yes | MODFLOW 6 budget | pass-through storage | study |
 | recharge HRU by HRU | yes (pixel overlay, conserving map) | yes (made = SWAT+'s aquifer recharge) | yes (Osu_1hru; Ames_sub1's 12 HRUs, placement) | MODFLOW 6 budget | SWAT+'s aquifer recharge | study |
+| recharge delay (`[recharge.delay]`) | yes (exact daily solution, closure, steady fill, annual swing and lag, tau by zone and cell, multipliers, refusals) | yes (sent = released + store change; received = released) | yes (Osu_1hru by aquifer and HRU by zone, restarts, monthly steps) | MODFLOW 6 budget, the store applied offline | yes (refused with transport or salt, and across a restart's change of setting) | |
 | two-way exchange, supply limit, drains | yes | yes | yes | MODFLOW 6 budget | settings | study |
 | groundwater up into the soil | yes (cell to HRU to layer split, drain elevation) | yes (sent, due, received) | yes (Osu_1hru, each rule and cap, restarts) | MODFLOW 6 budget, SWAT+'s gwsoilq | the config names a rule and a cap | |
 | calibration parameters and PEST++ files | yes (targets, multipliers by where, by pilot point (kriging weights; each point's value at its cell, the field as kriged), refusals, file agreement) | | yes (a zero change and a multiplier of one = the plain run; restarts) | | parameters for a model not run refused | |

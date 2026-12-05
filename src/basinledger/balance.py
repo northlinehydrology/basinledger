@@ -26,6 +26,10 @@ Over the area the surface model covers:
   which are water from outside. A channel's loss to the aquifer comes out of its outflow after routing (SWAT+'s
   seepage), not its inflow.
 
+With ``[recharge.delay]``, the water between the soil's bottom and the water table is a store of its own:
+``recharge_delay_storage_gain`` is what it gained over the run, so the recharge the surface model sent is what
+MODFLOW 6 received from it plus that gain.
+
 An example asks for it with ``[outputs] balance = "<outlet channel>"``: SWAT+ then prints ``basin_wb``,
 ``channel_sd`` and ``reservoir`` daily.
 
@@ -110,6 +114,9 @@ def basin_balance(run: str | Path, outlet: str) -> dict[str, float]:
         "recharge_made": float(np.nansum(_sum(t, "recharge:made"))),
         "recharge_received": float(np.nansum(_sum(t, "recharge:received"))),
         "recharge_by_the_map": float(np.nansum(_sum(t, "recharge:by_the_map"))),
+        # [recharge.delay]: what the store between the soil and the water table gained over the run (sent less
+        # released); zero without the delay
+        "recharge_delay_storage_gain": float(np.nansum(_sum(t, "recharge:delay:store_change"))),
         "groundwater_boundary_in": float(np.nansum(_sum(t, "groundwater:boundary:"))),
         "groundwater_storage_release": float(np.nansum(_sum(t, "groundwater:storage_release"))),
         "groundwater_to_streams": float(np.nansum(_sum(t, "exchange:", ":to_stream"))),

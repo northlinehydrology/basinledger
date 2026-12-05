@@ -834,7 +834,69 @@ profile, the day just done.
   has nothing to hold it to.
 - **What it changes.** Where the water lands within a catchment, not how much.
 - **Not built:** an unsaturated zone between the soil profile and the water table (MODFLOW 6's UZF); SWAT+ 62.0.1
-  has none either, with its delay commented out. Water back up from the water table into the soil is below.
+  has none either, with its delay commented out. A one-parameter delay in the handoff is (below). Water back up from
+  the water table into the soil is below that.
+
+**A delay between the soil and the water table (approved by Andrew Nov 30, 2026, for the Virginia study; built Dec 4;
+`[recharge.delay]`, `coupling/recharge.py`'s `RechargeDelay`).** Without it, water out of the bottom of SWAT+'s
+profile is MODFLOW 6's recharge the same day, so no travel time passes between the profile and the water table
+(14.5 m below it under the Rappahannock's cross-section cell; median depth to water 11.7 m there, 7.4 m over the
+Dowagiac's domain and 10.8 m under its kettle uplands). Mass is conserved, but the recharge pulse reaches the table
+undamped, and a calibration can push specific yield up to damp it instead, which would bias well drawdown. SWAT-MODFLOW
+uses an exponential delay; GSFLOW, MODFLOW's UZF. The Rappahannock chose the delay (one parameter, no cost to MODFLOW
+6's solve) over UZF (longer runs, solver risk, three or four new parameters a zone): its METHODS.md, section 12, "No
+unsaturated zone below the soil profile".
+
+- **The store.** Each cell's recharge passes through a linear store first: dS/dt = i - S / tau, the day's inflow at a
+  constant rate over the day, solved exactly over the day (S1 = S0 e^(-1/tau) + I tau (1 - e^(-1/tau)); released =
+  S0 + I - S1). Released is never negative when the inflow isn't, and tau = 0 passes the day straight through. A
+  store per cell rather than per HRU piece: a linear store's pieces with one tau add up to one store, so it is the
+  same water, and tau belongs to the ground under the cell (its depth to water), not to the HRU above it.
+- **What it does.** To an annual cycle of recharge the store keeps 1 / sqrt(1 + (w tau)^2) of the swing at the water
+  table and lags it atan(w tau) / w (w = 2 pi / 365.25 d): 89% and 27.7 d at tau = 30 d, 70% and 46.6 d at 60 d,
+  54% and 58.0 d at 90 d (tested; METHODS.md gives the first two lags to the day below). Volumes are kept; timing
+  moves by weeks.
+- **Tau.** Days, per cell: one value (`tau_days = 30`), a value per zone (`tau_days = {upland = 60, valley = 15}` with
+  `zones`, a CSV of cells and zone), or a value per cell (`map`, a CSV of cells and tau_days, e.g. scaled to the
+  thickness above the water table). Cells as the recharge map gives them (layer, row, col; layer, icell2d; or node).
+  Every cell the recharge map reaches needs one. Tau is an assumption [A] until calibrated: a study states its source
+  (groundwater ages, a thickness scaling, the seasonal amplitude of heads).
+- **Calibration.** A parameter of model `recharge`, target `delay.tau:all` or `delay.tau:zone=<id>`, multiplies the
+  configured tau (log transform is the natural one); the driver sets it as the run starts.
+- **What goes through it.** The surface model's recharge only. Groundwater the soil didn't take
+  (`[groundwater_to_soil] rule = "water_table"`) is at the water table already, and a nested site's infiltration and
+  seepage go straight in [A: a site's footprint is small, and a basin study's tau isn't the site's], as does a
+  closed depression's water (`[kettles]`, `kettles:sent`) [A: ponded water under a kettle drains through a floor that
+  is often near the water table, and a basin-wide tau isn't its travel time; a study that needs one delays it in its
+  own design].
+- **The ledger.** `recharge:sent` (what left the soil) = `recharge:delay:released` + `recharge:delay:store_change`,
+  every day, and `recharge:received` is paired with the release in place of `recharge:sent`. `recharge:delay:in_store`
+  is the store at each day's end, a state (not summed). The summary's `recharge_delay` gives tau's range over the
+  mapped cells, the store at the run's start and end, and the run's sent and released; the basin balance carries
+  `recharge_delay_storage_gain`. With MODFLOW 6 at its own steps, the release is what is held for the step.
+- **Restarts.** The store is in the saved state (`basin.json`, `recharge_delay`, each cell's m3 and what the run
+  started with), and a restart carries on bit for bit. A restart from a warm-up run without the delay, or the other
+  way round, is refused: the water in transit would appear or vanish.
+- **Default off.** Without `[recharge.delay]` the link is as before, to the byte (every golden reference unchanged).
+- **Water only.** With `[transport]` or `[salt]` the delay is refused: the recharge's mass would reach MODFLOW 6 with
+  water it didn't leave the soil with. A solute's travel time through the unsaturated zone is not the water's: a
+  pressure signal crosses in weeks to months, dissolved nitrate moves with the water itself, about water content x
+  thickness / recharge (decades at 10 m and 100 mm a year). It is its own design, for the nitrogen stage.
+- **Starting.** The store starts empty, so a cold start's first months take less recharge than SWAT+ sends; a warm-up
+  of a few tau (or a year) fills it. A restart from a warm-up run with the delay carries the store over.
+
+To turn it on, a study adds to its example's config:
+
+```toml
+[recharge.delay]
+tau_days = 30                      # [A]: one value for every cell; or
+# zones = "maps/delay_zones.csv"   #   layer,row,col,zone (or layer,icell2d,zone; or node,zone)
+# tau_days = {upland = 60, valley = 15}
+# map = "maps/delay_tau.csv"       #   layer,row,col,tau_days: a value per cell (no tau_days then)
+```
+
+and, to calibrate it, a row in its parameters table: `rch_tau,recharge,delay.tau:all,1.0,0.2,5.0,log`. Its warm-up
+is run again with the delay on (a restart from one without it is refused).
 
 **Groundwater up into the soil (built Nov 8–9, 2026, on swatplus-bmi 0.7.0;
 `[groundwater_to_soil]`, `coupling/gwsoil.py`).** Recharge HRU by HRU sends water down. Where MODFLOW 6's water table

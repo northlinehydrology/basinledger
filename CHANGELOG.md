@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- A delay between the soil and the water table (docs/design.md, "A delay between the soil and the water table";
+  approved by Andrew Nov 30, 2026, for the Virginia study): `[recharge.delay]` passes the surface model's recharge
+  through a linear store per cell before MODFLOW 6, released at store / tau and solved exactly over each day. Tau in
+  days, one value, per zone (`zones`) or per cell (`map`), and calibration multiplies it (model `recharge`, target
+  `delay.tau:all` or `delay.tau:zone=<id>`). The store is booked (`recharge:delay:released`, `:store_change`,
+  `:in_store`; the summary's `recharge_delay`; the balance's `recharge_delay_storage_gain`) and carried by restarts,
+  which refuse a change of the setting. Off unless set: without the section every run is as before. Refused with
+  `[transport]` or `[salt]`: a solute's travel time is its own design.
+
 ## 0.31.0 (2026-12-04)
 
 - Closed depressions (`[kettles]`; docs/design.md, "Closed depressions (kettles)"; `coupling/kettles.py`): a share of
