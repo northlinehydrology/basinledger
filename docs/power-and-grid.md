@@ -1,6 +1,6 @@
 # Power and the grid: PyPSA, thermal plants and the water models (proposed Dec 3, 2026)
 
-Status: round P3, the grid slot, built (Dec 5, 2026; "3. Basin Ledger: a grid slot", As built), unreleased. T1 is
+Status: round P3, the grid slot, built (Dec 5, 2026; "3. Basin Ledger: a grid slot", As built), released in 0.33.0. T1 is
 released in 0.30.0, P1 is `pypsa-bmi` 0.1.1, and P2 (`ThermalPlantBmi`) waits on the model 1.18 runs. P4 to P6 are
 proposed. Decisions are marked **[decide]**; assumptions are marked [A].
 
@@ -429,7 +429,7 @@ water-energy literature) is reviewed in `prior-art.md` before any claim of novel
 | T1 | stream temperature in the day: swatplus-bmi's three HRU outputs, the daily stepper, the parity test, temperature for rules | swatplus-bmi, Basin Ledger |
 | P1 | `pypsa-bmi` 0.1: the wrapper, energy-balance tests, bmi-tester, CI, an example | new repo |
 | P2 | the thermal plant water user: an energy balance that closes each step, with factors matched to the tier-1 grid component | waterledger-models |
-| P3 | the grid slot: maps, two-pass users, the `grid:` and `heat:` accounts and their ties (built Dec 5, 2026, unreleased) | Basin Ledger |
+| P3 | the grid slot: maps, two-pass users, the `grid:` and `heat:` accounts and their ties (released in 0.33.0, Dec 5, 2026) | Basin Ledger |
 | P4 | derating from reach temperature and flow, with a one-day lag | Basin Ledger |
 | P5 | the first study: the Rappahannock in PJM, on a `tamu` build clustered around it | study repo |
 | P6 | water-aware dispatch, then joint optimization | wrapper option, then study |

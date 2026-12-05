@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 4, 2026, release 0.32.0). Built and tested on synthetic examples:
+Status (Dec 5, 2026, release 0.33.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -769,7 +769,7 @@ run's, LIDs included. A site whose .inp changed since the save is refused (its w
 Checks: saved at day N and restarted, the site's accounts and the basin's are the unbroken run's to the byte, as for
 SWAT+ and MODFLOW 6 (``test_restart``).
 
-## A dated handover of a site's land (asked Dec 5, 2026, for the Little River study; designed before the build, built Dec 5)
+## A dated handover of a site's land (asked Dec 5, 2026, for the Little River study; designed before the build; released in 0.33.0)
 
 Andrew (Dec 5): runoff and its sediment and nutrients matter in most studies, even where the land change is small. The
 Little River study puts data center campuses and solar arrays on Brushy Creek, before and after buildout, with

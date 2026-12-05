@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.33.0 (2026-12-05)
 
 - The grid slot (`[grid]`, `basinledger[grid]`; docs/power-and-grid.md, round P3, approved by Andrew Dec 5, 2026, for
   the Little River study; `grid.py`): a PyPSA network dispatched a day at a time through pypsa-bmi (0.1.2 or later,
@@ -22,10 +22,12 @@
   set: without `[grid]` every run is as before. Example `examples/synthetic/grid_alone.toml` and `grid.toml` (PyPSA's
   `ac_dc_meshed` on the synthetic run's clock); tests `tests/test_grid.py`. Restarts carry the network through
   pypsa-bmi's own `get_state` and `set_state`.
-- The dev lock takes waterledger-models 3.25.0 (GasPlantBmi); pypsa-bmi is locked once 0.1.2 is on PyPI.
+- The dev lock takes waterledger-models 3.25.0 (GasPlantBmi), pypsa-bmi 0.1.2 and swatplus-bmi 0.22.0. swatplus-bmi
+  0.21.0 still runs everything that existed before; the new loads and the handover need 0.22.0 and are refused by name
+  without it.
 - docs/power-and-grid.md: public outputs may name public plants; CEII and anything under an NDA stay out.
 - A site's loads onto the rest of SWAT+'s point-source record (docs/design.md, "Outfall loads into SWAT+'s point
-  sources without transport"; swatplus-bmi 0.22.0, not released): `[[sites]] loads` maps a SWMM pollutant to `sed`,
+  sources without transport"; swatplus-bmi 0.22.0): `[[sites]] loads` maps a SWMM pollutant to `sed`,
   the size classes `san`, `sil`, `cla`, `sag`, `lag`, `grv`, `orgn`, `sedp`, `nh3`, `no2`, `chla`, `cbod` and `dox`
   as it did to `no3` and `solp`, each outfall's load paired with what went on and what didn't, and each point
   source's constituent with the sites' loads and what SWAT+ carried, the same day. One pollutant can be passed as

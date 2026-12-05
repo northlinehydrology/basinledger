@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.32.0).** Built and tested:
+**Status: early (0.33.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -161,7 +161,7 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   land). CSDMS's
   BMI conformance tests (bmi-tester) run on the Python components Basin Ledger couples: the synthetic user,
   `CoolingWaterBmi` and `SwmmBmi`;
-- the grid slot (`[grid]`, `basinledger[grid]`; docs/power-and-grid.md, round P3; not yet released): a PyPSA network
+- the grid slot (`[grid]`, `basinledger[grid]`; docs/power-and-grid.md, round P3; released in 0.33.0): a PyPSA network
   through pypsa-bmi, dispatched a day at a time between the users who use its electricity (a campus at a bus) and the
   plants that make it (a plant user at a generator: waterledger-models' `GasPlantBmi` or `ThermalPlantBmi`). The
   network's energy balance, each plant's fuel and heat and each user's electricity close every day and tie to the
