@@ -646,3 +646,100 @@ def replace_land(project: Path, land: dict[str, float]) -> tuple[dict[str, float
     notes = [f"site land taken from SWAT+ in the run's copy: {sum(land.values()):,.0f} m2 of {len(land)} HRUs "
              f"(their routing shares lowered), {sum(taken.values()):,.0f} m2 of {len(taken)} aquifers"]
     return kept, taken, notes
+
+
+# ---------- a site's land handed over on a date by the study's own scenario table (docs/design.md, A dated handover) --
+LAND_AREA = "land_surface__area"   # each HRU's area as SWAT+ holds it now, m2 (swatplus-bmi 0.22.0)
+
+
+def area_updates(project: Path) -> list[tuple[str, str]]:
+    """The ``hru_fr_update`` actions of the project's scenario decision tables (file.cio's ``decision_table`` line,
+    its third file, ``scen_lu.dtl`` by default): each as (its ``ls_unit.ele`` file, its ``rout_unit.ele`` file), the
+    action's OPTION and FILE_POINTER (``hru_fr_change.f90``)."""
+    project = Path(project)
+    name = None
+    for ln in (project / "file.cio").read_text().splitlines():
+        w = ln.split()
+        if w and w[0] == "decision_table" and len(w) > 3:
+            name = w[3]
+    if name is None or name == "null" or not (project / name).is_file():
+        return []
+    out = []
+    for ln in (project / name).read_text().splitlines():
+        w = ln.split()
+        if w and w[0] == "hru_fr_update" and len(w) >= 8:
+            out.append((w[4], w[7]))
+    return out
+
+
+def _hru_rows(path: Path, frac_col: str, id_col: str) -> dict[int, list[str]]:
+    """An element file's rows for HRUs: the HRU's id -> each of its elements' value in ``frac_col``, as written."""
+    lines = Path(path).read_text().splitlines()
+    head = lines[1].split()
+    t, n, f = head.index("obj_typ"), head.index(id_col), head.index(frac_col)
+    out: dict[int, list[str]] = {}
+    for ln in lines[2:]:
+        w = ln.split()
+        if len(w) > max(t, n, f) and w[t] == "hru":
+            out.setdefault(int(w[n]), []).append(w[f])
+    return out
+
+
+def handover_problems(project: Path, land: dict[str, float]) -> list[str]:
+    """What stops the study's own scenario tables from handing ``land`` (HRU -> m2 under dated sites) over cleanly: an
+    HRU no ``hru_fr_update`` lowers, and a routing unit element of the HRU that would still route the land after it.
+    An element taking the HRU's whole output (frac 1 or more, ``ru_control.f90``) follows the HRU's area; one taking a
+    share (frac below 1, a factor ``frac x unit area / HRU area`` that doesn't fall with the area) must fall with the
+    HRU's basin fraction, or SWAT+ routes the land's water after SWMM has it."""
+    project = Path(project)
+    lines, head, k = _table(project / "hru.con")
+    ids = {r[head.index("name")]: int(r[head.index("id")]) for r in (ln.split() for ln in lines[k + 1:]) if r}
+    updates = area_updates(project)
+    if not updates:
+        return [f"sites handed over on a date need the study's SWAT+ to take their land out of HRUs "
+                f"{', '.join(sorted(land))} on that day: a scenario decision table (file.cio's decision_table, "
+                "scen_lu.dtl) with hru_fr_update, listed in scen_dtl.upd; the project has none"]
+    files = {w[0]: w[1:] for w in (ln.split() for ln in (project / "file.cio").read_text().splitlines()) if w}
+    lsu = files.get("regions", ["ls_unit.ele"])[0]
+    rue = (files.get("routing_unit", ["", "rout_unit.ele"]) + ["rout_unit.ele"])[1]
+    bsn0 = _hru_rows(project / lsu, "bsn_frac", "obj_typ_no")
+    ru0 = _hru_rows(project / rue, "frac", "obj_id")
+    out, lowered = [], set()
+    for ls, ru in updates:
+        for f in (ls, ru):
+            if not (project / f).is_file():
+                out.append(f"hru_fr_update reads {f}, which the project doesn't have")
+        if out:
+            continue
+        bsn1 = _hru_rows(project / ls, "bsn_frac", "obj_typ_no")
+        ru1 = _hru_rows(project / ru, "frac", "obj_id")
+        for h in sorted(land):
+            i = ids.get(h)
+            if i is None or i not in bsn0 or i not in bsn1:
+                continue
+            b0, b1 = float(bsn0[i][0]), float(bsn1[i][0])
+            if b0 <= 0 or b1 >= b0:
+                continue
+            lowered.add(h)
+            r = b1 / b0
+            if len(ru0.get(i, [])) != len(ru1.get(i, [])):
+                out.append(f"{ru}: {h} has {len(ru1.get(i, []))} routing unit elements; rout_unit.ele has "
+                           f"{len(ru0.get(i, []))}")
+                continue
+            for e, (f0, f1) in enumerate(zip(ru0.get(i, []), ru1.get(i, []))):
+                v0, v1 = float(f0), float(f1)
+                if v0 >= 0.99999:
+                    if v1 < 0.99999:
+                        out.append(f"{ru}: {h}'s element {e + 1} takes its whole output in rout_unit.ele (frac {f0}) "
+                                   f"and {f1} after the handover; keep it whole, so it follows the HRU's area")
+                    continue
+                want = v0 * r
+                tol = _half_ulp(f1) + r * _half_ulp(f0) + 1e-7 * want
+                if abs(v1 - want) > tol:
+                    out.append(f"{ru}: {h}'s element {e + 1} takes a share of its output (frac {f0}), which doesn't "
+                               f"fall with its area: with its basin fraction {b0:g} -> {b1:g} it must be {want:.9g}, "
+                               f"not {f1}, or SWAT+ routes the land's water after SWMM has it")
+    for h in sorted(set(land) - lowered):
+        out.append(f"no hru_fr_update in the project's scenario tables lowers {h}'s area (its basin fraction in "
+                   "ls_unit.ele): the study's SWAT+ must take the site's land out on the handover day")
+    return out

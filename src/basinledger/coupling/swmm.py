@@ -128,6 +128,9 @@ class SiteConfig:
     # pollutant -> (SWAT+ constituent, share), or a list of them for a pollutant passed as several (TSS as sediment
     # and its size classes)
     loads: dict[str, tuple[str, float] | list[tuple[str, float]]] = field(default_factory=dict)
+    # ``from``: the day its land is handed from SWAT+ to SWMM and SWMM starts (docs/design.md, A dated handover of a
+    # site's land); None: the run's first day
+    start: dt.date | None = None
 
 
 # what swatplus-bmi sets on a point source (point_source_water_<x>__mass_flow_rate, kg s-1), besides its salt model's
@@ -147,7 +150,7 @@ RECALL_ONLY = ("temp",)
 def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     """A [[sites]] entry. ``resolve(base, p)`` turns a configured path into a full one (config._path)."""
     known = {"name", "inp", "outfalls", "flooding", "recharge_map", "area_rtol", "area_check", "footprint", "rain",
-             "rain_atol", "species", "recharge_concentration", "temperature", "withdrawals", "loads"}
+             "rain_atol", "species", "recharge_concentration", "temperature", "withdrawals", "loads", "from"}
     where = f"{path}: site {s.get('name')!r}"
     if set(s) - known:
         raise ValueError(f"{where}: unknown keys {sorted(set(s) - known)}")
@@ -189,11 +192,19 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     wd = s.get("withdrawals", {})
     if not isinstance(wd, dict) or not all(_number_at_least_0(v) for v in wd.values()):
         raise ValueError(f"{where}: withdrawals is a table of storage unit = its minimum depth (m), 0 or more")
+    start = s.get("from")
+    if start is not None:
+        try:
+            start = start if isinstance(start, dt.date) and not isinstance(start, dt.datetime) else \
+                dt.date.fromisoformat(start)
+        except (TypeError, ValueError):
+            raise ValueError(f"{where}: from is the day its land is handed to SWMM, a date (YYYY-MM-DD); got "
+                             f"{start!r}") from None
     return SiteConfig(s["name"], resolve(base, s["inp"]), dict(s["outfalls"]), s.get("flooding"),
                       resolve(base, s["recharge_map"]) if s.get("recharge_map") else None, rtol,
                       fp if fp in (None, "outside") else resolve(base, fp), dict(rain), float(atol),
                       dict(species), {k: float(v) for k, v in conc.items()}, temperature,
-                      {k: float(v) for k, v in wd.items()}, _loads(where, s.get("loads", {})))
+                      {k: float(v) for k, v in wd.items()}, _loads(where, s.get("loads", {})), start)
 
 
 def _loads(where: str, loads) -> dict[str, tuple[str, float] | list[tuple[str, float]]]:
@@ -426,6 +437,7 @@ class SwmmSite(SiteMaps):
             raise
         self.map: AreaMap | None = None
         self.depth0 = self._depths()
+        self.storage0 = self._storage()   # its initial state's water (a dated handover books it: SWMM's start)
         self._prev = self._cumulative_residuals()
         self.inflows_set: list[dict[int, float]] = []   # each day's node inflow rates as set, for a restart's replay
         self.withdrawals_set: list[dict[int, float]] = []  # each day's storage withdrawal rates as set, the same
@@ -476,6 +488,10 @@ class SwmmSite(SiteMaps):
     def _check(self, start: dt.date, days: int):
         b, cfg = self.bmi, self.cfg
         begin = dt.datetime.combine(start, dt.time())
+        if b.start_datetime != begin and cfg.start is not None:
+            raise ValueError(f"site {cfg.name}: SWMM starts {b.start_datetime}; its land is handed over {begin} (from) "
+                             "and SWMM's model is the site from then: START_DATE and START_TIME must be that day at "
+                             "00:00")
         if b.start_datetime != begin:
             raise ValueError(f"site {cfg.name}: SWMM starts {b.start_datetime}; the run starts {begin} (START_DATE "
                              "and START_TIME must be the run's first day at 00:00)")
@@ -619,7 +635,7 @@ class SwmmSite(SiteMaps):
                 "nodes": self.nodes, "inflow_index": self.inflow_index, "area": self._area(),
                 "_sub_gage": self._sub_gage, "routing_step": self.routing_step, "variable_step": self.variable_step,
                 "own_inflows": self.own_inflows, "ponding": self.ponding, "units_exact": self.units_exact,
-                "depth0": self.depth0, "rain_gages": sorted(self.rain)}
+                "depth0": self.depth0, "rain_gages": sorted(self.rain), "storage0": self.storage0}
 
     def _storage(self) -> float:
         return sum(self._sum(v) for v in ("drainage_system_water__stored_volume", "land_surface_water__stored_volume",
