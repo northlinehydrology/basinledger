@@ -41,3 +41,14 @@ def synthetic_config(**changes):
     for k, v in changes.items():
         setattr(cfg, k, v)
     return cfg
+
+
+@pytest.fixture(scope="session")
+def swatplus_022(swatplus):
+    """SWAT+ through swatplus-bmi 0.22.0 or later (a point source's sediment and the rest of its record, a channel's
+    sediment budget, an HRU's area now); skipped, saying so, with an older one installed."""
+    from importlib.metadata import version
+    v = version("swatplus-bmi")
+    if tuple(int(x) for x in v.split(".")[:2]) < (0, 22):
+        pytest.skip(f"needs swatplus-bmi 0.22.0 (installed: {v})")
+    return swatplus

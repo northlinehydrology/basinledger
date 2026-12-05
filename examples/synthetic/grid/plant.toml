@@ -1,0 +1,9 @@
+# The synthetic thermal plant (basinledger.testing.SyntheticPlant) at the network's Frankfurt Gas generator. It cools
+# mostly to air, so Osu_1hru's small channel can carry its water: a stand-in, for the engine's tests only.
+capacity_mw = 4229.640525   # the generator's p_nom, as the network's capacity expansion fixed it
+efficiency = 0.351666       # the generator's efficiency in the network
+latent_share = 0.00002      # of the cooling's heat to water by evaporation; the rest to air
+cycles = 4
+blowdown_rise = 6.0         # C
+derated_from_day = 8        # from the ninth day, 60 % available (a stand-in for warm water)
+derated_share = 0.6

@@ -198,3 +198,125 @@ class SyntheticUser(Bmi):
     get_grid_shape = get_grid_spacing = get_grid_origin = _none
     get_grid_x = get_grid_y = get_grid_z = _none
     get_grid_edge_nodes = get_grid_face_edges = get_grid_face_nodes = get_grid_nodes_per_face = _none
+
+
+# A synthetic thermal plant: a stand-in for waterledger-models' ThermalPlantBmi (design 0026), with its variable names.
+PLANT_INPUTS = {
+    "power_plant__electric_power": "MW",                       # the dispatch, set from the grid
+    "power_plant_intake_water__temperature": "degC",
+    "atmosphere_bottom_air__temperature": "degC",
+    "water_user_water__withdrawal_volume_flux_limit": "m3 s-1",
+}
+PLANT_OUTPUTS = {
+    "water_user_water__withdrawal_volume_flux": "m3 s-1",
+    "water_user_water__gain_volume_flux": "m3 s-1",
+    "water_user_water__consumption_volume_flux": "m3 s-1",
+    "water_user_water__evaporation_volume_flux": "m3 s-1",
+    "water_user_water__return_volume_flux": "m3 s-1",
+    "water_user_water__volume": "m3",
+    "water_user_return_water__temperature": "degC",
+    "power_plant__electric_power_output": "MW",
+    "power_plant__curtailed_electric_power": "MW",
+    "power_plant__derated_electric_power": "MW",
+    "power_plant__available_capacity_fraction": "1",
+    "water_user__electric_power": "MW",
+    "water_user__fuel_power": "MW",
+    "water_user__sensible_heat_to_water_power": "MW",
+    "water_user__latent_heat_to_water_power": "MW",
+    "water_user__heat_to_air_power": "MW",
+    "water_user__stack_heat_power": "MW",
+}
+RHO, CP = 1000.0, 4186.0  # water, kg m-3 and J kg-1 K-1
+
+
+def latent_heat(t_c: float) -> float:
+    """Latent heat of vaporization of water at t_c, J kg-1 (FAO-56: 2.501 - 0.002361 T MJ kg-1)."""
+    return (2.501 - 0.002361 * t_c) * 1e6
+
+
+class SyntheticPlant(SyntheticUser):
+    """A thermal plant behind the water-user interface, with ThermalPlantBmi's variable names, for the grid slot's
+    tests. Its numbers mean nothing; its balances close every step:
+
+        dispatch = output + curtailed + derated
+        fuel = output + sensible + latent + heat to air + stack            (MW, fuel at the net efficiency)
+        latent = evaporation x 1000 x L(intake temperature);  sensible = 1000 x 4186 x return x (return - intake temp)
+        withdrawal = consumption (evaporation) + return (blowdown, ``cycles`` - 1 parts in ``cycles``)
+
+    Available capacity is ``available`` of ``capacity_mw``, or ``derated_share`` from day ``derated_from_day`` on
+    (a schedule standing in for water and air derating, which the real plant computes). Dispatch above it is derated;
+    dispatch the withdrawal limit can't cool is curtailed. Its auxiliary load (``water_user__electric_power``) comes from
+    its own output, and its heat is in the heat to air, as ThermalPlantBmi's.
+
+    Config (TOML, all optional): capacity_mw = 400, efficiency = 0.35, stack_share = 0.12 (of fuel), latent_share =
+    0.8 (of the cooling's heat), cycles = 4, blowdown_rise = 6 (C), aux_share = 0.05 (of output), available = 1.0,
+    derated_from_day = -1 (none), derated_share = 0.6, intake_temperature = 20, time_step = 3600.
+    """
+
+    _name = "Basin Ledger synthetic thermal plant"
+
+    def __init__(self):
+        super().__init__()
+        self._outputs, self._inputs = dict(PLANT_OUTPUTS), dict(PLANT_INPUTS)
+        self._v = {k: np.zeros(1) for k in [*PLANT_OUTPUTS, *PLANT_INPUTS]}
+        self.p = dict(capacity_mw=400.0, efficiency=0.35, stack_share=0.12, latent_share=0.8, cycles=4.0,
+                      blowdown_rise=6.0, aux_share=0.05, available=1.0, derated_from_day=-1.0, derated_share=0.6,
+                      intake_temperature=20.0)
+
+    def initialize(self, config_file=None):
+        cfg = {}
+        if config_file:
+            with open(config_file, "rb") as f:
+                cfg = tomllib.load(f)
+        self._dt = float(cfg.pop("time_step", 3600.0))
+        unknown = set(cfg) - set(self.p)
+        if unknown:
+            raise ValueError(f"unknown parameters: {sorted(unknown)}")
+        self.p.update({k: float(v) for k, v in cfg.items()})
+        for v in self._v.values():
+            v[:] = 0.0
+        self._v["water_user_water__withdrawal_volume_flux_limit"][:] = np.inf
+        self._v["power_plant_intake_water__temperature"][:] = self.p["intake_temperature"]
+        self._v["atmosphere_bottom_air__temperature"][:] = 20.0
+        self._t = 0.0
+
+    def update(self):
+        p, v = self.p, self._v
+        day = int((self._t + self._dt / 2) // 86400.0)
+        self._t += self._dt
+        share = p["derated_share"] if 0 <= p["derated_from_day"] <= day else p["available"]
+        avail = share * p["capacity_mw"]
+        dispatch = float(v["power_plant__electric_power"][0])
+        t_in = float(v["power_plant_intake_water__temperature"][0])
+        lat = latent_heat(t_in)
+        # per MW of output: the cooling's heat, the water it evaporates and the blowdown
+        cool = 1.0 / p["efficiency"] - 1.0 - p["stack_share"] / p["efficiency"]
+        evap = p["latent_share"] * cool * 1e6 / (RHO * lat)
+        blow = evap / (p["cycles"] - 1.0)
+        made = min(dispatch, avail)
+        derated = dispatch - made
+        limit = float(v["water_user_water__withdrawal_volume_flux_limit"][0])
+        curtailed = 0.0
+        if made > 0 and made * (evap + blow) > limit:
+            curtailed = made - limit / (evap + blow)
+            made -= curtailed
+        fuel = made / p["efficiency"]
+        e, r = made * evap, made * blow
+        latent = e * RHO * lat / 1e6
+        sensible = RHO * CP * r * p["blowdown_rise"] / 1e6
+        stack = p["stack_share"] * fuel
+        v["water_user_water__withdrawal_volume_flux"][0] = e + r
+        v["water_user_water__consumption_volume_flux"][0] = e
+        v["water_user_water__evaporation_volume_flux"][0] = e
+        v["water_user_water__return_volume_flux"][0] = r
+        v["water_user_return_water__temperature"][0] = t_in + p["blowdown_rise"]
+        v["power_plant__electric_power_output"][0] = made
+        v["power_plant__curtailed_electric_power"][0] = curtailed
+        v["power_plant__derated_electric_power"][0] = derated
+        v["power_plant__available_capacity_fraction"][0] = share
+        v["water_user__electric_power"][0] = p["aux_share"] * made
+        v["water_user__fuel_power"][0] = fuel
+        v["water_user__sensible_heat_to_water_power"][0] = sensible
+        v["water_user__latent_heat_to_water_power"][0] = latent
+        v["water_user__heat_to_air_power"][0] = fuel - made - sensible - latent - stack
+        v["water_user__stack_heat_power"][0] = stack

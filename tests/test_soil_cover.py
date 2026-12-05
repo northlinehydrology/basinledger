@@ -165,11 +165,12 @@ def forest(model, folder):
 
 @pytest.fixture(scope="module")
 def cover(swatplus):
-    """SWAT+ through a swatplus-bmi with the soil cover."""
-    import swatplus_bmi
-    src = Path(swatplus_bmi.__file__).parent
-    if not any(SC.COVER in f.read_text(errors="ignore") for f in src.rglob("*") if f.suffix in (".py", ".f90")):
-        pytest.skip(f"the soil cover needs a swatplus-bmi with {SC.COVER} (this is {swatplus_bmi.__version__})")
+    """SWAT+ through a swatplus-bmi with the soil cover (0.16.0), by its installed version: a probe of the package's
+    files found nothing in a source checkout, whose Fortran sits beside the package, and skipped there."""
+    from importlib.metadata import version
+    v = version("swatplus-bmi")
+    if tuple(int(x) for x in v.split(".")[:2]) < (0, 16):
+        pytest.skip(f"the soil cover needs swatplus-bmi 0.16.0 or later, with {SC.COVER} (this is {v})")
     return swatplus
 
 

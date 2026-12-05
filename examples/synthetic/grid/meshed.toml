@@ -1,0 +1,8 @@
+# pypsa-bmi's config for the synthetic grid (build_network.py): a window a day, a day of look-ahead
+network = "meshed.nc"
+window_hours = 24
+lookahead_hours = 24
+
+[solver_options]
+output_flag = false
+threads = 1              # one thread, so a run and its restart solve the same way
