@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.32.0 (2026-12-04)
 
 - A delay between the soil and the water table (docs/design.md, "A delay between the soil and the water table";
   approved by Andrew Nov 30, 2026, for the Virginia study): `[recharge.delay]` passes the surface model's recharge
