@@ -363,6 +363,45 @@ def test_a_plant_on_swatplus_takes_and_returns_its_water_on_the_reach(swatplus):
 
 
 @pytest.mark.slow
+def test_a_plant_short_of_water_makes_its_share_and_every_tie_closes(swatplus):
+    """Predicted: on a day Osu_1hru's channel can't give the plant all it asks, the plant's day scales by the share
+    delivered, its electricity, fuel and heat with its water (as any user's day does), and the rest of its dispatch is
+    booked as water_short, part of not_made, so the grid's generation still closes on what was made. Its water per
+    MWh stays what its own outputs give, and its latent and sensible heat stay tied to the water it got."""
+    b, _ = run(config("grid.toml"), "grid-swatplus-short")
+    t = table(b)
+    f = t["user:plant:delivered_share"]
+    short = np.flatnonzero(f < 0.99)             # SWAT+'s float32 leaves a full day's share at 1 to about 1e-7
+    full = np.flatnonzero((f > 1 - 1e-6) & (t["heat:plant:electricity"] > 0))
+    assert len(short) >= 2 and len(full) >= 2   # the channel runs short on some days and not others
+    assert (f[short] < 0.01).any() and ((f[short] > 0.1) & (f[short] < 0.9)).any()  # nearly none, and part
+    g, k = "grid:plant:plant:", "heat:plant:"
+    made, ws = t[k + "electricity"], t[g + "water_short"]
+    # what the plant made and what it lacked water for add up to its dispatch less what it couldn't make anyway
+    assert np.allclose(t[g + "generation"], made + ws + t[g + "curtailed"] + t[g + "derated"] + t[g + "unserved"],
+                       rtol=1e-12)
+    assert np.all(ws[full] <= 1e-6 * made[full]) and np.all(ws[short] > 0)
+    assert np.allclose(made[short], (f * (made + ws))[short], rtol=1e-9)
+    # the grid's generation is what was made by carrier plus all that wasn't
+    assert np.allclose(t["grid:generation"], t["grid:electricity:gas"] + t["grid:electricity:wind"]
+                       + t["grid:not_made"], rtol=1e-9)
+    assert np.allclose(t["grid:not_made"], ws + t[g + "derated"] + t[g + "curtailed"] + t[g + "unserved"],
+                       rtol=1e-12)
+    # water per MWh made is the plant's own, short day or not
+    per = t["user:plant:consumption_met"][made > 0] / made[made > 0]
+    assert np.allclose(per, per[0], rtol=1e-9)
+    # heat closes on the fuel, latent heat on the water evaporated, sensible heat on the return the reach gets next day
+    parts = sum(t[k + x] for x in ("electricity", "sensible_to_water", "latent_to_water", "to_air", "stack"))
+    assert np.allclose(t[k + "fuel"], parts, rtol=1e-12)
+    l20 = (2.501 - 0.002361 * 20.0) * 1e6
+    assert np.allclose(t[k + "latent_to_water"], t["user:plant:consumption_met"] * RHO * l20 / J_PER_MWH, rtol=1e-9)
+    out = "route:swat:point_source:plant_outfall:"
+    heat, vol = np.nan_to_num(t[out + "heat_m3C"][1:]), t[out + "requested"][1:]
+    assert np.allclose(t[k + "sensible_to_water"][:-1], RHO * CP * (heat - vol * 20.0) / J_PER_MWH, rtol=1e-9,
+                       atol=1e-15)
+
+
+@pytest.mark.slow
 def test_a_restart_on_swatplus_continues_to_the_byte(swatplus):
     assert_restart_matches(config("grid.toml"), "grid-swatplus", n=10, k=4)
 

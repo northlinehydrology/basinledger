@@ -275,8 +275,9 @@ grid load. Any name maps under the user's `variables`.
 
 **The day** (`Basin._day_users`, the driver's one change to the day's order): demand users first, their hourly
 electricity kept (`WaterUser.track`); the grid's window with that at their buses and each plant's availability; the
-plants with their generation set hour by hour from the dispatch; their heat and fuel booked; then the rest of the
-day as before. The driver's step changed in one line, so later changes to the day's order rebase cleanly.
+plants with their generation set hour by hour from the dispatch; then the rest of the day as before; at its end,
+once each intake's share is known, the plants' electricity, fuel and heat booked (`GridSlot.close_day`). The
+driver's step changed in two lines, so later changes to the day's order rebase cleanly.
 
 **The ledger.** MWh each day, thermal MWh for fuel and heat:
 - `grid:supply` = `grid:generation` + `grid:unserved` + `grid:storage:discharging` = `grid:load:network` +
@@ -284,7 +285,8 @@ day as before. The driver's step changed in one line, so later changes to the da
 - `grid:generation` = `grid:generation:basin` + `:outside`;
 - `grid:load:users` = each demand user's `heat:<u>:electricity` (its own MWh);
 - `grid:plant:<p>:generation` (dispatched) = `heat:<p>:electricity` (made) + `grid:plant:<p>:curtailed`, `:derated`,
-  `:unserved`; their sum over plants is `grid:not_made`, and `grid:generation` = the electricity made by carrier +
+  `:unserved` (what the plant couldn't make) + `:water_short` (what its intake's water couldn't carry); their sum over
+  plants is `grid:not_made`, and `grid:generation` = the electricity made by carrier +
   `grid:not_made`;
 - `heat:<p>:fuel` = electricity + `sensible_to_water` + `latent_to_water` + `to_air` + `stack`, or + `unsplit` (fuel
   less electricity) for a plant that doesn't split it (GasPlantBmi); a demand user's `heat:<u>:electricity` = its
@@ -315,8 +317,14 @@ replace that.
   for a plant that reports none. P4 derates it from the reach in `GridSlot.availability`.
 - What a plant couldn't make of a dispatch the grid set a day earlier is booked as its own account, not re-solved
   (the lag is explicit): `grid:not_made`, and the summary's `not_made_MWh`.
-- A plant whose SWAT+ intake falls short has its water scaled as any user's, but its generation and heat are the
-  dispatch: the summary lists those days (`plants_short_of_water_days`). P4 limits the plant by the reach's flow.
+- A plant whose intake falls short (a SWAT+ intake, a water system, a site's pond) has its whole day scaled by the
+  share delivered, its electricity, fuel and heat with its water, as any user's day is (`_user_share`), through its
+  own outputs (Dec 5, 2026: "mass and energy balance is king"). The rest of its dispatch is booked as
+  `grid:plant:<p>:water_short`, part of `grid:not_made`, so the grid's generation closes on what was made. Scaling
+  was chosen over asking the component again with a water limit: the share is known only after the surface model's
+  day, and running a plant's day twice would need its state rewound, which not every component offers. The plants'
+  booking waits for the day's end (`GridSlot.close_day`) for it. The summary lists the days
+  (`plants_short_of_water_days`). P4 limits the plant by yesterday's reach flow before the day.
 - A run without its users (`users=False`) leaves the grid out, with a note: its links are all through users.
 - Plants outside the basin are booked with their fuel at the network's efficiency; their water at tier-1 factors to
   `offsite:` (open, below) isn't built.

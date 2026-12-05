@@ -9,8 +9,10 @@ The day with a grid (the driver's ``_day_users``):
    from yesterday's hours (``availability``: the plant's own ``available`` output, hour by hour, a day late; P4 derates
    it from the reach), one ``update()`` of pypsa-bmi (24 hours kept), its energy balance booked;
 3. **dispatched users** (plants, ``generator = "..."``) step their day with their generation set hour by hour from the
-   grid's dispatch (``dispatch_at``), and their heat and fuel are booked (``after_plants``);
-4. the rest of the day as before.
+   grid's dispatch (``dispatch_at``);
+4. the rest of the day as before; at its end (``close_day``), once each intake's share of water is known, the
+   plants' electricity, fuel and heat are booked, scaled with their water by that share, and the rest of the
+   dispatch they didn't make for want of water is ``grid:plant:<p>:water_short``.
 
 The ledger's families (MWh each day; thermal MWh for heat and fuel):
 
@@ -117,9 +119,11 @@ class GridSlot:
     WaterUser) pairs; ``problem``: the start-up's way of raising or listing a problem (``Basin._problem``)."""
 
     def __init__(self, cfg: dict, start: dt.date, days: int, day: int, users: list, ledger, problem, saved=None,
-                 restart: Path | None = None):
+                 restart: Path | None = None, awaiting: set | None = None):
         self.cfg = cfg
         self.start, self.days = start, days
+        self.awaiting = set(awaiting or ())  # users whose day waits on the share of water delivered (_user_share)
+        self._plant_uses, self._share = {}, {}
         self.problem = problem
         PypsaBmi = pypsa_bmi()
         self.bmi = PypsaBmi()
@@ -304,7 +308,7 @@ class GridSlot:
                    else [k + "unsplit"])
         for m in self.plants:
             k, g = f"heat:{m.name}:", f"grid:plant:{m.name}:"
-            L.pair(g + "generation", [k + "electricity"] + [g + x for x in SHORT])
+            L.pair(g + "generation", [k + "electricity"] + [g + x for x in (*SHORT, "water_short")])
             L.pair(k + "fuel", [k + "electricity", k + "sensible_to_water", k + "latent_to_water", k + "to_air",
                                 k + "stack"] if m.heat else [k + "electricity", k + "unsplit"])
         for m in self.demand + self.plants:
@@ -388,21 +392,45 @@ class GridSlot:
         self._eff = self.efficiency[24 * d:24 * (d + 1)].T if len(self.efficiency) else np.ones((ng, 24))
 
     def after_plants(self, d: int, uses: dict, L):
+        """The plants have stepped their day: kept until the day's end (``close_day``), when the share of water their
+        intakes delivered is known. ``uses``: the plants' DailyUse."""
+        self._plant_uses = {m.name: uses[m.name] for m in self.plants}
+        self._share = {}
+
+    def share(self, name: str, share: float):
+        """The share of a user's withdrawal its intake delivered today (the driver's ``_user_share``), for a plant
+        whose water waits on it."""
+        if name in self._plant_uses:
+            self._share[name] = share
+
+    def close_day(self, d: int, L):
         """The plants' day booked: their heat, what the grid asked against what they made, and every generator's
-        electricity, fuel and CO2 by carrier. ``uses``: the plants' DailyUse."""
+        electricity, fuel and CO2 by carrier.
+
+        A plant whose intake delivered only a share of its water is scaled by that share, its electricity, fuel and
+        heat with its water, as any user's day is (the driver's ``_user_share``), through its own outputs: Basin
+        Ledger computes no plant physics. What it didn't make for want of water is booked as
+        ``grid:plant:<p>:water_short`` and is part of ``grid:not_made``, so the energy balance closes."""
         g = self._gen
         dispatched = g.sum(axis=1)
         electricity = dispatched.copy()
         fuel = (g / self._eff).sum(axis=1)       # [A] the network's efficiency, on its own heating-value basis
         not_made = 0.0
+        missing = sorted(set(self.awaiting) & set(self._plant_uses) - set(self._share))
+        if missing:
+            raise RuntimeError(f"day {d}: plant users {missing} got no share of their water before the day's end")
         for m in self.plants:
-            use = uses[m.name]
-            e = use.integrals
+            use = self._plant_uses[m.name]
+            f = self._share.get(m.name, 1.0)
+            e = {k: v * f for k, v in use.integrals.items()}
             k, gk = f"heat:{m.name}:", f"grid:plant:{m.name}:"
             L.enter(gk + "generation", float(dispatched[m.index]))
-            for x in SHORT:
-                L.enter(gk + x, e.get(x, 0.0))
-                not_made += e.get(x, 0.0)
+            for x in SHORT:  # what the plant itself couldn't make of the dispatch, whatever water it got
+                L.enter(gk + x, use.integrals.get(x, 0.0))
+                not_made += use.integrals.get(x, 0.0)
+            short = (1.0 - f) * use.integrals["output"]
+            L.enter(gk + "water_short", short)
+            not_made += short
             L.enter(k + "electricity", e["output"])
             L.enter(k + "fuel", e["fuel"])
             if m.heat:
@@ -412,7 +440,7 @@ class GridSlot:
                 L.enter(k + "stack", e["stack"])
             else:  # the plant's rejected heat, which it doesn't split: its fuel less its electricity
                 L.enter(k + "unsplit", e["fuel"] - e["output"])
-            self._water_ties(m, use, L)
+            self._water_ties(m, use, L, f)
             electricity[m.index] = e["output"]   # a mapped plant's own electricity and fuel, not the network's
             fuel[m.index] = e["fuel"]
             if "available" in use.hourly:
@@ -431,27 +459,28 @@ class GridSlot:
         self.by_generator["fuel"].append(fuel)
         self.day = d + 1
 
-    def _water_ties(self, m: Mapped, use, L):
-        """Latent heat against the water evaporated, sensible heat against the return's heat above the intake."""
+    def _water_ties(self, m: Mapped, use, L, f: float = 1.0):
+        """Latent heat against the water evaporated, sensible heat against the return's heat above the intake; a
+        plant's day scaled by the share ``f`` of its water its intake delivered."""
         k = f"heat:{m.name}:"
         if m.evaporation:
-            ev = use.integrals["evaporation"]   # m3
+            ev = use.integrals["evaporation"] * f   # m3
             lo, hi = (latent_heat(t) for t in reversed(LATENT_RANGE_C))
             L.enter(k + "latent_of_evaporation", ev * RHO * (lo + hi) / 2 / J_PER_MWH)
             L.enter(k + "latent_bound", ev * RHO * (hi - lo) / 2 / J_PER_MWH)
         if m.intake_temperature:
-            of_return = RHO * CP * (use.heat_above_intake or 0.0) / J_PER_MWH
+            of_return = RHO * CP * (use.heat_above_intake or 0.0) * f / J_PER_MWH
             L.enter(k + "sensible_of_return", of_return)
             # a component holding water (a pond) keeps some of the heat in it: booked as the rest, not checked [A]
-            stored = use.integrals["sensible"] - of_return if use.storage_change != 0.0 else 0.0
+            stored = use.integrals["sensible"] * f - of_return if use.storage_change != 0.0 else 0.0
             L.enter(k + "sensible_to_storage", stored)
 
     # ---------- outputs and restarts ----------
     def summary(self, L) -> dict:
         t = L.totals()
         tab = L.table()
-        # a plant whose intake gave less than it asked: its water is scaled to the share delivered, as any user's,
-        # but its generation and heat are the grid's dispatch (round P4 limits the plant by the reach's flow)
+        # a plant whose intake gave less than it asked: its day scaled to the share delivered, its electricity, fuel
+        # and heat with its water; the rest of its dispatch booked as grid:plant:<p>:water_short
         short = {m.name: [int(i) for i in np.flatnonzero(np.nan_to_num(tab[f"user:{m.name}:unmet"]) > 0)]
                  for m in self.plants if f"user:{m.name}:unmet" in tab}
         return {"network": str(self.cfg["network"]), "basin_buses": sorted(self.basin),

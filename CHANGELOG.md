@@ -15,7 +15,9 @@
   return's heat above its intake. Fuel and CO2 by carrier in the ledger, and by generator in
   `outputs/grid_generators.csv`: a mapped plant's own fuel, booked once; any other generator's at the network's
   efficiency. A plant's availability reaches the grid a day late; what it couldn't make of the dispatch is booked
-  (`grid:not_made`), never smoothed. Restarts carry the network's storage and unit status, to the byte. Off unless
+  (`grid:not_made`), never smoothed. A plant whose intake falls short makes the share of its dispatch its water
+  carried: its day scales by the share delivered, electricity, fuel and heat with its water, and the rest is
+  `grid:plant:<p>:water_short`. Restarts carry the network's storage and unit status, to the byte. Off unless
   set: without `[grid]` every run is as before. Example `examples/synthetic/grid_alone.toml` and `grid.toml` (PyPSA's
   `ac_dc_meshed` on the synthetic run's clock); tests `tests/test_grid.py`.
 - The dev lock takes waterledger-models 3.25.0 (GasPlantBmi), and pypsa-bmi 0.1.1.

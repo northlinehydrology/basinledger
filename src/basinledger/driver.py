@@ -910,7 +910,7 @@ class Basin:
         if back == "land" and supply not in ("well", "swat:place_of_use", "utility"):
             raise ValueError(f"user {u.name}: water onto the land comes from a well, an intake or a water system, "
                              f"not {u.withdrawal}")
-        if supply in ("swat:place_of_use", "utility", "swmm") or back == "land":
+        if self._scaled_by_delivery(u):
             # (a return to the land is held overnight whatever its supply: its mass is the delivered water's, known
             # only after the models' day; docs/design.md, Mass through the human-system routes, part 4)
             # the intake's or the system's delivery is known only after the models' day, and the return enters them
@@ -923,6 +923,12 @@ class Basin:
                 self._held[u.name] = self._held_saved.get(u.name) or {"vol": 0.0, "kg": {}, "heat": None}
                 L.pair(k + "return_due", [k + "return_sent", k + "return_held_gain"])
 
+    @staticmethod
+    def _scaled_by_delivery(u) -> bool:
+        """A user whose day is scaled by the share of its withdrawal delivered (``_user_share``): on an intake, a
+        water system or a site's storage unit, or returning to the land."""
+        return kind(u.withdrawal)[0] in ("swat:place_of_use", "utility", "swmm") or kind(u.returns)[0] == "land"
+
     def _start_grid(self, cfg, users: bool, saved, restart, L):
         """The grid slot: every demand user at a bus, every plant user at a generator, every generator at a basin bus
         mapped or said to use no water (grid.GridSlot). Its links are all through users, so a run without them
@@ -933,13 +939,14 @@ class Basin:
             return
         from .grid import GridSlot
         self.grid = GridSlot(cfg.grid, self.start, self.days, self.day, self.users, L, self._problem,
-                             saved=(saved or {}).get("grid"), restart=restart)
+                             saved=(saved or {}).get("grid"), restart=restart,
+                             awaiting={u.name for u, _ in self.users if self._scaled_by_delivery(u)})
 
     def _day_users(self, d: int):
         """The users in the day's order. Without a grid, as configured. With one: the demand users (any user not
         mapped to a generator), then the grid's window on their hourly electricity, then the plants with their
-        generation set from its dispatch, and their heat and fuel booked (docs/power-and-grid.md, Day order with a
-        grid). Each user's day is booked by the caller's loop as it is yielded."""
+        generation set from its dispatch (docs/power-and-grid.md, Day order with a grid); their electricity, fuel
+        and heat are booked at the day's end (``GridSlot.close_day``). Each user's day is booked by the caller's loop as it is yielded."""
         if self.grid is None:
             yield from self.users
             return
@@ -1435,6 +1442,8 @@ class Basin:
             self._held[u.name] = {
                 "vol": due, "kg": {c: share * kg for c, kg in use.constituents.items()},
                 "heat": None if use.return_temperature is None else due * use.return_temperature}
+        if self.grid is not None:  # a plant's electricity, fuel and heat scale with its water (grid.py)
+            self.grid.share(u.name, share)
         return due
 
     def _systems_after(self, L):
@@ -2808,6 +2817,8 @@ class Basin:
                     self.series[f"conductance_us_cm:{c}"].append(conductance(sc["base"], sc["slopes"], mg_l))
         if self.recorder is not None:  # the day's flow side, for replays (replay.py)
             self.recorder.day(self)
+        if self.grid is not None:  # the plants' day, once their intakes' shares are known (grid.py)
+            self.grid.close_day(d, L)
         L.close_day()
         self.day += 1
 
