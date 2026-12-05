@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 4, 2026, release 0.31.0). Built and tested on synthetic examples:
+Status (Dec 4, 2026, release 0.32.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -837,7 +837,7 @@ profile, the day just done.
   has none either, with its delay commented out. A one-parameter delay in the handoff is (below). Water back up from
   the water table into the soil is below that.
 
-**A delay between the soil and the water table (approved by Andrew Nov 30, 2026, for the Virginia study; built Dec 4;
+**A delay between the soil and the water table (approved by Andrew Nov 30, 2026, for the Virginia study; released in 0.32.0;
 `[recharge.delay]`, `coupling/recharge.py`'s `RechargeDelay`).** Without it, water out of the bottom of SWAT+'s
 profile is MODFLOW 6's recharge the same day, so no travel time passes between the profile and the water table
 (14.5 m below it under the Rappahannock's cross-section cell; median depth to water 11.7 m there, 7.4 m over the
