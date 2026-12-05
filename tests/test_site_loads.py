@@ -130,7 +130,7 @@ def test_the_rest_of_the_record_needs_swatplus_bmi_0_22(swatplus, monkeypatch, x
     assert no_workers_left()
 
 
-def test_sediment_books_need_swatplus_bmis_channel_reads(swatplus, monkeypatch):
+def test_sediment_books_need_swatplus_bmis_channel_reads(swatplus_022, monkeypatch):
     """The sites' sediment is booked in its channel from swatplus-bmi's reads of channel_sd_day; without them, refused
     by name rather than left unbooked."""
     from basinledger.coupling import swatplus as S
@@ -227,7 +227,7 @@ RECORD = [
 
 
 @pytest.mark.parametrize("loads", RECORD, ids=["sediment-n-p", "chla-cbod-dox"])
-def test_every_field_reaches_its_point_source_the_same_day(swatplus, loads):
+def test_every_field_reaches_its_point_source_the_same_day(swatplus_022, loads):
     """Each field's share of the outfall's load is passed on (the rest booked as not passed), set on the point source
     as the day's rate, and read back from SWAT+'s recall object that same day, to its 4-byte reals."""
     from basinledger.coupling.swmm import load_pairs
@@ -249,7 +249,7 @@ def test_every_field_reaches_its_point_source_the_same_day(swatplus, loads):
     assert no_workers_left()
 
 
-def test_sediment_enters_the_channel_the_same_day_and_is_booked(swatplus, tmp_path):
+def test_sediment_enters_the_channel_the_same_day_and_is_booked(swatplus_022, tmp_path):
     """The sites' sediment reaches the channel the same day: cha01's sediment in, against a run without loads (the
     water identical, so the land's sediment too), is higher by what the point source carried, to SWAT+'s 4-byte reals.
     The channel's sediment is booked as SWAT+ reports it (in, out, held), never computed."""
@@ -257,7 +257,7 @@ def test_sediment_enters_the_channel_the_same_day_and_is_booked(swatplus, tmp_pa
 
     from basinledger.coupling import swatplus as S
     project = tmp_path / "Osu_1hru"   # SWAT+'s records from the first year in both runs, as a sediment run has them
-    shutil.copytree(swatplus / "Osu_1hru", project)
+    shutil.copytree(swatplus_022 / "Osu_1hru", project)
     S.records_every_year(project)
     base = _channel_sed_in(with_loads(load(swat_project=project)), 30, "sed-plain")
     loaded = run(with_loads(load(swat_project=project), TSS=["sed", {"constituent": "sil", "share": 0.6}]), 30,

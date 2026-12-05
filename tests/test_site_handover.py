@@ -34,7 +34,7 @@ HANDOVER = (H.DATE - dt.date(2010, 1, 1)).days   # day 31, from 0
 
 
 @pytest.fixture(scope="module")
-def project(swatplus, tmp_path_factory):
+def project(swatplus_022, tmp_path_factory):
     return H.write(tmp_path_factory.mktemp("handover") / "Osu_1hru_handover")
 
 
@@ -157,7 +157,7 @@ def test_refused_without_swatplus_bmis_area(project, monkeypatch):
         run(load(project), "handover-refused", 2)
 
 
-def test_a_handover_on_another_day_stops_the_run(swatplus, tmp_path):
+def test_a_handover_on_another_day_stops_the_run(swatplus_022, tmp_path):
     """SWAT+'s table a day late: on the site's day the HRU hasn't dropped, so the land would be both models'."""
     late = H.write(tmp_path / "late", date=H.DATE + dt.timedelta(days=1))
     with pytest.raises(AssertionError, match=rf"day {HANDOVER}: swat:hru:hru0001:area_handed=0.0 "
@@ -197,13 +197,13 @@ def test_the_handover_closes_on_its_day(project, tmp_path):
     assert t["point_source:east:sed:received:kg"][HANDOVER:].sum() > 0
 
 
-def test_swatplus_is_the_same_land_before_and_less_of_it_after(project, swatplus, tmp_path):
+def test_swatplus_is_the_same_land_before_and_less_of_it_after(project, swatplus_022, tmp_path):
     """Against the same project with no site and no handover: SWAT+'s channel identical to the byte before the day;
     the HRU per area (percolation, soil water) identical every day, before and after, since the scenario table
     changes the area only (less of the same land); and the water booked at the handover is the HRU's own soil water
     on the land at the end of the day before."""
     plain = tmp_path / "plain"
-    shutil.copytree(swatplus / "Osu_1hru", plain)
+    shutil.copytree(swatplus_022 / "Osu_1hru", plain)
     S.records_every_year(plain)
     days = HANDOVER + 5
     names = ("channel_water__volume_outflow_rate", "soil_water__percolation_rate", "soil_water__depth",
