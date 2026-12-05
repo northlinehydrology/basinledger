@@ -10,6 +10,9 @@
   `:in_store`; the summary's `recharge_delay`; the balance's `recharge_delay_storage_gain`) and carried by restarts,
   which refuse a change of the setting. Off unless set: without the section every run is as before. Refused with
   `[transport]` or `[salt]`: a solute's travel time is its own design.
+
+## 0.31.0 (2026-12-04)
+
 - Closed depressions (`[kettles]`; docs/design.md, "Closed depressions (kettles)"; `coupling/kettles.py`): a share of
   each kettle channel's outflow taken out of SWAT+'s routing each day and set as recharge on the MODFLOW 6 cells under
   the depression the same day, the share by class (0 behaves as filled, 1 as closed) and open to calibration (model

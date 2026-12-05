@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 4, 2026, release 0.30.0). Built and tested on synthetic examples:
+Status (Dec 4, 2026, release 0.31.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -4104,7 +4104,7 @@ budget has the strip's ET as its own term (`riparian_et`), the ledger's, and clo
 Not tested here: a one-cell grid's `[budget] areas` fails (the grid has no connections). That was there before this
 build, and the area test runs on the 10 x 10 aquifer instead.
 
-## Closed depressions (kettles) (asked Dec 4, 2026, for the Dowagiac study; built, not released)
+## Closed depressions (kettles) (asked Dec 4, 2026, for the Dowagiac study; released in 0.31.0)
 
 ### Why
 
