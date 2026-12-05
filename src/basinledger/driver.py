@@ -672,6 +672,8 @@ class Basin:
         if self.sites:
             self._part("the sites' mass", self._sites_mass)
         self._site_loads = {}   # (point source, constituent) -> the sites' passed accounts on it
+        from .coupling.swmm import load_pairs
+        self._load_pairs = {site.name: load_pairs(site.cfg.loads) for site in self.sites if site.cfg.loads}
         if any(site.cfg.loads for site in self.sites):
             self._part("the sites' loads into SWAT+", lambda: self._sites_loads(L))
         if self._land_cfg and self.transport:
@@ -1058,7 +1060,7 @@ class Basin:
     def _site_loads_check(self, site, L):
         """A site's ``loads``: each mapped pollutant SWMM's, each constituent one SWAT+ takes on a point source and no
         [transport] species carries, and an outfall on a point source to take them."""
-        from .coupling.swmm import POINT_SOURCE_LOADS, RECALL_ONLY
+        from .coupling.swmm import LOADS_SINCE, POINT_SOURCE_LOADS, RECALL_ONLY, load_pairs
         s, k = site.cfg, f"site:{site.name}:"
         if self.swat is None:
             raise ValueError(f"site {s.name}: loads go into SWAT+'s point sources, and the run has no SWAT+")
@@ -1067,13 +1069,15 @@ class Basin:
             raise ValueError(f"site {s.name}: loads names pollutants {unknown}, which SWMM's .inp doesn't have "
                              f"({site.pollutants or 'none'})")
         carried = {x: sp for sp, x in self._ps_species.items()}
-        for p, (x, _) in s.loads.items():
+        pairs = load_pairs(s.loads)
+        for p, x, _, _ in pairs:
             if site.pollutant_units.get(p) == "#/L":
                 raise ValueError(f"site {s.name}: loads {p} is in counts (#/L), and SWAT+'s {x} is a mass")
             if x in RECALL_ONLY:
-                raise ValueError(f"site {s.name}: loads {p} = {x}: SWAT+'s point sources carry {x} in their recall "
-                                 f"records, but swatplus-bmi can't set it (point_source_water_{x}__mass_flow_rate); "
-                                 f"only {', '.join(POINT_SOURCE_LOADS)} for now, and {x} is swatplus-bmi's to add")
+                raise ValueError(f"site {s.name}: loads {p} = {x}: a point source's temperature isn't a load; SWAT+ "
+                                 "62.0.1 reads it from the recall record but replaces a channel inflow's temperature "
+                                 "with one from the air, so it would reach nothing (the site's water carries heat at "
+                                 "its stated temperature)")
             if x not in POINT_SOURCE_LOADS:
                 raise ValueError(f"site {s.name}: loads {p} = {x}: SWAT+ takes {', '.join(POINT_SOURCE_LOADS)} from "
                                  "a site's outfalls (its salt model's ions go through [salt]'s own point-source "
@@ -1084,15 +1088,15 @@ class Basin:
                                  "so its mass goes with the transport's (a point source's load is set once a day)")
             if not self.sw.has(f"point_source_water_{x}__mass_flow_rate"):
                 raise ValueError(f"site {s.name}: loads {p} = {x}: the installed swatplus-bmi offers no "
-                                 f"point_source_water_{x}__mass_flow_rate")
+                                 f"point_source_water_{x}__mass_flow_rate (swatplus-bmi {LOADS_SINCE[x]} or later)")
         points = {o: kind(r)[1] for o, r in s.outfalls.items() if kind(r)[0] == "swat:point_source"}
         if not points:
             raise ValueError(f"site {s.name}: loads go into SWAT+'s point sources, and none of its outfalls drains to "
                              f"one ({s.outfalls})")
         for o in site.outfalls:
-            for p, (x, _) in s.loads.items():
-                a = k + f"outfall:{o}:{p}:"
-                L.pair(a + "kg", [a + "passed:kg", a + "not_passed:kg"])
+            for p, x, _, stem in pairs:
+                a = k + f"outfall:{o}:{stem}"
+                L.pair(k + f"outfall:{o}:{p}:kg", [a + "passed:kg", a + "not_passed:kg"])
                 if o in points:
                     self._site_loads.setdefault((points[o], x), []).append(a + "passed:kg")
 
@@ -1166,15 +1170,17 @@ class Basin:
             L.enter(k + "rain:set", d.rain_set)
             if site.rain_bound is not None:
                 L.enter(k + "rain:bound", site.rain_bound[0] + site.rain_bound[1] * d.rain_set)
+        pairs = self._load_pairs.get(site.name, ())
         for (o, p), kg in d.loads.items():
             L.enter(k + f"outfall:{o}:{p}:kg", kg)
-            if p in s.loads:   # into SWAT+'s point source, the mapped share (docs/design.md, Outfall loads)
-                x, share = s.loads[p]
+            for p2, x, share, stem in pairs:   # into SWAT+'s point source, the mapped share (design.md, Outfall loads)
+                if p2 != p:
+                    continue
                 route = s.outfalls[o]
                 on = kind(route)[0] == "swat:point_source"
                 passed = share * kg if on else 0.0
-                L.enter(k + f"outfall:{o}:{p}:passed:kg", passed)
-                L.enter(k + f"outfall:{o}:{p}:not_passed:kg", kg - passed)
+                L.enter(k + f"outfall:{o}:{stem}passed:kg", passed)
+                L.enter(k + f"outfall:{o}:{stem}not_passed:kg", kg - passed)
                 if on:
                     by = self._site_point.setdefault(x, {})
                     by[route] = by.get(route, 0.0) + passed

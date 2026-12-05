@@ -125,14 +125,23 @@ class SiteConfig:
     recharge_concentration: dict[str, float] = field(default_factory=dict)  # species -> kg m-3 in its recharge [A]
     temperature: list[float] | None = None  # the outfalls' water, C: 12 monthly values (one given is all months) [A]
     withdrawals: dict[str, float] = field(default_factory=dict)  # storage unit -> minimum depth (m) users draw to
-    loads: dict[str, tuple[str, float]] = field(default_factory=dict)   # pollutant -> (SWAT+ constituent, share)
+    # pollutant -> (SWAT+ constituent, share), or a list of them for a pollutant passed as several (TSS as sediment
+    # and its size classes)
+    loads: dict[str, tuple[str, float] | list[tuple[str, float]]] = field(default_factory=dict)
 
 
-# what swatplus-bmi sets on a point source (point_source_water_<x>__mass_flow_rate), besides its salt model's ions;
-# the rest of SWAT+'s recall record (recall.rec's columns) it doesn't
-POINT_SOURCE_LOADS = ("no3", "solp")
-RECALL_ONLY = ("sed", "orgn", "sedp", "nh3", "no2", "chla", "cbod", "dox", "san", "sil", "cla", "sag", "lag", "grv",
-               "temp")
+# what swatplus-bmi sets on a point source (point_source_water_<x>__mass_flow_rate, kg s-1), besides its salt model's
+# ions: nitrate and soluble P (0.18.0), and the rest of SWAT+'s recall record (0.22.0): sediment and its size classes,
+# organic N and P, ammonium, nitrite, chlorophyll a, CBOD and dissolved oxygen
+POINT_SOURCE_LOADS = ("no3", "solp", "sed", "orgn", "sedp", "nh3", "no2", "chla", "cbod", "dox",
+                      "san", "sil", "cla", "sag", "lag", "grv")
+SEDIMENT = ("sed", "san", "sil", "cla", "sag", "lag", "grv")   # sediment and its size classes
+SIZE_CLASSES = SEDIMENT[1:]
+# the swatplus-bmi release that first sets each
+LOADS_SINCE = {**{x: "0.18.0" for x in ("no3", "solp")}, **{x: "0.22.0" for x in POINT_SOURCE_LOADS[2:]}}
+# in the recall record, and not a load: SWAT+ 62.0.1 reads a point source's temperature but replaces a channel
+# inflow's with one from the air, so a set value would reach nothing (swatplus-bmi docs/design.md)
+RECALL_ONLY = ("temp",)
 
 
 def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
@@ -187,31 +196,62 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
                       {k: float(v) for k, v in wd.items()}, _loads(where, s.get("loads", {})))
 
 
-def _loads(where: str, loads) -> dict[str, tuple[str, float]]:
+def _loads(where: str, loads) -> dict[str, tuple[str, float] | list[tuple[str, float]]]:
     """``loads``: SWMM pollutant -> "<constituent>" or {constituent, share}, the share of the pollutant's mass that is
-    SWAT+'s constituent (0 to 1, the whole by default) [A]. One pollutant per constituent."""
+    SWAT+'s constituent (0 to 1, the whole by default) [A]; or a list of them, for one pollutant passed as several
+    constituents (TSS as SWAT+'s sediment and its size classes). One pollutant per constituent; the size classes one
+    pollutant is passed as take no more than its mass (SWAT+ doesn't make them add up to ``sed``, so ``sed`` itself is
+    apart)."""
     if not isinstance(loads, dict):
         raise ValueError(f"{where}: loads is a table of SWMM pollutant = \"<SWAT+ constituent>\" or "
-                         "{constituent = ..., share = ...}")
+                         "{constituent = ..., share = ...}, or a list of them")
     out = {}
     for p, v in loads.items():
-        if isinstance(v, dict):
-            if set(v) - {"constituent", "share"} or "constituent" not in v:
-                raise ValueError(f"{where}: loads {p} = {{constituent = ..., share = ...}}; got {sorted(v)}")
-            x, share = v["constituent"], v.get("share", 1.0)
+        if isinstance(v, list):
+            if not v:
+                raise ValueError(f"{where}: loads {p} is an empty list; give each constituent it is passed as")
+            out[p] = [_one_load(where, p, w) for w in v]
+            if len({x for x, _ in out[p]}) != len(out[p]):
+                raise ValueError(f"{where}: loads {p} names a constituent twice: {[x for x, _ in out[p]]}")
+            classes = sum(share for x, share in out[p] if x in SIZE_CLASSES)
+            if classes > 1.0 + 1e-12:
+                raise ValueError(f"{where}: loads {p}: its size classes' shares add up to {classes:g}, more than its "
+                                 "mass; each class is a part of the pollutant's mass, so together at most 1")
         else:
-            x, share = v, 1.0
-        if not isinstance(x, str) or not x:
-            raise ValueError(f"{where}: loads {p}: a SWAT+ constituent's name ({', '.join(POINT_SOURCE_LOADS)})")
-        if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0.0 < share <= 1.0:
-            raise ValueError(f"{where}: loads {p}: share is the part of the pollutant's mass that is {x}, above 0 and "
-                             f"at most 1; got {share!r}")
-        out[p] = (x, float(share))
+            out[p] = _one_load(where, p, v)
     seen: dict[str, str] = {}
-    for p, (x, _) in out.items():
+    for p, x, _, _ in load_pairs(out):
         if x in seen:
             raise ValueError(f"{where}: loads {seen[x]} and {p} both go to {x}: one SWMM pollutant per constituent")
         seen[x] = p
+    return out
+
+
+def _one_load(where: str, p: str, v) -> tuple[str, float]:
+    if isinstance(v, dict):
+        if set(v) - {"constituent", "share"} or "constituent" not in v:
+            raise ValueError(f"{where}: loads {p} = {{constituent = ..., share = ...}}; got {sorted(v)}")
+        x, share = v["constituent"], v.get("share", 1.0)
+    else:
+        x, share = v, 1.0
+    if not isinstance(x, str) or not x:
+        raise ValueError(f"{where}: loads {p}: a SWAT+ constituent's name ({', '.join(POINT_SOURCE_LOADS)})")
+    if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0.0 < share <= 1.0:
+        raise ValueError(f"{where}: loads {p}: share is the part of the pollutant's mass that is {x}, above 0 and "
+                         f"at most 1; got {share!r}")
+    return x, float(share)
+
+
+def load_pairs(loads: dict) -> list[tuple[str, str, float, str]]:
+    """Each (pollutant, constituent, share, account stem) of a site's ``loads``. The stem names the ledger's accounts
+    under the outfall: ``<pollutant>:`` for a pollutant passed as one constituent, ``<pollutant>:<constituent>:`` for
+    one in a list."""
+    out = []
+    for p, v in loads.items():
+        if isinstance(v, list):
+            out += [(p, x, share, f"{p}:{x}:") for x, share in v]
+        else:
+            out.append((p, v[0], v[1], f"{p}:"))
     return out
 
 
