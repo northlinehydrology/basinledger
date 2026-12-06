@@ -8,6 +8,7 @@ nothing) and the others a routine could make are caught, naming the channel, the
 
 from __future__ import annotations
 
+import re
 import warnings
 
 import numpy as np
@@ -228,16 +229,29 @@ def test_a_day_that_isnt_a_number_is_refused():
 # -- the tolerance -----------------------------------------------------------------------------------------------------
 
 def test_four_byte_rounding_passes_and_a_real_gap_does_not():
-    """SWAT+'s 4-byte reals leave a day's terms off by their last places; 1e-5 of the gross takes that, and not
-    a gap of 1e-4."""
+    """SWAT+ rounds each routing substep in 4-byte reals: the Rappahannock's first days left 1.47e-5 and -1.98e-5 of
+    a channel's gross (cha0169, 0.26 m3 of 17,681; cha0237, of 158), which pass; a leak of 5e-4 of the gross doesn't,
+    nor the channels' doubled rain (4% of a main stem's storm day)."""
+    assert CH.RTOL == 2048 * CH.U32 == pytest.approx(1.2207e-4, rel=1e-4)
     sw = StandInSwat([1e6, 1e6, 1e6])
     books = CH.ChannelWater(sw)
-    big = np.full(3, 3e7)
-    sw.report([1e6, 1e6, 1e6], inflow=big, outflow=big * (1 + 3e-7))   # ~ a few last places of a 4-byte real
+    big = np.full(3, 3e7)                       # gross ~ 6.2e7 a channel: made 3e7 x e is a share of ~ e / 2
+    sw.report([1e6, 1e6, 1e6], inflow=big, outflow=big * (1 + np.array([2.94e-5, -3.96e-5, 3e-7])))
     books.day(Ledger(), "2002-08-20")
-    sw.report([1e6, 1e6, 1e6], inflow=big, outflow=big * (1 + 1e-4))
-    with pytest.raises(CH.ChannelWaterError):
+    sw.report([1e6, 1e6, 1e6], inflow=big, outflow=big * (1 + np.array([0.0, 1e-3, 0.08])))
+    with pytest.raises(CH.ChannelWaterError) as e:
         books.day(Ledger(), "2002-08-21")
+    assert "2 of 3 channels off" in str(e.value)
+    assert re.search(r"cha02 made 30,00\d m3 \(0\.000484 of its gross [\d,]+, 8,1\d\d float32 roundoffs\)", str(e.value))
+    assert "tolerance 0.000122 of a channel's gross (2,048 float32 roundoffs" in str(e.value)
+
+
+def test_a_small_residual_reads_as_itself():
+    sw = StandInSwat([0.0, 0.0, 0.0])
+    books = CH.ChannelWater(sw, rtol=0.0)
+    sw.report([0.26, 0.0, 0.0])
+    with pytest.raises(CH.ChannelWaterError, match=r"cha01 made 0\.26 m3"):
+        books.day(Ledger(), "2002-08-20")
 
 
 def test_the_tolerance_is_stated_and_used():
@@ -246,7 +260,7 @@ def test_the_tolerance_is_stated_and_used():
     sw.report([5.0, 5.0, 5.0])                     # 5 m3 from nowhere, under 10
     books.day(Ledger(), "2002-08-20")
     sw.report([16.0, 5.0, 5.0])                    # 11 more in cha01
-    with pytest.raises(CH.ChannelWaterError, match=r"tolerance 0 of a channel's gross \+ 10 m3"):
+    with pytest.raises(CH.ChannelWaterError, match=r"tolerance 0 of a channel's gross \(0 float32 roundoffs; .*\) \+ 10 m3"):
         books.day(Ledger(), "2002-08-21")
 
 
@@ -306,7 +320,7 @@ def test_a_restart_carries_the_totals_and_starts_from_swat_storage():
 
 def test_the_config_is_on_by_default_and_checked(tmp_path):
     from basinledger.config import _checks
-    assert _checks(tmp_path, {}) == {"channel_water": "stop", "channel_water_rtol": 1e-5,
+    assert _checks(tmp_path, {}) == {"channel_water": "stop", "channel_water_rtol": CH.RTOL,
                                      "channel_water_atol": 1e-3}
     assert _checks(tmp_path, {"channel_water": "warn", "channel_water_rtol": 1e-4})["channel_water_rtol"] == 1e-4
     for bad in ({"channel_water": "quiet"}, {"channel_water_rtol": -1}, {"channel_water_atol": True},

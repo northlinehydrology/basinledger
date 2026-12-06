@@ -30,8 +30,12 @@ one or the other on a day, and a gain is in the inflow already).
   routing doesn't move water into or out of them, so their change is the HRUs' and isn't a channel's.
 
 A channel's day closes if what it made (out + storage gain - in) is within ``atol`` + ``rtol`` x its gross (the sum
-of every term's size and both storages'). SWAT+ keeps 4-byte reals and routes a day in several substeps, so
-``rtol`` is 1e-5, about 100 of their last places [A]; ``atol`` 1e-3 m3 (SWAT+ drops volumes below 1e-6 m3).
+of every term's size and both storages'). SWAT+ keeps 4-byte reals and routes a day in substeps (with Muskingum,
+``det / detmax + 1`` of them, more on a short reach), updating storage and outflow in each, so its own rounding grows
+with the substeps, which aren't read. ``rtol`` is 2,048 of float32's unit roundoff (2**-24), 1.22e-4 [A]: the
+Rappahannock's first days rounded to 250-330 of them (1.5e-5 and 2e-5 of a channel's gross), and the channels' rain
+counted twice was 4% of a main stem's gross on a storm day. ``atol`` 1e-3 m3 (SWAT+ drops volumes below 1e-6 m3).
+A message gives each share in roundoffs, so rounding and a leak can be told apart.
 
 On by default (``[checks] channel_water = "stop"``): a day a channel doesn't close stops the run, naming the day, the
 channels and what each made. ``"warn"`` books it and goes on with a warning; ``"off"`` (said explicitly) keeps no
@@ -66,7 +70,8 @@ STORAGE = (("channel", VAR + "volume"), ("floodplain", VAR + "floodplain_volume"
 INS = {t for t, *_ in IN}
 TERMS = (*(t for t, *_ in IN), *(t for t, *_ in OUT), "groundwater_loss")
 MODES = ("stop", "warn", "off")
-RTOL, ATOL = 1e-5, 1e-3
+U32 = 2.0 ** -24          # float32's unit roundoff
+RTOL, ATOL = 2048 * U32, 1e-3
 FILE = "channel_water.csv"
 SHOWN = 5  # channels named in a day's message
 
@@ -74,6 +79,12 @@ SHOWN = 5  # channels named in a day's message
 def variables() -> list[str]:
     """Every swatplus-bmi variable the books read."""
     return [v for _, v, *_ in (*IN, *OUT, *STORAGE)] + [EXCHANGE]
+
+
+
+def _m3(x: float) -> str:
+    """A volume for a message: whole m3, or three figures under 100 (a rounding residual reads as itself)."""
+    return f"{x:,.0f}" if abs(x) >= 100 else f"{x:.3g}"
 
 
 class ChannelWaterError(AssertionError):
@@ -184,15 +195,18 @@ class ChannelWater:
         idx = sorted(np.flatnonzero(off), key=lambda j: -abs(made[j]))
         n = len(idx)
         lines = [f"SWAT+'s channels didn't close on {date} (day {day}): {n} of {len(self.channels)} channels off, "
-                 f"{made[idx].sum():,.0f} m3 made by them in all (negative: lost)"]
+                 f"{_m3(made[idx].sum())} m3 made by them in all (negative: lost)"]
         for j in idx[:SHOWN]:
             ins = " + ".join(f"{t} {terms[t][j]:,.0f}" for t, *_ in IN)
             outs = " + ".join(f"{t} {terms[t][j]:,.0f}" for t in TERMS if t not in INS and terms[t][j] != 0.0)
-            lines.append(f"{self.channels[j]} made {made[j]:,.0f} m3 ({made[j] / gross[j]:.3g} of its gross "
-                         f"{gross[j]:,.0f}): in {ins}; out {outs or '0'}; storage gain {gain[j]:,.0f}")
+            share = made[j] / gross[j] if gross[j] > 0 else math.inf
+            lines.append(f"{self.channels[j]} made {_m3(made[j])} m3 ({share:.3g} of its gross {gross[j]:,.0f}, "
+                         f"{abs(share) / U32:,.0f} float32 roundoffs): in {ins}; out {outs or '0'}; storage gain "
+                         f"{gain[j]:,.0f}")
         if n > SHOWN:
             lines.append(f"and {n - SHOWN} more")
-        lines.append(f"tolerance {self.rtol:g} of a channel's gross + {self.atol:g} m3 ([checks] channel_water_rtol, "
+        lines.append(f"tolerance {self.rtol:.3g} of a channel's gross ({self.rtol / U32:,.0f} float32 roundoffs; SWAT+ "
+                     f"rounds each substep in 4-byte reals) + {self.atol:g} m3 ([checks] channel_water_rtol, "
                      "channel_water_atol); [checks] channel_water = \"warn\" books it and goes on")
         return "\n- ".join(lines)
 

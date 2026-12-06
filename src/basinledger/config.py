@@ -286,7 +286,7 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     [checks]                            # optional: the models' own books, on by default (channels.py)
     channel_water = "stop"              # each SWAT+ channel's day closes (in + rain = out + losses + withdrawals +
                                         #   storage gain, floodplain included): "stop" (default), "warn" or "off"
-    channel_water_rtol = 1e-5           # of each channel's gross (its terms and storages) [A]
+    channel_water_rtol = 1.2207e-4      # of each channel's gross (its terms and storages): 2,048 float32 roundoffs [A]
     channel_water_atol = 1e-3           # m3
 
     [calibration]                       # optional: the example's calibration record
@@ -708,7 +708,7 @@ class ExampleConfig:
     grid: dict | None = None  # [grid]: network, basin_buses, without_water (grid.py)
     # [checks]: SWAT+'s channels' own books (channels.py): "stop" (default), "warn" or "off", and their tolerance
     channel_water: str = "stop"
-    channel_water_rtol: float = 1e-5
+    channel_water_rtol: float = 2.0 ** -13   # channels.RTOL: 2,048 float32 roundoffs [A]
     channel_water_atol: float = 1e-3
 
     @property

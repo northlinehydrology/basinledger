@@ -9,7 +9,8 @@
 - SWAT+'s channels' own books (`[checks] channel_water`, on by default; `channels.py`; docs/design.md, "SWAT+'s
   channels' own books"): each channel's day closes from what swatplus-bmi reports of it, inflow + rain = outflow +
   evaporation + transmission loss + groundwater loss + outflow taken + diversions + irrigation + the gain in channel
-  and floodplain storage, to 1e-3 m3 + 1e-5 of the channel's gross [A]. A day that doesn't close stops the run
+  and floodplain storage, to 1e-3 m3 + 2,048 float32 roundoffs (1.22e-4) of the channel's gross [A], since SWAT+ rounds
+  each routing substep in 4-byte reals (1e-5 stopped the Rappahannock on rounding). A day that doesn't close stops the run
   (`ChannelWaterError`), naming the date, the channels and what each made; `"warn"` books it and goes on; `"off"` is
   said and warned. The network's day is in the ledger (`channels:water:*`), each channel's run in
   `outputs/channel_water.csv`. Rain and evaporation come from SWAT+'s daily channel record (`channel_sd:precip`,

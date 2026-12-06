@@ -1468,9 +1468,15 @@ water into or out of them. SWAT+ makes its daily `channel_sd` records only after
 with the books on the driver sets `nyskip` to 0 in the run's copy, as salt, transport and the recirculation's reads
 do; it changes only what SWAT+ prints.
 
-**Tolerance.** A channel's day closes if what it made (out + storage gain - in) is within 1e-3 m3 + 1e-5 of its gross
-(every term's size and both storages'). SWAT+ keeps 4-byte reals and routes a day in substeps; 1e-5 is about 100 of
-their last places [A], to be checked against the first real runs' `channels:water:worst_share`.
+**Tolerance.** A channel's day closes if what it made (out + storage gain - in) is within 1e-3 m3 + 2,048 of float32's
+unit roundoff (2^-24), 1.22e-4, of its gross (every term's size and both storages') [A]. SWAT+ keeps 4-byte reals and
+routes a day in substeps (with Muskingum, `det / detmax + 1`, more on a short reach), updating storage and outflow in
+each, so its rounding grows with a substep count Basin Ledger doesn't read; a bound of a few roundoffs can't hold. The
+first default, 1e-5, stopped the Rappahannock on its second day (1997-10-03) on rounding: cha0169 made 0.26 m3,
+1.47e-5 of its gross 17,681 (247 roundoffs), and cha0237 -1.98e-5 of 158 (332). 2,048 gives those six times room and
+still stops a leak of 0.01% of a channel's day; the channels' doubled rain was 4% of a main stem's storm day (about
+670,000 roundoffs). A message gives each channel's share in roundoffs and the tolerance in roundoffs, so rounding and
+a leak read differently. To be checked against the Rappahannock's 1998-2003 `channels:water:worst_share`.
 
 **On by default.** `[checks] channel_water = "stop"`: the day a channel doesn't close stops the run after booking the
 day, with a `ChannelWaterError` (an `AssertionError`, as the ledger's) naming the date, the run's day, how many
