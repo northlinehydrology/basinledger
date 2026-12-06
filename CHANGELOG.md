@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- The unsaturated zone through MODFLOW 6's UZF (docs/design.md, "The unsaturated zone through MODFLOW 6's UZF"; asked
+  Dec 6, 2026, for the Dowagiac study; `coupling/uzf.py`): `[recharge.uzf]` names the model's UZF package, and on the
+  cells with a UZF land entry SWAT+'s daily percolation, through the HRU-to-cell map, is set as UZF's infiltration
+  (FINF) in place of recharge. The rest of the cells take recharge as before, through `[recharge.delay]` if it is set,
+  so UZF and the delay mix cell by cell; `cells` writes the choice in the study's TOML and the start-up holds the model
+  to it. Land cells may be chained (IVERTCON) to UZF cells below them, so the water table can sit in any layer. Refused
+  at start-up, all listed at once: UZF's own ET, seepage, mover or area multiplier; a UZF cell without convertible
+  storage, or with SY not equal to thts - thtr (`sy_tolerance`); a land cell off the recharge map, a UZFAREA not the
+  cell's area, two land entries on one node; a steady period; and, not built yet, transport or salt (UZT is next), a
+  replay, MODFLOW 6's own steps and several groundwater models. Booked as `recharge:to_uzf`, `recharge:to_rch`,
+  `uzf:applied`, `:to_water_table`, `:storage_change`, `:rejected`, `:residual` and `:in_storage`; UZF's budget closes
+  every day within `closure_rtol` (1e-6) of the larger of its gross flow and its water. Rejected infiltration is
+  reported (the summary's `recharge_uzf`, the balance's `uzf_rejected`), not yet sent anywhere. Restarts carry the waves
+  (`uzf.npz`), bit for bit, and refuse a change of the setting. A UZF package not named in `[recharge.uzf]` is still
+  refused. Off unless set: without the section every run is as before.
+
 ## 0.32.0 (2026-12-04)
 
 - A delay between the soil and the water table (docs/design.md, "A delay between the soil and the water table";
