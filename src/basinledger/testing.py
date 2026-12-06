@@ -19,6 +19,7 @@ Config (TOML, all optional):
 
 from __future__ import annotations
 
+import datetime as _dt
 import math
 import tomllib
 
@@ -198,3 +199,95 @@ class SyntheticUser(Bmi):
     get_grid_shape = get_grid_spacing = get_grid_origin = _none
     get_grid_x = get_grid_y = get_grid_z = _none
     get_grid_edge_nodes = get_grid_face_edges = get_grid_face_nodes = get_grid_nodes_per_face = _none
+
+
+class StubLagoon(SyntheticUser):
+    """A stand-in for a wastewater stabilization lagoon (waterledger-models' WastewaterLagoonBmi, until it lands, with
+    its variable names): it takes in all a town's plant sends (``water_user_inflow_water__volume_flux``, set by Basin
+    Ledger; reported as ``water_user_water__inflow_volume_flux``, its withdrawal 0), holds it, loses evaporation
+    and seepage over a fixed area, and discharges only in its permit's months, down to a floor. Well mixed: what
+    leaves in the discharge and the seepage leaves at the pond's concentration, and evaporation carries none. Its
+    numbers mean nothing physically; they only exercise the coupling.
+
+    Config (TOML, all optional):
+        area_m2 = 20000.0
+        initial_volume_m3 = 20000.0
+        min_volume_m3 = 5000.0          # the discharge draws it no lower
+        max_volume_m3 = 60000.0         # above it, the excess spills with the discharge
+        evaporation_mm_day = 3.0        # or 12 monthly values
+        seepage_mm_day = 1.0
+        discharge_months = [4, 5, 10, 11]
+        discharge_rate = 0.004          # m3 s-1 in the permit's months
+        species = []                    # e.g. ["nitrate"]: an inflow concentration input and the return's mass,
+                                        #   with the part of it in the seepage
+        start = "2010-01-01"            # the date at its time 0, for the months
+        time_step = 3600
+    """
+    _name = "Basin Ledger stub lagoon"
+
+    def __init__(self):
+        super().__init__()
+        self._outputs = {k: OUTPUTS[k] for k in ("water_user_water__withdrawal_volume_flux",
+                                                  "water_user_water__gain_volume_flux",
+                                                  "water_user_water__consumption_volume_flux",
+                                                  "water_user_water__return_volume_flux")}
+        self._outputs.update({"water_user_water__inflow_volume_flux": "m3 s-1",
+                              "water_user_water__stream_return_volume_flux": "m3 s-1",
+                              "water_user_water__ground_return_volume_flux": "m3 s-1",
+                              "water_user_water__volume": "m3"})
+        self._inputs = {"water_user_inflow_water__volume_flux": "m3 s-1"}
+        self.p = dict(area_m2=20000.0, initial_volume_m3=20000.0, min_volume_m3=5000.0, max_volume_m3=60000.0,
+                      evaporation_mm_day=3.0, seepage_mm_day=1.0, discharge_months=[4, 5, 10, 11],
+                      discharge_rate=0.004)
+        self._species: list[str] = []
+
+    def initialize(self, config_file=None):
+        cfg = {}
+        if config_file:
+            with open(config_file, "rb") as f:
+                cfg = tomllib.load(f)
+        self._dt = float(cfg.pop("time_step", 3600.0))
+        self._species = list(cfg.pop("species", []))
+        self._start = _dt.date.fromisoformat(str(cfg.pop("start", "2010-01-01")))
+        unknown = set(cfg) - set(self.p)
+        if unknown:
+            raise ValueError(f"unknown parameters: {sorted(unknown)}")
+        self.p.update(cfg)
+        for c in self._species:
+            self._inputs[f"water_user_inflow_water_{c}__mass_concentration"] = "kg m-3"
+            self._outputs[f"water_user_return_water_{c}__mass_flux"] = "kg s-1"
+            self._outputs[f"water_user_ground_return_water_{c}__mass_flux"] = "kg s-1"
+        self._v = {k: np.zeros(1) for k in [*self._outputs, *self._inputs]}
+        self._v["water_user_water__volume"][0] = float(self.p["initial_volume_m3"])
+        self._mass = {c: 0.0 for c in self._species}
+        self._t = 0.0
+
+    def update(self):
+        p, v, dt = self.p, self._v, self._dt
+        month = (self._start + _dt.timedelta(seconds=self._t + dt / 2)).month
+        evap_mm = p["evaporation_mm_day"]
+        evap_mm = evap_mm[month - 1] if isinstance(evap_mm, list) else evap_mm
+        q_in = float(v["water_user_inflow_water__volume_flux"][0])
+        v0 = float(v["water_user_water__volume"][0])
+        have = v0 + q_in * dt  # what can leave this step
+        evap = min(p["area_m2"] * evap_mm / 1000.0 / 86400.0, have / dt)
+        seep = min(p["area_m2"] * p["seepage_mm_day"] / 1000.0 / 86400.0, have / dt - evap)
+        rest = have - (evap + seep) * dt
+        out = min(p["discharge_rate"], max(rest - p["min_volume_m3"], 0.0) / dt) \
+            if month in p["discharge_months"] else 0.0
+        out += max(rest - out * dt - p["max_volume_m3"], 0.0) / dt  # a spill over the top
+        v1 = rest - out * dt
+        for c in self._species:  # well mixed, implicit: what leaves at the step's end concentration
+            m1 = (self._mass[c] + dt * q_in * float(v[f"water_user_inflow_water_{c}__mass_concentration"][0])) \
+                / (1.0 + dt * (out + seep) / max(v1, 1e-12))
+            c1 = m1 / max(v1, 1e-12)
+            v[f"water_user_return_water_{c}__mass_flux"][0] = (out + seep) * c1
+            v[f"water_user_ground_return_water_{c}__mass_flux"][0] = seep * c1
+            self._mass[c] = m1
+        v["water_user_water__inflow_volume_flux"][0] = q_in  # received, not withdrawn
+        v["water_user_water__consumption_volume_flux"][0] = evap
+        v["water_user_water__return_volume_flux"][0] = out + seep
+        v["water_user_water__stream_return_volume_flux"][0] = out
+        v["water_user_water__ground_return_volume_flux"][0] = seep
+        v["water_user_water__volume"][0] = v1
+        self._t += dt
