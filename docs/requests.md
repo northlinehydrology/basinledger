@@ -145,6 +145,11 @@ what, why, and how Basin Ledger copes until then. Written Nov 4, 2026.
     asked that these be added on a branch from its own once it is committed, since it changes the exchange module's
     variable list, options and saved-state layout. (Its `object.prt` row of type `cha_fp` prints `ch_fp_wb`, the
     whole budget, but as a file, not a read.)*
+    *Status: built Dec 6 on swatplus-bmi's branch `channel-books-reads` (off `channel-dry-onset-balance`; commits
+    371cc44 and 422c390, not yet pushed or released): the three reads, patch 0007 around `wallo_control`, and the
+    day's diversion saved last in `SWXSTATE-14`. On `Osu_1hru` with the floodplain wet 55 days and a place of use,
+    every day closes to 6e-8 of its gross with either routing; with nothing set the exchange build is stock to the
+    byte. Basin Ledger's suite passes on it, the coupled books test included (every day closes).*
 
 A note for the swatplus-bmi docs: SWAT+ keeps one point of diversion per channel (`sd_ch%wallo_pod`), so several
 places of use on one channel must share one `point_of_diver.wro` row listing them all. Separate rows for the same
