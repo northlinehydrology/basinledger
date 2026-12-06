@@ -434,3 +434,120 @@ def test_a_steady_period_refused(swatplus):
     with warnings.catch_warnings(), pytest.raises(ValueError, match="transient throughout"):
         warnings.simplefilter("ignore")
         Basin(cfg, run="uzf-steady", days=5).finalize()
+
+
+# The mix: UZF where the water table is deep, the delay's store everywhere else, a ring of store cells around the
+# basin (the Dowagiac's plan, Dec 6, 2026), and the ring switched to UZF as a check
+BASIN = [(r, c) for r in range(1, 9) for c in range(2, 9)]  # 56 cells; the other 44 are the ring, the river's included
+DEEP = [(r, c) for r, c in BASIN if c >= 3]                 # 48: the basin's cells away from the river take UZF
+RING = [(r, c) for r in range(10) for c in range(10) if (r, c) not in BASIN]
+
+
+def mixed(tag, uzf_cells):
+    """uzf.toml with UZF on ``uzf_cells`` and the delay on every other cell, from one tau map covering every cell
+    (the basin's 20 days, the ring's 60), so switching cells between the two changes the cells file and the model's
+    UZF package only."""
+    folder = RUNS / f"uzf-mix-inputs-{tag}"  # beside the run's own folder, which a run clears
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    synthetic().write_uzf_cells(folder / "uzf_cells.csv", cells=uzf_cells)
+    with open(folder / "tau.csv", "w") as f:
+        f.write("layer,row,col,tau_days\n")
+        for r in range(10):
+            for c in range(10):
+                f.write(f"0,{r},{c},{20.0 if (r, c) in BASIN else 60.0}\n")
+    cfg = C.load(EX / "uzf.toml")
+    cfg.mf6_builder_args = {"cells": uzf_cells}
+    cfg.recharge_uzf = dict(cfg.recharge_uzf, cells=folder / "uzf_cells.csv")
+    cfg.recharge_delay = {"map": folder / "tau.csv"}
+    return cfg
+
+
+def run_watching_the_seam(tag, days, cfg):
+    """A coupled run that keeps, each day, every cell's share of the surface model's recharge (m d-1) as the map
+    gave it, what went on to the recharge package's side (the delay's store), and the infiltration UZF holds in its
+    input on that cell, read back from MODFLOW 6's memory."""
+    from basinledger.driver import Basin
+    cfg.run_folder = RUNS
+    seen = []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        b = Basin(cfg, run=f"uzf-mix-{tag}", days=days)
+        try:
+            link, u = b.recharge, b.recharge.uzf
+            split = link._to_uzf
+
+            def watched(cells):
+                rest = split(cells)
+                finf = np.asarray(u.mf6.api.get_value(u._finf), float)[: len(u.nodes)] * u._factor
+                took = np.zeros_like(cells)
+                np.add.at(took, u.nodes[u.land], finf[u.land])
+                seen.append((cells.copy(), rest.copy(), took, link.to_uzf, link.to_rch))
+                return rest
+
+            link._to_uzf = watched
+            b.run()
+            b.write_outputs()
+        finally:
+            b.finalize()
+    return b, seen
+
+
+def test_the_seam_between_uzf_and_the_store_conserves_cell_by_cell(swatplus):
+    n = 365
+    b, seen = run_watching_the_seam("ring", n, mixed("ring", DEEP))
+    u, d = b.recharge.uzf, b.recharge.delay
+    on = u.on
+    area = b.mf6.cell_area
+    assert on[:100].sum() == len(DEEP) and not on[100:].any()
+    assert len(seen) == n
+    for cells, rest, took, to_uzf, to_rch in seen:
+        # every cell's water goes one way, whole: UZF's cells into UZF and none to the package, the rest the reverse
+        assert np.array_equal(took[on], cells[on]) and not rest[on].any()
+        assert np.array_equal(rest[~on], cells[~on]) and not took[~on].any()
+        assert to_uzf + to_rch == pytest.approx(float(np.sum(cells * area)), rel=1e-12)
+    t = b.ledger.table()
+    # the day's pairs: each side of the seam closes, and the groundwater took both sides' water
+    np.testing.assert_allclose(t["recharge:to_uzf"] + t["recharge:to_rch"], t["recharge:sent"], rtol=1e-12)
+    np.testing.assert_allclose(t["uzf:applied"], t["recharge:to_uzf"], rtol=1e-12, atol=1e-9)
+    np.testing.assert_allclose(t["recharge:delay:released"] + t["recharge:delay:store_change"], t["recharge:to_rch"],
+                               rtol=1e-12, atol=1e-9)
+    np.testing.assert_allclose(t["uzf:applied"], t["uzf:to_water_table"] + t["uzf:storage_change"]
+                               + t["uzf:rejected"] + t["uzf:residual"], rtol=1e-12, atol=1e-9)
+    np.testing.assert_allclose(t["recharge:received"], t["recharge:delay:released"] + t["uzf:to_water_table"],
+                               rtol=1e-9, atol=1e-6)
+    assert np.all(np.abs(t["uzf:residual"]) <= t["uzf:closure_bound"])
+    # the run: what left the soil = into the groundwater + what the store and UZF still hold + UZF's residual
+    sent, held = np.nansum(t["recharge:sent"]), d.in_store()
+    s = json.loads((b.folder / "outputs" / "summary.json").read_text())["recharge_uzf"]
+    kept = s["in_storage_end_m3"] - s["in_storage_start_m3"]
+    assert sent == pytest.approx(np.nansum(t["recharge:received"]) + held + kept + s["rejected_m3"]
+                                 + s["residual_m3"], rel=1e-9)
+    assert np.nansum(t["recharge:to_uzf"]) == pytest.approx(0.48 * sent, rel=1e-9)  # one HRU, spread evenly
+    # the store holds water on its own cells, the ring and the basin's column nearest the river, and none on UZF's
+    assert np.all(d.store[:100][~on[:100]] > 0) and not d.store[on].any()
+    assert np.all(d.tau[on] > 0)  # the tau map covers UZF's cells too, unused there: switching a cell needs no new map
+    assert s["rejected_m3"] == 0.0
+
+
+def test_the_ring_switched_to_uzf(swatplus):
+    """The study's check: the same run with the ring on UZF, from the cells file and the model's UZF package only."""
+    n = 365
+    a, _ = run_watching_the_seam("ring-store", n, mixed("ring-store", DEEP))
+    b, seen = run_watching_the_seam("ring-uzf", n, mixed("ring-uzf", DEEP + RING))
+    ta, tb = a.ledger.table(), b.ledger.table()
+    on = b.recharge.uzf.on
+    assert on[:100].sum() == 92  # the basin's river column alone stays on the store
+    for cells, rest, took, _, _ in seen:
+        assert np.array_equal(took[on], cells[on]) and not rest[on].any() and not took[~on].any()
+    # the soil's water is the same: only where it goes below the soil changes
+    np.testing.assert_allclose(tb["recharge:sent"], ta["recharge:sent"], rtol=1e-12)
+    sent = np.nansum(tb["recharge:sent"])
+    assert np.nansum(tb["recharge:to_uzf"]) == pytest.approx(0.92 * sent, rel=1e-9)
+    assert np.nansum(ta["recharge:to_uzf"]) == pytest.approx(0.48 * sent, rel=1e-9)
+    for t in (ta, tb):
+        np.testing.assert_allclose(t["recharge:received"], t["recharge:delay:released"] + t["uzf:to_water_table"],
+                                   rtol=1e-9, atol=1e-6)
+        assert np.all(np.abs(t["uzf:residual"]) <= t["uzf:closure_bound"])
+    # and the groundwater sees the difference: the ring's water through UZF arrives on its own time
+    assert not np.allclose(ta["recharge:received"], tb["recharge:received"], rtol=1e-3)

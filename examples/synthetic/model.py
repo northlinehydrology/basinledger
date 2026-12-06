@@ -361,10 +361,11 @@ UZF_SURFDEP = 0.5         # m [A]
 def build_uzf(workspace: str | Path, days: int, start: dt.date, et: bool = False, seepage: bool = False,
               confined: list[int] | None = None, sy: float | None = None, chain: bool = True,
               columns: list[int] | None = None, steady: bool = False, mover: bool = False,
-              ntrailwaves: int = 7, nwavesets: int = 200) -> Path:
+              ntrailwaves: int = 7, nwavesets: int = 200, cells: list[tuple[int, int]] | None = None) -> Path:
     """A 10 x 10 aquifer of 1,000 m2 cells under Osu_1hru, three layers (top 100 m; bottoms 97, 85 and 40 m), the river
     along the west column in layer 2 at 93 m, so the water table sits in layer 2, about 6 m below the land. UZF has a
-    land cell in layer 1 on each cell of ``columns`` (``UZF_COLUMNS`` unless given), chained (IVERTCON) to UZF cells
+    land cell in layer 1 on each cell of ``columns`` (``UZF_COLUMNS`` unless given; or on ``cells``, (row, col) pairs,
+    for a choice cell by cell), chained (IVERTCON) to UZF cells
     below it in layers 2 and 3 (``chain=False``: layer 1 alone); every column has a recharge package entry (RCHA), as
     Basin Ledger needs for the water that goes straight in. Storage is convertible in every layer with specific yield
     thts - thtr, transmissivity fixed (ICELLTYPE 0), as the Dowagiac's model has it. UZF's ET and seepage are off, and
@@ -392,17 +393,15 @@ def build_uzf(workspace: str | Path, days: int, start: dt.date, et: bool = False
     flopy.mf6.ModflowGwfrcha(gwf, recharge=0.0, pname="rch")
     flopy.mf6.ModflowGwfriv(gwf, stress_period_data={0: [((1, r, 0), UZF_STAGE, 20.0, UZF_STAGE - 2.0)
                                                          for r in range(10)]}, pname="riv", mover=mover)
-    cols = list(UZF_COLUMNS if columns is None else columns)
     layers = 3 if chain else 1
     data, period, i = [], [], 0
-    for r in range(10):
-        for c in cols:
-            for k in range(layers):
-                below = i + 1 if k < layers - 1 else -1
-                data.append((i, (k, r, c), int(k == 0), below, UZF_SURFDEP, UZF_VKS, UZF_THTR, UZF_THTS, UZF_THTI,
-                             UZF_EPS))
-                period.append((i, 0.0, 0.0, 0.5, 0.1, 0.0, 0.0, 0.0))  # FINF 0; PET 0, extinction depth and water
-                i += 1                                                  # content for ET's options (off unless et)
+    for r, c in uzf_cells(columns, cells):
+        for k in range(layers):
+            below = i + 1 if k < layers - 1 else -1
+            data.append((i, (k, r, c), int(k == 0), below, UZF_SURFDEP, UZF_VKS, UZF_THTR, UZF_THTS, UZF_THTI,
+                         UZF_EPS))
+            period.append((i, 0.0, 0.0, 0.5, 0.1, 0.0, 0.0, 0.0))  # FINF 0; PET 0, extinction depth and water
+            i += 1                                                  # content for ET's options (off unless et)
     options = {}
     if et:
         options.update(simulate_et=True, unsat_etwc=True)
@@ -421,13 +420,20 @@ def build_uzf(workspace: str | Path, days: int, start: dt.date, et: bool = False
     return ws
 
 
-def write_uzf_cells(path: str | Path, columns: list[int] | None = None):
-    """``maps/uzf_cells.csv``: the cells given UZF (layer 1 of each column with it), as uzf.toml's [recharge.uzf]
-    cells reads them."""
+def uzf_cells(columns: list[int] | None = None, cells: list[tuple[int, int]] | None = None) -> list[tuple[int, int]]:
+    """The (row, col) cells given UZF: ``cells`` if given, else every row of ``columns`` (``UZF_COLUMNS``)."""
+    if cells is not None:
+        return [(int(r), int(c)) for r, c in cells]
+    return [(r, c) for r in range(10) for c in (UZF_COLUMNS if columns is None else columns)]
+
+
+def write_uzf_cells(path: str | Path, columns: list[int] | None = None, cells: list[tuple[int, int]] | None = None):
+    """``maps/uzf_cells.csv``: the cells given UZF (layer 1 of each), as uzf.toml's [recharge.uzf] cells reads them;
+    the same choice build_uzf is given, so a study's switch of cells between UZF and the recharge package is this file
+    and the model's UZF package, written from one list."""
     import csv
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["layer", "row", "col"])
-        for r in range(10):
-            for c in (UZF_COLUMNS if columns is None else columns):
-                w.writerow([0, r, c])
+        for r, c in uzf_cells(columns, cells):
+            w.writerow([0, r, c])
