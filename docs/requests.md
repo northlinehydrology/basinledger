@@ -119,6 +119,33 @@ what, why, and how Basin Ledger copes until then. Written Nov 4, 2026.
    unchanged. Basin Ledger then applies a reported irrigator's withdrawal on its fields, the day after it is
    withdrawn (docs/design.md, Mass through the human-system routes, part 4).
 
+10. **A channel's whole day, for its own books (Dec 6, 2026; Andrew: "It is paramount").** Basin Ledger closes each
+    channel's day (docs/design.md, "SWAT+'s channels' own books"; `channels.py`):
+    inflow + rain = outflow + evaporation + transmission loss + groundwater loss + outflow taken + diversions +
+    irrigation + the gain in channel and floodplain storage. swatplus-bmi reports the inflow, outflow, channel
+    storage, exchange, outflow taken and irrigation already, and its reads of the daily channel record give the rain
+    (`channel_sd:precip`, m3: `ch_wat_d%precip`, which `sd_channel_sediment3` adds to the inflow after `ch_in_d` is
+    set, and only on a day the channel has some inflow) and the evaporation (`channel_sd:evap`, m3). Three more, read
+    only, per SWAT-deg channel in `channel_water__volume`'s order, for the day just done, zeroed at the day's start,
+    saved and loaded with the state:
+    - `channel_water__transmission_loss_volume_flow_rate` (m3 s-1): `ch_rtmusk`'s own `trans_loss` /86400 (in
+      `ch_fp_wb%tl`), apart from what the exchange's loss and share take: `exch_channel` adds those to
+      `ch_wat_d%seep` (`channel_sd:seep`), and with SWAT+'s gwflow on `ch_wat_d%seep` is 0 while `trans_loss` still
+      leaves storage;
+    - `channel_water__floodplain_volume` (m3): `fp_stor(ich)%flo` at the day's end (`channel_water__volume` is
+      `ch_stor` only, so a reach over bankfull would show its floodplain's water as made or lost);
+    - `channel_water__diversion_volume_flow_rate` (m3 s-1): what SWAT+'s water allocation took from the channel for
+      its places of use, `ht2%flo` before `wallo_control` less after (`wallo_withdraw.f90`, case `cha`, takes it
+      from the routed outflow), so the project's own `water_allocation` objects count as Basin Ledger's places of
+      use do.
+
+    Floodplain wetlands (`wet_stor`) aren't needed: SWAT+ 62.0.1's routing doesn't move water into or out of them.
+    Until all three are there, Basin Ledger warns at start-up, naming what's missing, and keeps no channel books.
+    *Dec 6: the session fixing the channels' first-fill water (swatplus-bmi branch `channel-dry-onset-balance`)
+    asked that these be added on a branch from its own once it is committed, since it changes the exchange module's
+    variable list, options and saved-state layout. (Its `object.prt` row of type `cha_fp` prints `ch_fp_wb`, the
+    whole budget, but as a file, not a read.)*
+
 A note for the swatplus-bmi docs: SWAT+ keeps one point of diversion per channel (`sd_ch%wallo_pod`), so several
 places of use on one channel must share one `point_of_diver.wro` row listing them all. Separate rows for the same
 channel leave all of them withdrawing nothing, with no error.
