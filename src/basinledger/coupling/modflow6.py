@@ -37,8 +37,9 @@ another in a process (finalize, then a new Modflow6), but not overlap.
 a simulation covering only the days left (``remaining_simulation``: the periods over left out, the rest renumbered)
 and the saved heads put straight into memory (``set_heads``) after initialize and before the first step. MODFLOW 6
 takes the start of a step's heads as its old heads, so the restarted run continues exactly. Writing the heads to the
-IC file would round them. SFR without its storage option keeps no water from day to day; advanced packages with their
-own state (MAW, UZF, LAK, SFR with storage) will need their state saved too.
+IC file would round them. SFR without its storage option keeps no water from day to day; LAK's and MAW's state is saved
+beside the heads (``package_state``), and a UZF package coupled to SWAT+'s percolation saves its waves
+(coupling/uzf.py); CSUB and SFR with storage would need theirs saved too.
 """
 
 from __future__ import annotations
@@ -73,6 +74,9 @@ DIMENSION = {
     "RATESIM": Q, ("maw", "RATE"): Q, ("evt", "RATE"): LT,
     ("lak", "TELEV"): L, ("lak", "BELEV"): L, ("lak", "SAREA"): A, ("lak", "LAKEBOT"): L, ("lak", "LAKETOP"): L,
     ("lak", "STRT"): L, ("maw", "QSTO"): Q,
+    ("uzf", "APPLIEDINF"): Q, ("uzf", "QSTO"): Q, ("uzf", "REJINF"): Q, ("uzf", "UZFAREA"): A,
+    ("uzf", "CELTOP"): L, ("uzf", "CELBOT"): L, ("uzf", "WATAB"): L, ("uzf", "WATABOLD"): L, ("uzf", "THTS"): ONE,
+    ("uzf", "THTR"): ONE, ("uzf", "WCNEW"): ONE,
     ("gwt", "X"): C, ("gwt", "SIMVALS"): MT, ("gwt", "FLOW"): Q, ("gwt", "AUXVAR"): C,
     ("gwt", "RATESTO"): MT, ("gwt", "RATESRB"): MT, ("gwt", "RATEDCY"): MT, ("gwt", "RATEDCYS"): MT,
     ("gwt", "SMASSRATE"): MT, ("gwt", "GWFFLOWJA"): Q, ("gwt", "GWFSAT"): ONE, ("gwt", "AREA"): A, ("gwt", "TOP"): L,

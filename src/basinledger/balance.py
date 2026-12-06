@@ -28,7 +28,10 @@ Over the area the surface model covers:
 
 With ``[recharge.delay]``, the water between the soil's bottom and the water table is a store of its own:
 ``recharge_delay_storage_gain`` is what it gained over the run, so the recharge the surface model sent is what
-MODFLOW 6 received from it plus that gain.
+MODFLOW 6 received from it plus that gain. With ``[recharge.uzf]``, MODFLOW 6's unsaturated zone is another:
+``recharge_received`` takes in UZF's flow into the groundwater, and the surface model's recharge is that plus
+``uzf_storage_gain``, ``uzf_rejected`` (infiltration UZF couldn't take, which leaves the coupled models, reported) and
+``uzf_residual`` (UZF's own budget's).
 
 An example asks for it with ``[outputs] balance = "<outlet channel>"``: SWAT+ then prints ``basin_wb``,
 ``channel_sd`` and ``reservoir`` daily.
@@ -117,6 +120,11 @@ def basin_balance(run: str | Path, outlet: str) -> dict[str, float]:
         # [recharge.delay]: what the store between the soil and the water table gained over the run (sent less
         # released); zero without the delay
         "recharge_delay_storage_gain": float(np.nansum(_sum(t, "recharge:delay:store_change"))),
+        # [recharge.uzf]: what MODFLOW 6's unsaturated zone gained, rejected (out of the coupled models) and its own
+        # budget's residual; zero without it
+        "uzf_storage_gain": float(np.nansum(_sum(t, "uzf:storage_change"))),
+        "uzf_rejected": float(np.nansum(_sum(t, "uzf:rejected"))),
+        "uzf_residual": float(np.nansum(_sum(t, "uzf:residual"))),
         "groundwater_boundary_in": float(np.nansum(_sum(t, "groundwater:boundary:"))),
         "groundwater_storage_release": float(np.nansum(_sum(t, "groundwater:storage_release"))),
         "groundwater_to_streams": float(np.nansum(_sum(t, "exchange:", ":to_stream"))),

@@ -5,6 +5,8 @@ A model someone else built comes with its own boundaries: recharge from its own 
 and fixed heads, its wells, evapotranspiration. Basin Ledger sets only what it couples:
 
 - recharge, in the package ``[recharge] package`` names (every entry, from SWAT+);
+- the unsaturated zone, a UZF package ``[recharge.uzf] package`` names (SWAT+'s percolation as its infiltration on its
+  land cells; coupling/uzf.py);
 - the stream exchange, on the entries of ``[exchange] package`` (and its drains) that the map gives a SWAT+ channel;
 - groundwater up into the soil, in ``[groundwater_to_soil] package``;
 - users' wells, the entries ``[[wells]]`` names.
@@ -15,7 +17,8 @@ it was taken over for and how many of its entries, so a reviewer sees what the c
 what would count water twice:
 
 - another recharge package left as the model's (RCH): the model's own recharge would be added to SWAT+'s;
-- a UZF package: it takes infiltration of its own, which is recharge again (coupling UZF is not built);
+- a UZF package left as the model's: it takes infiltration of its own, which is recharge again (name it in
+  ``[recharge.uzf]`` to give it SWAT+'s percolation instead);
 - an EVT package with groundwater up into the soil: SWAT+'s plants then take groundwater from the soil, and EVT
   would take it a second time.
 
@@ -167,8 +170,9 @@ def problems(rows: list[PackageRole], groundwater_to_soil: bool,
                        "Name it in [recharge] package if it is the one SWAT+'s recharge replaces, or leave it out of "
                        "the run's copy of the model")
         elif r.type == "uzf":
-            bad.append(f"{r.package}: UZF takes infiltration of its own, which is recharge again; coupling UZF to "
-                       "SWAT+'s percolation isn't built")
+            bad.append(f"{r.package}: UZF takes infiltration of its own, which is recharge again; name it in "
+                       "[recharge.uzf] to give it SWAT+'s percolation as its infiltration (coupling/uzf.py), or leave "
+                       "it out of the run's copy of the model")
         elif r.type == "evt" and groundwater_to_soil:
             bad.append(f"{r.package}: EVT takes groundwater ET, and with [groundwater_to_soil] SWAT+'s plants take it "
                        "from the soil too; leave EVT out of the run's copy of the model ([riparian_et] takes "

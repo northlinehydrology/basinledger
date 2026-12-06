@@ -29,6 +29,11 @@ water (``[kettles]``) go straight in [A]. The
 store is booked in the ledger (``recharge:delay:released``, ``recharge:delay:store_change``, and
 ``recharge:delay:in_store`` at the end of each day), so ``recharge:sent`` = released + the store's change, and the
 water in transit is in a restart's state.
+
+**MODFLOW 6's unsaturated zone on chosen cells** (``[recharge.uzf]``, coupling/uzf.py). A cell with a UZF land entry
+takes its recharge as UZF's infiltration instead (``recharge:to_uzf``), and the recharge package (with the delay, if
+set) takes the rest (``recharge:to_rch``). ``received`` is then the recharge package's and UZF's flow into the
+groundwater together.
 """
 
 from __future__ import annotations
@@ -150,10 +155,12 @@ def delay_tau(spec: dict, n_cells: int, node_of, mapped: np.ndarray, multipliers
 
 class RechargeLink:
     def __init__(self, swat, mf6: Modflow6, amap: AreaMap, package: str = "rch", source_area: np.ndarray | None = None,
-                 var: str = RECHARGE, delay: RechargeDelay | None = None):
+                 var: str = RECHARGE, delay: RechargeDelay | None = None, uzf=None):
         self.swat, self.mf6, self.map, self.package, self.var = swat, mf6, amap, package, var
         self.source_area = amap.mapped_area() if source_area is None else np.asarray(source_area, float)
         self.delay = delay
+        self.uzf = uzf  # [recharge.uzf]: coupling/uzf.py's UzfLink, taking the percolation on its land cells
+        self.to_uzf = self.to_rch = 0.0
         self.made = 0.0
         grid = swat.get_var_grid(var)
         self._buf = np.empty(swat.get_grid_size(grid), dtype=np.float32)
@@ -174,12 +181,23 @@ class RechargeLink:
         if not getattr(self, "_checked", False):
             self.check_package()
             self._checked = True
-        cells = self._through_delay(self.map.to_cells(rate, self.mf6.cell_area))
+        cells = self._through_delay(self._to_uzf(self.map.to_cells(rate, self.mf6.cell_area)))
         if extra is not None:
             cells = cells + np.asarray(extra, float) / self.mf6.cell_area
         self.mf6.set_recharge(self.package, cells)
         self.made = float(np.sum(rate * self.source_area))  # what the surface model made, one day
         return self.map.volume(rate)  # one day
+
+    def _to_uzf(self, cells: np.ndarray) -> np.ndarray:
+        """With [recharge.uzf], the cells UZF has land entries on take the day's recharge (m d-1) as UZF's
+        infiltration; returned is the rest, for the recharge package. ``to_uzf`` and ``to_rch``: the day's m3 each."""
+        if self.uzf is None:
+            return cells
+        on = self.uzf.on
+        self.to_uzf = self.uzf.set_infiltration(np.where(on, cells, 0.0))
+        rest = np.where(on, 0.0, cells)
+        self.to_rch = float(np.sum(rest * self.mf6.cell_area))
+        return rest
 
     def _through_delay(self, cells: np.ndarray) -> np.ndarray:
         """The day's recharge per cell (m d-1) through the delay's store, if there is one: what it releases."""
@@ -230,8 +248,10 @@ class RechargeLink:
                              "the rate itself")
 
     def received(self) -> float:
-        """Volume the recharge package took in on the day just solved, m3."""
-        return float(self.mf6.simvals(self.package).sum())
+        """Volume the recharge package took in on the day just solved, m3, and with [recharge.uzf] UZF's flow into
+        the groundwater with it: what MODFLOW 6's groundwater took as recharge."""
+        q = float(self.mf6.simvals(self.package).sum())
+        return q + self.uzf.to_water_table() if self.uzf is not None else q
 
 
 class SitesRecharge:
