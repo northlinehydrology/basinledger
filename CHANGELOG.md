@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- SWAT+'s channels' own books (`[checks] channel_water`, on by default; `channels.py`; docs/design.md, "SWAT+'s
+  channels' own books"): each channel's day closes from what swatplus-bmi reports of it, inflow + rain = outflow +
+  evaporation + transmission loss + groundwater loss + outflow taken + diversions + irrigation + the gain in channel
+  and floodplain storage, to 1e-3 m3 + 1e-5 of the channel's gross [A]. A day that doesn't close stops the run
+  (`ChannelWaterError`), naming the date, the channels and what each made; `"warn"` books it and goes on; `"off"` is
+  said and warned. The network's day is in the ledger (`channels:water:*`), each channel's run in
+  `outputs/channel_water.csv`. Rain and evaporation come from SWAT+'s daily channel record (`channel_sd:precip`,
+  `channel_sd:evap`), so with the books on `print.prt`'s `nyskip` is set to 0 in the run's copy (only what SWAT+
+  prints changes). Needs three reads swatplus-bmi doesn't have yet (SWAT+'s own transmission loss, floodplain
+  storage, diversions: docs/requests.md, swatplus-bmi request 10); until then a run warns at start-up, naming them,
+  and keeps no channel books. Found by the Rappahannock study: water its channels
+  took in that no link sent, which is SWAT+'s rain on the channels, added after the inflow it reports.
+
 ## 0.33.0 (2026-12-05)
 
 - The grid slot (`[grid]`, `basinledger[grid]`; docs/power-and-grid.md, round P3, approved by Andrew Dec 5, 2026, for

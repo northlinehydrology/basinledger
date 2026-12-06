@@ -1428,6 +1428,70 @@ before a calibration's runs. The checks are the run's own code, so a check and a
 arguments are in the config), so a study checks what it runs. Before, a study whose prepare hook rewrites SWAT+'s
 `calibration.cal` was told that the project's stored file turned `flo_min` back on.
 
+## SWAT+'s channels' own books (asked Dec 6, 2026, from the Rappahannock study; Andrew: "It is paramount")
+
+**Why.** The pairs check what crosses between models; MODFLOW 6's closure checks its own budget every day. Nothing
+checked SWAT+'s channels. In the Rappahannock study every pair closed while its channels took in about 2 million m3
+in one August 2002 storm above Fredericksburg that no link had sent them, a quarter of the storm at the gauge
+(`virginia-basin-study/rappahannock/calibration/gw_fit_review_2026-12-03.md`, "The channels make water on the first
+storm day"). Traced the same day: it is rain on the channels. SWAT+ 62.0.1's `sd_channel_sediment3` adds rain on
+each channel's surface (`chl x chw`) to its inflow after `sd_channel_control3` has set the inflow it reports
+(`ch_in_d`, `flo_in`), so a day closed from the printed file shows the rain as water from nowhere. With the rain
+counted, the days that "made" water close like the dry days (all 1,183 channels, Aug 28: -1,820,406 m3 without it,
+1,920,827 m3 of rain, 47 mm on 4,088 ha of channel). The rain is still a question for the study: SWAT+'s HRUs cover
+the channels' surface too, so rain on about 1% of the basin is counted twice, and the channel's copy reaches the
+gauge whole. That is the model's choice, not the coupler's; the books make it visible
+(`channels:water:rain`).
+
+**What it checks.** Each SWAT+ channel, each day, from what swatplus-bmi reports of it (`channels.py`):
+
+    inflow + rain = outflow + evaporation + transmission loss + groundwater loss + outflow taken + diversions
+                    + irrigation + gain in storage (channel and floodplain)
+
+| Term | swatplus-bmi (`channel_water__...`) | SWAT+ 62.0.1 |
+|---|---|---|
+| inflow | `volume_inflow_rate` | `ch_in_d`: upstream objects, land, aquifers, point sources, transfers, a groundwater gain |
+| rain | `channel_sd:precip` (m3, the daily record) | `ch_wat_d%precip`, added in `sd_channel_sediment3` on a day with inflow |
+| outflow | `volume_outflow_rate` | `ch_out_d`, after everything below |
+| evaporation | `channel_sd:evap` (m3, the daily record) | `ch_wat_d%evap` (`ch_rtmusk`) |
+| transmission loss | `transmission_loss_volume_flow_rate` (asked) | `ch_rtmusk`'s `trans_loss` (zero in two-way runs) |
+| groundwater loss | `groundwater_volume_exchange_rate`, its negative | `exch_channel`: a set loss after routing |
+| outflow taken | `outflow_taken_volume_rate` | `exch_channel`: a set share (`[kettles]`) |
+| diversions | `diversion_volume_flow_rate` (asked) | `wallo_withdraw`: places of use, Basin Ledger's and the project's |
+| irrigation | `irrigation_withdrawal_volume_flow_rate` | `irrigate` actions, from the channel's storage |
+| storage | `volume` + `floodplain_volume` (asked) | `ch_stor` + `fp_stor` at the day's end |
+
+Nothing is computed but the storage's gain (today's end less yesterday's, as sediment's books do) and the
+groundwater loss: the reported exchange is the gain less what was taken, Basin Ledger sets a channel a gain or a
+loss on a day, and the gain is in the inflow. Floodplain wetlands aren't in the storage: 62.0.1's routing moves no
+water into or out of them. SWAT+ makes its daily `channel_sd` records only after `print.prt`'s `nyskip` years, so
+with the books on the driver sets `nyskip` to 0 in the run's copy, as salt, transport and the recirculation's reads
+do; it changes only what SWAT+ prints.
+
+**Tolerance.** A channel's day closes if what it made (out + storage gain - in) is within 1e-3 m3 + 1e-5 of its gross
+(every term's size and both storages'). SWAT+ keeps 4-byte reals and routes a day in substeps; 1e-5 is about 100 of
+their last places [A], to be checked against the first real runs' `channels:water:worst_share`.
+
+**On by default.** `[checks] channel_water = "stop"`: the day a channel doesn't close stops the run after booking the
+day, with a `ChannelWaterError` (an `AssertionError`, as the ledger's) naming the date, the run's day, how many
+channels are off and what they made, and the five largest with every term. `"warn"` books it and goes on with a
+`ChannelWaterWarning`; `"off"` must be said, and says at start-up that nothing inside SWAT+'s routing is caught. A
+swatplus-bmi that doesn't report the whole day is a start-up warning (a `ChannelWaterWarning`, not a
+`StartWarning`) naming what it lacks (`docs/requests.md`,
+swatplus-bmi request 10), and the run goes on without the books until it does. A NaN in a channel's day is refused.
+
+**Booked.** The network's day in the ledger (`channels:water:<term>` summed over the channels, `storage`,
+`storage_gain`, `made`, `made_gross`, `closure_share` (made over the gross), `channels_off`, `worst_made`,
+`worst_share`); each channel's own day isn't (a study basin has over 1,000 channels). Each channel's run totals,
+its worst day and its days off go to `outputs/channel_water.csv`, and the run's to `summary.json`
+(`channel_water`). Restarts carry the totals; the storage the first day starts from is what SWAT+ holds then.
+
+**Tests** (`tests/test_channels.py`): a stand-in reports a three-channel chain routed with every term in 4-byte
+reals; it closes every day, floodplain included. Rain left out of the reported inflow (the Rappahannock case), water
+made or lost in a reach, an unreported diversion and a NaN are each caught, naming the channel, day and amount; warn
+mode books and goes on; 4-byte rounding passes and a 1e-4 gap doesn't; a missing variable is named; a restart's totals
+match the unbroken run's; `[checks]` is on by default and checked.
+
 ## Water quality across links (Andrew, Nov 6, 2026; written before the build)
 
 The coupling's real benefit is that chemistry follows the water through every link, as volume does now. A campus's
