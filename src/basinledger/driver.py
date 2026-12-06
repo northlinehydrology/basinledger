@@ -263,6 +263,19 @@ class Basin:
                                              f"{'.'.join(map(str, S._swatplus_bmi_version()))})"))
                 else:
                     options["routing_fix"] = cfg.routing_fix
+            if cfg.channel_surface is not None:  # swatplus-bmi's too (its patch 0006); unset, the start is as before
+                if not S.has_channel_surface():
+                    self._problem(ValueError(f"[swatplus] channel_surface needs a swatplus-bmi with its patch 0006 "
+                                             f"(0.23.0 or later; this is "
+                                             f"{'.'.join(map(str, S._swatplus_bmi_version()))})"))
+                else:
+                    options["channel_surface"] = cfg.channel_surface
+            if saved is not None and saved.get("channel_surface", "swat") != (cfg.channel_surface or "swat"):
+                self._problem(ValueError(
+                    f"[swatplus] channel_surface is {cfg.channel_surface or 'swat'!r} but the saved state in {restart} "
+                    f"was run with {saved.get('channel_surface', 'swat')!r}: swatplus-bmi keeps the setting a state "
+                    f"was saved with, so this restart would run as that. Restart from a state saved with the same "
+                    f"setting"))
             if saved is not None and saved.get("routing_fix", "none") != (cfg.routing_fix or "none"):
                 # swatplus-bmi's saved state carries the setting and a load takes it (one saved before 0.18.0 routes
                 # as stock), whatever the start file says
@@ -3811,6 +3824,7 @@ class Basin:
             "utilities_held": {n: c.held for n, c in self.utilities.items()},
             "transfers_held": {n: tr.state() for n, tr in self.transfers.items()},
             **({"routing_fix": self.cfg.routing_fix} if self.cfg.routing_fix is not None else {}),
+            **({"channel_surface": self.cfg.channel_surface} if self.cfg.channel_surface is not None else {}),
             **({"sites": sites} if sites else {}),
             **({"hru_area_prev": self._hru_area_prev.tolist()} if getattr(self, "_area_index", None) else {}),
             **({"hru_water": self.hru_water.state()} if getattr(self, "hru_water", None) is not None else {}),
@@ -3857,6 +3871,8 @@ class Basin:
         }
         if self.cfg.routing_fix is not None:
             summary["routing_fix"] = self.cfg.routing_fix
+        if self.cfg.channel_surface is not None:
+            summary["channel_surface"] = self.cfg.channel_surface
         if self.weather:
             summary["weather"] = {k: {"from": w["from"].isoformat(), "to": w["to"].isoformat(), "gages": w["series"].gages}
                                   for k, w in self.weather.items()}

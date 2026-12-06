@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `[swatplus] channel_surface` (`"swat"`, stock, or `"land"`), passed to swatplus-bmi's start file as `routing_fix` is
+  (docs/design.md, "The channel surface passed through to swatplus-bmi"): `"land"` puts no rain or evaporation on
+  SWAT+'s channels, whose footprint the HRUs already count (swatplus-bmi's patch 0006). Unset changes nothing; refused
+  on a swatplus-bmi without it; kept in a saved state, and a restart that says otherwise is refused.
 - SWAT+'s channels' own books (`[checks] channel_water`, on by default; `channels.py`; docs/design.md, "SWAT+'s
   channels' own books"): each channel's day closes from what swatplus-bmi reports of it, inflow + rain = outflow +
   evaporation + transmission loss + groundwater loss + outflow taken + diversions + irrigation + the gain in channel

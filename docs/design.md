@@ -4052,6 +4052,33 @@ SWAT+ routing cha01 differently (a year's daily outflow, its centroid 5 days ear
 before 0.18.0; a restart refused against another setting either way, and with the same one matching the unbroken run
 to the bit. How the fix routes is swatplus-bmi's to test (its `tests/test_routing_fix.py`).
 
+## The channel surface passed through to swatplus-bmi (approved by Andrew Dec 6, 2026, for the Virginia study; built)
+
+**Why.** SWAT+ 62.0.1 puts rain and evaporation on each channel's bankfull width times its length, and its HRUs tile
+the whole routing unit, so the channels' footprint is counted twice: as land, and again as channel, whose rain reaches
+the outlet whole. On the Rappahannock (about 1% of the basin in channel surface) that rain was 1.92 million m3 on
+2002-08-28, a dry spell's storm, more than the day's simulated outflow at the outlet. swatplus-bmi's patch 0006 puts
+neither on the channel when a run asks (`channel_surface = "land"` in its start file); the footprint's rain and
+evaporation are then the land's alone. The fix is swatplus-bmi's; Basin Ledger only passes the setting on.
+
+**The setting.** `[swatplus] channel_surface = "land"` (or `"swat"`, stock), checked on read, refused on a
+swatplus-bmi without the patch (0.23.0 and later, or a checkout whose start file reads it). Unset is stock and changes
+nothing: no start file unless another option wants one. Set, it goes in swatplus-bmi's start file after
+`routing_fix`, and `summary.json` gives it. Whether coupled runs should default to `"land"` is Andrew's to decide;
+for now each study sets it.
+
+**Restarts.** As the routing fix: swatplus-bmi's saved state carries the setting and a load takes it, so Basin Ledger
+saves it in `basin.json` and refuses a restart whose config says otherwise. A `basin.json` without it was saved unset,
+which is `"swat"`.
+
+**The channel books.** With `"land"` the channels' rain and evaporation are 0 and each day still closes; with stock
+the books count the rain as an inflow (SWAT+'s Channels' own books, above).
+
+**Tested** (`tests/test_channel_surface.py`): the setting and its refusals; its place in the start file; on the
+synthetic example, `"land"` in the start file and `summary.json`, the channels' rain booked under stock and none with
+`"land"`, every day closing both ways, and no start file unset; refused without the patch; a restart refused against
+another setting either way, and with the same one matching the unbroken run to the bit.
+
 ## Groundwater budgets by area (asked Nov 29, 2026, for the Virginia study; built, released in 0.23.0)
 
 **Why.** The Rappahannock's open question is that recharge and the drought low-flow floor move together. Where an

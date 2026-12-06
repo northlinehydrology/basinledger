@@ -54,9 +54,29 @@ def has_routing_fix() -> bool:
     return _swatplus_bmi_version() >= (0, 18)
 
 
+CHANNEL_SURFACES = ("swat", "land")  # swatplus-bmi's channel_surface (its patch 0006), given to SWAT+ at its start
+
+
+def has_channel_surface() -> bool:
+    """Whether the installed swatplus-bmi takes ``channel_surface`` in its start file: ``"land"`` puts no rain or
+    evaporation on a channel, whose footprint SWAT+ 62.0.1 also counts as its HRUs' land (swatplus-bmi's patch 0006).
+    Released after 0.22.0; a checkout of its unreleased branch still says 0.22.0, so the start file's reader is
+    asked too."""
+    if _swatplus_bmi_version() >= (0, 23):
+        return True
+    try:
+        import inspect
+
+        from swatplus_bmi import SwatPlusBmi
+        return '"channel_surface"' in inspect.getsource(SwatPlusBmi.initialize)
+    except (ImportError, OSError, TypeError):
+        return False
+
+
 def write_start_file(path: Path, project: Path, **options: str) -> Path:
     """swatplus-bmi's start file (0.17.0 and later), a TOML file given to ``initialize`` in place of the project
-    folder: the project, then each option given, in order (``held_lateral``, ``routing_fix``). Paths written
+    folder: the project, then each option given, in order (``held_lateral``, ``routing_fix``,
+    ``channel_surface``). Paths written
     POSIX-style, so Windows' backslashes aren't read as TOML escapes."""
     path = Path(path)
     path.write_text(f'project = "{Path(project).resolve().as_posix()}"\n'

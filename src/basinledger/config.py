@@ -23,6 +23,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # routing_fix = "muskingum_daily"   # optional, swatplus-bmi 0.18.0: SWAT+ 62.0.1's daily Muskingum routing
                                         #   (rte_cha 1) fixed; "none" or unset routes as stock. Given to swatplus-bmi
                                         #   in its start file; a restart keeps the setting it was saved with
+    # channel_surface = "land"          # optional, swatplus-bmi's patch 0006: no rain or evaporation on the channels,
+                                        #   whose footprint the HRUs already cover (SWAT+ 62.0.1 counts it twice);
+                                        #   "swat" or unset is stock. Given and kept as routing_fix is
 
     # or [nextgen]                      # the surface model: a finished NGIAB run, replayed (coupling/nextgen.py)
     # run = "{nextgen_michigan}/runs/scenarios/baseline"
@@ -679,6 +682,7 @@ class ExampleConfig:
     weather: dict | None = None        # kind -> CSV path, and change (weather.py)
     groundwater_to_soil: dict | None = None  # rule, cap, package (coupling/gwsoil.py)
     routing_fix: str | None = None     # [swatplus] routing_fix: swatplus-bmi's, into its start file; None unset
+    channel_surface: str | None = None  # [swatplus] channel_surface: swatplus-bmi's ("swat", "land"); None unset
     soil_cover: object | None = None   # soilcover.Settings: the soil cover SWAT+'s soil evaporation sees
     mf6_length_units: str | None = None  # the model's, where its DIS leaves them undefined (coupling/modflow6.py)
     mf6_time_units: str | None = None
@@ -883,6 +887,11 @@ def load(path: str | Path) -> ExampleConfig:
         from .coupling.swatplus import ROUTING_FIXES
         if sw["routing_fix"] not in ROUTING_FIXES:
             raise ValueError(f"{path}: [swatplus] routing_fix is one of {ROUTING_FIXES}; got {sw['routing_fix']!r}")
+    if "channel_surface" in sw:
+        from .coupling.swatplus import CHANNEL_SURFACES
+        if sw["channel_surface"] not in CHANNEL_SURFACES:
+            raise ValueError(f"{path}: [swatplus] channel_surface is one of {CHANNEL_SURFACES}; "
+                             f"got {sw['channel_surface']!r}")
     rch = c.get("recharge", {})
     if rch.get("source", "aquifer") not in ("aquifer", "hru"):
         raise ValueError(f"{path}: [recharge] source must be aquifer or hru")
@@ -1190,6 +1199,7 @@ def load(path: str | Path) -> ExampleConfig:
         weather=weather,
         groundwater_to_soil=dict(gs) if gs is not None else None,
         routing_fix=sw.get("routing_fix"),
+        channel_surface=sw.get("channel_surface"),
         soil_cover=soil_cover,
         irrigation=irrigation,
         lakes=lakes,
