@@ -277,8 +277,8 @@ def test_the_plants_mass_needs_the_lagoon_to_carry_it(swatplus):
 
 def test_waterledger_models_lagoon(swatplus, tmp_path):
     """The real lagoon (waterledger-models' WastewaterLagoonBmi; skipped until the installed package has it), on SWAT+'s
-    station's temperature and humidity: it takes in all the plant sends, withdraws nothing, and its discharge and
-    seepage reach their models."""
+    station's weather: it takes in all the plant sends, withdraws nothing, gains the station's rain, and its
+    discharge and seepage reach their models."""
     bmi = pytest.importorskip("waterledger_models.ponds.bmi")
     if not hasattr(bmi, "WastewaterLagoonBmi"):
         pytest.skip("waterledger-models without WastewaterLagoonBmi")
@@ -295,6 +295,7 @@ def test_waterledger_models_lagoon(swatplus, tmp_path):
     k = "user:lagoon:"
     np.testing.assert_array_equal(t[k + "inflow_taken"], t["utility:town:outfall"])
     assert np.all(t[k + "withdrawal"] == 0) and np.nansum(t[k + "consumption"]) > 0
+    assert np.nansum(t[k + "gain"]) > 0  # SWAT+'s station's rain on its cells (forcing.py)
     np.testing.assert_allclose(t[f"route:{PS}:delivered"], t[k + f"return_to:{PS}"], rtol=1e-6, atol=1e-9)
     np.testing.assert_allclose(t[f"route:{GROUND}:delivered"], t[k + f"return_to:{GROUND}"], rtol=1e-9)
     assert np.nansum(t[k + f"return_to:{PS}"]) > 0 and np.nansum(t[k + f"return_to:{GROUND}"]) > 0

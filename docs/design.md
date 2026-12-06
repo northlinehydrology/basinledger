@@ -777,7 +777,12 @@ as it always does. Basin Ledger's side:
   the first day it can (`run_case(..., change=...)` editing `cfg.weather`). A case with the warm-up's weather matches
   the unbroken run bit for bit.
 - **Water users** on a SWAT+ station's weather (`forcing = {source = "swatplus"}`) read the series where it replaced
-  the files, so the campus and SWAT+ see the same days.
+  the files, so the campus and SWAT+ see the same days. Beside temperature and humidity, a user whose component takes
+  them gets the station's precipitation (mm s-1), solar radiation (W m-2) and wind (m s-1), each the day's mean rate
+  all day (Dec 5, 2026, for the lagoon towns and the ponds, whose water and energy balances lean on rain, sun and
+  wind) [A]. SWAT+'s wind is at its own measurement height, so a pond's `wind_height_m` should say so. A `[forcing]`
+  place gives a user its precipitation too. Surface pressure isn't passed: CoolingWaterBmi takes it, and a pressure
+  from a station's elevation would change every existing data center's run.
 - **Gridded data to gages** (`from_grid`): each gage takes its nearest cell, or the area-weighted mean of the cells
   nearest the HRUs whose station reads it (`hru_points`, from `hru.con` and `weather-sta.cli`). Fetching ERA5, AORC
   or a climate model's output belongs in a study; Basin Ledger takes the daily grid.
@@ -4318,12 +4323,12 @@ mass would stop at it), and so is a ground return without its part of each repor
 - a replay of a run with a user a plant feeds, or with a ground return;
 - one lagoon fed by several systems' plants; a stated plant `temperature` (the lagoon's discharge leaves at the
   component's temperature, or the user's `return_temperature`);
-- weather for the lagoon from the run beyond air temperature and humidity (what Basin Ledger's user forcing gives).
-  WastewaterLagoonBmi runs on those two: shortwave from FAO-56's extraterrestrial radiation (its config needs the
-  lagoon's `latitude`), longwave from Brutsaert's clear sky with a cloud factor, wind 3 m/s and sea-level pressure by
-  default [A]. Its precipitation defaults to none, so until the forcing gives users SWAT+'s precipitation the
-  lagoon's net loss is overstated by about the rain on its cells (some 0.9 m a year in southwest Michigan). That is
-  the next step for the lagoon towns.
+- the lagoon's longwave and surface pressure from the run. Its weather is the SWAT+ station's (`forcing = {source =
+  "swatplus", station = ...}`): temperature, humidity, precipitation, solar radiation and wind (Forcing: AORC). What
+  SWAT+ generates (`sim`) isn't passed, and WastewaterLagoonBmi then falls back: shortwave from FAO-56's
+  extraterrestrial radiation (its config needs the lagoon's `latitude`), wind 3 m/s, and no rain, which overstates
+  the lagoon's net loss by the rain on its cells (some 0.9 m a year in southwest Michigan). Longwave comes from
+  Brutsaert's clear sky with a cloud factor, pressure is sea level's [A].
 
 ### Tests (`tests/test_lagoon.py`, 15)
 
@@ -4340,8 +4345,8 @@ phosphorus are the lagoon's intake, the discharge's and seepage's reported mass 
 aquifer, and the lagoon keeps the rest. The start-up's refusals: a component with no inflow, a ground return the
 component doesn't report, and a lagoon that can't carry the plant's mass. And with waterledger-models'
 WastewaterLagoonBmi in place of the stub (skipped until the installed package has it; run Dec 5 against its branch
-`wastewater-lagoon`, c1b5ea7): all the plant sends taken in, nothing withdrawn, and its discharge and seepage
-delivered.
+`wastewater-lagoon`, c1b5ea7): all the plant sends taken in, nothing withdrawn, the station's rain gained, and its
+discharge and seepage delivered.
 
 ## Extending an existing MODFLOW 6 model (decided Nov 14, 2026; first step built)
 

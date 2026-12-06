@@ -18,6 +18,11 @@
   in replays.
 - `basinledger.testing:StubLagoon` and `examples/synthetic/lagoon_town.toml`: a stand-in lagoon until
   waterledger-models' lands.
+- Users' weather from a SWAT+ station adds precipitation (`atmosphere_water__liquid_equivalent_precipitation_rate`,
+  mm s-1), solar radiation (`land_surface_radiation~incoming~shortwave__energy_flux`, W m-2) and wind
+  (`atmosphere_bottom_air_flow__speed`, m s-1), each the day's mean rate all day, for a component that takes them
+  (the ponds and the lagoon); a `[forcing]` place adds precipitation. CoolingWaterBmi takes none of them, so a data
+  center's run is unchanged; LakeCoolingBmi now gets the station's wind where it ran on its configured one.
 
 ## 0.32.0 (2026-12-04)
 

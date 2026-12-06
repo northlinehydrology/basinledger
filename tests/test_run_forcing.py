@@ -359,3 +359,13 @@ forcing = {{source = "forcing", place = "campus"}}
 """)
     with pytest.raises(ValueError, match="takes its weather from it"):
         C.load(p)
+
+
+def test_a_user_takes_a_places_rain():
+    """A place's precipitation, mm in the hour, as a user's rate, mm s-1."""
+    from basinledger.forcing import PRECIPITATION, hourly_inputs
+    h = Hourly(CAMPUS)
+    f = hourly_inputs(h, dt.datetime(2010, 1, 1))
+    rain = h.hours("precipitation", dt.date(2010, 1, 1), 2)
+    for k in range(48):
+        assert f[PRECIPITATION](3600.0 * k + 60.0) == pytest.approx(rain.reshape(-1)[k] / 3600.0)
