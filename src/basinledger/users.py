@@ -13,12 +13,28 @@ usually hourly. Basin Ledger reads it through roles, not through model-specific 
     power         water_user__electric_power                                 MW       optional
     constituents  water_user_return_water_<name>__mass_flux                  kg s-1   in the return, one per constituent, optional
 
+A user with two returns (a pond or lagoon that discharges and also seeps through its bed) reports the part of its
+return that goes to the ground, which Basin Ledger sends to its ``ground_return`` route and the rest to its ``return``:
+
+    ground_return water_user_water__ground_return_volume_flux                m3 s-1   the part of return to the ground
+    ground constituents water_user_ground_return_water_<name>__mass_flux     kg s-1   the part of each in it
+
+A user a water system's plant feeds (``outfall = "user:<name>"``, chain.py: a lagoon) reports what it received apart
+from what it withdrew, and Basin Ledger sets what the plant sends:
+
+    inflow        water_user_water__inflow_volume_flux                       m3 s-1   received from the plant, not
+                                                                                      withdrawn (0 for other users)
+    inflow_input  water_user_inflow_water__volume_flux                       m3 s-1   input: the plant's outflow, the
+                                                                                      day's mean, all of it taken in
+    (input)       water_user_inflow_water_<name>__mass_concentration         kg m-3   the plant's effluent's, by species
+
 Inputs a feedback rule sets (optional; a rule asking for one the component lacks is refused):
 
     limit         water_user_water__withdrawal_volume_flux_limit             m3 s-1   a cap on withdrawal; inf = none
     dry_mode      water_user__dry_mode_flag                                  1        1 = run without evaporative cooling
 
-The balance every user must close, every step:  withdrawal + gain = consumption + return + d(storage)/dt.
+The balance every user must close, every step:  withdrawal + inflow + gain = consumption + return + d(storage)/dt,
+and 0 <= ground_return <= return.
 
 A component using other names is mapped role by role in the example's config (CoolingWaterBmi reports
 ``data_center_cooling_water__withdrawal_volume_flux`` and so on, and its condensate is a gain). Nothing here knows what
@@ -46,13 +62,18 @@ COMMON = {
     "storage": "water_user_water__volume",
     "temperature": "water_user_return_water__temperature",
     "power": "water_user__electric_power",
+    "ground_return": "water_user_water__ground_return_volume_flux",
+    "inflow": "water_user_water__inflow_volume_flux",
 }
 CONTROLS = {
     "limit": "water_user_water__withdrawal_volume_flux_limit",
     "dry_mode": "water_user__dry_mode_flag",
 }
+INFLOW = "water_user_inflow_water__volume_flux"  # the input a plant's outflow sets (role "inflow_input")
+INFLOW_CONCENTRATION = "water_user_inflow_water_{}__mass_concentration"
 VOLUME_ROLES = ("withdrawal", "gain", "consumption", "return")
 CONSTITUENT = "water_user_return_water_{}__mass_flux"
+GROUND_CONSTITUENT = "water_user_ground_return_water_{}__mass_flux"
 
 
 class BalanceError(RuntimeError):
@@ -65,11 +86,14 @@ class DailyUse:
 
     day: int
     withdrawal: float = 0.0
+    inflow: float = 0.0  # received from a water system's plant, not withdrawn
     gain: float = 0.0
     consumption: float = 0.0
     returned: float = 0.0
     storage_change: float = 0.0
     constituents: dict[str, float] = field(default_factory=dict)  # kg returned
+    ground_returned: float = 0.0  # the part of returned to the ground (a user with two returns)
+    ground_constituents: dict[str, float] = field(default_factory=dict)  # kg of constituents in it
     return_temperature: float | None = None  # flow-weighted mean, degC
     energy: float | None = None  # MWh
     reported: dict[str, float] = field(default_factory=dict)  # other outputs the example asked for (``report``)
@@ -80,7 +104,7 @@ class DailyUse:
 
     @property
     def imbalance(self) -> float:
-        return self.withdrawal + self.gain - self.consumption - self.returned - self.storage_change
+        return self.withdrawal + self.inflow + self.gain - self.consumption - self.returned - self.storage_change
 
 
 def load_component(spec: str):
@@ -133,6 +157,17 @@ class WaterUser:
             for v in outs:
                 if v.startswith("water_user_return_water_") and v.endswith("__mass_flux"):
                     self.constituents[v[len("water_user_return_water_"):-len("__mass_flux")]] = v
+        # the part of each constituent in the ground return, where the component reports one
+        self.ground_constituents: dict[str, str] = {}
+        if "ground_return" in self.var:
+            for c in self.constituents:
+                if GROUND_CONSTITUENT.format(c) in outs:
+                    self.ground_constituents[c] = GROUND_CONSTITUENT.format(c)
+        # the plant's outflow into it, for a user a water system's outfall feeds (None: the component takes none)
+        v = (variables or {}).get("inflow_input", INFLOW)
+        self.inflow_var = v if v in ins else None
+        if variables and "inflow_input" in variables and self.inflow_var is None:
+            raise KeyError(f"{name}: {v!r} (role inflow_input) is not an input of {self.bmi.get_component_name()}")
         self.report: dict[str, tuple[str, str]] = {}
         for name, spec in (report or {}).items():
             v, how = (spec, None) if isinstance(spec, str) else (spec["variable"], spec.get("how"))
@@ -147,7 +182,7 @@ class WaterUser:
         self._factor = {}
         for role, v in self.var.items():
             u = self.bmi.get_var_units(v)
-            if role in VOLUME_ROLES:
+            if role in VOLUME_ROLES or role in ("ground_return", "inflow"):
                 self._factor[role] = U.factor(U.VOLUME_FLUX, u, v)
             elif role == "storage":
                 self._factor[role] = U.factor(U.VOLUME, u, v)
@@ -157,6 +192,8 @@ class WaterUser:
                 self._factor[role] = U.factor(U.TEMPERATURE, u, v)
         for c, v in self.constituents.items():
             self._factor["c:" + c] = U.factor(U.MASS_FLUX, self.bmi.get_var_units(v), v)
+        for c, v in self.ground_constituents.items():
+            self._factor["g:" + c] = U.factor(U.MASS_FLUX, self.bmi.get_var_units(v), v)
         self._buf = np.zeros(1, dtype=np.float64)
 
     def _get(self, var: str) -> float:
@@ -219,17 +256,27 @@ class WaterUser:
             if "storage" in self.var:
                 s1 = self._role("storage")
                 ds, s0 = s1 - s0, s1
-            scale = max(w + g, c + r, 1e-12)
-            if abs((w + g) * dt - (c + r) * dt - ds) > self.rtol * scale * dt:
-                raise BalanceError(f"{self.name}: withdrawal + gain != consumption + return + storage change "
-                                   f"at t={t0} ({w}+{g} vs {c}+{r}, ds={ds})")
+            q = self._role("inflow")
+            scale = max(w + q + g, c + r, 1e-12)
+            if abs((w + q + g) * dt - (c + r) * dt - ds) > self.rtol * scale * dt:
+                raise BalanceError(f"{self.name}: withdrawal + inflow + gain != consumption + return + storage change "
+                                   f"at t={t0} ({w}+{q}+{g} vs {c}+{r}, ds={ds})")
             out.withdrawal += w * dt
+            out.inflow += q * dt
             out.gain += g * dt
             out.consumption += c * dt
             out.returned += r * dt
             out.storage_change += ds
+            if "ground_return" in self.var:
+                gr = self._role("ground_return")
+                if gr < -self.rtol * scale or gr > r + self.rtol * scale:
+                    raise BalanceError(f"{self.name}: ground return {gr} outside 0 to the return {r} at t={t0}")
+                out.ground_returned += gr * dt
             for name, v in self.constituents.items():
                 out.constituents[name] = out.constituents.get(name, 0.0) + self._get(v) * self._factor["c:" + name] * dt
+            for name, v in self.ground_constituents.items():
+                out.ground_constituents[name] = (out.ground_constituents.get(name, 0.0)
+                                                 + self._get(v) * self._factor["g:" + name] * dt)
             if "temperature" in self.var:
                 heat += r * dt * self._role("temperature")
             if "power" in self.var:
