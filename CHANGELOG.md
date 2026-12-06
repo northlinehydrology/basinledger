@@ -17,6 +17,10 @@
   reported (the summary's `recharge_uzf`, the balance's `uzf_rejected`), not yet sent anywhere. Restarts carry the waves
   (`uzf.npz`), bit for bit, and refuse a change of the setting. A UZF package not named in `[recharge.uzf]` is still
   refused. Off unless set: without the section every run is as before.
+- The mix of UZF and the delay as the Dowagiac plans it (Andrew, Dec 6, 2026): tested with UZF in a basin beside a
+  ring of cells on `[recharge.delay]`'s store, each cell's recharge checked every day to go whole to one side of the
+  seam, and with the ring switched to UZF from the cells file and the model's UZF package alone (a tau map may cover
+  UZF's cells, unused there). The synthetic example's `build_uzf` and `write_uzf_cells` take the cells one by one.
 
 ## 0.32.0 (2026-12-04)
 

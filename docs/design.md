@@ -4141,6 +4141,13 @@ closure_rtol = 1e-6                # optional: UZF's own budget, held to this sh
   about 3 m). `cells` writes the choice in the study's TOML, and the start-up holds the model's land cells equal to
   it, naming the cells that differ either way. Without it, the model's land cells are the choice, and the start-up
   says how many.
+- **The mix is the Dowagiac's plan** (Andrew, Dec 6): UZF on the cells whose water table is deeper than 3 m in the
+  basin and the South Branch Paw Paw's gage basin, the delay on every other cell, a ring of about 7,400 cells around
+  the basin among them (dowagiac-basin-study, MF6_BUILD.md, "The ring kept, on the store"). Each cell's recharge goes
+  whole one way or the other; the groundwater below joins them, and its lateral flow across the seam is MODFLOW 6's
+  own. **Switching cells** (the study's check with the ring on UZF) is the cells file and the model's UZF package,
+  written from one list (the example's `write_uzf_cells` and `build_uzf(cells=...)`); `[recharge.delay]` may give a
+  tau on every cell, UZF's too, where it is unused, so the delay's map stays as it is.
 - **The recharge package stays.** It must still have an entry on every mapped cell, UZF's too: the water that goes
   straight to the water table (groundwater the soil didn't take, a site's infiltration, a closed depression's water)
   goes in through it, as before. On a UZF cell the surface model's part is zero.
@@ -4231,7 +4238,13 @@ together; confined storage under a chained cell; SY against thts - thtr; the cel
 the recharge map; a package that isn't UZF; a steady period; a model with UZF and no link); the chain putting the
 water into layer 2, the run's infiltration = flow to the water table + storage kept + the residuals, to 1e-12;
 layer 2 confined giving the groundwater nothing; restarts bit for bit, alone and coupled, and refused on a changed
-setting or a mismatched state; `[recharge.delay]` on the other cells only; and coupled for two years, every ledger pair closed every day, UZF's water at the end
+setting or a mismatched state; `[recharge.delay]` on the other cells only; the mix as the Dowagiac plans it, UZF on
+48 basin cells and the store on a 44-cell ring and the basin's column nearest the river, a year, every cell's share each day
+read back from both sides (UZF's infiltration from MODFLOW 6's memory, the store's from the link) and going whole
+one way, the run's recharge = into the groundwater + both stores + UZF's residual, the store holding water on every
+store cell beside UZF's and none on UZF's; the ring switched to UZF from the cells file and the model's UZF package
+alone, the same tau map, the soil's water the same to 1e-12 and only its route below changed; and coupled for two
+years, every ledger pair closed every day, UZF's water at the end
 equal to its start plus its storage changes, and the water arriving months after it infiltrates. On the example over
 730 days: 49,514 m3 infiltrated, 33,317 to the water table, 16,197 kept, a residual of 0.0015 m3.
 
