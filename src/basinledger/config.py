@@ -280,6 +280,12 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     recirculation = true                # each HRU's percolation, groundwater into the soil and where its soil water
                                         #   went, summed over the run (balance.recirculation; reads only)
 
+    [checks]                            # optional: the models' own books, on by default (channels.py)
+    channel_water = "stop"              # each SWAT+ channel's day closes (in + rain = out + losses + withdrawals +
+                                        #   storage gain, floodplain included): "stop" (default), "warn" or "off"
+    channel_water_rtol = 1e-5           # of each channel's gross (its terms and storages) [A]
+    channel_water_atol = 1e-3           # m3
+
     [calibration]                       # optional: the example's calibration record
     record = "calibration/record.toml"  # without one, the example is a screening run
     parameters = "calibration/parameters.csv"  # optional: applied on every run (calibration.py's table)
@@ -696,6 +702,10 @@ class ExampleConfig:
     riparian_et: dict | None = None  # [riparian_et]: cells (a path), width_m, extinction_depth, package (riparian.py)
     kettles: dict | None = None  # [kettles]: depressions, map (paths), share by class (coupling/kettles.py)
     grid: dict | None = None  # [grid]: network, basin_buses, without_water (grid.py)
+    # [checks]: SWAT+'s channels' own books (channels.py): "stop" (default), "warn" or "off", and their tolerance
+    channel_water: str = "stop"
+    channel_water_rtol: float = 1e-5
+    channel_water_atol: float = 1e-3
 
     @property
     def surface(self) -> str | None:
@@ -775,6 +785,24 @@ def _transfer(path: Path, x: dict) -> dict:
             "concentration": {k: float(v) for k, v in conc.items()}}
 
 
+def _checks(path: Path, ck: dict) -> dict:
+    """``[checks]``: SWAT+'s channels' own books (channels.py), on unless said otherwise."""
+    from .channels import ATOL, MODES, RTOL
+    if not isinstance(ck, dict) or set(ck) - {"channel_water", "channel_water_rtol", "channel_water_atol"}:
+        raise ValueError(f"{path}: [checks] takes channel_water, channel_water_rtol and channel_water_atol; got "
+                         f"{sorted(ck) if isinstance(ck, dict) else ck!r}")
+    mode = ck.get("channel_water", "stop")
+    if mode not in MODES:
+        raise ValueError(f"{path}: [checks] channel_water is one of {', '.join(repr(m) for m in MODES)}; got {mode!r}")
+    out = {"channel_water": mode}
+    for key, default in (("channel_water_rtol", RTOL), ("channel_water_atol", ATOL)):
+        v = ck.get(key, default)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not (v >= 0) or v == float("inf"):
+            raise ValueError(f"{path}: [checks] {key} is a number >= 0; got {v!r}")
+        out[key] = float(v)
+    return out
+
+
 def load(path: str | Path) -> ExampleConfig:
     path = Path(path).resolve()
     with open(path, "rb") as f:
@@ -783,7 +811,7 @@ def load(path: str | Path) -> ExampleConfig:
     known = {"name", "description", "run", "swatplus", "modflow6", "recharge", "wells", "users", "calibration",
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
              "groundwater_to_soil", "irrigation", "lakes", "salt", "replay", "ground", "transfers", "land",
-             "soil_cover", "budget", "riparian_et", "sites", "forcing", "kettles", "grid"}
+             "soil_cover", "budget", "riparian_et", "sites", "forcing", "kettles", "grid", "checks"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
     mf = c.get("modflow6", {})
@@ -1078,6 +1106,7 @@ def load(path: str | Path) -> ExampleConfig:
     for r in c.get("rules", []):
         if r.get("kind") == "drawdown_limit":
             _cell(path, f"rule {r.get('name', r['kind'])!r}", r.get("cell"))
+    checks = _checks(path, c.get("checks", {}))
     bd = c.get("budget", {})
     if "budget" in c:
         if set(bd) != {"areas"}:
@@ -1147,6 +1176,7 @@ def load(path: str | Path) -> ExampleConfig:
         utilities=c.get("utilities", []),
         rules=c.get("rules", []),
         outputs=c.get("outputs", {}),
+        **checks,
         nextgen_run=_path(base, c["nextgen"]["run"]) if "nextgen" in c else None,
         rivers=c.get("rivers"),
         mf6_builder_args=mf.get("builder_args", {}),
