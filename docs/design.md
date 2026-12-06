@@ -1476,7 +1476,10 @@ first default, 1e-5, stopped the Rappahannock on its second day (1997-10-03) on 
 1.47e-5 of its gross 17,681 (247 roundoffs), and cha0237 -1.98e-5 of 158 (332). 2,048 gives those six times room and
 still stops a leak of 0.01% of a channel's day; the channels' doubled rain was 4% of a main stem's storm day (about
 670,000 roundoffs). A message gives each channel's share in roundoffs and the tolerance in roundoffs, so rounding and
-a leak read differently. To be checked against the Rappahannock's 1998-2003 `channels:water:worst_share`.
+a leak read differently. Checked on the Rappahannock, WY1998-2003 (1,183 channels, 2,191 days, `channel_surface =
+"land"`, Muskingum with the routing fix): the worst channel-day was +2.83e-5 / -2.87e-5 of its gross, about 480
+roundoffs, a quarter of the tolerance; 1e-5 would have flagged a channel on 1,535 of the 2,191 days (never more than
+three a day). The network's day closed to 3.9e-7 of its gross at worst.
 
 **On by default.** `[checks] channel_water = "stop"`: the day a channel doesn't close stops the run after booking the
 day, with a `ChannelWaterError` (an `AssertionError`, as the ledger's) naming the date, the run's day, how many
