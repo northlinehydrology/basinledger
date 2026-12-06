@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- A water system's plant outfall into a water user (docs/design.md, "A plant's outfall into a water user"; asked Dec
+  5, 2026, for the Dowagiac study's lagoon towns): `outfall = "user:<name>"` hands the day's plant outflow (yesterday's
+  sewer) to that user's component (`water_user_inflow_water__volume_flux`), in place of a stream. The user states no
+  withdrawal (it reads `plant:<system>`) and steps after the plants' release; its component reports what it received
+  as a new role, `inflow` (`water_user_water__inflow_volume_flux`), apart from its withdrawal, and the user's balance
+  takes it in. `utility:<s>:outfall` = `user:<n>:inflow` = `user:<n>:inflow_taken` every day, and a restart feeds it
+  the warm-up's inflow from the ledger. With transport the plant's mass is its intake
+  (`water_user_inflow_water_<sp>__mass_concentration`; `utility:<s>:<sp>:outfall:kg` = `user:<n>:intake:<sp>:kg`),
+  and a component that can't carry it is refused. Names agreed with waterledger-models' WastewaterLagoonBmi.
+- A user's second return, to the ground (`ground_return = "ground:<name>"`): the part of its return its component
+  reports as `water_user_water__ground_return_volume_flux` (a lagoon's or pond's seepage), with its mass
+  (`water_user_ground_return_water_<sp>__mass_flux`); the rest goes to `return`. Booked as
+  `user:<n>:return_to:<route>`. Not yet for a user whose return is held overnight, with `[salt]` on a point source, or
+  in replays.
+- `basinledger.testing:StubLagoon` and `examples/synthetic/lagoon_town.toml`: a stand-in lagoon until
+  waterledger-models' lands.
+
 ## 0.32.0 (2026-12-04)
 
 - A delay between the soil and the water table (docs/design.md, "A delay between the soil and the water table";
