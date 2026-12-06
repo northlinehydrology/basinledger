@@ -3055,7 +3055,7 @@ class Basin:
                 self.exchange.set_limit_state(self._saved_limit)  # where a restart's first day's limit starts
         if not hasattr(self, "_gw_packages"):
             self._start_takeover()
-        if self.recharge is not None and self.recharge.uzf is not None:  # a restart's waves, once MODFLOW 6 reset them
+        if getattr(self.recharge, "uzf", None) is not None:  # a restart's waves, once MODFLOW 6 reset them
             self.recharge.uzf.before_day()
         back = None
         if self.gw_soil is not None and self.gw_soil.rule == "water_table":
@@ -3077,7 +3077,7 @@ class Basin:
             L.enter("recharge:sent", sent)
             L.enter("recharge:made", self.recharge.made)
             L.enter("recharge:by_the_map", sent - self.recharge.made)
-            if self.recharge.uzf is not None:  # [recharge.uzf]: UZF's cells' share, and the package's
+            if getattr(self.recharge, "uzf", None) is not None:  # [recharge.uzf]: UZF's cells' share, the package's
                 L.enter("recharge:to_uzf", self.recharge.to_uzf)
                 L.enter("recharge:to_rch", self.recharge.to_rch)
             self._book_delay(L, sent)
@@ -3133,7 +3133,7 @@ class Basin:
             self.exchange.end_day()
         if self.recharge is not None:
             L.enter("recharge:received", self.recharge.received())
-            if self.recharge.uzf is not None:
+            if getattr(self.recharge, "uzf", None) is not None:  # SitesRecharge (no surface model) has none
                 self._book_uzf(L)
         if isinstance(self.mf6, Models) and self.recharge is not None:  # each coupled model's share
             for v in self.mf6.views:
