@@ -17,6 +17,14 @@ Returns leave the next day: the sewer becomes tomorrow's plant outflow, and the 
 ground tomorrow (the delivery is only known after the day, and a return enters the models before it). The plant's
 outflow goes to its outfall, less what other systems take from it as a source (``effluent:<system>``, reuse).
 
+The outfall may be a water user, ``outfall = "user:<name>"``: a wastewater stabilization lagoon, say, that holds the
+town's sewage for months and discharges in its permit's windows. The day's plant outflow (yesterday's sewer, as for
+any outfall) is that user's inflow: the driver sets its component's ``water_user_inflow_water__volume_flux`` to it
+(and the component reports it back as ``water_user_water__inflow_volume_flux``),
+steps the user after the plant's release, and the user's return (its discharge) and ground return (its seepage) go
+to their routes that same day, its evaporation booked as consumption (users.py; docs/design.md, "A plant's outfall
+into a water user"). The user states no withdrawal: it is ``plant:<system>``.
+
 Config (one ``[[utilities]]`` table per system):
 
     name = "town"
@@ -30,7 +38,7 @@ Config (one ``[[utilities]]`` table per system):
     customers = [{name = "homes", demand = "homes.csv", sewered = 0.8, consumed = 0.2},
                  {name = "edge", demand = 0.001, septic = 0.9, septic_to = "ground:edge", consumed = 0.1}]
                                # demand: m3 s-1, 12 monthly values (m3 s-1), or a CSV of date and m3 by day
-    outfall = "swat:point_source:wwtp"
+    outfall = "swat:point_source:wwtp"   # or "outfall:<name>", or "user:<name>", a user the plant's outflow feeds
     # with transport (docs/design.md, Mass through the human-system routes), kg m-3 by species:
     effluent = {nitrate = "wwtp_dmr.csv", chloride = "sewer"}  # the plant's outflow: a constant, 12 monthly values,
                                # a CSV (date, then a column per species, each row held to the next), or "sewer"

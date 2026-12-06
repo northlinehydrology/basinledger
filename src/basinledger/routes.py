@@ -16,7 +16,9 @@ A route is a string naming a source or sink:
     outfall:<name>                recorded in the ledger only (discharge)
     offsite:<name>                water from or to outside the basin, recorded in the ledger only (either way)
 
-(``utility:<name>`` routes go to the utility chain, which then requests these.)
+(``utility:<name>`` routes go to the utility chain, which then requests these. A system's ``outfall = "user:<name>"``
+hands its plant's outflow to a water user, a lagoon say, whose withdrawal is then ``plant:<system>``: neither is a
+model's route.)
 
 Each day the driver adds requests (m3), applies them to the models (SWAT+ before its day, MODFLOW 6 after preparing
 its day), and reads back what each model did. For every route the ledger gets ``route:<r>:requested`` and
@@ -54,8 +56,9 @@ def kind(route: str) -> tuple[str, str]:
     for k in KINDS:
         if route.startswith(k + ":"):
             return k, route[len(k) + 1:]
-    if route.startswith("utility:"):
-        return "utility", route[len("utility:"):]
+    for k in ("utility", "plant", "user"):  # a water system; its plant's outflow; a user a plant's outfall feeds
+        if route.startswith(k + ":"):
+            return k, route[len(k) + 1:]
     raise ValueError(f"unknown route {route!r} (known: {', '.join(KINDS)}, utility)")
 
 

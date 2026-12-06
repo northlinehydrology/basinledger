@@ -250,7 +250,8 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     [[utilities]]                       # optional: a water system (see chain.py)
     name = "city"
     sources = [{route = "well:pw1", share = 1.0}]
-    outfall = "swat:point_source:wwtp"
+    outfall = "swat:point_source:wwtp"  # or "outfall:<name>"; or "user:<name>", a water user its plant's outflow
+                                        #   feeds (a lagoon: docs/design.md, A plant's outfall into a water user)
     temperature = [9, 9, 10, 12, 15, 18, 20, 21, 19, 16, 13, 10]   # optional: the plant's outflow, C (or one value),
                                         #   for an outfall to a SWAT+ point source; with stream temperature, state
                                         #   it: unstated, it takes the ground's [A]
@@ -304,6 +305,17 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # phases = [{from = "2027-01-01", mw = 60}, {from = "2030-01-01", mw = 300}]  its size on a dated schedule, off
     #                                   before the first: mw (CoolingWaterBmi's it_capacity_mw), config = {key = value}
     #                                   (the component's config for the phase) or multiplier (phases.py)
+    # ground_return = "ground:pond"   a second return: the part of its return its component reports going to the
+    #                                   ground (water_user_water__ground_return_volume_flux, a pond's seepage); the
+    #                                   rest goes to return
+
+    [[users]]                           # a user a water system's outfall feeds (outfall = "user:lagoon"): a lagoon
+    name = "lagoon"
+    component = "waterledger_models.ponds:WastewaterLagoonBmi"
+    config = "lagoon.yaml"              # no withdrawal: its inflow is the plant's outflow, set on its component's
+    return = "swat:point_source:lagoon" #   water_user_inflow_water__volume_flux and reported back as its inflow
+                                        #   (water_user_water__inflow_volume_flux); its evaporation is consumption
+    ground_return = "ground:lagoon"
 
     [[sites]]                           # optional: a nested SWMM site (coupling/swmm.py; needs basinledger[swmm]),
                                         #   as many as a study has, each in a worker process (coupling/site_worker.py)
@@ -364,7 +376,7 @@ class UserConfig:
     name: str
     component: str
     config: Path | None
-    withdrawal: str
+    withdrawal: str | None   # None: a user a water system's outfall feeds, resolved to "plant:<system>" (fed_users)
     returns: str
     variables: dict = field(default_factory=dict)
     constituents: dict | None = None
@@ -373,6 +385,8 @@ class UserConfig:
     report: dict = field(default_factory=dict)   # other outputs booked each day (users.WaterUser)
     phases: list | None = None                   # phases.Phase: its size on a dated schedule (phases.py)
     return_temperature: list | None = None       # its returned water, C, 12 months, for a component that reports none
+    ground_return: str | None = None             # a ground: route for the part of its return its component reports
+                                                 #   going to the ground (seepage); the rest goes to returns
 
 
 @dataclass
@@ -559,10 +573,59 @@ def _user(path: Path, base: Path, u: dict) -> UserConfig:
     return UserConfig(
         name=u["name"], component=u["component"],
         config=_path(base, u["config"]) if u.get("config") else None,
-        withdrawal=u["withdrawal"], returns=u["return"],
+        withdrawal=u.get("withdrawal"), returns=u["return"],
         variables=u.get("variables", {}), constituents=u.get("constituents"), forcing=u.get("forcing"),
         inputs=u.get("inputs", {}), report=u.get("report", {}), phases=phases,
-        return_temperature=_return_temperature(path, u))
+        return_temperature=_return_temperature(path, u), ground_return=_ground_return(path, u))
+
+
+def _ground_return(path: Path, u: dict) -> str | None:
+    """A user's second return, to the ground: a ground: route apart from its return."""
+    g = u.get("ground_return")
+    if g is None:
+        return None
+    if not isinstance(g, str) or not g.startswith("ground:") or g == u.get("return"):
+        raise ValueError(f"{path}: user {u.get('name')!r} ground_return is a ground: route ([[ground]]) apart from its "
+                         f"return; got {g!r}")
+    return g
+
+
+def fed_users(utilities: list[dict], users: list[UserConfig], where: str = "") -> None:
+    """Each user a water system's outfall feeds (``outfall = "user:<name>"``): its withdrawal is that plant's outflow,
+    ``plant:<system>``. Such a user states no withdrawal of its own; every other user states one. Checked again when a
+    run starts, after scenarios have added their systems and users."""
+    by_name = {u.name: u for u in users}
+    feeds: dict[str, str] = {}
+    for x in utilities:
+        out = str(x.get("outfall", ""))
+        if not out.startswith("user:"):
+            continue
+        n = out[len("user:"):]
+        if n not in by_name:
+            raise ValueError(f"{where}utility {x.get('name')!r}: outfall {out}: no [[users]] {n!r}")
+        if n in feeds:
+            raise ValueError(f"{where}user {n!r} is fed by the outfalls of utilities {feeds[n]!r} and "
+                             f"{x.get('name')!r}; one system's plant to a user")
+        feeds[n] = x["name"]
+    for u in users:
+        plant = f"plant:{feeds[u.name]}" if u.name in feeds else None
+        if plant is not None:
+            if u.withdrawal not in (None, plant):
+                raise ValueError(f"{where}user {u.name!r}: utility {feeds[u.name]!r}'s outfall feeds it, so its "
+                                 f"inflow is that plant's outflow; it takes no withdrawal ({u.withdrawal!r})")
+            if u.phases:
+                raise ValueError(f"{where}user {u.name!r}: a user a plant's outfall feeds takes all the plant "
+                                 "sends; it has no phases (to take it out of a scenario, send the system's outfall "
+                                 "elsewhere)")
+            if u.returns.startswith(("utility:", "user:")):
+                raise ValueError(f"{where}user {u.name!r}: a user a plant's outfall feeds returns to the models, not "
+                                 f"to a water system ({u.returns!r})")
+            u.withdrawal = plant
+        elif u.withdrawal is None:
+            raise ValueError(f"{where}user {u.name!r} has no withdrawal (no system's outfall feeds it)")
+        elif u.withdrawal.startswith("plant:"):
+            raise ValueError(f"{where}user {u.name!r}: withdrawal {u.withdrawal!r}: no system's outfall feeds it; a "
+                             f"plant's outflow comes to a user through the system's outfall = \"user:{u.name}\"")
 
 
 def _return_temperature(path: Path, u: dict) -> list | None:
@@ -1059,6 +1122,7 @@ def load(path: str | Path) -> ExampleConfig:
                 raise ValueError(f"{path}: site {s.name!r} gage {g}: no [forcing] place {src[8:]!r}")
             if src == "swatplus" and "swatplus" not in c:
                 raise ValueError(f"{path}: site {s.name!r} gage {g}: rain from SWAT+ needs [swatplus]")
+    fed_users(c.get("utilities", []), users, f"{path}: ")
     for u in users:
         f = u.forcing or {}
         if f.get("source") == "forcing":

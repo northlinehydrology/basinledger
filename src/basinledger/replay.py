@@ -939,6 +939,9 @@ class ReplayBasin(Basin):
             r = recorded.get(u.name)
             if r is None:
                 raise ReplayRefused(f"replay: user {u.name} isn't in the record")
+            if u.ground_return is not None or D.kind(u.withdrawal)[0] == "plant":
+                raise ReplayRefused(f"replay: user {u.name} has a ground return or takes a plant's outflow (a "
+                                    "lagoon's); replaying it from a record isn't built")
             takes = [sp for sp in self.transport if f"water_user_intake_water_{sp}__mass_concentration" in r["intake"]]
             k, name = D.kind(u.withdrawal)
             from_well = k == "well" and (name in wells or f"well:{name}" in groups)
