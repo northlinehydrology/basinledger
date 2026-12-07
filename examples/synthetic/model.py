@@ -361,7 +361,9 @@ UZF_SURFDEP = 0.5         # m [A]
 def build_uzf(workspace: str | Path, days: int, start: dt.date, et: bool = False, seepage: bool = False,
               confined: list[int] | None = None, sy: float | None = None, chain: bool = True,
               columns: list[int] | None = None, steady: bool = False, mover: bool = False,
-              ntrailwaves: int = 7, nwavesets: int = 200, cells: list[tuple[int, int]] | None = None) -> Path:
+              ntrailwaves: int = 7, nwavesets: int = 200, cells: list[tuple[int, int]] | None = None,
+              transport: dict | None = None, uzt: bool = True, uzt_on: str = "uzf",
+              uzt_strt: float | None = None) -> Path:
     """A 10 x 10 aquifer of 1,000 m2 cells under Osu_1hru, three layers (top 100 m; bottoms 97, 85 and 40 m), the river
     along the west column in layer 2 at 93 m, so the water table sits in layer 2, about 6 m below the land. UZF has a
     land cell in layer 1 on each cell of ``columns`` (``UZF_COLUMNS`` unless given; or on ``cells``, (row, col) pairs,
@@ -373,7 +375,12 @@ def build_uzf(workspace: str | Path, days: int, start: dt.date, et: bool = False
 
     For the start-up's refusals: ``et`` (SIMULATE_ET with UNSAT_ETWC), ``seepage`` (SIMULATE_GWSEEP), ``confined``
     (layers, 0-based, with confined storage: ICONVERT 0), ``sy`` (every layer's specific yield, against UZF's thts -
-    thtr), ``steady`` (a steady first period), ``mover`` (UZF's MOVER option, with a mover package)."""
+    thtr), ``steady`` (a steady first period), ``mover`` (UZF's MOVER option, with a mover package).
+
+    ``transport``: species -> ``add_transport`` settings (``stream_side`` puts mass sources on the river's cells), a
+    transport model per species with recharge and the river as its sources and, unless ``uzt`` is false, a UZT package
+    (``uzt``) on ``uzt_on``'s flow package, one feature per UZF cell, starting at ``uzt_strt`` (the species' strt
+    unless given) [A]."""
     ws = Path(workspace)
     sim = flopy.mf6.MFSimulation(sim_name="synthetic_uzf", sim_ws=ws, exe_name="mf6")
     periods = [(1.0, 1, 1.0), (float(days), days, 1.0)] if steady else [(float(days), days, 1.0)]
@@ -416,6 +423,18 @@ def build_uzf(workspace: str | Path, days: int, start: dt.date, et: bool = False
                                 perioddata={0: []})
     flopy.mf6.ModflowGwfoc(gwf, budget_filerecord="gwf.cbc", head_filerecord="gwf.hds",
                            saverecord=[("HEAD", "ALL"), ("BUDGET", "ALL")], printrecord=[("BUDGET", "ALL")])
+    if transport:
+        from basinledger.coupling.transport import add_transport
+        for species, settings in transport.items():
+            settings = dict(settings)
+            if settings.pop("stream_side", False):  # mass sources on the river's cells (stage 2)
+                settings["stream_mass"] = ["riv"]
+            gwt = add_transport(sim, gwf, species, sources=[("rch", species), ("riv", species)], **settings)
+            if uzt:  # the percolation's mass through UZF's cells; its infiltration concentration is Basin Ledger's
+                flopy.mf6.ModflowGwtuzt(gwt, pname="uzt", filename=f"gwt_{species}.uzt", flow_package_name=uzt_on,
+                                        packagedata=[(j, float(settings.get("strt", 0.0) if uzt_strt is None
+                                                            else uzt_strt)) for j in range(i)],
+                                        uztperioddata={0: [(j, "INFILTRATION", 0.0) for j in range(i)]})
     sim.write_simulation(silent=True)
     return ws
 
