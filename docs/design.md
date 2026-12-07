@@ -4390,11 +4390,99 @@ equal to its start plus its storage changes, and the water arriving months after
 
 ### What comes next: UZT
 
-The infiltration goes in through the land entries, one per cell, and UZT's sources are by UZF entry too: the
-percolation's concentration (SWAT+'s nitrate in the water leaving the profile) can be set on the same entries the
-same day, and UZT then carries it down the waves. The refusal with `[transport]` is the only thing in this link UZT
-lifts. What UZT needs that isn't here yet: a UZT package in the transport model, its SSM entries for UZF's flow into
-the groundwater, and the mass's ledger (sent = into UZT's storage + to the water table).
+Built next, in "Mass through the unsaturated zone: UZT, and the delay's store" below.
+
+## Mass through the unsaturated zone: UZT, and the delay's store (asked Dec 7, 2026, for the Dowagiac study; built Dec 7, not released)
+
+### Why
+
+- **Nitrate is why the Dowagiac has UZF** (Andrew, Dec 6: "the transport is key here"). Its water, and the nitrate
+  in it, takes about 5-18 years through 6-22 m of outwash and till; UZF without transport times the water and drops
+  the mass. UZT, MODFLOW 6's transport through UZF, carries the mass down the same waves.
+- **The mix needs the other half too.** The Dowagiac puts UZF only where the water table is deeper than 3 m and
+  `[recharge.delay]`'s linear store on the rest, the ring included. The store refused transport until now, so a
+  nitrate run with the mix couldn't start. Under 3 m the water takes months, not years, and a well-mixed store is a
+  fair stand-in for its mass [A].
+
+### The setting
+
+Nothing new to write for the delay: `[recharge.delay]` with `[transport.<species>]` is no longer refused. For UZF,
+each species' transport model needs a UZT package on the UZF package, and `[recharge.uzf]` names it if it isn't
+`uzt`:
+
+```toml
+[recharge.uzf]
+package = "uzf"
+cells = "maps/uzf_cells.csv"
+uzt = "uzt"                        # optional: the UZT package's name in each species' transport model
+```
+
+A UZT package (MODFLOW 6's `UZT6`) in `gwt_<species>`, with FLOW_PACKAGE_NAME the UZF package, one feature per UZF
+cell, each feature's starting concentration the study's [A]. Its INFILTRATION concentrations are Basin Ledger's to
+set: zero in the file. No mover, and no UZET (UZF's ET is off).
+
+### What it does each day
+
+The day's recharge mass per cell is worked out as it was (SWAT+'s leached mass over its percolation, HRU by HRU, or
+the stated concentration), on SWAT+'s water before it is split. Then, cell by cell, the mass goes the way its water
+went:
+
+- **A UZF cell:** the cell's concentration is set as its land feature's infiltration concentration (UZT's
+  CONCINFL), so UZT takes SWAT+'s mass with the infiltration: into its storage, down the chain, and to the water table
+  with UZF's flow into the groundwater, at the concentration of the water arriving there. Rejected infiltration leaves
+  at the infiltration's concentration, as its water does.
+- **A cell on the delay's store:** the mass goes into a store of its own beside the water's, emptied at the same rate:
+  dM/dt = m - M / tau, solved exactly over the day as the water is. The water's store and its mass's are the same
+  linear equation, so the store is well mixed: what it lets go carries its concentration, M / S [A], and it holds
+  mass only where it holds water. tau = 0 passes the day's mass through, as it does the water.
+- **The recharge package's entries** take the concentration of all their water: what the store let go (or the
+  day's recharge, without the delay) and a site's recharge, with each one's mass. A UZF cell's entry carries only a
+  site's water and mass.
+
+Only `[transport]` species are built. `[salt]` with UZF or the delay stays refused, by name: its land and stream
+terms would need the same routing, not yet done. Soluble phosphorus through UZT is conservative: UZT has no sorption
+or decay, so its sorption starts at the water table [A]. A study states that.
+
+### The checks at start-up
+
+Refused, all listed at once: no UZT package of that name in a species' transport model; a UZT on another flow
+package; a UZT whose feature count isn't UZF's cells'; a UZT with a mover; a transport model not in meters; `[salt]`
+with UZF or the delay; and, as before, `[replay]` with either.
+
+### The ledger
+
+| Account | What |
+|---|---|
+| `transport:<sp>:recharge:to_uzt` | the mass sent with UZF's infiltration (its cells' concentration times their water) |
+| `transport:<sp>:recharge:to_rch` | the rest, to the recharge package (through the store if set) |
+| `transport:<sp>:uzt:applied` | the mass UZT took with UZF's infiltration (CONCINFL x APPLIEDINF) |
+| `transport:<sp>:uzt:to_water_table` | the mass UZT put into the aquifer's cells (its SIMVALS) |
+| `transport:<sp>:uzt:storage_change` | the change in UZT's mass (less its STORAGE term), positive a gain |
+| `transport:<sp>:uzt:rejected` | the mass with the rejected infiltration (CONCINFL x REJINF), out of the models |
+| `transport:<sp>:uzt:residual`, `:closure_bound` | UZT's own budget, and the tolerance it is held to |
+| `transport:<sp>:uzt:in_storage` | UZT's mass at the day's end: each feature's concentration x UZF's water above thtr there |
+| `transport:<sp>:recharge:delay:released` | what the store let go with its water |
+| `transport:<sp>:recharge:delay:store_change`, `:in_store` | its change, and its mass at the day's end |
+
+Every day: `recharge:sent` = `to_uzt` + `to_rch`; `to_uzt` = `uzt:applied`; `uzt:applied` = `uzt:to_water_table` +
+`uzt:storage_change` + `uzt:rejected` within the closure bound (the share UZF's has, of the larger of the day's gross
+mass and the mass held); `to_rch` = `delay:released` + `delay:store_change`. `recharge:received`, the transport
+model's mass in by recharge, is the recharge package's and UZT's together, so the aquifer's mass budget counts UZT's
+once; its senders are `delay:released` (or `to_rch`), `uzt:to_water_table` and each site's. UZT's mass in storage is
+its features' concentrations times UZF's water above residual content: its day-to-day change matches UZT's storage
+term to rounding (checked on the synthetic aquifer, Dec 7).
+
+### Restarts
+
+UZT's concentrations are rows of the transport model's solution (X, after the cells), so the saved concentrations
+carry them. The delay's mass stores are saved with its water's. Tested bit for bit.
+
+### Tests
+
+`tests/test_uzt.py`, on `build_uzf` with nitrate (SWAT+'s leached nitrate, Osu_1hru): every pair closed every day; UZT's
+mass in storage equal to its start plus its changes; the nitrate reaching the water table later than the water's
+pressure does; the seam, UZF beside the store, each cell's mass going whole one way; tau = 0 on the store the same as
+no store; restarts bit for bit; and each refusal.
 
 ## Closed depressions (kettles) (asked Dec 4, 2026, for the Dowagiac study; released in 0.31.0)
 
