@@ -4164,7 +4164,7 @@ class Basin:
         rp = cfg.riparian_et
         cells = getattr(self, "_riparian_cells", None) or RP.read_cells(rp["cells"])
         self.riparian = RP.RiparianET(self.sw, self.ground_map, cells, rp["width_m"], rp["extinction_depth"],
-                                      rp["package"])
+                                      rp["package"], rp.get("leaf_on"))
         # EVT takes at most its rate times the cell's area, which is the day's demand: a day above it stops the run
         self.ledger.zero("riparian_et:above_demand_share", atol=RP.ABOVE_ATOL)
 
@@ -4263,7 +4263,8 @@ class Basin:
                     warnings.warn(f"[groundwater_to_soil] {note}", EX.TakeoverNote, stacklevel=2)
             self.gw_soil.before_solve()
         if self.riparian is not None:  # the strip's share of the unmet demand SWAT+'s day just run left
-            L.enter("riparian_et:demand", self.riparian.before_solve())
+            L.enter("riparian_et:demand",
+                    self.riparian.before_solve((self.start + dt.timedelta(days=self.day)).month))
         self.mf6.solve_day(limit)
         if limit is not None:
             if self.stage_today and self.exchange.depth_today is not None:  # m, each channel's depth in its stage
