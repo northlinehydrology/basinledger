@@ -2804,7 +2804,7 @@ class Basin:
             if salt is not None:  # the HRUs' percolation mass (salt.py); other species book theirs with the inflows
                 L.enter(k + "recharge:sent", salt.perc_kg)
             L.enter(k + "recharge:received", b.recharge + b.uzt)  # the recharge package's and UZT's together
-            if sp in self.uzt:  # UZT's own budget for the day (coupling/uzt.py)
+            if sp in getattr(self, "uzt", {}):  # UZT's own budget for the day (coupling/uzt.py)
                 d = self.uzt[sp].after_solve()
                 for a in ("applied", "to_water_table", "storage_change", "rejected", "residual", "closure_bound",
                           "closure_share"):
@@ -4009,7 +4009,7 @@ class Basin:
                 "in_storage_end_m3": float(stored[-1]) if len(stored) else u.start,
                 "max_closure_share": float(share[worst]) if len(share) else 0.0,
                 "max_closure_day": self.dates()[worst] if len(share) else None}
-            if self.uzt:  # [recharge.uzf] with [transport]: each species' run through UZT, kg (coupling/uzt.py)
+            if getattr(self, "uzt", None):  # [recharge.uzf] with [transport]: each species' run through UZT, kg (coupling/uzt.py)
                 summary["recharge_uzt"] = {}
                 for sp, z in self.uzt.items():
                     k = f"transport:{sp}:uzt:"
