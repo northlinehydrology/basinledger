@@ -980,7 +980,7 @@ class Basin:
                 raise ValueError(f"user {u.name}: its component reports {unsplit} in its return and not the part of "
                                  f"it in its {dest} return (water_user_{dest}_return_water_<name>__mass_flux), so "
                                  "its returns' mass can't be split")
-        if "land" in parts and back == "land":
+        if "land" in parts and back == "land" and kind(parts["land"])[0] == "land":
             raise ValueError(f"user {u.name}: its return and its land_return both go to the land; one land route "
                              "a user")
         if parts:  # what it returns, or with a hold what it sends today (yesterday's), by route
@@ -1140,7 +1140,12 @@ class Basin:
         """A user whose day is scaled by the share of its withdrawal delivered (``_user_share``): on an intake, a
         water system or a site's storage unit, or returning to the land."""
         return (kind(u.withdrawal)[0] in ("swat:place_of_use", "utility", "swmm") or kind(u.returns)[0] == "land"
-                or u.land_return is not None)
+                or Basin._land_part(u))
+
+    @staticmethod
+    def _land_part(u) -> bool:
+        """A user's land return (B1) onto a [[land]] entry; one to offsite: leaves the area like any return."""
+        return u.land_return is not None and kind(u.land_return)[0] == "land"
 
     @staticmethod
     def _land_of(u) -> str | None:
@@ -2001,6 +2006,8 @@ class Basin:
         load, salt.py's, or booked as leaving) and to its ground routes."""
         got = chain.mass_release(L, today, self._system_species, self._system_scale())
         for route, by in got["ground"].items():
+            if kind(route)[0] != "ground":  # offsite: booked leaving (to_ground:<route>:kg), into no model
+                continue
             for sp, m in by.items():
                 g = self._ground_kg.setdefault(sp, {})
                 g[route] = g.get(route, 0.0) + m
@@ -2239,7 +2246,7 @@ class Basin:
             share = L.today(k + "delivered_share")
             # a land return (B1) carries its own part: what its component reported in it, or its water at the
             # stated or the source's concentration [A]; a whole return to the land, the withdrawal's delivered mass
-            part = u.land_return is not None
+            part = self._land_part(u)
             delivered = share * L.today(k + "land_reported") if part else L.today(k + "delivered")
             stated = self._land_cfg[name].concentration
             kg = {}
@@ -3584,7 +3591,7 @@ class Basin:
         if held is not None:  # yesterday's return, scaled by what its intake delivered, leaves today
             for c, kg in use.constituents.items():
                 L.enter(k + f"{c}:kg_reported", kg)
-            if u.land_return is not None:  # its land part today, held with its mass (_land_hold)
+            if self._land_part(u):  # its land part today, held with its mass (_land_hold)
                 L.enter(k + "land_reported", use.parts.get("land", 0.0))
                 for c, kg in use.part_constituents.get("land", {}).items():
                     L.enter(k + f"{c}:kg_reported:land", kg)

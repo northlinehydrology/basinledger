@@ -87,6 +87,11 @@
   class's in delivered water (`component:unmet_delivered:<class>`), its total in production
   (`component:unmet_production`). Transport and replays with one are refused.
   `basinledger.testing:SyntheticTown` stands in for SupplySystemBmi. Tests `tests/test_town_component.py`.
+- Ground and land returns that leave the area (design 0028; docs/design.md, Returns by destination), asked for Little
+  River's standalone chain check: a system component's `ground_to` and `land_to`, and a user's `ground_return` and
+  `land_return`, may be `offsite:<name>`, booked as leaving (with its mass where transport runs) in any run, coupled
+  or not, with no model behind it. A `ground:` or `land:` route still needs its model; in a coupled run offsite water
+  never reaches the aquifer. Tests `tests/test_offsite_returns.py`.
 - A constrained user's standalone pass (design 0028, B20; docs/design.md, Scenarios of water users): a user or a
   system's component whose config says `mode = "constrained"` with no `model_totals` is run alone in free mode over
   the run's own forcing at start-up, its withdrawal added up by whole record periods (`record_granularity`, default

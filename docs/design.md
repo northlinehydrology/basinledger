@@ -375,6 +375,15 @@ the `[[land]]` entry's or its source's concentration [A]; a user has one land ro
 part (`kg_to`), so a user returning there and to the ground is no longer refused. Each route gets `requested` and
 `delivered` accounts in the ledger, paired every day.
 
+**Ground and land returns that leave the area** (design 0028; Dec 6, 2026, asked for Little River's standalone chain
+check). A user's `ground_return` and `land_return`, and a system component's `ground_to` and `land_to`, may be
+`offsite:<name>` as well as a `ground:` or `land:` route, as `outfall` and sources already may. The water (and, with
+transport, its mass: `kg_to:<route>`, a system's `to_ground:<route>:kg`) is booked as leaving the area and needs no
+model, so a run with none (users and systems alone) takes a town's septic water, leaks and lawns' water. A `ground:` or
+`land:` route still needs its model. In a coupled run, water sent offsite never reaches the aquifer or the land: it is
+for a service area outside the models' domain, or a run with no models. A land part offsite isn't held as one onto
+the land is [A].
+
 **A `user:` route** (design 0028, B2). A user's `return` may be `user:<name>`: that user takes it in as its inflow,
 as a system's `outfall = "user:<name>"` feeds a lagoon (A plant's outfall into a water user). The fed user states no
 withdrawal; it reads `user:<sender>`, and steps after the users and the plants' release, on what its sender sent
@@ -465,7 +474,8 @@ share, the rest consumed).
   the component's production (`withdrawal`), its classes (`water_user_<class>_water__volume_flux`, class indoor,
   outdoor, pool or commercial), its losses (`water_user_loss_water__volume_flux`), its returns by destination
   (`water_user_water__<dest>_return_volume_flux`: `sewer` to the plant, `ground` to `ground_to`, a `ground:` route for
-  septic water and leaks, `land` to `land_to`, a `land:` route for lawns), its consumption, and what it reports
+  septic water and leaks, `land` to `land_to`, a `land:` route for lawns; either may be `offsite:<name>`, leaving the
+  area, under Returns by destination), its consumption, and what it reports
   beside (each class's unmet demand, in delivered water, as `component:unmet_delivered:<class>`, and its total unmet demand, in production, as `component:unmet_production`: booked as given and never added together; `water_user_water__day_over_mean_ratio`). Under
   `utility:<name>:component:`: its `withdrawal` and `loss` asked, and at the day's share delivered its `delivered` =
   `sewer` + `ground` + `land` + `consumed` + `storage_less_gain`; its classes are the system's `demand:<class>` and

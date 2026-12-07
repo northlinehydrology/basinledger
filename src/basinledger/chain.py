@@ -66,7 +66,8 @@ the shortfall and the routes. It never models demand, and the component never ch
 (``component_day``, volumes in m3) the component gives its production (withdrawal), its classes (indoor, outdoor,
 pool, commercial: ``water_user_<class>_water__volume_flux``), its losses (``water_user_loss_water__volume_flux``) and
 its returns by destination: ``sewer`` to the plant, ``ground`` to ``ground_to`` (septic water and leaks), ``land`` to
-``land_to`` (lawns' water), the rest consumed. The users on the tap are asked at the component's loss share [A].
+``land_to`` (lawns' water), the rest consumed; ``ground_to`` and ``land_to`` may be ``offsite:<name>``, leaving the
+area with no model behind them (a service area outside the models' domain, or a run with none). The users on the tap are asked at the component's loss share [A].
 The day's share of production delivered scales the component's day as it does a class's; returns to the ground
 and the land leave the next day, as septic water does. ``customers_in_record`` (true, or a list of users) gives the
 component the in-record users' withdrawal and return, for a campus inside its city's record.
@@ -317,9 +318,9 @@ def _component(name: str, c: dict, base: Path | None) -> dict | None:
     if spec.get("config"):
         p = Path(str(spec["config"]))
         spec["config"] = p if p.is_absolute() or base is None else (Path(base) / p).resolve()
-    for k, kind in (("ground_to", "ground:"), ("land_to", "land:")):
-        if k in spec and not str(spec[k]).startswith(kind):
-            raise ValueError(f"utility {name}: {k} is a {kind} route; got {spec[k]!r}")
+    for k, kind in (("ground_to", "ground:"), ("land_to", "land:")):  # or offsite: (leaving the area, no model)
+        if k in spec and not str(spec[k]).startswith((kind, "offsite:")):
+            raise ValueError(f"utility {name}: {k} is a {kind} route or offsite:<name>; got {spec[k]!r}")
     rec = spec.get("customers_in_record", False)
     if not isinstance(rec, bool) and not (isinstance(rec, list) and all(isinstance(x, str) for x in rec)):
         raise ValueError(f"utility {name}: customers_in_record is true, false or a list of users; got {rec!r}")

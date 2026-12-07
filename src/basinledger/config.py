@@ -259,7 +259,7 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   for an outfall to a SWAT+ point source; with stream temperature, state
                                         #   it: unstated, it takes the ground's [A]
     # component = "pkg.module:Town"    or the town's own demand, losses and returns from a component (chain.py, B3):
-    #   config, forcing, inputs, variables as a user's; ground_to = "ground:<name>", land_to = "land:<name>";
+    #   config, forcing, inputs, variables as a user's; ground_to = "ground:<name>", land_to = "land:<name>" (either may be "offsite:<name>": leaving the area);
     #   customers_in_record = true (or a list of users): in-record users' water set on the component
     # infiltration = [12 monthly m3 s-1]   inflow and infiltration into the sewer: a constant, 12 monthly values or
     #                                   a dated CSV (date,m3_s, held to the next date)
@@ -319,7 +319,8 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     #                                   (the component's config for the phase) or multiplier (phases.py)
     # ground_return = "ground:pond"   returns by destination (design 0028, B1): the part of its return its
     #                                   component reports going to the ground (water_user_water__ground_return_volume_
-    #                                   flux, a pond's seepage, a septic field) to a ground: route; the rest to return
+    #                                   flux, a pond's seepage, a septic field) to a ground: route (or offsite:<name>,
+    #                                   leaving the area, as land_return may); the rest to return
     # sewer_return = "utility:city"   the same for the sewer (water_user_water__sewer_return_volume_flux), to a
     #                                   water system's sewer; stream_return = "swat:point_source:..." or "outfall:..."
     #                                   (__stream_return_volume_flux); land_return = "land:..." (__land_return_
@@ -669,10 +670,10 @@ def _user_forcing(path: Path, base: Path, u: dict) -> dict | None:
 
 # a return's parts by destination (design 0028, B1): each one's key, <dest>_return, and the routes it may take
 RETURN_PARTS = ("sewer", "stream", "ground", "land")
-PART_ROUTES = {"sewer": ("utility:",), "stream": ("swat:point_source:", "outfall:"), "ground": ("ground:",),
-               "land": ("land:",)}
+PART_ROUTES = {"sewer": ("utility:",), "stream": ("swat:point_source:", "outfall:"), "ground": ("ground:", "offsite:"),
+               "land": ("land:", "offsite:")}  # offsite: leaves the area (a service area outside the models, or none)
 _PART_WHAT = {"sewer": "a water system's sewer (utility:)", "stream": "a SWAT+ point source or an outfall",
-              "ground": "a ground: route ([[ground]])", "land": "a land: route ([[land]])"}
+              "ground": "a ground: route ([[ground]]) or offsite:", "land": "a land: route ([[land]]) or offsite:"}
 
 
 def _return_part(path: Path, u: dict, d: str) -> str | None:
