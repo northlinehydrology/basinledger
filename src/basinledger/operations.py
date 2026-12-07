@@ -1,11 +1,12 @@
 """Operations of systems and reservoirs (docs/design.md, "Operating rules for systems and reservoirs"): transfers,
 drought restrictions on a system's classes, and the reservoirs' normal pools the rules read.
 
-**A transfer** (``[[transfers]]``) moves water from a SWAT+ intake (on a channel or a reservoir) to a point source
-(into a reservoir or a channel), an outfall or offsite, at the rate the rules set for the day (``rules.py``:
-``pumped_storage``, ``release``; 0 when none does), up to its capacity. The intake's delivery is known only after
-SWAT+'s day and a point source is set before it, so what was delivered goes into ``to`` the next day, held overnight
-(carried by a restart). Under ``transfer:<name>:`` the ledger books ``rate`` (m3 s-1), ``requested`` = ``delivered``
+**A transfer** (``[[transfers]]``) moves water from a SWAT+ intake (on a channel or a reservoir), or from a well
+(``well:<name>``, design 0028, B9: a lake augmentation well), to a point source (into a reservoir or a channel), an
+outfall or offsite, at the rate the rules set for the day (``rules.py``: ``pumped_storage``, ``release``,
+``lake_level``; 0 when none does), up to its capacity. The intake's delivery is known only after SWAT+'s day (a
+well's after MODFLOW 6's) and a point source is set before it, so what was delivered goes into ``to`` the next day,
+held overnight (carried by a restart). Under ``transfer:<name>:`` the ledger books ``rate`` (m3 s-1), ``requested`` = ``delivered``
 + ``shortfall`` and ``delivered`` = ``sent`` + ``held_gain``.
 
 Its water carries the intake's concentration of each species salt or SWAT+ carries: salt's channel or reservoir that
@@ -111,7 +112,7 @@ class Transfer:
         router.request(self.to, self._sent)
 
     def after_surface(self, ledger):
-        """After SWAT+'s day: its part of what the intake delivered, held for tomorrow. Its part of the water SWAT+
+        """After SWAT+'s day (a well's: after MODFLOW 6's): its part of what the intake delivered, held for tomorrow. Its part of the water SWAT+
         took, not capped at what it asked: SWAT+'s 4-byte rounding can give a hair more, and the mass leaves the
         channel or reservoir with all of it."""
         k = f"transfer:{self.name}:"

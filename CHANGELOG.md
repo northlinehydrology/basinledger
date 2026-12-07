@@ -87,6 +87,10 @@
   class's in delivered water (`component:unmet_delivered:<class>`), its total in production
   (`component:unmet_production`). Transport and replays with one are refused.
   `basinledger.testing:SyntheticTown` stands in for SupplySystemBmi. Tests `tests/test_town_component.py`.
+- A transfer from a well (design 0028, B9; docs/design.md, Operating rules): `[[transfers]] from = "well:<name>"`,
+  a lake augmentation well into a reservoir's point source at the rate a rule sets (`lake_level`, B6); what it pumped
+  (after MODFLOW 6's day) goes into `to` the next day, held overnight. Refused for now: with transport or salt, and
+  with MODFLOW 6 at its own steps. Tests `tests/test_well_transfer.py`.
 - More in the rules' state and the users' forcing (design 0028, B6; docs/design.md, Operating rules): `State.stage`
   (a `[[lakes]]` lake's stage at the end of yesterday, `LakeLink.stages`), `State.soil_water` and
   `State.soil_temperature` (an HRU's, from SWAT+, read once a day), and `State.date`. A `lake_level` rule runs a

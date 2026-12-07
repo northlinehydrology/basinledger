@@ -982,9 +982,9 @@ def _transfer(path: Path, x: dict) -> dict:
     if not isinstance(conc, dict) or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
                                              for v in conc.values()):
         raise ValueError(f"{path}: transfer {x['name']!r}: concentration is {{<species> = kg m-3 >= 0}}")
-    if not str(x["from"]).startswith("swat:place_of_use:"):
+    if not str(x["from"]).startswith(("swat:place_of_use:", "well:")):
         raise ValueError(f"{path}: transfer {x['name']!r}: from is a SWAT+ intake (swat:place_of_use:<name>), on a "
-                         f"channel or a reservoir; got {x['from']!r}")
+                         f"channel or a reservoir, or a well (well:<name>, B9); got {x['from']!r}")
     if not str(x["to"]).startswith(("swat:point_source:", "outfall:", "offsite:")):
         raise ValueError(f"{path}: transfer {x['name']!r}: to is a point source (swat:point_source:<name>), "
                          f"outfall: or offsite:; got {x['to']!r}")

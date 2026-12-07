@@ -1637,9 +1637,18 @@ class Basin:
 
     def _add_transfer(self, x: dict, held: float, L):
         from .operations import Transfer
-        if x["from"] in self.router.groups:
+        if x["from"] in self.router.groups and not x["from"].startswith("well:"):
             raise NotImplementedError(f"transfer {x['name']}: from {x['from']}, a place over several channels (B14); "
                                       "a transfer takes from one intake")
+        if x["from"].startswith("well:"):  # a lake augmentation well (B9)
+            if self.mf6 is None:
+                raise ValueError(f"transfer {x['name']}: from {x['from']} needs a [modflow6] model")
+            if getattr(self, "mf6_steps", None):
+                raise NotImplementedError(f"transfer {x['name']}: from a well with MODFLOW 6 at its own steps isn't "
+                                          "built (its water is pumped at the period's end)")
+            if self.transport or self.cfg.salt:
+                raise NotImplementedError(f"transfer {x['name']}: from a well with transport or salt isn't built (the "
+                                          "well's water's mass into the lake)")
         for route in (x["from"], x["to"]):
             self.router.check(route)
         t = Transfer(x["name"], x["from"], x["to"], x["capacity"], held, x.get("concentration"))
@@ -3352,6 +3361,9 @@ class Basin:
             self._modflow_day(L, rt)
             self._mf6_solved = True
         rt.close_day()
+        for tr in self.transfers.values():  # a transfer from a well (B9): what it pumped, into its point tomorrow
+            if kind(tr.frm)[0] == "well":
+                tr.after_surface(L)
         if self._land_cfg:
             self._land_after_modflow(L)
         if self.utilities:
@@ -3737,7 +3749,8 @@ class Basin:
         if self._land_cfg and self.surface:
             self._land_mass_read(L)
         for tr in self.transfers.values():
-            tr.after_surface(L)
+            if kind(tr.frm)[0] != "well":  # (a well's after MODFLOW 6's day, B9)
+                tr.after_surface(L)
         if self._held:
             self._held_returns(L, rt)
         if self.lakes is not None:

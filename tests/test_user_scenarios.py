@@ -348,7 +348,8 @@ def test_operating_rules_by_construction():
 def test_transfers_and_point_sources_refused(tmp_path):
     from basinledger import config as C
     p = tmp_path / "x.toml"
-    for x, msg in (({"name": "t", "from": "well:pw1", "to": "swat:point_source:a", "capacity": 1}, "SWAT\\+ intake"),
+    # (a well may be a transfer's from, design 0028, B9)
+    for x, msg in (({"name": "t", "from": "ground:g", "to": "swat:point_source:a", "capacity": 1}, "SWAT\\+ intake"),
                    ({"name": "t", "from": "swat:place_of_use:a", "to": "ground:g", "capacity": 1}, "point source"),
                    ({"name": "t", "from": "swat:place_of_use:a", "to": "outfall:x", "capacity": -1}, "capacity"),
                    ({"name": "t", "from": "swat:place_of_use:a", "to": "outfall:x"}, "each has")):

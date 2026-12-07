@@ -2907,6 +2907,12 @@ A point source may now go into a reservoir (`{name, reservoir}`): SWAT+'s recall
 reservoir takes it with its other inflow. A transfer's withdrawal is known only after SWAT+'s day, and a point
 source is set before it. So the water delivered today goes into `to` tomorrow, as an intake user's return does. It
 is held overnight and carried by a restart. A transfer on a shared intake gets its part of what the intake delivered.
+A transfer may also take from a well (`from = "well:<name>"`, design 0028, B9; Dec 6, 2026): a lake augmentation
+well pumping groundwater into the lake's reservoir, at the rate a `lake_level` rule sets. What the well pumped is
+known after MODFLOW 6's day and goes into `to` the next day, held overnight the same way; a well on a package that
+pumps less than asked (B4) delivers less, and the transfer books the shortfall. So the loop through the lake and the
+aquifer (lake water drawn back round by the well) is the coupled models'. Not built [A]: a well transfer with
+transport or salt (its water's mass into the lake), and one with MODFLOW 6 at its own steps.
 The ledger books, under `transfer:<name>:`:
 
 - `requested` = `delivered` + `shortfall`;
