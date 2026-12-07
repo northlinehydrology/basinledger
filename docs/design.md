@@ -366,6 +366,16 @@ the `[[land]]` entry's or its source's concentration [A]; a user has one land ro
 part (`kg_to`), so a user returning there and to the ground is no longer refused. Each route gets `requested` and
 `delivered` accounts in the ledger, paired every day.
 
+**A `user:` route** (design 0028, B2). A user's `return` may be `user:<name>`: that user takes it in as its inflow,
+as a system's `outfall = "user:<name>"` feeds a lagoon (A plant's outfall into a water user). The fed user states no
+withdrawal; it reads `user:<sender>`, and steps after the users and the plants' release, on what its sender sent
+that day (its return, or held, what it sends today). One sender a user (a plant or a user), and a fed user returns to
+the models. The sender books `user:<s>:return_to:user:<n>` and `user:<s>:<sp>:kg_to:user:<n>`, paired with the fed
+user's `inflow` and, with transport, its `intake:<sp>:kg`; the fed user's intake concentration is what the sender's
+water carried that day (none on a day it sent nothing [A]), and a sender reporting no carried species is refused. A
+replay of a user fed by another user with transport is refused. Asked for a food plant's wastewater into its own
+lagoon.
+
 **Wells as arrays** (design 0028, B7). A user whose component holds its wells as arrays, one value a well on a grid
 of points (waterledger-models' `HomeWellsBmi`, a group of homes each on its own well), reports each well's
 withdrawal (`water_user_well_water__withdrawal_volume_flux`) and, for its homes' septic,

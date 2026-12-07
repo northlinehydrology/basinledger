@@ -703,38 +703,45 @@ def _points(path: Path, base: Path, u: dict) -> tuple | None:
 
 def fed_users(utilities: list[dict], users: list[UserConfig], where: str = "") -> None:
     """Each user a water system's outfall feeds (``outfall = "user:<name>"``): its withdrawal is that plant's outflow,
-    ``plant:<system>``. Such a user states no withdrawal of its own; every other user states one. Checked again when a
-    run starts, after scenarios have added their systems and users."""
+    ``plant:<system>``; or another user's return does (``return = "user:<name>"``, design 0028, B2): its withdrawal is
+    ``user:<sender>``. Such a user states no withdrawal of its own; every other user states one. One sender a user,
+    and a fed user returns to the models. Checked again when a run starts, after scenarios have added their systems and
+    users."""
     by_name = {u.name: u for u in users}
-    feeds: dict[str, str] = {}
-    for x in utilities:
-        out = str(x.get("outfall", ""))
+    feeds: dict[str, str] = {}  # user -> plant:<system> or user:<sender>
+    senders = [(f"utility {x.get('name')!r}: outfall", str(x.get("outfall", "")), f"plant:{x.get('name')}")
+               for x in utilities]
+    senders += [(f"user {u.name!r}: return", u.returns, f"user:{u.name}") for u in users]
+    for what, out, src in senders:
         if not out.startswith("user:"):
             continue
         n = out[len("user:"):]
         if n not in by_name:
-            raise ValueError(f"{where}utility {x.get('name')!r}: outfall {out}: no [[users]] {n!r}")
+            raise ValueError(f"{where}{what} {out}: no [[users]] {n!r}")
         if n in feeds:
-            raise ValueError(f"{where}user {n!r} is fed by the outfalls of utilities {feeds[n]!r} and "
-                             f"{x.get('name')!r}; one system's plant to a user")
-        feeds[n] = x["name"]
+            raise ValueError(f"{where}user {n!r} is fed by {feeds[n]} and {src}; one sender to a user (one "
+                             "system's plant or one user's return)")
+        feeds[n] = src
     for u in users:
-        plant = f"plant:{feeds[u.name]}" if u.name in feeds else None
+        plant = feeds.get(u.name)
         if plant is not None:
             if u.withdrawal not in (None, plant):
-                raise ValueError(f"{where}user {u.name!r}: utility {feeds[u.name]!r}'s outfall feeds it, so its "
-                                 f"inflow is that plant's outflow; it takes no withdrawal ({u.withdrawal!r})")
+                raise ValueError(f"{where}user {u.name!r}: {plant} feeds it, so its inflow is that water; it takes "
+                                 f"no withdrawal ({u.withdrawal!r})")
             if u.phases:
                 raise ValueError(f"{where}user {u.name!r}: a user a plant's outfall feeds takes all the plant "
                                  "sends; it has no phases (to take it out of a scenario, send the system's outfall "
                                  "elsewhere)")
             for r in (u.returns, u.sewer_return):
                 if r is not None and r.startswith(("utility:", "user:")):
-                    raise ValueError(f"{where}user {u.name!r}: a user a plant's outfall feeds returns to the models, "
-                                     f"not to a water system ({r!r})")
+                    raise ValueError(f"{where}user {u.name!r}: a user a plant's outfall or another user feeds "
+                                     f"returns to the models, not to a water system or a user ({r!r})")
             u.withdrawal = plant
         elif u.withdrawal is None:
             raise ValueError(f"{where}user {u.name!r} has no withdrawal (no system's outfall feeds it)")
+        elif u.withdrawal.startswith("user:"):
+            raise ValueError(f"{where}user {u.name!r}: withdrawal {u.withdrawal!r}: that user doesn't return to it; "
+                             f"a user's return comes to another through return = \"user:{u.name}\"")
         elif u.withdrawal.startswith("plant:"):
             raise ValueError(f"{where}user {u.name!r}: withdrawal {u.withdrawal!r}: no system's outfall feeds it; a "
                              f"plant's outflow comes to a user through the system's outfall = \"user:{u.name}\"")

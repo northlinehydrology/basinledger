@@ -53,6 +53,10 @@
 - A package's well entries set in one call (design 0028, B12): the router reads each WEL package's nodes once a day,
   writes its `Q` once (`Modflow6.set_wells`, `Models.set_wells`) and reads its simulated flows once, so a day costs
   the entries rather than their square; runs unchanged to the bit. Tests `tests/test_wells_at_once.py`.
+- A `user:` route (design 0028, B2; docs/design.md, Routes): a user's `return = "user:<name>"` is that user's inflow
+  the same day, as a system's outfall already feeds a lagoon; the fed user's withdrawal reads `user:<sender>`, one
+  sender a user. Booked and paired at both ends (`return_to:user:<n>` = `inflow`), and with transport the sender's
+  mass is the fed user's intake. Tests `tests/test_user_route.py`.
 - A user with no return needs no route (design 0028, B13; docs/design.md, Routes): `return` left out (or
   placement's `return = "none"`) for a consumed-only user, in place of a dummy outfall; it reads as `none:<name>`,
   books no route, and a day with a return is refused. Tests `tests/test_no_return.py`.

@@ -946,6 +946,9 @@ class ReplayBasin(Basin):
             takes = [sp for sp in self.transport if f"water_user_intake_water_{sp}__mass_concentration" in r["intake"]]
             k, name = D.kind(u.withdrawal)
             from_well = k == "well" and (name in wells or f"well:{name}" in groups)
+            if k == "user" and self.transport:
+                raise ReplayRefused(f"replay: user {u.name} takes in user {name}'s return (a user: route) and the run "
+                                    "carries transport; replaying it isn't built")
             if k == "plant" and self.transport:
                 # a user a plant's outfall feeds (B1): its water the record's, run again on the replay's effluent
                 # after the plants release (_routes_before), since the mass it takes in and returns follows it
