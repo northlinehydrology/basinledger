@@ -35,4 +35,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: uv run python examples/synthetic/fetch.py --get
-      - run: uv run pytest -q
+      # Every test but the lock check: it compares the references with the committed uv.lock, which the upgrade above
+      # replaces on purpose, so it failed each time a dependency released before the references were recorded again
+      # (epaswmm-bmi 0.2.1 on Dec 3, swatplus-bmi 0.20.0 on Dec 4 and 0.22.0 on Dec 6). test.yml runs it on every push.
+      - run: uv run pytest -q --deselect tests/test_golden.py::test_references_on_the_locked_packages
