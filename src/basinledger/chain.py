@@ -67,7 +67,12 @@ Buyers plan before their sellers and sellers settle before their buyers (``order
 transport the sale carries the seller's mixed water.
 
 The first form still reads: ``demand`` (m3 s-1) is a class of existing customers, ``sewered`` its sewered share
-(the rest consumed), ``infiltration`` (m3 s-1) water from outside into the sewer.
+(the rest consumed), ``infiltration`` water from outside into the sewer (inflow and infiltration).
+
+Inflow and infiltration (design 0028, B18): ``infiltration`` is a constant (m3 s-1), 12 monthly values (m3 s-1, the
+same each day of the month), or a dated CSV (``date,m3_s``, each row held until the next date, a day before the first
+refused): a series the study states and sources [A], not a constant fitted beside a flat indoor class, with which it
+is collinear. It carries no mass [A].
 
 Ledger accounts, all m3 a day, under ``utility:<name>:``; the pairs are in ``declare``. With transport, each
 species' mass, kg, under ``utility:<name>:<species>:`` (``mass_release``, ``mass_settle``; pairs in
@@ -266,6 +271,30 @@ def _outfalls(name: str, c: dict, base: Path | None) -> list[Outfall]:
     return out
 
 
+def _infiltration(name: str, spec, base: Path | None):
+    """A system's inflow and infiltration (B18): m3 s-1, 12 monthly values, or a dated CSV (date, m3_s)."""
+    where = f"utility {name}: infiltration"
+    if isinstance(spec, str):
+        path = Path(spec) if Path(spec).is_absolute() or base is None else Path(base) / spec
+        with open(path, newline="", encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        if not rows or set(rows[0]) != {"date", "m3_s"}:
+            raise ValueError(f"{where}: {path} has the columns date and m3_s (m3 s-1, held to the next date)")
+        out = sorted((dt.date.fromisoformat(r["date"]), float(r["m3_s"])) for r in rows)
+        if len({d for d, _ in out}) != len(out):
+            raise ValueError(f"{where}: {path} gives a date twice")
+        values = [v for _, v in out]
+    elif isinstance(spec, bool):
+        raise ValueError(f"{where}: m3 s-1, 12 monthly values, or a CSV; got {spec!r}")
+    else:
+        out = _monthly(where, spec)
+        values = out
+        out = float(spec) if isinstance(spec, (int, float)) else out
+    if min(values) < 0 or not all(v == v and abs(v) != float("inf") for v in values):
+        raise ValueError(f"{where}: finite, and not below zero")
+    return out
+
+
 def _dated_shares(name: str, spec, base: Path | None, routes: set[str], what: str) -> list:
     """A table of dated shares (date, then a column per route; each row summing to 1, held to the next date)."""
     path = Path(spec)
@@ -298,7 +327,8 @@ class UtilityChain:
     losses: float = 0.0
     demand: float = 0.0          # the first form: m3 s-1 of existing customers
     sewered: float = 1.0
-    infiltration: float = 0.0    # m3 s-1 into the sewer, water from outside
+    infiltration: float | list = 0.0  # m3 s-1 into the sewer, water from outside: a constant, 12 monthly values, or
+                                      # [(date, m3 s-1), ...] each held to the next date (B18)
     customers: list[Customers] = field(default_factory=list)
     leaks: float = 0.0           # share of the losses to the ground
     leaks_to: str | None = None
@@ -402,13 +432,35 @@ class UtilityChain:
         return cls(name=name, sources=sources, outfall=c.get("outfall") or outfalls[0].route,
                    outfalls=outfalls, outfall_shares=outfall_shares, losses=float(c.get("losses", 0.0)),
                    demand=float(c.get("demand", 0.0)), sewered=float(c.get("sewered", 1.0)),
-                   infiltration=float(c.get("infiltration", 0.0)),
+                   infiltration=_infiltration(name, c.get("infiltration", 0.0), base),
                    customers=[_customers(name, x, base) for x in c.get("customers", [])],
                    leaks=float(leaks.get("share", 0.0)), leaks_to=leaks.get("to"), shares=shares,
                    effluent=_qualities(f"utility {name}: effluent", c.get("effluent", {}), base, (SEWER,)),
                    septic_effluent=_qualities(f"utility {name}: septic_effluent", c.get("septic_effluent", {}), base,
                                               (TAP,)),
                    temperature=_plant_temperature(name, c))
+
+    # ---------- inflow and infiltration (B18) ----------
+    @property
+    def has_infiltration(self) -> bool:
+        v = self.infiltration
+        if isinstance(v, (int, float)):
+            return v > 0
+        return any((x[1] if isinstance(x, tuple) else x) > 0 for x in v)
+
+    def infiltration_on(self, day: dt.date | None) -> float:
+        """Inflow and infiltration into the sewer on the day, m3 s-1."""
+        v = self.infiltration
+        if isinstance(v, (int, float)):
+            return float(v)
+        if day is None:
+            raise ValueError(f"utility {self.name}: infiltration by month or date needs the day")
+        if len(v) == 12 and not isinstance(v[0], tuple):
+            return float(v[day.month - 1])
+        i = bisect.bisect_right([d for d, _ in v], day) - 1
+        if i < 0:
+            raise ValueError(f"utility {self.name}: no infiltration on or before {day} (the table starts {v[0][0]})")
+        return v[i][1]
 
     # ---------- routes ----------
     def routes(self) -> list[str]:
@@ -476,7 +528,8 @@ class UtilityChain:
                 if systems[seller]._planned:
                     raise RuntimeError(f"utility {self.name}: its seller {seller} planned its day first")
                 systems[seller]._sales_asked[self.name] = v
-        self._day = {"classes": classes, "demand": demand, "asked": asked, "requests": requests, "sales": sales}
+        self._day = {"classes": classes, "demand": demand, "asked": asked, "requests": requests, "sales": sales,
+                     "date": day}
         self._planned = True
         return {r: v for r, v in requests.items() if not r.startswith((EFFLUENT, TAP_OF))}
 
@@ -602,8 +655,9 @@ class UtilityChain:
             ground[self.leaks_to] = ground.get(self.leaks_to, 0.0) + leaks
         ledger.enter(k + "consumed", consumed)
         ledger.enter(k + "users_return", self._returns)
-        ledger.enter(k + "infiltration", self.infiltration * DAY)
-        sewer += self._returns + self.infiltration * DAY
+        inflow = self.infiltration_on(d["date"]) * DAY if "date" in d else self.infiltration_on(None) * DAY
+        ledger.enter(k + "infiltration", inflow)
+        sewer += self._returns + inflow
         ledger.enter(k + "sewer", sewer)
         ledger.enter(k + "held_to_ground", sum(ground.values()))
         self.held = {"sewer": sewer, "ground": ground}
@@ -616,7 +670,7 @@ class UtilityChain:
         """What the system's mass needs stated: an effluent concentration if its plant can have an outflow (a
         sewered class, a user returning to its sewer, or inflow and infiltration), a septic one for each class with
         septic water (``(class, needed)``)."""
-        plant = users_return or self.infiltration > 0 or any(c.sewered > 0 for c in self.customers)
+        plant = users_return or self.has_infiltration or any(c.sewered > 0 for c in self.customers)
         return {"effluent": plant, **{f"septic:{c.name}": c.septic > 0 for c in self.customers}}
 
     def missing(self, species: list[str], users_return: bool, sources: dict[str, set]) -> list[str]:

@@ -47,6 +47,9 @@
   day's mean, not the 00:00 value (on a SWAT+ station's cosine, near the minimum), and, where it takes them, the day's
   maximum and minimum temperature (`atmosphere_bottom_air__max_of_temperature`, `__min_of_temperature`). Hourly
   components are unchanged. Tests in `tests/test_reference_et.py`.
+- Inflow and infiltration by month or date (design 0028, B18; docs/design.md, Water systems with customers): a
+  system's `infiltration` takes 12 monthly values (m3 s-1) or a dated CSV (`date,m3_s`, held to the next date) beside
+  a constant. Tests `tests/test_infiltration.py`.
 
 ## 0.33.0 (2026-12-05)
 

@@ -420,7 +420,12 @@ share, the rest consumed).
   water and leaks are held overnight. So yesterday's sewer is today's plant outflow, less what other systems take
   from it as reuse, which is known at the day's start. The plant's inflow beyond the customers' sewered water
   (inflow and infiltration) stays out by default, since the models already carry it. `infiltration` (m3 s-1) still
-  adds it as water from outside where a study wants it.
+  adds it as water from outside where a study wants it: a constant, 12 monthly values, or a dated CSV (`date,m3_s`,
+  each row held to the next date) (design 0028, B18; asked Dec 6, 2026, for the Little River study, whose plants run
+  lower in summer than their towns' water use explains). It is a series the study states with its source [A], not a
+  constant fitted beside a flat indoor class: the two are collinear, and the fit gives the constant what is the
+  class's. It carries no mass [A]. The process version, groundwater into sewers from MODFLOW 6 drains (B5) and
+  rain-derived inflow from a sewershed model, is for later.
 - **Ledger** (`utility:<name>:`), every day, closing:
   - production asked and delivered by source, and the share;
   - each class's demand, delivered, sewered, septic and consumed;
