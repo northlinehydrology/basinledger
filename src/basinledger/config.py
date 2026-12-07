@@ -249,7 +249,8 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
 
     [[utilities]]                       # optional: a water system (see chain.py)
     name = "city"
-    sources = [{route = "well:pw1", share = 1.0}]
+    sources = [{route = "well:pw1", share = 1.0}]   # a route, "effluent:<system>" (reuse) or "utility:<system>"
+                                        #   (wholesale: bought from another system's tap)
     outfall = "swat:point_source:wwtp"  # or "outfall:<name>"; or "user:<name>", a water user its plant's outflow
                                         #   feeds (a lagoon: docs/design.md, A plant's outfall into a water user)
     temperature = [9, 9, 10, 12, 15, 18, 20, 21, 19, 16, 13, 10]   # optional: the plant's outflow, C (or one value),

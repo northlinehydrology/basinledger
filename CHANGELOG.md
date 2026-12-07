@@ -30,6 +30,13 @@
   `atmosphere_bottom_air__reference_evapotranspiration_volume_flux` (m s-1) as the day's mean rate all day. Refused
   for a component that takes none, beside a constant input of it, with a run day missing, and beside a
   `[weather.change]` to temperature, solar radiation, humidity or wind. Tests `tests/test_reference_et.py`.
+- Wholesale between water systems (design 0028, B16; docs/design.md, Water systems with customers): a source of
+  `utility:<seller>` buys from another system's tap, by share or priority. The sale joins the seller's demand
+  (`utility:<seller>:sales`, `:sale:<buyer>`), produced from its sources with its losses, and the buyer's source
+  delivers what the seller delivered of it at the seller's share; both ends are paired, requested and delivered, and
+  with transport the sale carries the seller's mixed water. Buyers plan before sellers and sellers settle first,
+  whatever the config's order; a cycle of sales and a system buying from itself are refused. Was refused ("a source
+  can't be another utility"). Tests `tests/test_wholesale.py`.
 
 ## 0.33.0 (2026-12-05)
 

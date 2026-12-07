@@ -46,7 +46,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from . import config as C
-from .chain import UtilityChain
+from .chain import UtilityChain, ordered, plan_order
 from .ledger import FLOAT32
 
 FORMAT = 1
@@ -916,7 +916,7 @@ class ReplayBasin(Basin):
 
         # the water systems: their water again from the routes' recorded lines (chain.py is accounting), and their
         # mass from the replay's concentrations
-        self.utilities = {u["name"]: UtilityChain.from_config(u, cfg.path.parent) for u in cfg.utilities}
+        self.utilities = ordered({u["name"]: UtilityChain.from_config(u, cfg.path.parent) for u in cfg.utilities})
         held = (saved or {}).get("utilities_held") or {}
         for chain in self.utilities.values():
             chain.declare(L, rtol=FLOAT32)
@@ -1155,7 +1155,7 @@ class ReplayBasin(Basin):
                     m = reported.get(sp, 0.0) if sp in wu.constituents else stated.get(sp, 0.0) * vol
                     by = self._ground_kg.setdefault(sp, {})
                     by[u.returns] = by.get(u.returns, 0.0) + m
-        for chain in self.utilities.values():
+        for chain in plan_order(self.utilities):
             chain.plan(L, today, self.utilities)
         for chain in self.utilities.values():
             chain.release(L)

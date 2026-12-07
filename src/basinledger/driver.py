@@ -48,7 +48,7 @@ from swatplus_bmi.exchange import ExchangeError
 
 from . import config as C
 from . import rules as R
-from .chain import UtilityChain
+from .chain import UtilityChain, ordered, plan_order
 from .forcing import REFERENCE_ET
 from .coupling import existing as EX
 from .coupling import irrigation as IR
@@ -563,7 +563,7 @@ class Basin:
             L.zero("swatplus:aquifer_outflow", atol=1e-9)
 
         # utilities, users, rules
-        self.utilities = {u["name"]: UtilityChain.from_config(u, cfg.path.parent) for u in cfg.utilities}
+        self.utilities = ordered({u["name"]: UtilityChain.from_config(u, cfg.path.parent) for u in cfg.utilities})
         held = (saved or {}).get("utilities_held") or {}
         for u in self.utilities.values():
             u.declare(L, rtol=FLOAT32)
@@ -1704,7 +1704,7 @@ class Basin:
     def _derivable(self, route: str, species: list[str]) -> set[str]:
         """The species whose concentration Basin Ledger works out for a source's water (the rest need one stated)."""
         k, name = kind(route) if not route.startswith("effluent:") else ("effluent", route)
-        if k in ("well", "effluent"):
+        if k in ("well", "effluent", "utility"):  # a seller's tap (wholesale): its mixed water's
             return set(species)
         if k != "swat:place_of_use":
             return set()
@@ -1744,6 +1744,8 @@ class Basin:
                     c = s.concentration[sp]
                 elif s.effluent is not None:
                     c = self.utilities[s.effluent].effluent_concentration(sp)
+                elif s.seller is not None:  # the seller's mixed water today (it settles first)
+                    c = self.utilities[s.seller].concentration.get(sp, 0.0)
                 else:
                     c = self._route_concentration(sp, s.route)
                 out[s.route][sp] = c
@@ -2928,7 +2930,7 @@ class Basin:
             if kind(u.withdrawal)[0] != "plant":  # (a user a plant's outfall feeds steps once it has released)
                 self._user_day(L, rt, u, wu, d, month)
         today = self.start + dt.timedelta(days=d)
-        for chain in self.utilities.values():  # what each system asks of its sources (chain.py)
+        for chain in plan_order(self.utilities):  # what each system asks of its sources (chain.py), buyers first
             for route, vol in chain.plan(L, today, self.utilities).items():
                 rt.request(route, vol)
         for name, classes in self.restricted.items():  # what the restrictions held back of the demand planned

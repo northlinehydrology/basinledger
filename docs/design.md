@@ -378,6 +378,17 @@ share, the rest consumed).
   priorities don't mix within a system. Production asked = demand / (1 - losses). A source can be any withdrawal
   route (`swat:place_of_use:`, `well:`, `offsite:`, an import), or `effluent:<system>`, another system's treated
   plant outflow, taken before it reaches its outfall (reuse: a data center supplied from a town's plant).
+- **Wholesale** (design 0028, B16; asked Dec 6, 2026, for the Little River study). A source may be another
+  system's tap, `utility:<seller>`, by share or in priority like any other. The buyer's day asks the seller for its part of production; the sale joins the seller's demand beside its
+  classes and users (`utility:<seller>:sales`, `:sale:<buyer>`), so the seller produces it from its own sources with
+  its own losses [A] (a master meter at the seller's tap). What the seller delivered of it, at the seller's share, is
+  what the buyer's source delivered, and a short seller makes a short buyer. Booked at both ends and paired:
+  `utility:<seller>:sale:<buyer>` = `utility:<buyer>:source:utility:<seller>:requested`, and the same for delivered.
+  Buyers plan their day before their sellers and sellers settle before their buyers, whatever the config's order
+  (`chain.ordered`); a system buying from itself, or a cycle of sales, is refused. With transport the sale carries the
+  seller's mixed water of the day (`utility:<seller>:<sp>:sale:<buyer>:kg` = the buyer's source's kg). Before this, a
+  study took sales off the seller's record and bought from `offsite:`, which left the seller's wells under-pumping
+  by its sales.
 - **Shortfall.** What the sources delivered is known only after the models' day. So the system's day scales by
   production delivered / asked:
   - each class and user gets that share, and the rest is unmet;

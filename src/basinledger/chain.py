@@ -30,7 +30,8 @@ Config (one ``[[utilities]]`` table per system):
     name = "town"
     sources = [{route = "swat:place_of_use:intake", share = 0.7}, {route = "well:pw2", share = 0.3}]
                                # share: a constant, or 12 monthly values; or priority = 1, 2, ... and capacity
-                               # (m3 s-1, the last may leave it out); a route, or "effluent:<system>"
+                               # (m3 s-1, the last may leave it out); a route, "effluent:<system>", or
+                               # "utility:<system>" (wholesale from its tap)
     # shares = "town_shares.csv"   # or dated shares: date, then a column per source's route (its sources then
                                # {route} alone), each row summing to 1 and held until the next date
     losses = 0.10              # share of production
@@ -46,6 +47,14 @@ Config (one ``[[utilities]]`` table per system):
     septic_effluent = {nitrate = 0.04, chloride = 0.08}          # what septic water carries to the water table
                                # (the same forms, or "tap", the mixed water's); a class's own wins
     # a source's {route, ..., concentration = {chloride = 0.02}} states its water's [A]
+
+Wholesale between systems (design 0028, B16): a source may be another system's tap, ``utility:<seller>``. The
+buyer's day asks the seller for its share of production; the sale joins the seller's demand beside its classes and
+users (``sales``, ``sale:<buyer>``), so the seller produces it from its own sources with its own losses [A], and what
+the seller delivered of it is what the buyer's source delivered, at the seller's share. Booked at both ends:
+``utility:<seller>:sale:<buyer>`` = ``utility:<buyer>:source:utility:<seller>:requested`` and the same delivered.
+Buyers plan before their sellers and sellers settle before their buyers (``ordered``); a cycle is refused. With
+transport the sale carries the seller's mixed water.
 
 The first form still reads: ``demand`` (m3 s-1) is a class of existing customers, ``sewered`` its sewered share
 (the rest consumed), ``infiltration`` (m3 s-1) water from outside into the sewer.
@@ -70,6 +79,7 @@ from .temperature import stated_temperature
 from .units import DAY
 
 EFFLUENT = "effluent:"
+TAP_OF = "utility:"  # a source that is another system's tap: wholesale (B16)
 TAP, SEWER = "tap", "sewer"  # a return at the system's mixed water's concentration; a plant passing its sewer through
 
 
@@ -137,6 +147,11 @@ class Source:
     @property
     def effluent(self) -> str | None:
         return self.route[len(EFFLUENT):] if self.route.startswith(EFFLUENT) else None
+
+    @property
+    def seller(self) -> str | None:
+        """The system this source buys from (wholesale, ``utility:<seller>``), or None."""
+        return self.route[len(TAP_OF):] if self.route.startswith(TAP_OF) else None
 
 
 @dataclass
@@ -219,6 +234,8 @@ class UtilityChain:
     _mass_day: dict = field(default_factory=dict, repr=False)
     _reuse_asked: dict = field(default_factory=dict, repr=False)
     _reuse_given: dict = field(default_factory=dict, repr=False)
+    _sales_asked: dict = field(default_factory=dict, repr=False)  # buyer -> m3 it asked of this tap today
+    _planned: bool = field(default=False, repr=False)
 
     def __post_init__(self):
         if self.demand and not any(c.name == "existing" for c in self.customers):
@@ -251,9 +268,8 @@ class UtilityChain:
         if self.leaks > 0 and not str(self.leaks_to or "").startswith("ground:"):
             raise ValueError(f"utility {self.name}: leaks need to, a ground: route")
         for s in self.sources:
-            if s.route.startswith("utility:"):
-                raise ValueError(f"utility {self.name}: a source can't be another utility; its plant's effluent "
-                                 f"can (effluent:<system>)")
+            if s.seller == self.name:
+                raise ValueError(f"utility {self.name}: a system can't buy from its own tap")
             if s.effluent == self.name:
                 raise ValueError(f"utility {self.name}: a system can't reuse its own effluent")
 
@@ -300,7 +316,7 @@ class UtilityChain:
     # ---------- routes ----------
     def routes(self) -> list[str]:
         """The routes this system places water on (not another system's effluent)."""
-        out = [s.route for s in self.sources if s.effluent is None] + [self.outfall]
+        out = [s.route for s in self.sources if s.effluent is None and s.seller is None] + [self.outfall]
         out += [c.septic_to for c in self.customers if c.septic > 0]
         if self.leaks > 0:
             out.append(self.leaks_to)
@@ -324,11 +340,16 @@ class UtilityChain:
         effluent is asked of it here (its ``release`` gives it)."""
         k = f"utility:{self.name}:"
         classes = {c.name: c.on(day) for c in self.customers}
-        demand = sum(classes.values()) + self._withdrawals
+        sales = dict(self._sales_asked)
+        demand = sum(classes.values()) + self._withdrawals + sum(sales.values())
         asked = demand / (1.0 - self.losses)
         for n, v in classes.items():
             ledger.enter(k + f"demand:{n}", v)
         ledger.enter(k + "users_withdrawal", self._withdrawals)
+        if self.sells:
+            for n in self.sells:
+                ledger.enter(k + f"sale:{n}", sales.get(n, 0.0))
+            ledger.enter(k + "sales", sum(sales.values()))
         ledger.enter(k + "demand", demand)
         ledger.enter(k + "asked", asked)
         requests: dict[str, float] = {}
@@ -353,8 +374,14 @@ class UtilityChain:
             src = route[len(EFFLUENT):] if route.startswith(EFFLUENT) else None
             if src is not None:
                 systems[src]._reuse_asked[self.name] = v
-        self._day = {"classes": classes, "demand": demand, "asked": asked, "requests": requests}
-        return {r: v for r, v in requests.items() if not r.startswith(EFFLUENT)}
+            seller = route[len(TAP_OF):] if route.startswith(TAP_OF) else None
+            if seller is not None:  # wholesale: the seller plans after its buyers (ordered)
+                if systems[seller]._planned:
+                    raise RuntimeError(f"utility {self.name}: its seller {seller} planned its day first")
+                systems[seller]._sales_asked[self.name] = v
+        self._day = {"classes": classes, "demand": demand, "asked": asked, "requests": requests, "sales": sales}
+        self._planned = True
+        return {r: v for r, v in requests.items() if not r.startswith((EFFLUENT, TAP_OF))}
 
     def release(self, ledger) -> dict[str, float]:
         """At the day's start, after every system's plan: yesterday's sewer is today's plant outflow, less what other
@@ -380,14 +407,28 @@ class UtilityChain:
     def reuse_given(self, to: str) -> float:
         return self._reuse_given.get(to, 0.0)
 
+    @property
+    def sells(self) -> list[str]:
+        """The systems buying from this one's tap (set by ``ordered``)."""
+        return self.__dict__.get("_buyers", [])
+
+    def sale_delivered(self, to: str) -> float:
+        """What this system delivered today of what ``to`` asked of its tap (after ``share``)."""
+        if "share" not in self._day:
+            raise RuntimeError(f"utility {self.name}: its buyer {to} asked for its share before it had one")
+        return self._day["share"] * self._day["sales"].get(to, 0.0)
+
     def share(self, ledger, systems: dict) -> float:
         """After the models' day: what each source delivered, and the share of production asked that came."""
         k = f"utility:{self.name}:"
         produced = 0.0
         for route, req in self._day["requests"].items():
             src = route[len(EFFLUENT):] if route.startswith(EFFLUENT) else None
+            seller = route[len(TAP_OF):] if route.startswith(TAP_OF) else None
             if src is not None:
                 got = systems[src].reuse_given(self.name)
+            elif seller is not None:  # what the seller delivered of the sale, at its share (it settles first)
+                got = systems[seller].sale_delivered(self.name)
             else:  # a route shared with others: this system's part of what it delivered
                 asked_r = ledger.today(f"route:{route}:requested")
                 got = req * min(ledger.today(f"route:{route}:delivered") / asked_r, 1.0) if asked_r > 0 else 0.0
@@ -412,6 +453,10 @@ class UtilityChain:
         ledger.enter(k + "delivered", delivered)
         ledger.enter(k + "unmet", d["demand"] - delivered)
         ledger.enter(k + "users_delivered", s * self._withdrawals)
+        if self.sells:
+            for n in self.sells:
+                ledger.enter(k + f"sale:{n}:delivered", s * d["sales"].get(n, 0.0))
+            ledger.enter(k + "sales_delivered", s * sum(d["sales"].values()))
         ledger.enter(k + "losses", losses)
         leaks = self.leaks * losses
         ledger.enter(k + "leaks", leaks)
@@ -438,6 +483,8 @@ class UtilityChain:
         ledger.enter(k + "held_to_ground", sum(ground.values()))
         self.held = {"sewer": sewer, "ground": ground}
         self._withdrawals = self._returns = 0.0
+        self._sales_asked = {}
+        self._planned = False
 
     # ---------- mass (with transport) ----------
     def needs(self, users_return: bool) -> dict[str, bool]:
@@ -523,6 +570,7 @@ class UtilityChain:
         losses = d["produced"] - delivered
         leaks = self.leaks * losses
         users = ledger.today(k + "users_delivered")
+        sold = s * sum(d.get("sales", {}).values())
         held = {}
         for sp in species:
             ks = k + f"{sp}:"
@@ -561,6 +609,10 @@ class UtilityChain:
                 ground[self.leaks_to] = ground.get(self.leaks_to, 0.0) + c * leaks
             back = sum(kg[sp] if sp in kg else c * v for v, kg in self._return_parts)
             ledger.enter(ks + "users_delivered:kg", c * users)
+            if self.sells:
+                for n in self.sells:
+                    ledger.enter(ks + f"sale:{n}:kg", c * s * d["sales"].get(n, 0.0))
+                ledger.enter(ks + "sales:kg", c * sold)
             ledger.enter(ks + "users_return:kg", back)
             ledger.enter(ks + "consumed:kg", consumed)
             sewer += back  # inflow and infiltration, water from outside, carry none [A]
@@ -572,7 +624,7 @@ class UtilityChain:
             released = self._mass_day.get("released", {}).get(sp, 0.0)
             plant_added = ledger.today(ks + "plant:added")
             gain = produced_kg + back + added + plant_added
-            loss = c * users + consumed + c * (losses - leaks) + released
+            loss = c * users + c * sold + consumed + c * (losses - leaks) + released
             end = sewer + sum(ground.values())
             gross = abs(gain) + abs(loss) + start + end
             ledger.enter(ks + "closure_share", ((end - start) - (gain - loss)) / max(gross, 1e-12))
@@ -588,7 +640,11 @@ class UtilityChain:
             ledger.pair(ks + "produced:kg", [ks + f"source:{r}:kg" for r in routes])
             ledger.pair(ks + "produced:kg", [ks + "delivered:kg", ks + "losses:kg"])
             ledger.pair(ks + "delivered:kg", [ks + f"delivered:{c.name}:kg" for c in self.customers]
-                        + [ks + "users_delivered:kg"])
+                        + [ks + "users_delivered:kg"] + ([ks + "sales:kg"] if self.sells else []))
+            if self.sells:
+                ledger.pair(ks + "sales:kg", [ks + f"sale:{n}:kg" for n in self.sells])
+                for n in self.sells:  # the sale's mass is what the buyer's source brought in
+                    ledger.pair(ks + f"sale:{n}:kg", f"utility:{n}:{sp}:source:{TAP_OF}{self.name}:kg")
             for c in self.customers:
                 ledger.pair(ks + f"delivered:{c.name}:kg", [ks + f"sewered:{c.name}:kg", ks + f"septic_tap:{c.name}:kg",
                                                             ks + f"consumed:{c.name}:kg"])
@@ -617,11 +673,55 @@ class UtilityChain:
         ledger.pair(k + "produced", [k + f"source:{r}:delivered" for r in dict.fromkeys(s.route for s in self.sources)],
                     rtol=rtol)
         ledger.pair(k + "produced", [k + "delivered", k + "losses"], rtol=rtol)
-        ledger.pair(k + "demand", [k + f"demand:{c.name}" for c in self.customers] + [k + "users_withdrawal"])
-        ledger.pair(k + "delivered", [k + f"delivered:{c.name}" for c in self.customers] + [k + "users_delivered"],
-                    rtol=rtol)
+        sales = [k + "sales"] if self.sells else []
+        ledger.pair(k + "demand", [k + f"demand:{c.name}" for c in self.customers] + [k + "users_withdrawal"] + sales)
+        ledger.pair(k + "delivered", [k + f"delivered:{c.name}" for c in self.customers] + [k + "users_delivered"]
+                    + ([k + "sales_delivered"] if self.sells else []), rtol=rtol)
+        if self.sells:  # booked at both ends: each sale is what its buyer asked of this tap, and what it got
+            ledger.pair(k + "sales", [k + f"sale:{n}" for n in self.sells])
+            ledger.pair(k + "sales_delivered", [k + f"sale:{n}:delivered" for n in self.sells], rtol=rtol)
+            for n in self.sells:
+                ledger.pair(k + f"sale:{n}", f"utility:{n}:source:{TAP_OF}{self.name}:requested")
+                ledger.pair(k + f"sale:{n}:delivered", f"utility:{n}:source:{TAP_OF}{self.name}:delivered",
+                            rtol=rtol)
         for c in self.customers:
             ledger.pair(k + f"delivered:{c.name}", [k + f"sewered:{c.name}", k + f"septic:{c.name}",
                                                     k + f"consumed:{c.name}"])
         ledger.pair(k + "losses", [k + "leaks", k + "unaccounted"])
         ledger.pair(k + "plant_outflow", [k + "outfall", k + "reuse"])
+
+
+def ordered(systems: dict[str, "UtilityChain"]) -> dict[str, "UtilityChain"]:
+    """The systems with wholesale between them (B16) in the order they settle: every seller before its buyers, the
+    config's order otherwise; each seller told its buyers. Refused: a seller that isn't a system, and a cycle of
+    sales. ``plan_order`` gives the other way round."""
+    for c in systems.values():
+        c._buyers = []
+    for c in systems.values():
+        for s in c.sources:
+            if s.seller is None:
+                continue
+            if s.seller not in systems:
+                raise ValueError(f"utility {c.name}: source {s.route}: no utility {s.seller!r}")
+            if c.name not in systems[s.seller]._buyers:
+                systems[s.seller]._buyers.append(c.name)
+    sellers = {n: {s.seller for s in c.sources if s.seller is not None} for n, c in systems.items()}
+    out: dict[str, UtilityChain] = {}
+    while len(out) < len(systems):
+        ready = [n for n in systems if n not in out and sellers[n] <= set(out)]
+        if not ready:
+            left = sorted(set(systems) - set(out))
+            raise ValueError(f"utilities {left}: their wholesale sources make a cycle (each buys, through the others, "
+                             "from itself)")
+        out[ready[0]] = systems[ready[0]]
+    return out
+
+
+def plan_order(systems: dict[str, "UtilityChain"]) -> list["UtilityChain"]:
+    """The order the systems plan their day: every buyer before its sellers (so a seller's demand has its sales),
+    the config's order otherwise."""
+    buyers = {n: set(c.sells) for n, c in systems.items()}
+    out: list[str] = []
+    while len(out) < len(systems):
+        out.append(next(n for n in systems if n not in out and buyers[n] <= set(out)))
+    return [systems[n] for n in out]
