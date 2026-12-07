@@ -2984,6 +2984,24 @@ replay can't change it.
   and curtailment and dry mode act on it. The stages have no hysteresis yet: a stage ends the day after its trigger
   stops.
 
+- **`lake_level`** (design 0028, B6; Dec 6, 2026) holds a coupled lake's level, as a lake augmentation well's permit
+  does (asked for the Dowagiac study's augmented lakes): it runs a transfer (a well into the lake, B9) once the
+  lake's stage falls below `on_below` (m), and keeps it on until the stage is back at `off_above` (m, default
+  `on_below`): a band, kept between days in the rules' memory. Optional: `rate` (m3 s-1, default the transfer's
+  capacity, never above it), a `season` (`["MM-DD", "MM-DD"]`, both days in; it may run over the new year) and
+  `vetoes` (`[{channel, below}]`: no pumping the day after any of those channels' flow was below its threshold).
+  The stage is the lake's at the end of yesterday, its reservoir's volume on LAK's curve (`[[lakes]]`); a reservoir
+  without a LAK lake has no stage, and is refused [A].
+
+What a rule reads (B6) adds, for a study's own rules: `state.stage(lake, rule)`, a `[[lakes]]` lake's stage;
+`state.soil_water(hru, rule)`, an HRU's soil water above the wilting point (m, the profile); and
+`state.soil_temperature(hru, rule, layer=1)` (C), all at the end of yesterday, read from SWAT+ once a day. A user's
+component may take its fields' soil as inputs: `soil = {hrus = [...]}` (weighted alike) or `{land = "<name>"}` (a
+`[[land]]` entry's HRUs and weights) sets `soil_water__depth` (m above the wilting point), its field capacity
+`soil_water__field_capacity_depth` (m, the same) and `soil_top_layer__temperature` (C) [A: names], each the
+weighted mean at the end of yesterday, for a land application window (no spraying on frozen or saturated ground). A
+user with soil inputs isn't rerun in a replay [A].
+
 When several rules set one transfer's rate, the smallest wins. When several cut one class, the largest cut wins. A
 scenario may add transfers (`[[scenario.transfers]]`) and rules. Their intakes and point sources go into every case,
 as wells do.

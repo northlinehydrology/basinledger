@@ -77,7 +77,8 @@ from .ledger import FLOAT32, Ledger
 from .mapping import AreaMap
 from .routes import Router, kind
 from .units import DAY
-from .users import INFLOW, INFLOW_CONCENTRATION, WELL_COUNTS, WELL_GROUND, WELL_HEAD, WELL_Q, WaterUser, load_component
+from .users import (INFLOW, INFLOW_CONCENTRATION, SOIL_FC, SOIL_INPUTS, SOIL_TEMPERATURE, SOIL_WATER, WELL_COUNTS,
+                    WELL_GROUND, WELL_HEAD, WELL_Q, WaterUser, load_component)
 
 
 def _example_function(cfg: C.ExampleConfig, spec: str, default: str):
@@ -598,6 +599,8 @@ class Basin:
         # intake delivered (_held_returns); what was held at a restart's pause
         self._held = {}
         self._points = {}  # a user holding its wells as arrays (B7) -> its PointMap
+        self._soil_users = {}  # a user given its fields' soil (B6) -> ([(hru, weight)], today's values)
+        self._soil_day, self._soil_cache = None, {}
         self._point_heads, self._heads_day = {}, (None, None)
         self._held_saved = (saved or {}).get("return_held") or {}
         if users:
@@ -962,6 +965,8 @@ class Basin:
         elif "inflow" in wu.var:  # water received from no plant would come from nowhere
             L.zero(k + "inflow_taken", atol=0.0)
         self._delivered_input(k, wu)  # what its source delivered yesterday, given back (B4)
+        if u.soil is not None:
+            self._soil_setup(u, wu)
         parts = u.parts
         for dest, route in parts.items():  # returns by destination (B1): each part its component reports, its route
             if f"{dest}_return" not in wu.var:
@@ -1089,6 +1094,36 @@ class Basin:
             if self._heads_day[0] != d:
                 self._heads_day = (d, np.asarray(self.mf6.head(), np.float64).copy())
             self._point_heads[u.name] = self._heads_day[1][pm.nodes]
+
+    def _soil_setup(self, u, wu):
+        """A user given its fields' soil (``soil``, B6): its HRUs and weights (named, or a [[land]] entry's), and the
+        inputs its component takes of SOIL_INPUTS, set each day from SWAT+'s soil at the end of yesterday."""
+        if self.swat is None:
+            raise ValueError(f"user {u.name}: soil is SWAT+'s HRUs' soil; the run has no SWAT+")
+        s = u.soil
+        if "land" in s:
+            if s["land"] not in self._land_cfg:
+                raise KeyError(f"user {u.name}: soil = {{land = {s['land']!r}}}: no [[land]] {s['land']!r}")
+            hrus = list(self._land_cfg[s["land"]].hrus)
+        else:
+            hrus = [(h, 1.0 / len(s["hrus"])) for h in s["hrus"]]
+        known = set(self.sw.names(SOIL_WATER))
+        missing = sorted({h for h, _ in hrus} - known)
+        if missing:
+            raise KeyError(f"user {u.name}: soil HRUs {missing[:5]} aren't in SWAT+")
+        ins = set(wu.bmi.get_input_var_names())
+        taken = {v: what for v, what in SOIL_INPUTS.items() if v in ins}
+        if not taken:
+            raise ValueError(f"user {u.name}: soil is given, and {u.component} takes none of {sorted(SOIL_INPUTS)}")
+        self._soil_users[u.name] = (hrus, {})
+        for v, what in taken.items():
+            wu.inputs[v] = lambda t, name=u.name, what=what: self._soil_users[name][1][what]
+
+    def _soil_inputs(self, u):
+        """A user's fields' soil at the end of yesterday, weighted over its HRUs (B6)."""
+        hrus, now = self._soil_users[u.name]
+        for what in ("water", "field_capacity", "temperature"):
+            now[what] = sum(w * self._soil_at(h, what) for h, w in hrus)
 
     def _point_split(self, u, route: str, vol: float, per_point: np.ndarray, idx, n: int) -> np.ndarray:
         """A user's per-well water (m3) summed onto its route's entries; it must be the route's water."""
@@ -3180,10 +3215,40 @@ class Basin:
         flows = dict(zip(self.sw.names(S.QOUT), q)) if self.sw is not None else {}
         sites = {f"{name}:{k}": v for name, st in getattr(self, "_site_state", {}).items() for k, v in st.items()}
         temps = dict(self.stream_temperature.temperature) if self.stream_temperature is not None else None
+        stages = self.lakes.stages() if getattr(self, "lakes", None) is not None else {}
         return R.State(day=self.day, flows=flows, head_at=head_at,
                        memory=self.rule_memory, volumes=volumes, pools=self.pools,
                        capacities={n: t.capacity for n, t in self.transfers.items()}, sites=sites,
-                       temperatures=temps)
+                       temperatures=temps, stages=stages,
+                       soil_at=self._soil_at if self.swat is not None else None,
+                       date=self.start + dt.timedelta(days=self.day))
+
+    def _soil_at(self, hru: str, what: str, layer: int = 1) -> float:
+        """An HRU's soil at the end of yesterday (B6), read from SWAT+ once a day: ``water`` (m above the wilting
+        point, the profile, ``soil_water__depth``), ``field_capacity`` (m, the profile's, its layers' added up) or
+        ``temperature`` (C, the layer's, 1 the top)."""
+        if self._soil_day != self.day:
+            self._soil_day, self._soil_cache = self.day, {}
+        c = self._soil_cache
+        if what == "water":
+            if "water" not in c:
+                c["water"] = dict(zip(self.sw.names(SOIL_WATER), self.sw.get(SOIL_WATER)))
+            table, key = c["water"], hru
+        elif what == "field_capacity":
+            if "fc" not in c:
+                fc = {}
+                for n, v in zip(self.sw.names(SOIL_FC), self.sw.get(SOIL_FC)):
+                    h = n.split(":")[0]
+                    fc[h] = fc.get(h, 0.0) + float(v)
+                c["fc"] = fc
+            table, key = c["fc"], hru
+        else:
+            if "temperature" not in c:
+                c["temperature"] = dict(zip(self.sw.names(SOIL_TEMPERATURE), self.sw.get(SOIL_TEMPERATURE)))
+            table, key = c["temperature"], f"{hru}:{layer}"
+        if key not in table:
+            raise KeyError(f"no HRU soil {key!r} in SWAT+ ({what})")
+        return float(table[key])
 
     def step(self):
         d = self.day
@@ -3412,6 +3477,8 @@ class Basin:
         pm = self._points.get(u.name)
         if pm is not None:  # its wells' heads (B7)
             self._point_inputs(u, d)
+        if u.soil is not None:  # its fields' soil at the end of yesterday (B6)
+            self._soil_inputs(u)
         use = wu.advance_day(d)
         if u.return_temperature is not None and use.returned > 0:  # stated in the config [A]
             use.return_temperature = u.return_temperature[month - 1]

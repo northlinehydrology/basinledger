@@ -66,6 +66,13 @@ class SyntheticUser(Bmi):
         self._mode = str(cfg.pop("mode", "free"))  # design 0028's modes, only reported (B11)
         # what its source delivered yesterday, given back (B4): taken as an input and kept by day, nothing else
         self.delivered_seen: dict[int, float] = {}
+        # its fields' soil (B6): taken as inputs and kept by day, nothing else
+        self.soil_seen: dict[int, tuple] = {}
+        if cfg.pop("soil_input", False):
+            for v, u in (("soil_water__depth", "m"), ("soil_water__field_capacity_depth", "m"),
+                         ("soil_top_layer__temperature", "degC")):
+                self._inputs[v] = u
+                self._v[v] = np.full(1, np.nan)
         if cfg.pop("delivered_input", False):
             self._inputs["water_user_water__delivered_volume_flux"] = "m3 s-1"
             self._v["water_user_water__delivered_volume_flux"] = np.full(1, np.nan)
@@ -91,6 +98,9 @@ class SyntheticUser(Bmi):
     def update(self):
         if "water_user_water__delivered_volume_flux" in self._inputs:
             self.delivered_seen[int(self._t // 86400.0)] = float(self._v["water_user_water__delivered_volume_flux"][0])
+        if "soil_water__depth" in self._inputs:
+            self.soil_seen[int(self._t // 86400.0)] = tuple(float(self._v[v][0]) for v in (
+                "soil_water__depth", "soil_water__field_capacity_depth", "soil_top_layer__temperature"))
         mid = self._t + self._dt / 2  # the step's midpoint sets its rates
         self._t += self._dt
         hour = (mid / 3600.0) % 24

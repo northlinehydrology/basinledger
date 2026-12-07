@@ -994,6 +994,9 @@ class ReplayBasin(Basin):
                     raise ReplayRefused(f"replay: user {u.name} takes in the aquifer's or a system's water and has "
                                         "returns by destination held overnight; running it again from a record "
                                         "isn't built")
+                if u.soil is not None:
+                    raise ReplayRefused(f"replay: user {u.name} takes its fields' soil (B6), which a record of the "
+                                        "flow doesn't hold; running it again from a record isn't built")
                 comp = load_component(u.component)
                 u = self._calibrated_user(u)
                 wu = WaterUser(u.name, comp, str(u.config) if u.config else None, variables=u.variables or None,

@@ -425,6 +425,7 @@ class UserConfig:
     points: tuple | None = None                  # B7: each well's cell, in its component's array order, its home's
                                                  #   septic cell (or None) and its id (or None): ((cell, ground cell,
                                                  #   id), ...)
+    soil: dict | None = None                     # B6: its fields' soil as inputs, {hrus = [...]} or {land = "<name>"}
     bus: str | None = None                       # [grid]: a demand user's bus, where its electricity is load (grid.py)
     generator: str | None = None                 # [grid]: a plant user's generator, whose dispatch sets its generation
 
@@ -623,8 +624,23 @@ def _user(path: Path, base: Path, u: dict) -> UserConfig:
         inputs=u.get("inputs", {}), report=u.get("report", {}), phases=phases,
         return_temperature=_return_temperature(path, u),
         **{f"{d}_return": _return_part(path, u, d) for d in RETURN_PARTS},
-        points=_points(path, base, u),
+        points=_points(path, base, u), soil=_soil(path, u),
         bus=_name(path, u, "bus"), generator=_name(path, u, "generator"))
+
+
+def _soil(path: Path, u: dict) -> dict | None:
+    """A user's ``soil`` (design 0028, B6): the HRUs whose soil its component takes as inputs, ``{hrus = [...]}``
+    (weighted alike) or ``{land = "<name>"}`` (a [[land]] entry's HRUs and weights: the fields it puts water on)."""
+    s = u.get("soil")
+    if s is None:
+        return None
+    ok = isinstance(s, dict) and (
+        (set(s) == {"hrus"} and isinstance(s["hrus"], list) and s["hrus"] and all(isinstance(h, str) for h in s["hrus"])
+         and len(set(s["hrus"])) == len(s["hrus"])) or (set(s) == {"land"} and isinstance(s["land"], str)))
+    if not ok:
+        raise ValueError(f"{path}: user {u.get('name')!r}: soil is {{hrus = [\"<hru>\", ...]}} or {{land = \"<name>\"}}; "
+                         f"got {s!r}")
+    return dict(s)
 
 
 def _user_forcing(path: Path, base: Path, u: dict) -> dict | None:

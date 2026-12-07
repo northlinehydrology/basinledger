@@ -87,6 +87,13 @@
   class's in delivered water (`component:unmet_delivered:<class>`), its total in production
   (`component:unmet_production`). Transport and replays with one are refused.
   `basinledger.testing:SyntheticTown` stands in for SupplySystemBmi. Tests `tests/test_town_component.py`.
+- More in the rules' state and the users' forcing (design 0028, B6; docs/design.md, Operating rules): `State.stage`
+  (a `[[lakes]]` lake's stage at the end of yesterday, `LakeLink.stages`), `State.soil_water` and
+  `State.soil_temperature` (an HRU's, from SWAT+, read once a day), and `State.date`. A `lake_level` rule runs a
+  transfer to hold a lake's level in a band (`on_below`, `off_above`), with an optional rate, season and downstream
+  vetoes. A user's `soil = {hrus = [...]}` or `{land = "<name>"}` sets `soil_water__depth`,
+  `soil_water__field_capacity_depth` and `soil_top_layer__temperature` on its component, the weighted mean at the
+  end of yesterday; such a user isn't rerun in a replay. Tests `tests/test_lake_and_soil.py`.
 - Small users spread over the channels they draw on (design 0028, B14; docs/design.md, Routes; asked for the
   Rappahannock study's farm users): a place of use `{name, channels = [{channel, weight}, ...]}` is an intake
   `<name>_<i>` on each channel and its route a group, its request split by weight and its `requested`, `delivered`

@@ -92,6 +92,15 @@ WELL_Q = "water_user_well_water__withdrawal_volume_flux"          # m3 s-1, out:
 WELL_GROUND = "water_user_well_water__ground_return_volume_flux"   # m3 s-1, out: each home's septic return
 WELL_HEAD = "water_user_well_water__head"                         # m, in: each well's cell's head, yesterday's
 WELL_COUNTS = {c: f"water_user_wells__{c}" for c in ("short_count", "dry_count", "over_standard_count")}
+# an HRU's soil from SWAT+ (B6): the profile's water above the wilting point, each layer's field capacity (above the
+# wilting point) and temperature; and the inputs a user's component takes of its fields' soil [A: names], each the
+# day's value at the end of yesterday, weighted over its HRUs
+SOIL_WATER = "soil_water__depth"                          # m, per HRU
+SOIL_FC = "soil_layer_water__field_capacity_depth"        # m, per HRU layer (hru:layer)
+SOIL_TEMPERATURE = "soil_layer__temperature"              # C, per HRU layer (hru:layer)
+SOIL_INPUTS = {"soil_water__depth": "water",                      # m above the wilting point
+               "soil_water__field_capacity_depth": "field_capacity",  # m above the wilting point
+               "soil_top_layer__temperature": "temperature"}       # C, the top layer's
 DESTINATIONS = ("sewer", "stream", "ground", "land")  # a return's parts by where they go (design 0028, B1)
 PART_CONSTITUENT = "water_user_{}_return_water_{}__mass_flux"
 GROUND_CONSTITUENT = "water_user_ground_return_water_{}__mass_flux"
