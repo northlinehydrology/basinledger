@@ -78,6 +78,12 @@ INFLOW = "water_user_inflow_water__volume_flux"  # the input a plant's outflow s
 INFLOW_CONCENTRATION = "water_user_inflow_water_{}__mass_concentration"
 VOLUME_ROLES = ("withdrawal", "gain", "consumption", "return")
 CONSTITUENT = "water_user_return_water_{}__mass_flux"
+# a user that holds its wells as arrays (design 0028, B7; waterledger-models' HomeWellsBmi): one value a well, on a grid
+# of points, in its ``points`` order
+WELL_Q = "water_user_well_water__withdrawal_volume_flux"          # m3 s-1, out: each well's pumping
+WELL_GROUND = "water_user_well_water__ground_return_volume_flux"   # m3 s-1, out: each home's septic return
+WELL_HEAD = "water_user_well_water__head"                         # m, in: each well's cell's head, yesterday's
+WELL_COUNTS = {c: f"water_user_wells__{c}" for c in ("short_count", "dry_count", "over_standard_count")}
 DESTINATIONS = ("sewer", "stream", "ground", "land")  # a return's parts by where they go (design 0028, B1)
 PART_CONSTITUENT = "water_user_{}_return_water_{}__mass_flux"
 GROUND_CONSTITUENT = "water_user_ground_return_water_{}__mass_flux"
@@ -85,6 +91,11 @@ GROUND_CONSTITUENT = "water_user_ground_return_water_{}__mass_flux"
 
 class BalanceError(RuntimeError):
     pass
+
+
+def _value(x) -> np.ndarray:
+    """An input's value as the BMI takes it: a scalar as one value, an array (one value a point) as it is."""
+    return np.asarray(x, dtype=np.float64).reshape(-1)
 
 
 @dataclass
@@ -108,6 +119,7 @@ class DailyUse:
     hourly: dict[str, np.ndarray] = field(default_factory=dict)  # each hour of the day's time-weighted mean
     integrals: dict[str, float] = field(default_factory=dict)  # each variable x its factor, integrated over the day
     heat_above_intake: float | None = None  # sum of return x (return temperature - intake temperature) x dt, m3 C
+    arrays: dict[str, np.ndarray] = field(default_factory=dict)  # an array variable x its factor, per point, integrated
 
     @property
     def ground_returned(self) -> float:
@@ -220,9 +232,11 @@ class WaterUser:
         self._hourly: dict[str, tuple[str, float]] = {}
         self._integrals: dict[str, tuple[str, float]] = {}
         self._intake_temperature: str | None = None
+        self._arrays: dict[str, tuple[str, float]] = {}
 
     def track(self, hourly: dict[str, tuple[str, float]] | None = None,
-              integrals: dict[str, tuple[str, float]] | None = None, intake_temperature: str | None = None):
+              integrals: dict[str, tuple[str, float]] | None = None, intake_temperature: str | None = None,
+              arrays: dict[str, tuple[str, float]] | None = None):
         """What the grid slot needs from the day (grid.py), beside the roles: ``hourly`` name -> (variable, factor),
         each hour of the day's time-weighted mean of the variable x factor (a power in MW: the hour's MWh);
         ``integrals`` name -> (variable, factor per second), the day's integral (a power in MW with 1/3600: MWh; a
@@ -231,8 +245,12 @@ class WaterUser:
         for v, _ in [*(hourly or {}).values(), *(integrals or {}).values()]:
             if v not in self.bmi.get_output_var_names() and v not in self.bmi.get_input_var_names():
                 raise KeyError(f"{self.name}: {v!r} is not a variable of {self.bmi.get_component_name()}")
+        for v, _ in (arrays or {}).values():
+            if v not in self.bmi.get_output_var_names():
+                raise KeyError(f"{self.name}: {v!r} is not an output of {self.bmi.get_component_name()}")
         self._hourly.update(hourly or {})
         self._integrals.update(integrals or {})
+        self._arrays.update(arrays or {})  # (B7: each well's withdrawal and septic, one value a point)
         if intake_temperature is not None:
             if "temperature" not in self.var:
                 raise KeyError(f"{self.name}: the return's heat above the intake needs its return temperature")
@@ -243,6 +261,13 @@ class WaterUser:
                        dtype=self.bmi.get_var_type(var) or "float64")
         self.bmi.get_value(var, buf)
         return float(buf.sum())  # one user per component; a multi-point component is summed
+
+    def _get_array(self, var: str) -> np.ndarray:
+        """An array variable's values, one a point of its grid."""
+        buf = np.zeros(self.bmi.get_grid_size(self.bmi.get_var_grid(var)),
+                       dtype=self.bmi.get_var_type(var) or "float64")
+        self.bmi.get_value(var, buf)
+        return buf.astype(np.float64)
 
     def _role(self, role: str) -> float:
         v = self.var.get(role)
@@ -271,7 +296,7 @@ class WaterUser:
         while self.bmi.get_current_time() < t_end - 1e-9 * max(1.0, abs(t_end)):
             t0 = self.bmi.get_current_time()
             for v, f in self.inputs.items():
-                self.bmi.set_value(v, np.array([f(t0 * self.seconds)], dtype=np.float64))
+                self.bmi.set_value(v, _value(f(t0 * self.seconds)))
             self.bmi.update()
 
     def advance_day(self, day: int) -> DailyUse:
@@ -288,7 +313,7 @@ class WaterUser:
         while self.bmi.get_current_time() < t_end - eps:
             t0 = self.bmi.get_current_time()
             for v, f in self.inputs.items():
-                self.bmi.set_value(v, np.array([f(t0 * self.seconds)], dtype=np.float64))
+                self.bmi.set_value(v, _value(f(t0 * self.seconds)))
             self.bmi.update()
             dt = (self.bmi.get_current_time() - t0) * self.seconds
             if dt <= 0:
@@ -330,6 +355,9 @@ class WaterUser:
                 heat += r * dt * self._role("temperature")
             if "power" in self.var:
                 energy += self._role("power") * dt / 3600.0
+            for name, (v, f) in self._arrays.items():
+                a = self._get_array(v) * (f * dt)
+                out.arrays[name] = out.arrays[name] + a if name in out.arrays else a
             if self._hourly or self._integrals or self._intake_temperature:
                 self._track_step(out, day, t0 * self.seconds, dt, r)
             for name, (v, how) in self.report.items():

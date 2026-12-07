@@ -133,6 +133,23 @@ class Router:
         for sub, w in self.groups.get(route, ()):
             self.req[sub] += m3 * w
 
+    def request_split(self, route: str, per_entry):
+        """A route's day split among its entries by the user's own amounts (m3, one an entry of its group, in order;
+        design 0028, B7: each well's pumping and each home's septic), not by the route's weights."""
+        self.check(route)
+        per_entry = np.asarray(per_entry, np.float64)
+        subs = self.groups.get(route)
+        if subs is None:
+            if len(per_entry) != 1:
+                raise ValueError(f"route {route!r} is one entry; {len(per_entry)} amounts given")
+            self.req[route] += float(per_entry[0])
+            return
+        if len(per_entry) != len(subs):
+            raise ValueError(f"route {route!r} has {len(subs)} entries; {len(per_entry)} amounts given")
+        self.req[route] += float(per_entry.sum())
+        for (sub, _), v in zip(subs, per_entry):
+            self.req[sub] += float(v)
+
     def land_split(self) -> dict[str, np.ndarray]:
         """Each land route's water today on each of SWAT+'s HRUs (m3), by its weights."""
         out = {}

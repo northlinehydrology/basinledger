@@ -363,6 +363,27 @@ the `[[land]]` entry's or its source's concentration [A]; a user has one land ro
 part (`kg_to`), so a user returning there and to the ground is no longer refused. Each route gets `requested` and
 `delivered` accounts in the ledger, paired every day.
 
+**Wells as arrays** (design 0028, B7). A user whose component holds its wells as arrays, one value a well on a grid
+of points (waterledger-models' `HomeWellsBmi`, a group of homes each on its own well), reports each well's
+withdrawal (`water_user_well_water__withdrawal_volume_flux`) and, for its homes' septic,
+`water_user_well_water__ground_return_volume_flux`. Its `points` CSV gives each well's cell, one of its withdrawal's
+`[[wells]]` cells, and its home's septic cell, one of its ground route's cells (its `return` or `ground_return`),
+in the component's order or by the component's `well_ids()` (an `id` column). Each day Basin Ledger:
+- sets `water_user_well_water__head` to each well's cell's head at the day's start (MODFLOW 6's latest), read once
+  a day for all of them, and, with transport, `water_user_intake_water_<sp>__mass_concentration` to each well's
+  cell's concentration, as arrays;
+- sums each well's withdrawal and each home's septic onto its own cell's WEL entry (`Router.request_split`), so the
+  package is set once a day (B12), not split by the route's weights; the arrays must sum to the user's withdrawal
+  and to its water on the ground route, or the day is refused;
+- books its intake's mass as each well's water at its own cell's concentration, and the counts it reports
+  (`water_user_wells__short_count`, `__dry_count`, `__over_standard_count`) as `user:<n>:wells:<count>`, the day's
+  mean.
+A septic route's water all takes the route's concentration, so the mass splits with the water. Where the user's
+return is held overnight (outdoor water onto the land), each home's septic is held at the share delivered and set
+on its cell the next day. A restart carries the component by its own state (`get_state`, `set_state`), since its
+wells' past heads aren't kept; a component without them is refused. A replay running one again is refused.
+Asked Dec 6 for the Rappahannock study's homes.
+
 **The utility chain** (`chain.py`, built in its first form) is accounting, not a model:
 
 - **source:** the utility's withdrawal, split among its wells, intakes, and sources outside the basin;

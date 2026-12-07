@@ -76,7 +76,7 @@ from .ledger import FLOAT32, Ledger
 from .mapping import AreaMap
 from .routes import Router, kind
 from .units import DAY
-from .users import INFLOW, INFLOW_CONCENTRATION, WaterUser, load_component
+from .users import INFLOW, INFLOW_CONCENTRATION, WELL_COUNTS, WELL_GROUND, WELL_HEAD, WELL_Q, WaterUser, load_component
 
 
 def _example_function(cfg: C.ExampleConfig, spec: str, default: str):
@@ -587,6 +587,8 @@ class Basin:
         # a user drawing from a SWAT+ intake: its return held overnight, sent the next day scaled by the share its
         # intake delivered (_held_returns); what was held at a restart's pause
         self._held = {}
+        self._points = {}  # a user holding its wells as arrays (B7) -> its PointMap
+        self._point_heads, self._heads_day = {}, (None, None)
         self._held_saved = (saved or {}).get("return_held") or {}
         if users:
             for u in cfg.users:
@@ -739,7 +741,15 @@ class Basin:
             L.load(saved["ledger"])
             self.series = saved["series"]
             self.rule_memory = saved["rule_memory"]
-            for _, wu in self.users:
+            for u, wu in self.users:
+                pm = self._points.get(u.name)
+                if pm is not None and pm.head:  # its wells' past heads aren't kept: its own state carries it (B7)
+                    f = Path(restart) / "users" / f"{u.name}.state"
+                    if not f.exists() or not hasattr(wu.bmi, "set_state"):
+                        raise ValueError(f"user {u.name}: a restart of a user holding its wells as arrays needs its "
+                                         "component's state (get_state and set_state) saved with the warm-up")
+                    wu.bmi.set_state(f.read_text())
+                    continue
                 wu.fast_forward(self.day)
             for wu in self.system_components.values():
                 wu.fast_forward(self.day)
@@ -953,6 +963,8 @@ class Basin:
             held = self._scaled_by_delivery(u)  # (with parts a user on a system is held whole, below)
             L.pair(k + ("return_sent" if held else "return"),
                    [k + f"return_to:{r}" for r in (u.returns, *parts.values())])
+        if WELL_Q in wu.bmi.get_output_var_names():  # its wells as arrays, one value a well (B7)
+            self._points[u.name] = self._point_map(u, wu)
         self.users.append((u, wu))
         if "inflow" in wu.var:  # what it received from a plant is in its balance beside what it withdrew
             L.pair(k + "withdrawal", [k + "consumption", k + "return", k + "storage_less_gain_inflow"])
@@ -976,6 +988,96 @@ class Basin:
                 self._held[u.name] = self._held_saved.get(u.name) or {"vol": 0.0, "kg": {}, "heat": None,
                                                                       "parts": {}}
                 L.pair(k + "return_due", [k + "return_sent", k + "return_held_gain"])
+
+    def _point_map(self, u, wu):
+        """A user that holds its wells as arrays (design 0028, B7): each well (an entry of its component's array, in
+        ``points`` order) to an entry of its withdrawal's well route and, with septic cells, of its ground route;
+        its per-well withdrawal and septic tracked by day; its wells' heads set each day (``_point_inputs``)."""
+        from types import SimpleNamespace
+
+        from . import units as U
+        bmi = wu.bmi
+        n = bmi.get_grid_size(bmi.get_var_grid(WELL_Q))
+        if u.points is None:
+            raise ValueError(f"user {u.name}: {u.component} reports each well's withdrawal ({WELL_Q}, {n} wells), and "
+                             "the user has no points (a CSV of each well's cell, in the component's order)")
+        if len(u.points) != n:
+            raise ValueError(f"user {u.name}: points lists {len(u.points)} wells, and its component has {n}")
+        points = list(u.points)
+        if points[0][2] is not None:  # by the component's well ids, into its array order
+            if not hasattr(bmi, "well_ids"):
+                raise ValueError(f"user {u.name}: points gives well ids, and {u.component} names no wells (well_ids)")
+            order = [str(x) for x in bmi.well_ids()]
+            by_id = {x: p for p in points for x in [p[2]]}
+            if set(order) != set(by_id):
+                missing, unknown = sorted(set(order) - set(by_id))[:3], sorted(set(by_id) - set(order))[:3]
+                raise ValueError(f"user {u.name}: points' well ids aren't its component's (missing {missing}, "
+                                 f"unknown {unknown})")
+            points = [by_id[x] for x in order]
+        if self.mf6 is None:
+            raise ValueError(f"user {u.name}: wells as arrays need a [modflow6] model")
+
+        def entries(route, cells, what):
+            k, name = kind(route)
+            cfgs = {w.name: w for w in (self.cfg.wells if k == "well" else self.cfg.ground)}
+            subs = [x for x, _ in self.router.groups.get(route, ())] or [route]
+            table = self.router.wells if k == "well" else self.router.grounds
+            if any(self.router._maw(table[x.split(":", 1)[1]][1]) for x in subs):
+                raise ValueError(f"user {u.name}: wells as arrays on a multi-aquifer well ({route}) aren't built")
+            at = {table[x.split(":", 1)[1]][1]: j for j, x in enumerate(subs)}
+            nodes = [self.mf6.node(*c, model=cfgs[name].model) for c in cells]
+            out = [at.get(nd) for nd in nodes]
+            if None in out:
+                i = out.index(None)
+                raise ValueError(f"user {u.name}: {what} {i + 1}'s cell {list(cells[i])} isn't one of {route}'s cells")
+            return np.asarray(out, int), len(subs), np.asarray(nodes, int)
+
+        if kind(u.withdrawal)[0] != "well":
+            raise ValueError(f"user {u.name}: wells as arrays draw from a well: route ([[wells]] with its cells), not "
+                             f"{u.withdrawal}")
+        well_idx, n_well, nodes = entries(u.withdrawal, [p[0] for p in points], "well")
+        f = U.factor(U.VOLUME_FLUX, bmi.get_var_units(WELL_Q), WELL_Q)
+        arrays = {"well": (WELL_Q, f)}
+        ground = next((r for r in (u.ground_return, u.returns) if r and kind(r)[0] == "ground"), None)
+        g = SimpleNamespace(route=None, idx=None, n=0)
+        if ground is not None and WELL_GROUND in bmi.get_output_var_names():
+            cells = [p[1] for p in points]
+            if all(c is not None for c in cells):
+                g.route = ground
+                g.idx, g.n, _ = entries(ground, cells, "septic")
+                arrays["ground"] = (WELL_GROUND, U.factor(U.VOLUME_FLUX, bmi.get_var_units(WELL_GROUND), WELL_GROUND))
+            elif any(c is not None for c in cells):
+                raise ValueError(f"user {u.name}: points gives some wells a septic cell and not others")
+        wu.track(arrays=arrays)
+        head = WELL_HEAD in bmi.get_input_var_names()
+        if head:
+            if WELL_HEAD in (u.inputs or {}):
+                raise ValueError(f"user {u.name}: {WELL_HEAD} is set from MODFLOW 6's heads; remove its constant "
+                                 "input")
+            wu.inputs[WELL_HEAD] = lambda t, name=u.name: self._point_heads[name]
+        outs = set(bmi.get_output_var_names())
+        for c, v in WELL_COUNTS.items():  # the wells short, dry and over a standard: the day's mean
+            if v in outs and f"wells:{c}" not in wu.report:
+                wu.report[f"wells:{c}"] = (v, "mean")
+        return SimpleNamespace(well=u.withdrawal, well_idx=well_idx, n_well=n_well, nodes=nodes, head=head,
+                               ground=g)
+
+    def _point_inputs(self, u, d: int):
+        """Before a user holding its wells as arrays steps: each well's cell's head now (yesterday's, MODFLOW 6's
+        latest), read once a day for all of them."""
+        pm = self._points[u.name]
+        if pm.head:
+            if self._heads_day[0] != d:
+                self._heads_day = (d, np.asarray(self.mf6.head(), np.float64).copy())
+            self._point_heads[u.name] = self._heads_day[1][pm.nodes]
+
+    def _point_split(self, u, route: str, vol: float, per_point: np.ndarray, idx, n: int) -> np.ndarray:
+        """A user's per-well water (m3) summed onto its route's entries; it must be the route's water."""
+        by = np.bincount(idx, weights=per_point, minlength=n)
+        if abs(by.sum() - vol) > 1e-9 * max(abs(vol), 1e-12) + 1e-12:
+            raise ValueError(f"user {u.name}: its wells' water to {route} ({by.sum()} m3) isn't its {vol} m3 there "
+                             "(the arrays must sum to its roles: the withdrawal, and the ground return to its route)")
+        return by
 
     @staticmethod
     def _scaled_by_delivery(u) -> bool:
@@ -1641,6 +1743,10 @@ class Basin:
                 "parts": {r: {"vol": share * use.parts.get(dest, 0.0),
                               "kg": {c: share * m for c, m in use.part_constituents.get(dest, {}).items()}}
                           for dest, r in u.parts.items()}}
+            pm = self._points.get(u.name)
+            if pm is not None and pm.ground.route is not None:  # each home's septic at the share (B7)
+                self._held[u.name]["points"] = (share * np.bincount(
+                    pm.ground.idx, weights=use.arrays["ground"], minlength=pm.ground.n)).tolist()
         if self.grid is not None:  # a plant's electricity, fuel and heat scale with its water (grid.py)
             self.grid.share(u.name, share)
         return due
@@ -2615,7 +2721,8 @@ class Basin:
         self.intake = {}
         x = {sp: t.concentration() for sp, t in self.transport.items()}
         for user, wu, var, sp, well in self.intakes:
-            c = self._well_concentration(sp, well, x[sp])
+            pm = self._points.get(user)
+            c = x[sp][pm.nodes].copy() if pm is not None else self._well_concentration(sp, well, x[sp])
             wu.inputs[var] = (lambda value: (lambda t: value))(c)
             self.intake[(user, sp)] = c
 
@@ -3195,6 +3302,9 @@ class Basin:
 
     def _user_day(self, L, rt, u, wu, d: int, month: int):
         """A user's day: its component stepped through the day, booked, and its water onto its routes."""
+        pm = self._points.get(u.name)
+        if pm is not None:  # its wells' heads (B7)
+            self._point_inputs(u, d)
         use = wu.advance_day(d)
         if u.return_temperature is not None and use.returned > 0:  # stated in the config [A]
             use.return_temperature = u.return_temperature[month - 1]
@@ -3225,8 +3335,14 @@ class Basin:
                 L.enter(k + f"{c}:kg", kg)
         for sp in self.transport:  # the intake from the aquifer: its concentration and the mass it brought in
             if (u.name, sp) in self.intake:
-                L.enter(k + f"intake:{sp}", self.intake[(u.name, sp)])
-                L.enter(k + f"intake:{sp}:kg", use.withdrawal * self.intake[(u.name, sp)])
+                c = self.intake[(u.name, sp)]
+                if np.ndim(c):  # each well's water at its own (B7): the mass, and its mean over the water
+                    kg = float(use.arrays["well"] @ c)
+                    L.enter(k + f"intake:{sp}", kg / use.withdrawal if use.withdrawal > 0 else float(np.mean(c)))
+                    L.enter(k + f"intake:{sp}:kg", kg)
+                    continue
+                L.enter(k + f"intake:{sp}", c)
+                L.enter(k + f"intake:{sp}:kg", use.withdrawal * c)
         for sp in self._fed_species.get(u.name, ()):  # a plant's outflow at its effluent concentration (_fed_before)
             L.enter(k + f"intake:{sp}:kg", use.inflow * L.today(k + f"intake:{sp}"))
         if use.energy is not None:
@@ -3274,19 +3390,26 @@ class Basin:
                 elif held is not None or kind(u.withdrawal)[0] != "utility":
                     self.utilities[name].add_return(vol, kg)
                 # else: its delivered share goes to the sewer after the day (_systems_after)
+                continue
+            if pm is not None and route == pm.well and not is_return:  # each well on its own entry (B7)
+                rt.request_split(route, self._point_split(u, route, vol, use.arrays["well"], pm.well_idx, pm.n_well))
+            elif pm is not None and route == pm.ground.route and is_return:  # each home's septic on its own
+                per = (np.asarray(held.get("points") or np.zeros(pm.ground.n), np.float64) if held is not None
+                       else np.bincount(pm.ground.idx, weights=use.arrays["ground"], minlength=pm.ground.n))
+                rt.request_split(route, self._point_split(u, route, vol, per, np.arange(pm.ground.n), pm.ground.n))
             else:
                 rt.request(route, vol)
-                if not is_return:
-                    continue
-                # heat, m3 C, for the stream temperature, and the water it is for: a route may also carry water
-                # with no stated temperature (another user's, a site's, a plant's), which the stream takes apart
-                if held is not None:
-                    if held["heat"] is not None:  # its parts at the return's mean temperature [A]
-                        L.enter(f"route:{route}:heat_m3C", held["heat"] * (vol / ret if ret > 0 else 0.0))
-                        L.enter(f"route:{route}:heat_m3", vol)
-                elif use.return_temperature is not None:
-                    L.enter(f"route:{route}:heat_m3C", vol * use.return_temperature)
+            if not is_return:
+                continue
+            # heat, m3 C, for the stream temperature, and the water it is for: a route may also carry water
+            # with no stated temperature (another user's, a site's, a plant's), which the stream takes apart
+            if held is not None:
+                if held["heat"] is not None:  # its parts at the return's mean temperature [A]
+                    L.enter(f"route:{route}:heat_m3C", held["heat"] * (vol / ret if ret > 0 else 0.0))
                     L.enter(f"route:{route}:heat_m3", vol)
+            elif use.return_temperature is not None:
+                L.enter(f"route:{route}:heat_m3C", vol * use.return_temperature)
+                L.enter(f"route:{route}:heat_m3", vol)
 
     def _book_delay(self, L, sent: float) -> float:
         """The day's recharge through [recharge.delay]'s store, if there is one: what it let go to MODFLOW 6, its
@@ -4041,6 +4164,11 @@ class Basin:
             np.savez(folder / f"salt_{sp}.npz", **s.state())
         if getattr(getattr(self, "gw_soil", None), "pieces", False):  # the per-row report's totals
             np.savez(folder / "gw_soil_pieces.npz", **self.gw_soil.pieces_state())
+        for u, wu in self.users:  # a user holding its wells as arrays: its component's own state (B7)
+            pm = self._points.get(u.name)
+            if pm is not None and pm.head and hasattr(wu.bmi, "get_state"):
+                (folder / "users").mkdir(exist_ok=True)
+                (folder / "users" / f"{u.name}.state").write_text(wu.bmi.get_state())
         sites = {}
         for site in self.sites:  # what a restart needs to replay it: its inputs so far, and the rules' view of it
             meta, rain = site.saved_state()

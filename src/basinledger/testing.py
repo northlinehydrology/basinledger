@@ -535,3 +535,129 @@ class SyntheticTown(SyntheticUser):
         v["water_user_customer_water__from_indoor_volume_flux"][0] = from_indoor
         v["water_user_customer_water__uncovered_volume_flux"][0] = uncovered
         self._t += self._dt
+
+
+class SyntheticHomeWells(SyntheticUser):
+    """A stand-in for waterledger-models' HomeWellsBmi (design 0028, 4.3, B7): a group of homes, each on its own well,
+    the wells an array on grid 1 (one point a well). Each day it takes each well's head
+    (``water_user_well_water__head``) and, with species, its water's concentration
+    (``water_user_intake_water_<sp>__mass_concentration``), both arrays; a well whose head is below its pump is dry and
+    draws nothing, and its home's septic stops with it. Each well's withdrawal and septic return, and its water column
+    above the pump, are arrays out; the group's withdrawal, consumption and returns (septic to the ground, lawns to
+    the land) are the roles; and the counts of wells short, dry and over a standard. Its numbers mean nothing
+    physically; they only exercise the coupling.
+
+    Config (TOML, all optional but pumps):
+        pumps = [40.0, 41.0, ...]      # each well's pump elevation, m: the array's length is the number of wells
+        per_home = 0.00001             # m3 s-1 a home
+        septic = 0.8                   # of each home's water, back to the ground through its septic
+        to_land = 0.0                  # of each home's water, onto the land (the rest consumed)
+        margin = 1.0                   # m: a well with less water column above its pump is short
+        species = []                   # e.g. ["chloride"]: what each well's water carries back in the septic and land
+        standard = 0.25                # kg m-3: a well over it counts over the standard
+    """
+    _name = "Basin Ledger synthetic home wells"
+    ARRAYS = ("water_user_well_water__withdrawal_volume_flux", "water_user_well_water__ground_return_volume_flux",
+              "water_user_well_water__column_height", "water_user_well_water__head")
+
+    def __init__(self):
+        super().__init__()
+        w = "water_user_water__"
+        self._outputs = {f"{w}withdrawal_volume_flux": "m3 s-1", f"{w}gain_volume_flux": "m3 s-1",
+                         f"{w}consumption_volume_flux": "m3 s-1", f"{w}return_volume_flux": "m3 s-1",
+                         f"{w}ground_return_volume_flux": "m3 s-1", f"{w}land_return_volume_flux": "m3 s-1",
+                         "water_user_well_water__withdrawal_volume_flux": "m3 s-1",
+                         "water_user_well_water__ground_return_volume_flux": "m3 s-1",
+                         "water_user_well_water__column_height": "m",
+                         "water_user_wells__short_count": "1", "water_user_wells__dry_count": "1",
+                         "water_user_wells__over_standard_count": "1"}
+        self._inputs = {"water_user_well_water__head": "m"}
+        self.p = dict(per_home=0.00001, septic=0.8, to_land=0.0, margin=1.0, standard=0.25)
+        self._species: list[str] = []
+        self._n = 1
+
+    def initialize(self, config_file=None):
+        cfg = {}
+        if config_file:
+            with open(config_file, "rb") as f:
+                cfg = tomllib.load(f)
+        self._dt = 86400.0
+        self._pumps = np.asarray(cfg.pop("pumps"), dtype=np.float64)
+        self._n = len(self._pumps)
+        self._species = list(cfg.pop("species", []))
+        unknown = set(cfg) - set(self.p)
+        if unknown:
+            raise ValueError(f"unknown parameters: {sorted(unknown)}")
+        self.p.update({k: float(v) for k, v in cfg.items()})
+        for c in self._species:
+            self._inputs[f"water_user_intake_water_{c}__mass_concentration"] = "kg m-3"
+            self._outputs[f"water_user_return_water_{c}__mass_flux"] = "kg s-1"
+            self._outputs[f"water_user_ground_return_water_{c}__mass_flux"] = "kg s-1"
+            self._outputs[f"water_user_land_return_water_{c}__mass_flux"] = "kg s-1"
+        self._v = {k: np.zeros(self._n if self._array(k) else 1) for k in [*self._outputs, *self._inputs]}
+        self._v["water_user_well_water__head"][:] = np.nan
+        self._t = 0.0
+
+    def _array(self, name):
+        return name in self.ARRAYS or name.startswith("water_user_intake_water_")
+
+    def update(self):
+        p, v = self.p, self._v
+        head = v["water_user_well_water__head"]
+        column = head - self._pumps
+        dry = column <= 0  # (an unknown head, NaN, draws)
+        q = np.where(dry, 0.0, p["per_home"])
+        septic, land = p["septic"] * q, p["to_land"] * q
+        w = "water_user_water__"
+        v["water_user_well_water__withdrawal_volume_flux"][:] = q
+        v["water_user_well_water__ground_return_volume_flux"][:] = septic
+        v["water_user_well_water__column_height"][:] = column
+        v[f"{w}withdrawal_volume_flux"][0] = q.sum()
+        v[f"{w}consumption_volume_flux"][0] = (q - septic - land).sum()
+        v[f"{w}return_volume_flux"][0] = (septic + land).sum()
+        v[f"{w}ground_return_volume_flux"][0] = septic.sum()
+        v[f"{w}land_return_volume_flux"][0] = land.sum()
+        v["water_user_wells__short_count"][0] = float(((column < p["margin"]) & ~dry).sum())
+        v["water_user_wells__dry_count"][0] = float(dry.sum())
+        over = np.zeros(self._n, bool)
+        for c in self._species:  # what each home's water carries goes back with its septic and its lawn
+            x = v[f"water_user_intake_water_{c}__mass_concentration"]
+            v[f"water_user_ground_return_water_{c}__mass_flux"][0] = (septic * x).sum()
+            v[f"water_user_land_return_water_{c}__mass_flux"][0] = (land * x).sum()
+            v[f"water_user_return_water_{c}__mass_flux"][0] = ((septic + land) * x).sum()
+            over |= x > p["standard"]
+        v["water_user_wells__over_standard_count"][0] = float(over.sum())
+        self._t += self._dt
+
+    def get_var_grid(self, name):
+        self._units(name)
+        return 1 if self._array(name) else 0
+
+    def get_var_nbytes(self, name):
+        return 8 * self._v[name].size
+
+    def get_grid_size(self, grid):
+        return self._n if grid == 1 else 1
+
+    def get_grid_type(self, grid):
+        return "points" if grid == 1 else "scalar"
+
+    def get_grid_rank(self, grid):
+        return 1 if grid == 1 else 0
+
+    def well_ids(self) -> list[str]:
+        """Its wells' ids, in its arrays' order."""
+        return [f"w{i + 1}" for i in range(self._n)]
+
+    def get_state(self) -> str:
+        """Its whole state (the clock and every value, which set the next step), for a restart."""
+        import json
+        return json.dumps({"t": float(self._t).hex(),
+                           "v": {k: [float(x).hex() for x in a] for k, a in self._v.items()}})
+
+    def set_state(self, text: str):
+        import json
+        s = json.loads(text)
+        self._t = float.fromhex(s["t"])
+        for k, a in s["v"].items():
+            self._v[k][:] = [float.fromhex(x) for x in a]

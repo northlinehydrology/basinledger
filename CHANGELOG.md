@@ -53,6 +53,14 @@
 - A package's well entries set in one call (design 0028, B12): the router reads each WEL package's nodes once a day,
   writes its `Q` once (`Modflow6.set_wells`, `Models.set_wells`) and reads its simulated flows once, so a day costs
   the entries rather than their square; runs unchanged to the bit. Tests `tests/test_wells_at_once.py`.
+- Wells as arrays (design 0028, B7; docs/design.md, Routes): a user whose component reports each well's withdrawal
+  (`water_user_well_water__withdrawal_volume_flux`, one value a well; waterledger-models' HomeWellsBmi) gets each
+  day each well's cell's head (`water_user_well_water__head`) and, with transport, its concentration, as arrays;
+  each well's withdrawal and each home's septic (`water_user_well_water__ground_return_volume_flux`) go to their own
+  cells' WEL entries, one set per package; the counts of wells short, dry and over a standard are booked. A user's
+  `points` CSV gives the cells, in the component's order or by its well ids. A restart carries it by its
+  `get_state`/`set_state`. `basinledger.testing:SyntheticHomeWells`. Tests `tests/test_well_points.py`, with one on
+  the real component.
 - Returns by destination (design 0028, B1; docs/design.md, Routes): beside `ground_return`, a user's `sewer_return`
   (`utility:`), `stream_return` (a point source or an outfall) and `land_return` (`land:`) send the parts of its
   return its component reports (`water_user_water__<dest>_return_volume_flux`), each with its mass

@@ -938,7 +938,7 @@ class ReplayBasin(Basin):
         # users: those taking in the aquifer's water, or a water system's, run again; the others' lines are the
         # record's
         recorded = {u["name"]: u for u in info["users"]}
-        self.users, self.rerun, self.intakes, self._fed_species = [], set(), [], {}
+        self.users, self.rerun, self.intakes, self._fed_species, self._points = [], set(), [], {}, {}
         for u in (cfg.users if users else []):
             r = recorded.get(u.name)
             if r is None:
@@ -986,6 +986,9 @@ class ReplayBasin(Basin):
                 comp = load_component(u.component)
                 wu = WaterUser(u.name, comp, str(u.config) if u.config else None, variables=u.variables or None,
                                constituents=u.constituents, report=u.report or None)
+                if "water_user_well_water__withdrawal_volume_flux" in wu.bmi.get_output_var_names():
+                    raise ReplayRefused(f"replay: user {u.name} holds its wells as arrays and takes in the aquifer's "
+                                        "water; running it again from a record isn't built")
                 wu.inputs = self._forcing(u, comp)
                 self.users.append((u, wu))
                 self.rerun.add(u.name)

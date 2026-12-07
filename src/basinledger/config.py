@@ -322,6 +322,11 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     #                                   volume_flux), held overnight as a return to the land is. Each part carries the
     #                                   mass its component reports in it (water_user_<dest>_return_water_<name>__
     #                                   mass_flux)
+    # points = "homes_points.csv"     wells as arrays (design 0028, B7), for a component reporting each well's
+    #                                   withdrawal (water_user_well_water__withdrawal_volume_flux, one value a well,
+    #                                   HomeWellsBmi): each well's cell (layer,row,col or layer,icell2d; one of its
+    #                                   withdrawal's [[wells]] cells), optionally its home's septic cell (ground_layer,
+    #                                   ...; one of its ground route's cells) and id (the component's well_ids())
 
     [[users]]                           # a user a water system's outfall feeds (outfall = "user:lagoon"): a lagoon
     name = "lagoon"
@@ -413,6 +418,9 @@ class UserConfig:
     sewer_return: str | None = None              #   a utility: route for its sewer part; a point source or outfall
     stream_return: str | None = None             #   for its stream part; a land: route for its land part. The rest
     land_return: str | None = None               #   goes to returns
+    points: tuple | None = None                  # B7: each well's cell, in its component's array order, its home's
+                                                 #   septic cell (or None) and its id (or None): ((cell, ground cell,
+                                                 #   id), ...)
     bus: str | None = None                       # [grid]: a demand user's bus, where its electricity is load (grid.py)
     generator: str | None = None                 # [grid]: a plant user's generator, whose dispatch sets its generation
 
@@ -611,6 +619,7 @@ def _user(path: Path, base: Path, u: dict) -> UserConfig:
         inputs=u.get("inputs", {}), report=u.get("report", {}), phases=phases,
         return_temperature=_return_temperature(path, u),
         **{f"{d}_return": _return_part(path, u, d) for d in RETURN_PARTS},
+        points=_points(path, base, u),
         bus=_name(path, u, "bus"), generator=_name(path, u, "generator"))
 
 
@@ -657,6 +666,37 @@ def _return_part(path: Path, u: dict, d: str) -> str | None:
         raise ValueError(f"{path}: user {u.get('name')!r} {key} is {_PART_WHAT[d]} apart from its return and its "
                          f"other returns; got {g!r}")
     return g
+
+
+def _points(path: Path, base: Path, u: dict) -> tuple | None:
+    """A user's ``points`` (B7): a CSV, one row a well: its cell (layer, row, col or layer, icell2d; 0-based, as
+    [[wells]] cells), optionally its home's septic cell (ground_layer, ground_row, ground_col or ground_layer,
+    ground_icell2d) and its id (``id``: the component's, for a component that names its wells, ``well_ids()``; the
+    rows then in any order), else in the component's array order. -> ((cell, ground cell or None, id or None), ...)."""
+    f = u.get("points")
+    if f is None:
+        return None
+    where = f"{path}: user {u.get('name')!r} points"
+    with open(_path(base, f), newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    if not rows:
+        raise ValueError(f"{where}: no wells")
+    cols = set(rows[0])
+    keys = ["layer", "row", "col"] if "row" in cols else ["layer", "icell2d"]
+    gkeys = ["ground_" + k for k in keys]
+    if not set(keys) <= cols or (cols & set(gkeys) and not set(gkeys) <= cols):
+        raise ValueError(f"{where}: columns {', '.join(keys)} (and {', '.join(gkeys)} for a septic cell); got "
+                         f"{sorted(cols)}")
+    try:
+        out = tuple((tuple(int(r[k]) for k in keys),
+                     tuple(int(r[k]) for k in gkeys) if set(gkeys) <= cols else None,
+                     str(r["id"]) if "id" in cols else None) for r in rows)
+    except (TypeError, ValueError):
+        raise ValueError(f"{where}: cells are whole numbers") from None
+    ids = [x for _, _, x in out if x is not None]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"{where}: a well id is listed twice")
+    return out
 
 
 def fed_users(utilities: list[dict], users: list[UserConfig], where: str = "") -> None:
