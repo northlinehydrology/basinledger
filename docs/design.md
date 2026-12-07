@@ -400,7 +400,7 @@ share, the rest consumed).
   outdoor, pool or commercial), its losses (`water_user_loss_water__volume_flux`), its returns by destination
   (`water_user_water__<dest>_return_volume_flux`: `sewer` to the plant, `ground` to `ground_to`, a `ground:` route for
   septic water and leaks, `land` to `land_to`, a `land:` route for lawns), its consumption, and what it reports
-  beside (each class's and its total unmet demand, `water_user_water__day_over_mean_ratio`). Under
+  beside (each class's unmet demand, in delivered water, as `component:unmet_delivered:<class>`, and its total unmet demand, in production, as `component:unmet_production`: booked as given and never added together; `water_user_water__day_over_mean_ratio`). Under
   `utility:<name>:component:`: its `withdrawal` and `loss` asked, and at the day's share delivered its `delivered` =
   `sewer` + `ground` + `land` + `consumed` + `storage_less_gain`; its classes are the system's `demand:<class>` and
   `delivered:<class>`, and its losses delivered (`loss_met`) join the system's `losses` beside the users' share.

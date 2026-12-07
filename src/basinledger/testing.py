@@ -435,6 +435,8 @@ class SyntheticTown(SyntheticUser):
         leaks = 0.0                     # of the losses, to the ground
         to_land = 0.0                   # of outdoor, to the land
         record = 0.0                    # m3 s-1, the town's record with its in-record customers (0: none)
+        short = 0.0                     # of each class's demand unmet: each class's unmet in delivered water, the
+                                        # total in production (the class sum / (1 - loss_share)), as SupplySystemBmi
     """
     _name = "Basin Ledger synthetic town"
     CLASSES = ("indoor", "outdoor")
@@ -451,13 +453,14 @@ class SyntheticTown(SyntheticUser):
                          "water_user_customer_water__uncovered_volume_flux": "m3 s-1"}
         for c in self.CLASSES:
             self._outputs[f"water_user_{c}_water__volume_flux"] = "m3 s-1"
+            self._outputs[f"water_user_{c}_water__unmet_demand_volume_flux"] = "m3 s-1"
         self._inputs = {"atmosphere_bottom_air__temperature": "degC",
                         "water_user_outdoor_water__restriction_fraction": "1",
                         "water_user_customer_water__withdrawal_volume_flux": "m3 s-1",
                         "water_user_customer_water__return_volume_flux": "m3 s-1",
                         "water_user_water__withdrawal_volume_flux_limit": "m3 s-1"}
         self.p = dict(indoor=0.002, outdoor_per_degree=0.0001, base_temperature=15.0, loss_share=0.1, septic=0.0,
-                      leaks=0.0, to_land=0.0, record=0.0)
+                      leaks=0.0, to_land=0.0, record=0.0, short=0.0)
 
     def initialize(self, config_file=None):
         cfg = {}
@@ -492,6 +495,9 @@ class SyntheticTown(SyntheticUser):
                 outdoor -= uncovered
             else:  # the record holds more than the model's demand: the rest indoor
                 indoor -= gap
+        unmet = {"indoor": p["short"] * indoor, "outdoor": p["short"] * outdoor}
+        indoor -= unmet["indoor"]
+        outdoor -= unmet["outdoor"]
         production = (indoor + outdoor) / (1.0 - p["loss_share"])
         loss = production - indoor - outdoor
         sewer = (1.0 - p["septic"]) * indoor
@@ -506,6 +512,9 @@ class SyntheticTown(SyntheticUser):
         v[f"{w}land_return_volume_flux"][0] = land
         v[f"{w}day_over_mean_ratio"][0] = (indoor + outdoor) / p["indoor"]
         v["water_user_loss_water__volume_flux"][0] = loss
+        for c, x in unmet.items():
+            v[f"water_user_{c}_water__unmet_demand_volume_flux"][0] = x
+        v[f"{w}unmet_demand_volume_flux"][0] = sum(unmet.values()) / (1.0 - p["loss_share"])
         v["water_user_indoor_water__volume_flux"][0] = indoor
         v["water_user_outdoor_water__volume_flux"][0] = outdoor
         v["water_user_customer_water__from_indoor_volume_flux"][0] = from_indoor

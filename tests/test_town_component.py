@@ -152,6 +152,17 @@ def test_coupled_a_town_and_its_campus(tmp_path):
     assert (T[k + "component:day_over_mean_ratio"] >= 1.0).all()
 
 
+def test_unmet_by_class_and_in_total_kept_apart(tmp_path):
+    # each class's unmet demand is delivered water, the total production: booked as given, under different names
+    T = run(alone(tmp_path, {"base_temperature": 5.0, "short": 0.1}), "town-short")
+    k = "utility:town:component:"
+    np.testing.assert_allclose(T[k + "unmet_delivered:indoor"], 0.1 * 0.002 * DAY, rtol=1e-9)
+    np.testing.assert_allclose(T[k + "unmet_production"],
+                               (T[k + "unmet_delivered:indoor"] + T[k + "unmet_delivered:outdoor"]) / 0.9, rtol=1e-9)
+    np.testing.assert_allclose(T["utility:town:delivered:indoor"], 0.9 * 0.002 * DAY, rtol=1e-9)
+    assert k + "unmet" not in T
+
+
 def test_coupled_a_campus_inside_the_towns_record(tmp_path):
     record = 0.006   # the campus takes about 0.0042 m3 s-1 in January, the town the rest
     T = run(alone(tmp_path, {"base_temperature": 5.0, "record": record}, True), "town-in-record")

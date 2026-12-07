@@ -59,7 +59,9 @@
   land to `land_to`, the rest consumed) are the system's day, scaled by the share its sources delivered, while the
   chain keeps sources, users, sales, reuse, the hold and the routes. Users on its tap are asked at its loss share.
   A restriction's outdoor cut sets its `water_user_outdoor_water__restriction_fraction`; `customers_in_record` gives
-  it the in-record users' withdrawal and return. Transport and replays with one are refused.
+  it the in-record users' withdrawal and return. Its unmet demand is booked as given, never added together: each
+  class's in delivered water (`component:unmet_delivered:<class>`), its total in production
+  (`component:unmet_production`). Transport and replays with one are refused.
   `basinledger.testing:SyntheticTown` stands in for SupplySystemBmi. Tests `tests/test_town_component.py`.
 
 ## 0.33.0 (2026-12-05)

@@ -566,8 +566,10 @@ class UtilityChain:
             raise ValueError(f"utility {self.name}: its component's classes ({sum(cday['classes'].values())} m3) and "
                              f"losses ({cday['loss']} m3) aren't its production ({w} m3)")
         self._cday = cday
+        # booked as given, never summed: each class's unmet demand is delivered water, the total is production (the
+        # class sum over the share losses and treatment keep, the component's own) [A]
         for n, v in cday.get("unmet", {}).items():
-            ledger.enter(k + (f"unmet:{n}" if n else "unmet"), v)
+            ledger.enter(k + (f"unmet_delivered:{n}" if n else "unmet_production"), v)
         for n, v in cday.get("customers", {}).items():
             ledger.enter(k + f"customers:{n}", v)
         for n, v in cday.get("means", {}).items():
