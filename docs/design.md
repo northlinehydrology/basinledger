@@ -1479,7 +1479,9 @@ still stops a leak of 0.01% of a channel's day; the channels' doubled rain was 4
 a leak read differently. Checked on the Rappahannock, WY1998-2003 (1,183 channels, 2,191 days, `channel_surface =
 "land"`, Muskingum with the routing fix): the worst channel-day was +2.83e-5 / -2.87e-5 of its gross, about 480
 roundoffs, a quarter of the tolerance; 1e-5 would have flagged a channel on 1,535 of the 2,191 days (never more than
-three a day). The network's day closed to 3.9e-7 of its gross at worst.
+three a day). The network's day closed to 3.9e-7 of its gross at worst. The full run, WY1998-2025 (28 years), has the
+same worst: 2.88e-5 of cha0237's gross 2,050 m3 on 2014-03-25 (0 m3 made, about 480 roundoffs), with no rain or
+evaporation on the channels.
 
 **On by default.** `[checks] channel_water = "stop"`: the day a channel doesn't close stops the run after booking the
 day, with a `ChannelWaterError` (an `AssertionError`, as the ledger's) naming the date, the run's day, how many
