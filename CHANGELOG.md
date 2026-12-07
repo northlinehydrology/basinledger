@@ -87,6 +87,12 @@
   class's in delivered water (`component:unmet_delivered:<class>`), its total in production
   (`component:unmet_production`). Transport and replays with one are refused.
   `basinledger.testing:SyntheticTown` stands in for SupplySystemBmi. Tests `tests/test_town_component.py`.
+- A constrained user's standalone pass (design 0028, B20; docs/design.md, Scenarios of water users): a user or a
+  system's component whose config says `mode = "constrained"` with no `model_totals` is run alone in free mode over
+  the run's own forcing at start-up, its withdrawal added up by whole record periods (`record_granularity`, default
+  month), and starts from its config with those `model_totals` (`users/<name>/constrained.<ext>`). Refused: a phased
+  user without totals, and a replay rerunning one. `SyntheticUser` and `SyntheticTown` take `mode` and
+  `model_totals`. Tests `tests/test_standalone_pass.py`.
 - A transfer from a well (design 0028, B9; docs/design.md, Operating rules): `[[transfers]] from = "well:<name>"`,
   a lake augmentation well into a reservoir's point source at the rate a rule sets (`lake_level`, B6); what it pumped
   (after MODFLOW 6's day) goes into `to` the next day, held overnight. Refused for now: with transport or salt, and

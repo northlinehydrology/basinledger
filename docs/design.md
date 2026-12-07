@@ -2827,6 +2827,17 @@ mode for a user it shares with the baseline differs from the baseline's is refus
 difference is never a change of mode. A user with no mode given (a component without `get_mode`, or one the case
 replays from the base's record) and a run from before modes were kept are taken as they are [A].
 
+**A constrained user's standalone pass** (design 0028, B20; Dec 6, 2026). In `constrained` mode a component scales
+its model's day by the record's period total over the model's own, and the model's comes from a run of the component
+alone on the study's weather. So a user (or a system's component, B3) whose config says `mode = "constrained"` and
+gives no `model_totals` is first run on its own at start-up, in free mode, from the run's start for the run's days,
+with the weather and constant inputs Basin Ledger sets on it and nothing else (no limit, restriction, in-record
+customers or delivered water, as waterledger-models' `standalone_totals`). Its withdrawal is added up by its record's
+periods (`record_granularity`: day, month or year [A: month]), whole periods only [A], and the config is written again
+with `model_totals` (`users/<name>/constrained.<ext>`; the free copy beside it, `standalone.<ext>`) for the user to
+start from. A run needs nothing precomputed, and one forcing drives both passes. Given `model_totals` are used as they
+are. A phased user without them is refused, and a replay doesn't run the pass: it needs the totals in the config [A].
+
 **What is compared.** Every case is the baseline with the changes, run from one warm-up through the same weather.
 Over the compared period, each case against the baseline:
 

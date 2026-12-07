@@ -963,6 +963,7 @@ class ReplayBasin(Basin):
                                         "it again from a record isn't built")
                 comp = load_component(u.component)
                 u = self._calibrated_user(u)
+                self._no_standalone_pass(u)
                 wu = WaterUser(u.name, comp, str(u.config) if u.config else None, variables=u.variables or None,
                                constituents=u.constituents, report=u.report or None)
                 wu.inputs = {}
@@ -999,6 +1000,7 @@ class ReplayBasin(Basin):
                                         "flow doesn't hold; running it again from a record isn't built")
                 comp = load_component(u.component)
                 u = self._calibrated_user(u)
+                self._no_standalone_pass(u)
                 wu = WaterUser(u.name, comp, str(u.config) if u.config else None, variables=u.variables or None,
                                constituents=u.constituents, report=u.report or None)
                 if "water_user_well_water__withdrawal_volume_flux" in wu.bmi.get_output_var_names():

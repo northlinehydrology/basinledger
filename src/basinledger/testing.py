@@ -64,6 +64,9 @@ class SyntheticUser(Bmi):
         self._dt = float(cfg.pop("time_step", 3600.0))
         self._intake = list(cfg.pop("intake_species", []))
         self._mode = str(cfg.pop("mode", "free"))  # design 0028's modes, only reported (B11)
+        # a constrained user's model totals by period (B20): kept, not used
+        self.model_totals = cfg.pop("model_totals", None)
+        cfg.pop("record_granularity", None)
         # what its source delivered yesterday, given back (B4): taken as an input and kept by day, nothing else
         self.delivered_seen: dict[int, float] = {}
         # its fields' soil (B6): taken as inputs and kept by day, nothing else
@@ -504,6 +507,9 @@ class SyntheticTown(SyntheticUser):
         if config_file:
             with open(config_file, "rb") as f:
                 cfg = tomllib.load(f)
+        self._mode = str(cfg.pop("mode", "free"))  # design 0028's modes and model totals (B11, B20): kept, not used
+        self.model_totals = cfg.pop("model_totals", None)
+        cfg.pop("record_granularity", None)
         unknown = set(cfg) - set(self.p)
         if unknown:
             raise ValueError(f"unknown parameters: {sorted(unknown)}")

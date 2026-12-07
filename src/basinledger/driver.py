@@ -33,6 +33,7 @@ through the saved days with the inputs it was given, so it continues exactly too
 
 from __future__ import annotations
 
+import calendar
 import contextlib
 import dataclasses
 import datetime as dt
@@ -925,6 +926,7 @@ class Basin:
         else:
             comp = load_component(u.component)
         u = self._calibrated_user(u)
+        u = dataclasses.replace(u, config=self._constrained_config(u, u.config))  # its standalone pass first (B20)
         wu = WaterUser(u.name, comp, str(u.config) if u.config else None,
                        variables=u.variables or None, constituents=u.constituents,
                        report=u.report or None)
@@ -2606,6 +2608,7 @@ class Basin:
                          forcing=C._user_forcing(self.cfg.path, self.cfg.path.parent,
                                                  {"name": name, "forcing": spec.get("forcing")}),
                          inputs=dict(spec.get("inputs", {})))
+        u = dataclasses.replace(u, config=self._constrained_config(u, u.config))  # its standalone pass first (B20)
         comp = load_component(u.component)
         wu = WaterUser(u.name, comp, str(u.config) if u.config else None, variables=u.variables or None)
         wu.inputs = self._forcing(u, comp)
@@ -3431,6 +3434,76 @@ class Basin:
                                  "or the other")
         return dataclasses.replace(u, config=calibrated_config(changes, u.config, self.folder / "users" / u.name,
                                                                f"user {u.name}"))
+
+    STANDALONE_DROPPED = ("model_totals", "customers_in_record", "missing")  # not in a standalone pass (B20)
+
+    def _constrained_config(self, u, config):
+        """A ``constrained`` user's model totals, from a standalone pass over the run's own forcing (design 0028,
+        decision 2; B20): a user (or a system's component) whose config says ``mode = "constrained"`` and gives no
+        ``model_totals`` is first run on its own in free mode, from the run's start for the run's days, with the
+        weather and constant inputs Basin Ledger sets on it and nothing else (no limit, restriction, customers or
+        delivered water), and its withdrawal added up by its record's periods (``record_granularity``: day, month or
+        year [A: month]). Only whole periods are kept [A]: a period the run covers in part would scale the record's
+        total against part of the model's. The config is written again with ``model_totals`` (the run's
+        ``users/<name>/constrained.<ext>``) and the user starts from it; any other config is as it is."""
+        if config is None:
+            return config
+        from .phases import _absolute, read_config, write_config
+        config = Path(config)
+        try:
+            cfg = read_config(config)
+        except ValueError:  # a config Basin Ledger can't read (not TOML, YAML or JSON) is the component's own
+            return config
+        if cfg.get("mode") != "constrained" or "model_totals" in cfg:
+            return config
+        if u.phases:
+            raise NotImplementedError(f"user {u.name}: a phased user in constrained mode without model_totals: its "
+                                      "standalone pass isn't built (each phase's config is its own)")
+        gran = cfg.get("record_granularity", "month")
+        width = {"day": 10, "month": 7, "year": 4}.get(gran)
+        if width is None:
+            raise ValueError(f"user {u.name}: record_granularity is day, month or year; got {gran!r}")
+        folder = self.folder / "users" / u.name.replace(":", "_")
+        folder.mkdir(parents=True, exist_ok=True)
+        free = {k: v for k, v in cfg.items() if k not in self.STANDALONE_DROPPED}
+        free["mode"] = "free"
+        _absolute(free, config.parent)
+        comp = load_component(u.component)
+        wu = WaterUser(u.name, comp, str(write_config(folder / "standalone", free, config)),
+                       variables=u.variables or None)
+        wu.inputs = self._forcing(u, comp)
+        totals, days = {}, {}
+        try:
+            for d in range(self.days):
+                key = (self.start + dt.timedelta(days=d)).isoformat()[:width]
+                totals[key] = totals.get(key, 0.0) + wu.advance_day(d).withdrawal
+                days[key] = days.get(key, 0) + 1
+        finally:
+            wu.finalize()
+
+        def length(key):
+            if width == 10:
+                return 1
+            if width == 4:
+                return 366 if calendar.isleap(int(key)) else 365
+            return calendar.monthrange(int(key[:4]), int(key[5:]))[1]
+        out = dict(cfg)
+        out["model_totals"] = {k: v for k, v in totals.items() if days[k] == length(k)}
+        _absolute(out, config.parent)
+        return write_config(folder / "constrained", out, config)
+
+    def _no_standalone_pass(self, u):
+        """A replay reruns a user from its config as given: a constrained one needs its model_totals there (B20)."""
+        if u.config is None:
+            return
+        from .phases import read_config
+        try:
+            cfg = read_config(Path(u.config))
+        except ValueError:
+            return
+        if cfg.get("mode") == "constrained" and "model_totals" not in cfg:
+            raise ValueError(f"replay: user {u.name} is constrained with no model_totals; a replay doesn't run its "
+                             "standalone pass (B20): give the recorded run's (its users/<name>/constrained file)")
 
     def _delivered_input(self, k: str, wu):
         """What its source delivered yesterday on a component that takes it (B4), from ``<k>delivered_back``."""
