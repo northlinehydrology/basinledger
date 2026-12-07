@@ -1,0 +1,48 @@
+name = "synthetic-grid"
+description = """The grid slot on Osu_1hru: a campus (the synthetic user, on a well of the synthetic aquifer) at the
+London bus of PyPSA's ac_dc_meshed example network, and a thermal plant (the synthetic plant, standing in for
+waterledger-models' ThermalPlantBmi) at its Frankfurt Gas generator, taking its water from Osu_1hru's channel and
+returning its blowdown, warmer, to it. For the engine's tests only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/synthetic-grid"
+
+[swatplus]
+project = "{swatplus_refdata}/Osu_1hru"
+places_of_use = [{name = "plant_intake", channel = "cha01"}]
+point_sources = [{name = "plant_outfall", channel = "cha01"}]
+
+[modflow6]
+builder = "model:build"
+model = "gwf"
+
+[recharge]
+package = "rch"
+map = "all:aqu001"
+area_check = false        # as basin.toml: the 10 ha aquifer over the whole grid
+
+[[wells]]
+name = "pw1"
+package = "wel"
+cell = [0, 20, 28]
+
+[grid]
+network = "grid/meshed.toml"
+basin_buses = ["Frankfurt"]
+without_water = ["Frankfurt Wind"]
+
+[[users]]
+name = "campus"
+component = "basinledger.testing:SyntheticUser"
+config = "user.toml"
+withdrawal = "well:pw1"
+return = "outfall:creek"
+bus = "London"
+
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticPlant"
+config = "grid/plant.toml"
+withdrawal = "swat:place_of_use:plant_intake"
+return = "swat:point_source:plant_outfall"
+generator = "Frankfurt Gas"

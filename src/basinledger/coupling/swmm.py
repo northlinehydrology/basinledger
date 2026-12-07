@@ -32,6 +32,9 @@ The config, one ``[[sites]]`` table per site::
                                                      #   each with its minimum depth, m
     # loads = {NO3 = "no3", TP = {constituent = "solp", share = 0.4}}   # SWMM pollutant -> SWAT+'s point source,
                                                      #   for a constituent no [transport] species carries
+    # loads = {TSS = ["sed", {constituent = "sil", share = 0.6}]}     # one pollutant as several constituents
+    # from = 2027-04-01                              # its land SWAT+'s until then, SWMM's from then (and SWMM's .inp
+                                                     #   starts that day)
 
 **Its mass and heat** (docs/design.md, A nested site's mass and heat). Each day each outfall on a
 ``swat:point_source:`` route adds its SWMM load of each mapped species to the point source's load, so SWAT+ carries it
@@ -82,15 +85,21 @@ it continues to the byte (``replay``); SWMM's hotstart file keeps 4-byte state a
 sites' footprints on one HRU must fit within its area.
 
 **Loads into SWAT+ without transport.** ``loads`` maps a SWMM pollutant to a constituent SWAT+ takes on a point source
-(``no3``, ``solp``), with the share of its mass that is the constituent [A]; each day that share of each outfall's load
-on a ``swat:point_source:`` route goes into SWAT+ with its water. Each outfall's load is paired with what went on and
-what didn't; each point source's constituent with the sites' loads on it, and with what SWAT+'s point source carried.
-It is for a constituent no ``[transport]`` species carries: where one does, ``species`` passes the site's mass with
-the transport's, and ``loads`` on that constituent is refused, so no point source's load is set twice.
+(``no3``, ``solp``; with swatplus-bmi 0.22.0 the rest of its record: ``sed`` and its size classes, ``orgn``, ``sedp``,
+``nh3``, ``no2``, ``chla``, ``cbod``, ``dox``), with the share of its mass that is the constituent [A], or to several as
+a list (TSS as sediment and its size classes); each day that share of each outfall's load on a ``swat:point_source:``
+route goes into SWAT+ with its water. Each outfall's load is paired with what went on and what didn't; each point
+source's constituent with the sites' loads on it, and with what SWAT+'s point source carried. Sediment is booked in
+each channel it reaches, its budget as SWAT+ reports it closing every day, never computed. It is for a constituent no
+``[transport]`` species carries: where one does, ``species`` passes the site's mass with the transport's, and ``loads``
+on that constituent is refused, so no point source's load is set twice.
 
-What isn't built yet (docs/design.md, "A nested site"): sites under a NextGen replay, sediment and organic N and P into
-SWAT+ (swatplus-bmi can't set them), SWMM's own aquifer under a coupled MODFLOW 6 (refused: one owner per process), and
-a modelled runoff temperature.
+**A dated handover** (``from``; docs/design.md, A dated handover of a site's land). The site's land is SWAT+'s until
+``from``, when the study's own scenario table (``hru_fr_update``) takes it out of the HRUs; the driver holds that drop
+to the footprint on the day, books the water SWAT+ held on the land, and starts SWMM, whose .inp starts that day.
+
+What isn't built yet (docs/design.md, "A nested site"): sites under a NextGen replay, SWMM's own aquifer under a
+coupled MODFLOW 6 (refused: one owner per process), and a modelled runoff temperature.
 """
 
 from __future__ import annotations
@@ -125,20 +134,32 @@ class SiteConfig:
     recharge_concentration: dict[str, float] = field(default_factory=dict)  # species -> kg m-3 in its recharge [A]
     temperature: list[float] | None = None  # the outfalls' water, C: 12 monthly values (one given is all months) [A]
     withdrawals: dict[str, float] = field(default_factory=dict)  # storage unit -> minimum depth (m) users draw to
-    loads: dict[str, tuple[str, float]] = field(default_factory=dict)   # pollutant -> (SWAT+ constituent, share)
+    # pollutant -> (SWAT+ constituent, share), or a list of them for a pollutant passed as several (TSS as sediment
+    # and its size classes)
+    loads: dict[str, tuple[str, float] | list[tuple[str, float]]] = field(default_factory=dict)
+    # ``from``: the day its land is handed from SWAT+ to SWMM and SWMM starts (docs/design.md, A dated handover of a
+    # site's land); None: the run's first day
+    start: dt.date | None = None
 
 
-# what swatplus-bmi sets on a point source (point_source_water_<x>__mass_flow_rate), besides its salt model's ions;
-# the rest of SWAT+'s recall record (recall.rec's columns) it doesn't
-POINT_SOURCE_LOADS = ("no3", "solp")
-RECALL_ONLY = ("sed", "orgn", "sedp", "nh3", "no2", "chla", "cbod", "dox", "san", "sil", "cla", "sag", "lag", "grv",
-               "temp")
+# what swatplus-bmi sets on a point source (point_source_water_<x>__mass_flow_rate, kg s-1), besides its salt model's
+# ions: nitrate and soluble P (0.18.0), and the rest of SWAT+'s recall record (0.22.0): sediment and its size classes,
+# organic N and P, ammonium, nitrite, chlorophyll a, CBOD and dissolved oxygen
+POINT_SOURCE_LOADS = ("no3", "solp", "sed", "orgn", "sedp", "nh3", "no2", "chla", "cbod", "dox",
+                      "san", "sil", "cla", "sag", "lag", "grv")
+SEDIMENT = ("sed", "san", "sil", "cla", "sag", "lag", "grv")   # sediment and its size classes
+SIZE_CLASSES = SEDIMENT[1:]
+# the swatplus-bmi release that first sets each
+LOADS_SINCE = {**{x: "0.18.0" for x in ("no3", "solp")}, **{x: "0.22.0" for x in POINT_SOURCE_LOADS[2:]}}
+# in the recall record, and not a load: SWAT+ 62.0.1 reads a point source's temperature but replaces a channel
+# inflow's with one from the air, so a set value would reach nothing (swatplus-bmi docs/design.md)
+RECALL_ONLY = ("temp",)
 
 
 def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     """A [[sites]] entry. ``resolve(base, p)`` turns a configured path into a full one (config._path)."""
     known = {"name", "inp", "outfalls", "flooding", "recharge_map", "area_rtol", "area_check", "footprint", "rain",
-             "rain_atol", "species", "recharge_concentration", "temperature", "withdrawals", "loads"}
+             "rain_atol", "species", "recharge_concentration", "temperature", "withdrawals", "loads", "from"}
     where = f"{path}: site {s.get('name')!r}"
     if set(s) - known:
         raise ValueError(f"{where}: unknown keys {sorted(set(s) - known)}")
@@ -180,38 +201,77 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     wd = s.get("withdrawals", {})
     if not isinstance(wd, dict) or not all(_number_at_least_0(v) for v in wd.values()):
         raise ValueError(f"{where}: withdrawals is a table of storage unit = its minimum depth (m), 0 or more")
+    start = s.get("from")
+    if start is not None:
+        try:
+            start = start if isinstance(start, dt.date) and not isinstance(start, dt.datetime) else \
+                dt.date.fromisoformat(start)
+        except (TypeError, ValueError):
+            raise ValueError(f"{where}: from is the day its land is handed to SWMM, a date (YYYY-MM-DD); got "
+                             f"{start!r}") from None
     return SiteConfig(s["name"], resolve(base, s["inp"]), dict(s["outfalls"]), s.get("flooding"),
                       resolve(base, s["recharge_map"]) if s.get("recharge_map") else None, rtol,
                       fp if fp in (None, "outside") else resolve(base, fp), dict(rain), float(atol),
                       dict(species), {k: float(v) for k, v in conc.items()}, temperature,
-                      {k: float(v) for k, v in wd.items()}, _loads(where, s.get("loads", {})))
+                      {k: float(v) for k, v in wd.items()}, _loads(where, s.get("loads", {})), start)
 
 
-def _loads(where: str, loads) -> dict[str, tuple[str, float]]:
+def _loads(where: str, loads) -> dict[str, tuple[str, float] | list[tuple[str, float]]]:
     """``loads``: SWMM pollutant -> "<constituent>" or {constituent, share}, the share of the pollutant's mass that is
-    SWAT+'s constituent (0 to 1, the whole by default) [A]. One pollutant per constituent."""
+    SWAT+'s constituent (0 to 1, the whole by default) [A]; or a list of them, for one pollutant passed as several
+    constituents (TSS as SWAT+'s sediment and its size classes). One pollutant per constituent; the size classes one
+    pollutant is passed as take no more than its mass (SWAT+ doesn't make them add up to ``sed``, so ``sed`` itself is
+    apart)."""
     if not isinstance(loads, dict):
         raise ValueError(f"{where}: loads is a table of SWMM pollutant = \"<SWAT+ constituent>\" or "
-                         "{constituent = ..., share = ...}")
+                         "{constituent = ..., share = ...}, or a list of them")
     out = {}
     for p, v in loads.items():
-        if isinstance(v, dict):
-            if set(v) - {"constituent", "share"} or "constituent" not in v:
-                raise ValueError(f"{where}: loads {p} = {{constituent = ..., share = ...}}; got {sorted(v)}")
-            x, share = v["constituent"], v.get("share", 1.0)
+        if isinstance(v, list):
+            if not v:
+                raise ValueError(f"{where}: loads {p} is an empty list; give each constituent it is passed as")
+            out[p] = [_one_load(where, p, w) for w in v]
+            if len({x for x, _ in out[p]}) != len(out[p]):
+                raise ValueError(f"{where}: loads {p} names a constituent twice: {[x for x, _ in out[p]]}")
+            classes = sum(share for x, share in out[p] if x in SIZE_CLASSES)
+            if classes > 1.0 + 1e-12:
+                raise ValueError(f"{where}: loads {p}: its size classes' shares add up to {classes:g}, more than its "
+                                 "mass; each class is a part of the pollutant's mass, so together at most 1")
         else:
-            x, share = v, 1.0
-        if not isinstance(x, str) or not x:
-            raise ValueError(f"{where}: loads {p}: a SWAT+ constituent's name ({', '.join(POINT_SOURCE_LOADS)})")
-        if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0.0 < share <= 1.0:
-            raise ValueError(f"{where}: loads {p}: share is the part of the pollutant's mass that is {x}, above 0 and "
-                             f"at most 1; got {share!r}")
-        out[p] = (x, float(share))
+            out[p] = _one_load(where, p, v)
     seen: dict[str, str] = {}
-    for p, (x, _) in out.items():
+    for p, x, _, _ in load_pairs(out):
         if x in seen:
             raise ValueError(f"{where}: loads {seen[x]} and {p} both go to {x}: one SWMM pollutant per constituent")
         seen[x] = p
+    return out
+
+
+def _one_load(where: str, p: str, v) -> tuple[str, float]:
+    if isinstance(v, dict):
+        if set(v) - {"constituent", "share"} or "constituent" not in v:
+            raise ValueError(f"{where}: loads {p} = {{constituent = ..., share = ...}}; got {sorted(v)}")
+        x, share = v["constituent"], v.get("share", 1.0)
+    else:
+        x, share = v, 1.0
+    if not isinstance(x, str) or not x:
+        raise ValueError(f"{where}: loads {p}: a SWAT+ constituent's name ({', '.join(POINT_SOURCE_LOADS)})")
+    if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0.0 < share <= 1.0:
+        raise ValueError(f"{where}: loads {p}: share is the part of the pollutant's mass that is {x}, above 0 and "
+                         f"at most 1; got {share!r}")
+    return x, float(share)
+
+
+def load_pairs(loads: dict) -> list[tuple[str, str, float, str]]:
+    """Each (pollutant, constituent, share, account stem) of a site's ``loads``. The stem names the ledger's accounts
+    under the outfall: ``<pollutant>:`` for a pollutant passed as one constituent, ``<pollutant>:<constituent>:`` for
+    one in a list."""
+    out = []
+    for p, v in loads.items():
+        if isinstance(v, list):
+            out += [(p, x, share, f"{p}:{x}:") for x, share in v]
+        else:
+            out.append((p, v[0], v[1], f"{p}:"))
     return out
 
 
@@ -386,6 +446,7 @@ class SwmmSite(SiteMaps):
             raise
         self.map: AreaMap | None = None
         self.depth0 = self._depths()
+        self.storage0 = self._storage()   # its initial state's water (a dated handover books it: SWMM's start)
         self._prev = self._cumulative_residuals()
         self.inflows_set: list[dict[int, float]] = []   # each day's node inflow rates as set, for a restart's replay
         self.withdrawals_set: list[dict[int, float]] = []  # each day's storage withdrawal rates as set, the same
@@ -436,6 +497,10 @@ class SwmmSite(SiteMaps):
     def _check(self, start: dt.date, days: int):
         b, cfg = self.bmi, self.cfg
         begin = dt.datetime.combine(start, dt.time())
+        if b.start_datetime != begin and cfg.start is not None:
+            raise ValueError(f"site {cfg.name}: SWMM starts {b.start_datetime}; its land is handed over {begin} (from) "
+                             "and SWMM's model is the site from then: START_DATE and START_TIME must be that day at "
+                             "00:00")
         if b.start_datetime != begin:
             raise ValueError(f"site {cfg.name}: SWMM starts {b.start_datetime}; the run starts {begin} (START_DATE "
                              "and START_TIME must be the run's first day at 00:00)")
@@ -579,7 +644,7 @@ class SwmmSite(SiteMaps):
                 "nodes": self.nodes, "inflow_index": self.inflow_index, "area": self._area(),
                 "_sub_gage": self._sub_gage, "routing_step": self.routing_step, "variable_step": self.variable_step,
                 "own_inflows": self.own_inflows, "ponding": self.ponding, "units_exact": self.units_exact,
-                "depth0": self.depth0, "rain_gages": sorted(self.rain)}
+                "depth0": self.depth0, "rain_gages": sorted(self.rain), "storage0": self.storage0}
 
     def _storage(self) -> float:
         return sum(self._sum(v) for v in ("drainage_system_water__stored_volume", "land_surface_water__stored_volume",

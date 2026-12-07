@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.32.0).** Built and tested:
+**Status: early (0.33.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -151,9 +151,21 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   a utility's outfall), booked as SWMM took it with what its ramp left on the way at midnight; users draw from the
   storage units it lists (`withdrawals`, each down to a minimum depth; epaswmm-bmi 0.3.0), and rules read its
   outfalls, flooding and storage depths. Several sites run in one basin, each in a worker process of its own, and
-  a site's nitrate and soluble phosphorus go into SWAT+'s point sources without transport too (`loads`). CSDMS's
+  a site's nitrate and soluble phosphorus go into SWAT+'s point sources without transport too (`loads`), and, with
+  swatplus-bmi 0.22.0, the rest of the point source's record: sediment and its size classes, organic N and P,
+  ammonium, nitrite, chlorophyll a, CBOD and dissolved oxygen, one SWMM pollutant as several (TSS as sediment and its
+  size classes), and the sediment's channel closing its budget as SWAT+ reports it (in, the bank's erosion, deposition,
+  out, seepage, storage) every day. A site's land can be handed over on a date (`from`): SWAT+'s until then,
+  the study's own scenario table taking it out of the HRUs that morning, held to the footprint on the day, the water
+  SWAT+ held on it booked, and SWMM run from then (swatplus-bmi 0.22.0; docs/design.md, A dated handover of a site's
+  land). CSDMS's
   BMI conformance tests (bmi-tester) run on the Python components Basin Ledger couples: the synthetic user,
   `CoolingWaterBmi` and `SwmmBmi`;
+- the grid slot (`[grid]`, `basinledger[grid]`; docs/power-and-grid.md, round P3; released in 0.33.0): a PyPSA network
+  through pypsa-bmi, dispatched a day at a time between the users who use its electricity (a campus at a bus) and the
+  plants that make it (a plant user at a generator: waterledger-models' `GasPlantBmi` or `ThermalPlantBmi`). The
+  network's energy balance, each plant's fuel and heat and each user's electricity close every day and tie to the
+  water each plant takes, evaporates and returns; fuel and CO2 by carrier and by generator; restarts to the byte;
 - any of these models alone or with the others, the surface model optional (`[run] start` and `days` give the
   run's clock without one): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone (their weather
   from a `[forcing]` place). A study can be
@@ -174,6 +186,7 @@ Examples:
 - **synthetic:** SWAT+'s Osu_1hru with small MODFLOW 6 models, for the tests; `site.toml` adds a small SWMM campus;
   `groundwater.toml`, `site_alone.toml`, `site_groundwater.toml`, `site_user.toml` (a user returning into the
   campus's drainage, and a rule reading the campus), `campuses.toml` (two campuses on one channel) and `users_alone.toml` run without a surface model;
+  `campus_handover.toml` hands a campus's land from SWAT+ to SWMM mid-run and passes its sediment;
 - **[Plaster Creek](examples/plaster-creek/), Michigan:** the worked example below;
 - **[Michigan cold-stream screen](examples/michigan-cold-streams/):** a script that scores Michigan's gaged basins for
   a cold-stream study from public data. A worked example on the Dowagiac River, a groundwater-fed trout stream in
@@ -182,12 +195,12 @@ Examples:
 Still to come ([docs/design.md](docs/design.md)):
 
 - SWAT+ built on the NextGen hydrofabric, for water quality on the same catchments;
-- power and the grid: PyPSA dispatch through a pypsa-bmi wrapper, thermal plants as water users, and a grid slot
-  linking campuses' electricity to plants' water (proposed: [docs/power-and-grid.md](docs/power-and-grid.md));
+- power and the grid, after the grid slot: derating plants from reach flow and temperature (P4), plants outside
+  the basin booked to `offsite:`, water-aware dispatch ([docs/power-and-grid.md](docs/power-and-grid.md));
 - AORC forcing;
 - USGS groundwater levels as observations;
-- a placed footprint's land converted on its online date (it is in place from the run's first day: needs an HRU's
-  routing share settable through swatplus-bmi);
+- a placed footprint's land converted on its online date (a `[[sites]]` entry can hand its land over on a date now;
+  `basinledger place` still puts it in place from the run's first day);
 - for nested SWMM sites: sites under a NextGen replay, a site's outfall into another site's node, SWMM's own aquifer linked to MODFLOW 6, the outfalls' runoff temperature modelled rather than stated (designed: docs/design.md, A nested site's mass and heat), and pond seepage at SWMM's own pond concentration.
 
 ## How it works
@@ -261,7 +274,8 @@ The extras:
 
 - **`users`:** the water-user models from `waterledger-models` (`CoolingWaterBmi`);
 - **`nextgen`:** netCDF4, for reading NextGen runs;
-- **`gis`:** shapely, for building SFR's reaches from channel lines (`coupling/sfr.py`).
+- **`gis`:** shapely, for building SFR's reaches from channel lines (`coupling/sfr.py`);
+- **`grid`:** pypsa-bmi (0.1.2 or later), for the grid slot (`[grid]`): a PyPSA network dispatched a day at a time.
 
 Elsewhere (macOS 14 or older, an Intel Mac, Linux on ARM or with an older glibc), pip installs the packages without
 the models, and they come separately, once:
@@ -502,6 +516,7 @@ and returns that share the next day. See [docs/design.md](docs/design.md#water-u
 | Nitrate and phosphorus across links | with SWAT+ two-way, mass closes every day with decay and with sorption; a land source (septic) held until its HRU recharges, then entering whole with the recharge; the sorbed store's change is the ledger's sorbed release; each link's mass as sent and received, every day: recharge is SWAT+'s leached mass (and, for nitrate, its own aquifer recharge mass), placed on the cells its water goes to in the same shares; a gain's mass arrives in the channel; a loss takes the channel's own concentration and its mass reaches the aquifer; the soil link's mass is what left the cells; SWAT+'s aquifers send no nitrate or P; the steady start matches the transport model's own long run; restarts bit for bit |
 | Conservation across links | recharge keeps the surface model's volume; a channel never loses more than it carries; water from outside and the release from storage booked; wrong coupling settings refused at start-up |
 | The whole basin | SWAT+'s land, channel and lake budgets, the links and MODFLOW 6's close together over a run |
+| The grid slot | the network's energy balance closes every day; the users' electricity is the grid's added load; a plant's dispatch is what it made plus what it couldn't; its fuel closes on its heat, its latent heat on the water it evaporated and its sensible heat on its return's; a campus's load is served or shed MWh for MWh; derating reaches the grid a day late; fuel by generator sums to the carriers'; restarts to the byte with storage and unit commitment |
 | Capture | a well's pumping equals the extra release from storage, the water the streams lose and the extra boundary inflow, every day |
 | Depletion | MODFLOW 6 through the coupling within 2% of Glover and Balmer (1954) for a well beside a straight river |
 | Stream temperature | each reach's heat balance closes, and the reaches' heat in the ledger every day; a return mixes at its own temperature, and returned water with none stated enters at the ground's temperature; a temperature, heat or input that isn't a finite number stops the day, naming the reach; during the run equals the after-run module to the printed files' rounding; a rule runs a user dry the day after its reach is warmer than stated; restarts carry it |

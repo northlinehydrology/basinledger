@@ -1,6 +1,8 @@
 # Power and the grid: PyPSA, thermal plants and the water models (proposed Dec 3, 2026)
 
-Status: proposed. Nothing here is built. Decisions are marked **[decide]**; assumptions are marked [A].
+Status: round P3, the grid slot, built (Dec 5, 2026; "3. Basin Ledger: a grid slot", As built), released in 0.33.0. T1 is
+released in 0.30.0, P1 is `pypsa-bmi` 0.1.1, and P2 (`ThermalPlantBmi`) waits on the model 1.18 runs. P4 to P6 are
+proposed. Decisions are marked **[decide]**; assumptions are marked [A].
 
 ## The aim
 
@@ -230,6 +232,128 @@ what a pipeline cap limits.
 
 So the renewable profiles are rebuilt for the study's years, and background load is matched to them **[check how]**.
 
+### As built (round P3, Dec 5, 2026, `grid-slot`)
+
+Basin Ledger stays the coupler (Andrew, Dec 5, 2026): it maps, orders the steps, routes the water, and books and
+checks the ledger. Plant physics (heat rates, rejected heat and its split into evaporation and return, derates, NOx
+water) is the plant user components' (`GasPlantBmi`, `ThermalPlantBmi`), and the grid's is PyPSA's through
+`pypsa-bmi`. The ties below only convert units to check what the components report; they change no number.
+
+**Install.** `basinledger[grid]` adds `pypsa-bmi>=0.1.2` (and PyPSA, linopy, HiGHS); 0.1.2's `get_state` and
+`set_state` carry restarts, so pypsa-bmi 0.1.2 is released before the Basin Ledger release that has the slot. Without the extra a `[grid]` is
+refused naming it. Without a `[grid]` every run is as before: the reference runs are identical to the byte.
+
+**Config** (`grid.py`, `config.py`):
+
+```toml
+[grid]
+network = "grid/meshed.toml"        # pypsa-bmi's config (window_hours = 24) or a network file
+basin_buses = ["Frankfurt"]         # required: the buses inside the basin (an empty list if none is)
+without_water = ["Frankfurt Wind"]  # basin generators that use no water [A]
+
+[[users]]                           # a demand user: its hourly electricity is load at its bus
+bus = "London"
+[[users]]                           # a plant user: its generation is the grid's dispatch of its generator
+generator = "Frankfurt Gas"
+```
+
+**Maps, checked at start-up** (each refusal names what's wrong; `basinledger check` lists them all):
+- the network starts on the run's first day at 00:00, covers the run, and keeps 24 hours a window;
+- a demand user's bus exists and the user reports electricity; a user reporting electricity with no bus or
+  generator is refused, so no electricity leaves the grid's books;
+- a plant user's generator exists, is mapped once, sits at a basin bus, and the component takes a dispatch and
+  reports what it made and the fuel it burned; it steps an hour or a whole fraction of one;
+- every generator at a basin bus is mapped to a plant user or listed in `without_water`, and nothing listed there is
+  mapped.
+
+**One plant interface for both plant models.** Required: the dispatch input (`power_plant__electric_power`,
+ThermalPlantBmi's, or `power_plant__electric_power_demand`, GasPlantBmi's), `power_plant__electric_power_output`
+and `water_user__fuel_power`. Optional: what it couldn't make (`..._curtailed_...`, `..._derated_...`,
+`power_plant__unserved_electric_power`), `power_plant__available_capacity_fraction`, the split of its rejected heat
+(sensible, latent, to air, stack; all or none), its evaporation and an intake temperature. A plant's
+`water_user__electric_power` is its auxiliary load, served from its own output, booked as `user:<p>:MWh` and not as
+grid load. Any name maps under the user's `variables`.
+
+**The day** (`Basin._day_users`, the driver's one change to the day's order): demand users first, their hourly
+electricity kept (`WaterUser.track`); the grid's window with that at their buses and each plant's availability; the
+plants with their generation set hour by hour from the dispatch; then the rest of the day as before; at its end,
+once each intake's share is known, the plants' electricity, fuel and heat booked (`GridSlot.close_day`). The
+driver's step changed in two lines, so later changes to the day's order rebase cleanly.
+
+**The ledger.** MWh each day, thermal MWh for fuel and heat:
+- `grid:supply` = `grid:generation` + `grid:unserved` + `grid:storage:discharging` = `grid:load:network` +
+  `grid:load:users` + `grid:losses` + `grid:storage:charging`, to 1e-6 (the solver's);
+- `grid:generation` = `grid:generation:basin` + `:outside`;
+- `grid:load:users` = each demand user's `heat:<u>:electricity` (its own MWh);
+- `grid:plant:<p>:generation` (dispatched) = `heat:<p>:electricity` (made) + `grid:plant:<p>:curtailed`, `:derated`,
+  `:unserved` (what the plant couldn't make) + `:water_short` (what its intake's water couldn't carry); their sum over
+  plants is `grid:not_made`, and `grid:generation` = the electricity made by carrier +
+  `grid:not_made`;
+- `heat:<p>:fuel` = electricity + `sensible_to_water` + `latent_to_water` + `to_air` + `stack`, or + `unsplit` (fuel
+  less electricity) for a plant that doesn't split it (GasPlantBmi); a demand user's `heat:<u>:electricity` = its
+  sensible + latent + to air, or `unsplit` (all of it leaves as heat [A]);
+- the ties to the water: `latent_to_water` = the evaporated volume × 1000 × L(T), within L's range over 0 to 40 C
+  (`latent_of_evaporation`, `latent_bound`) [A]; `sensible_to_water` = 1000 × 4186 × the return's heat above its
+  intake (`sensible_of_return`), the same water and temperature the return route books as `route:<r>:heat_m3C`; a
+  component holding water (a pond) keeps the rest (`sensible_to_storage`), reported, not checked [A];
+- fuel by carrier: `grid:fuel:<c>` = `grid:electricity:<c>` + `grid:rejected:<c>`, and `grid:co2:<c>` = fuel × the
+  carrier's `co2_emissions` where it has one. A mapped plant's fuel is its own (booked once: the network's efficiency
+  isn't used for it); any other generator's is its dispatch over the network's efficiency, plain accounting on the
+  network's own heating-value basis [A]. `outputs/grid_generators.csv` gives each generator's day (dispatched,
+  electricity, fuel in MWh and MMBtu, CO2), for a study to route fuel to pipelines and supply basins.
+
+The plant's water books on its routes as any user's: its withdrawal on its intake route, its return, with its heat,
+on its return route (held overnight and scaled by the share delivered on a SWAT+ intake).
+
+**Restarts** carry the network's hours PyPSA reads before the next window (storage state of charge, unit status and
+dispatch, as many hours as the longest minimum up or down time), the plants' hourly dispatch (to replay them to the
+pause) and their availability, and each generator's days. The network's part is pypsa-bmi's own `get_state` and
+`set_state` (pypsa-bmi 0.1.2; `grid_network.json` in the saved folder), which refuses a state of another network or
+config; Basin Ledger doesn't reach into the wrapper.
+
+**Choices made where the note left them open or said [decide]:**
+- `basin_buses` names the basin's buses (required); a generator there with no water use is listed in
+  `without_water` [A], not guessed from its carrier.
+- A plant's availability for day d is its own `available` output hour by hour on day d − 1; 1 on the first day and
+  for a plant that reports none. P4 derates it from the reach in `GridSlot.availability`.
+- What a plant couldn't make of a dispatch the grid set a day earlier is booked as its own account, not re-solved
+  (the lag is explicit): `grid:not_made`, and the summary's `not_made_MWh`.
+- A plant whose intake falls short (a SWAT+ intake, a water system, a site's pond) has its whole day scaled by the
+  share delivered, its electricity, fuel and heat with its water, as any user's day is (`_user_share`), through its
+  own outputs (Dec 5, 2026: "mass and energy balance is king"). The rest of its dispatch is booked as
+  `grid:plant:<p>:water_short`, part of `grid:not_made`, so the grid's generation closes on what was made. Scaling
+  was chosen over asking the component again with a water limit: the share is known only after the surface model's
+  day, and running a plant's day twice would need its state rewound, which not every component offers. The plants'
+  booking waits for the day's end (`GridSlot.close_day`) for it. The summary lists the days
+  (`plants_short_of_water_days`). P4 limits the plant by yesterday's reach flow before the day.
+- A run without its users (`users=False`) leaves the grid out, with a note: its links are all through users.
+- Plants outside the basin are booked with their fuel at the network's efficiency; their water at tier-1 factors to
+  `offsite:` (open, below) isn't built.
+- `[grid]` with `[replay]`, or with MODFLOW 6 at its own steps and a restart, is refused.
+
+**Predicted before the build, and checked** (`tests/test_grid.py`):
+- a campus's load raises generation plus unserved energy by exactly its MWh each day on a lossless network with no
+  storage (held to 1e-6);
+- a plant derated on day 8 is dispatched in full that day and books what it couldn't make; from day 9 its dispatch
+  stays within its availability, the shortfall goes to other plants or unserved energy, and nothing more is left
+  unmade (held);
+- fuel for an unmapped generator is its dispatch over its efficiency, and for a mapped one the plant's own (held,
+  with GasPlantBmi stepped alone through the same hours giving the same fuel and water).
+
+**Example.** `examples/synthetic/grid_alone.toml` (no hydrologic model) and `grid.toml` (on Osu_1hru, the plant
+taking from its channel and returning its blowdown to it): PyPSA's `ac_dc_meshed` example network, its capacities
+fixed and its 10 hours tiled to 60 days from 2010-01-01 (`grid/build_network.py`, written to `grid/meshed.nc`), a
+campus at London and a plant (`SyntheticPlant`, a stand-in with ThermalPlantBmi's names) at Frankfurt Gas.
+
+**Tests** (`tests/test_grid.py`): the energy balance and every tie each day; the campus's load served or shed;
+derating a day late; the plant's water on its routes, alone and on SWAT+; fuel and CO2 by generator and carrier;
+the latent tie stopping a plant that reports twice its latent heat; restarts to the byte with storage
+(`storage_hvdc`) and with unit commitment, and on SWAT+; each refusal; on-site gas as the released `GasPlantBmi` at
+the campus's bus; `ThermalPlantBmi` where it is installed (it passes against the `thermal-plant-user` branch).
+
+**Not built:** P4's derating from reach flow and temperature (only its hook), plants outside the basin booked to
+`offsite:`, water-aware dispatch, gas networks and pipeline limits.
+
 ## With each water model
 
 | Model | What links to power | Route or port |
@@ -294,8 +418,9 @@ water-energy literature) is reviewed in `prior-art.md` before any claim of novel
   - PyPSA-USA v1.0.0 (MIT) also offers ReEDS zonal networks (`reeds`) for capacity expansion.
   - Its generators are real EIA plants from PUDL.
 - **Tests and examples** in this repository use PyPSA's public example networks and a synthetic basin.
-- **Real networks and their results stay in study repositories.** Public outputs from a study report by reach, basin
-  or balancing authority, and don't name plants.
+- **Real networks and their results stay in study repositories.** Public outputs from a study may name public plants
+  (Andrew, Dec 4-5, 2026: anything public is fine). Critical energy infrastructure information (CEII) and anything
+  under a nondisclosure agreement stay out.
 
 ## Rounds
 
@@ -304,7 +429,7 @@ water-energy literature) is reviewed in `prior-art.md` before any claim of novel
 | T1 | stream temperature in the day: swatplus-bmi's three HRU outputs, the daily stepper, the parity test, temperature for rules | swatplus-bmi, Basin Ledger |
 | P1 | `pypsa-bmi` 0.1: the wrapper, energy-balance tests, bmi-tester, CI, an example | new repo |
 | P2 | the thermal plant water user: an energy balance that closes each step, with factors matched to the tier-1 grid component | waterledger-models |
-| P3 | the grid slot: maps, two-pass users, the `grid:` and `heat:` accounts and their ties | Basin Ledger |
+| P3 | the grid slot: maps, two-pass users, the `grid:` and `heat:` accounts and their ties (released in 0.33.0, Dec 5, 2026) | Basin Ledger |
 | P4 | derating from reach temperature and flow, with a one-day lag | Basin Ledger |
 | P5 | the first study: the Rappahannock in PJM, on a `tamu` build clustered around it | study repo |
 | P6 | water-aware dispatch, then joint optimization | wrapper option, then study |
