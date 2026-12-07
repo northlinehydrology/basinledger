@@ -21,6 +21,22 @@
   ring of cells on `[recharge.delay]`'s store, each cell's recharge checked every day to go whole to one side of the
   seam, and with the ring switched to UZF from the cells file and the model's UZF package alone (a tau map may cover
   UZF's cells, unused there). The synthetic example's `build_uzf` and `write_uzf_cells` take the cells one by one.
+- The percolation's mass through the unsaturated zone (docs/design.md, "Mass through the unsaturated zone: UZT, and
+  the delay's store"; asked Dec 7, 2026, for the Dowagiac study's nitrate; `coupling/uzt.py`): `[recharge.uzf]` and
+  `[recharge.delay]` now take `[transport]`. On UZF's cells each day's concentration of SWAT+'s recharge (its leached
+  mass over its percolation, or the stated concentration) is set as UZT's infiltration concentration, so MODFLOW 6's
+  UZT carries the mass down UZF's waves to the water table; each species' transport model needs a UZT package on the
+  UZF package (`uzt` names it, `uzt` by default). On the delay's cells each species' mass goes through a store of its
+  own beside the water's, emptied at the same rate, so the store is well mixed [A]; the recharge package's entries
+  take the concentration of all their water. Booked as `transport:<sp>:recharge:to_uzt`, `:to_rch`,
+  `transport:<sp>:uzt:applied`, `:to_water_table`, `:storage_change`, `:rejected`, `:residual`, `:in_storage` and
+  `transport:<sp>:recharge:delay:released`, `:store_change`, `:in_store`; UZT's budget closes every day within
+  `closure_rtol`, and `recharge:received` is the recharge package's and UZT's mass together. The summary gives each
+  species' `recharge_uzt` and `recharge_delay`'s `mass`. Restarts carry UZT's concentrations (rows of the transport
+  model's solution) and the mass stores, bit for bit. Refused at start-up: no UZT of that name, one on another flow
+  package, a feature count not UZF's, a mover, a model not in meters; and `[salt]` with UZF or the delay, a replay with
+  the delay and transport, and the transport's steady start with either. UZT has no sorption or decay, so soluble
+  phosphorus is conservative above the water table [A]. The synthetic example `uzt.toml` (`build_uzf`'s `transport`).
 
 ## 0.33.0 (2026-12-05)
 

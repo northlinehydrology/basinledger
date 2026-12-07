@@ -1018,10 +1018,12 @@ unsaturated zone below the soil profile".
   started with), and a restart carries on bit for bit. A restart from a warm-up run without the delay, or the other
   way round, is refused: the water in transit would appear or vanish.
 - **Default off.** Without `[recharge.delay]` the link is as before, to the byte (every golden reference unchanged).
-- **Water only.** With `[transport]` or `[salt]` the delay is refused: the recharge's mass would reach MODFLOW 6 with
-  water it didn't leave the soil with. A solute's travel time through the unsaturated zone is not the water's: a
-  pressure signal crosses in weeks to months, dissolved nitrate moves with the water itself, about water content x
-  thickness / recharge (decades at 10 m and 100 mm a year). It is its own design, for the nitrogen stage.
+- **Mass in a store of its own** (since Dec 7, 2026; "Mass through the unsaturated zone" below). With
+  `[transport]`, each species' recharge mass goes through a store beside the water's, emptied at the same rate, so
+  the store is well mixed [A]. That is fair where the unsaturated zone is thin, as the Dowagiac uses it (under 3 m). A
+  solute's travel time through a thick one is not the water's: a pressure signal crosses in weeks to months,
+  dissolved nitrate moves with the water itself, about water content x thickness / recharge (decades at 10 m and 100
+  mm a year), which is what UZF with UZT is for. `[salt]` with the delay stays refused.
 - **Starting.** The store starts empty, so a cold start's first months take less recharge than SWAT+ sends; a warm-up
   of a few tau (or a year) fills it. A restart from a warm-up run with the delay carries the store over.
 
@@ -4323,8 +4325,9 @@ closure_rtol = 1e-6                # optional: UZF's own budget, held to this sh
 - **One land entry per node, and every land entry on the recharge map.** Basin Ledger sets every land cell's
   infiltration; a land cell SWAT+'s map doesn't reach would get none.
 - **Transient throughout.** UZF's waves start at the first transient period, and a steady period resets them.
-- **Not built yet, refused by name:** UZF with `[transport]` or `[salt]` (UZT, next), with `[replay]`, at MODFLOW 6's
-  own steps, and with several groundwater models coupled.
+- **Not built yet, refused by name:** UZF with `[salt]`, with `[replay]`, at MODFLOW 6's own steps, and with several
+  groundwater models coupled. With `[transport]`, UZT carries the mass (since Dec 7, 2026; "Mass through the
+  unsaturated zone" below).
 
 ### The ledger
 
