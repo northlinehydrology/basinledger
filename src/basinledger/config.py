@@ -256,6 +256,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     temperature = [9, 9, 10, 12, 15, 18, 20, 21, 19, 16, 13, 10]   # optional: the plant's outflow, C (or one value),
                                         #   for an outfall to a SWAT+ point source; with stream temperature, state
                                         #   it: unstated, it takes the ground's [A]
+    # component = "pkg.module:Town"    or the town's own demand, losses and returns from a component (chain.py, B3):
+    #   config, forcing, inputs, variables as a user's; ground_to = "ground:<name>", land_to = "land:<name>";
+    #   customers_in_record = true (or a list of users): in-record users' water set on the component
     # infiltration = [12 monthly m3 s-1]   inflow and infiltration into the sewer: a constant, 12 monthly values or
     #                                   a dated CSV (date,m3_s, held to the next date)
     effluent = {chloride = 0.1}         # with transport, kg m-3: the plant's outflow, and septic_effluent, what septic

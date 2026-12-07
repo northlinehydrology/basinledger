@@ -53,6 +53,14 @@
 - A package's well entries set in one call (design 0028, B12): the router reads each WEL package's nodes once a day,
   writes its `Q` once (`Modflow6.set_wells`, `Models.set_wells`) and reads its simulated flows once, so a day costs
   the entries rather than their square; runs unchanged to the bit. Tests `tests/test_wells_at_once.py`.
+- A water system's demand from a component (design 0028, B3; docs/design.md, Water systems with customers):
+  `[[utilities]] component` (with `config`, `forcing`, `inputs`, `variables`) steps a town's component each day
+  before the systems plan; its classes, losses and returns by destination (sewer to the plant, ground to `ground_to`,
+  land to `land_to`, the rest consumed) are the system's day, scaled by the share its sources delivered, while the
+  chain keeps sources, users, sales, reuse, the hold and the routes. Users on its tap are asked at its loss share.
+  A restriction's outdoor cut sets its `water_user_outdoor_water__restriction_fraction`; `customers_in_record` gives
+  it the in-record users' withdrawal and return. Transport and replays with one are refused.
+  `basinledger.testing:SyntheticTown` stands in for SupplySystemBmi. Tests `tests/test_town_component.py`.
 
 ## 0.33.0 (2026-12-05)
 

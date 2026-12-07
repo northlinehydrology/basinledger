@@ -917,6 +917,10 @@ class ReplayBasin(Basin):
         # the water systems: their water again from the routes' recorded lines (chain.py is accounting), and their
         # mass from the replay's concentrations
         self.utilities = ordered({u["name"]: UtilityChain.from_config(u, cfg.path.parent) for u in cfg.utilities})
+        with_component = sorted(n for n, c in self.utilities.items() if c.component is not None)
+        if with_component:
+            raise ReplayRefused(f"replay: utilities {with_component} take their demand from a component; replaying "
+                                "one isn't built")
         held = (saved or {}).get("utilities_held") or {}
         for chain in self.utilities.values():
             chain.declare(L, rtol=FLOAT32)

@@ -414,3 +414,100 @@ class StubLagoon(SyntheticUser):
         v["water_user_water__ground_return_volume_flux"][0] = seep
         v["water_user_water__volume"][0] = v1
         self._t += dt
+
+
+class SyntheticTown(SyntheticUser):
+    """A stand-in for a town's supply system (design 0028's SupplySystemBmi, until it lands, with its variable names;
+    B3): it steps a day; indoor use is flat, outdoor use rises with the day's air temperature above a base and is cut
+    by a restriction's outdoor share; distribution losses are a share of production. Indoor water goes to the sewer
+    and, for the share on septic, to the ground; half the losses leak to the ground and the rest are unaccounted;
+    outdoor water goes partly to the land (lawns) and the rest is consumed. With the in-record users' water set
+    (``water_user_customer_water__withdrawal_volume_flux``), its production is the record less theirs, its indoor
+    class giving up their part (``from_indoor``) as far as it can (the rest ``uncovered``). Its numbers mean nothing
+    physically; they only exercise the coupling.
+
+    Config (TOML, all optional):
+        indoor = 0.002                  # m3 s-1
+        outdoor_per_degree = 0.0001     # m3 s-1 per degC above base_temperature
+        base_temperature = 15.0
+        loss_share = 0.1                # of production
+        septic = 0.0                    # of indoor, to the ground
+        leaks = 0.0                     # of the losses, to the ground
+        to_land = 0.0                   # of outdoor, to the land
+        record = 0.0                    # m3 s-1, the town's record with its in-record customers (0: none)
+    """
+    _name = "Basin Ledger synthetic town"
+    CLASSES = ("indoor", "outdoor")
+
+    def __init__(self):
+        super().__init__()
+        w = "water_user_water__"
+        self._outputs = {f"{w}withdrawal_volume_flux": "m3 s-1", f"{w}gain_volume_flux": "m3 s-1",
+                         f"{w}consumption_volume_flux": "m3 s-1", f"{w}return_volume_flux": "m3 s-1",
+                         f"{w}sewer_return_volume_flux": "m3 s-1", f"{w}ground_return_volume_flux": "m3 s-1",
+                         f"{w}land_return_volume_flux": "m3 s-1", f"{w}unmet_demand_volume_flux": "m3 s-1",
+                         f"{w}day_over_mean_ratio": "1", "water_user_loss_water__volume_flux": "m3 s-1",
+                         "water_user_customer_water__from_indoor_volume_flux": "m3 s-1",
+                         "water_user_customer_water__uncovered_volume_flux": "m3 s-1"}
+        for c in self.CLASSES:
+            self._outputs[f"water_user_{c}_water__volume_flux"] = "m3 s-1"
+        self._inputs = {"atmosphere_bottom_air__temperature": "degC",
+                        "water_user_outdoor_water__restriction_fraction": "1",
+                        "water_user_customer_water__withdrawal_volume_flux": "m3 s-1",
+                        "water_user_customer_water__return_volume_flux": "m3 s-1",
+                        "water_user_water__withdrawal_volume_flux_limit": "m3 s-1"}
+        self.p = dict(indoor=0.002, outdoor_per_degree=0.0001, base_temperature=15.0, loss_share=0.1, septic=0.0,
+                      leaks=0.0, to_land=0.0, record=0.0)
+
+    def initialize(self, config_file=None):
+        cfg = {}
+        if config_file:
+            with open(config_file, "rb") as f:
+                cfg = tomllib.load(f)
+        unknown = set(cfg) - set(self.p)
+        if unknown:
+            raise ValueError(f"unknown parameters: {sorted(unknown)}")
+        self.p.update({k: float(v) for k, v in cfg.items()})
+        self._dt = 86400.0
+        self._v = {k: np.zeros(1) for k in [*self._outputs, *self._inputs]}
+        self._v["atmosphere_bottom_air__temperature"][0] = self.p["base_temperature"]
+        self._v["water_user_water__withdrawal_volume_flux_limit"][0] = np.inf
+        self._t = 0.0
+
+    def update(self):
+        p, v = self.p, self._v
+        t = float(v["atmosphere_bottom_air__temperature"][0])
+        cut = float(v["water_user_outdoor_water__restriction_fraction"][0])
+        indoor = p["indoor"]
+        outdoor = p["outdoor_per_degree"] * max(t - p["base_temperature"], 0.0) * (1.0 - cut)
+        from_indoor = uncovered = 0.0
+        if p["record"] > 0:  # the record holds its customers too: the town's own is the rest, taken off indoor
+            cw = float(v["water_user_customer_water__withdrawal_volume_flux"][0])
+            own = max(p["record"] - cw, 0.0) * (1.0 - p["loss_share"])
+            gap = indoor + outdoor - own
+            if gap >= 0:  # the customers' water out of indoor use, then what indoor can't cover
+                from_indoor = min(gap, indoor)
+                uncovered = gap - from_indoor
+                indoor -= from_indoor
+                outdoor -= uncovered
+            else:  # the record holds more than the model's demand: the rest indoor
+                indoor -= gap
+        production = (indoor + outdoor) / (1.0 - p["loss_share"])
+        loss = production - indoor - outdoor
+        sewer = (1.0 - p["septic"]) * indoor
+        ground = p["septic"] * indoor + p["leaks"] * loss
+        land = p["to_land"] * outdoor
+        w = "water_user_water__"
+        v[f"{w}withdrawal_volume_flux"][0] = production
+        v[f"{w}consumption_volume_flux"][0] = (1.0 - p["to_land"]) * outdoor + (1.0 - p["leaks"]) * loss
+        v[f"{w}return_volume_flux"][0] = sewer + ground + land
+        v[f"{w}sewer_return_volume_flux"][0] = sewer
+        v[f"{w}ground_return_volume_flux"][0] = ground
+        v[f"{w}land_return_volume_flux"][0] = land
+        v[f"{w}day_over_mean_ratio"][0] = (indoor + outdoor) / p["indoor"]
+        v["water_user_loss_water__volume_flux"][0] = loss
+        v["water_user_indoor_water__volume_flux"][0] = indoor
+        v["water_user_outdoor_water__volume_flux"][0] = outdoor
+        v["water_user_customer_water__from_indoor_volume_flux"][0] = from_indoor
+        v["water_user_customer_water__uncovered_volume_flux"][0] = uncovered
+        self._t += self._dt

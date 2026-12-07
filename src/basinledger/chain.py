@@ -58,6 +58,19 @@ over the system's, by species) and temperature. Reuse takes from every plant in 
 ``utility:<name>:``, ``plant:<route>:outflow`` = ``outfall:<route>`` + ``plant:<route>:reuse`` for each, and the
 system's ``plant_outflow``, ``outfall`` and ``reuse`` are their sums. A user can't be one of several outfalls.
 
+A system's demand from a component (design 0028, B3; Andrew's decision 3, Dec 6, 2026: split by job): with
+``component = "package.module:Class"`` (and its ``config``, ``forcing``, ``inputs`` and ``variables`` as a user's),
+the town's own demand, its losses and where its water goes come from a BMI component stepped each day before the
+system plans; the chain keeps its sources and their split, the users on its tap, reuse, sales, the overnight hold,
+the shortfall and the routes. It never models demand, and the component never chooses a route. Each day
+(``component_day``, volumes in m3) the component gives its production (withdrawal), its classes (indoor, outdoor,
+pool, commercial: ``water_user_<class>_water__volume_flux``), its losses (``water_user_loss_water__volume_flux``) and
+its returns by destination: ``sewer`` to the plant, ``ground`` to ``ground_to`` (septic water and leaks), ``land`` to
+``land_to`` (lawns' water), the rest consumed. The users on the tap are asked at the component's loss share [A].
+The day's share of production delivered scales the component's day as it does a class's; returns to the ground
+and the land leave the next day, as septic water does. ``customers_in_record`` (true, or a list of users) gives the
+component the in-record users' withdrawal and return, for a campus inside its city's record.
+
 Wholesale between systems (design 0028, B16): a source may be another system's tap, ``utility:<seller>``. The
 buyer's day asks the seller for its share of production; the sale joins the seller's demand beside its classes and
 users (``sales``, ``sale:<buyer>``), so the seller produces it from its own sources with its own losses [A], and what
@@ -92,6 +105,19 @@ from pathlib import Path
 
 from .temperature import stated_temperature
 from .units import DAY
+
+# a system's component's names (design 0028, section 3, and S3's SupplySystemBmi; B3)
+COMPONENT_CLASSES = ("indoor", "outdoor", "pool", "commercial")
+CLASS_VOLUME = "water_user_{}_water__volume_flux"                  # m3 s-1, a class's water delivered by the town
+CLASS_UNMET = "water_user_{}_water__unmet_demand_volume_flux"      # m3 s-1, a class's demand the town didn't meet
+UNMET = "water_user_water__unmet_demand_volume_flux"
+LOSS = "water_user_loss_water__volume_flux"                        # m3 s-1, distribution losses
+RETURN_TO = "water_user_water__{}_return_volume_flux"              # m3 s-1, by destination: sewer, ground, land
+DESTINATIONS = ("sewer", "ground", "land")
+DAY_RATIO = "water_user_water__day_over_mean_ratio"                # 1, the day's demand over its mean [A: name]
+CUSTOMER_IN = "water_user_customer_water__{}_volume_flux"          # m3 s-1 inputs: withdrawal, return (in-record users)
+CUSTOMER_OUT = ("from_indoor", "uncovered")                         # m3 s-1 outputs, water_user_customer_water__<>_.. [A]
+RESTRICTION = "water_user_outdoor_water__restriction_fraction"     # 1 input, the share of outdoor use cut
 
 EFFLUENT = "effluent:"
 TAP_OF = "utility:"  # a source that is another system's tap: wholesale (B16)
@@ -271,6 +297,35 @@ def _outfalls(name: str, c: dict, base: Path | None) -> list[Outfall]:
     return out
 
 
+COMPONENT_KEYS = {"component", "config", "forcing", "inputs", "variables", "ground_to", "land_to",
+                  "customers_in_record"}
+DEMAND_KEYS = {"customers", "demand", "sewered", "losses", "leaks", "septic_effluent"}  # the component's job
+
+
+def _component(name: str, c: dict, base: Path | None) -> dict | None:
+    """A system's demand from a component (B3): its spec, with ``config`` made absolute."""
+    if "component" not in c:
+        extra = sorted((COMPONENT_KEYS - {"component"}) & set(c))
+        if extra:
+            raise ValueError(f"utility {name}: {extra} go with a component")
+        return None
+    clash = sorted(DEMAND_KEYS & set(c))
+    if clash:
+        raise ValueError(f"utility {name}: with a component, its demand, losses and returns are the component's; "
+                         f"{clash} can't be given too")
+    spec = {k: c[k] for k in COMPONENT_KEYS if k in c}
+    if spec.get("config"):
+        p = Path(str(spec["config"]))
+        spec["config"] = p if p.is_absolute() or base is None else (Path(base) / p).resolve()
+    for k, kind in (("ground_to", "ground:"), ("land_to", "land:")):
+        if k in spec and not str(spec[k]).startswith(kind):
+            raise ValueError(f"utility {name}: {k} is a {kind} route; got {spec[k]!r}")
+    rec = spec.get("customers_in_record", False)
+    if not isinstance(rec, bool) and not (isinstance(rec, list) and all(isinstance(x, str) for x in rec)):
+        raise ValueError(f"utility {name}: customers_in_record is true, false or a list of users; got {rec!r}")
+    return spec
+
+
 def _infiltration(name: str, spec, base: Path | None):
     """A system's inflow and infiltration (B18): m3 s-1, 12 monthly values, or a dated CSV (date, m3_s)."""
     where = f"utility {name}: infiltration"
@@ -336,6 +391,7 @@ class UtilityChain:
     effluent: dict = field(default_factory=dict)         # species -> Quality: the plant's outflow
     septic_effluent: dict = field(default_factory=dict)  # species -> Quality: septic water at the water table
     temperature: list | None = None  # the plant's outflow, C, 12 months, for the stream temperature (none: the ground's)
+    component: dict | None = None    # the system's demand from a component (B3): its spec, ground_to and land_to
     outfalls: list = field(default_factory=list)       # Outfall: the sewer split across plants (B17); one by default
     outfall_shares: list = field(default_factory=list)  # [(date, {route: share}), ...], dated outfall shares
     # the day, between plan and settle
@@ -352,6 +408,9 @@ class UtilityChain:
     _reuse_asked: dict = field(default_factory=dict, repr=False)
     _reuse_given: dict = field(default_factory=dict, repr=False)
     _sales_asked: dict = field(default_factory=dict, repr=False)  # buyer -> m3 it asked of this tap today
+    _cday: dict | None = field(default=None, repr=False)  # the component's day (component_day), m3
+    component_classes: list = field(default_factory=list, repr=False)  # its classes, set when it starts
+    in_record: list = field(default_factory=list, repr=False)  # the users on its tap inside its component's record
     _planned: bool = field(default=False, repr=False)
 
     def __post_init__(self):
@@ -423,6 +482,7 @@ class UtilityChain:
                             for r in rows)
             if not shares:
                 raise ValueError(f"utility {name}: {path} has no shares")
+        component = _component(name, c, base)
         outfalls = _outfalls(name, c, base)
         if "outfall" not in c and not outfalls:
             raise ValueError(f"utility {name}: no outfall (or outfalls)")
@@ -430,7 +490,8 @@ class UtilityChain:
                           if "outfall_shares" in c else [])
         leaks = c.get("leaks") or {}
         return cls(name=name, sources=sources, outfall=c.get("outfall") or outfalls[0].route,
-                   outfalls=outfalls, outfall_shares=outfall_shares, losses=float(c.get("losses", 0.0)),
+                   outfalls=outfalls, outfall_shares=outfall_shares, component=component,
+                   losses=float(c.get("losses", 0.0)),
                    demand=float(c.get("demand", 0.0)), sewered=float(c.get("sewered", 1.0)),
                    infiltration=_infiltration(name, c.get("infiltration", 0.0), base),
                    customers=[_customers(name, x, base) for x in c.get("customers", [])],
@@ -467,6 +528,7 @@ class UtilityChain:
         """The routes this system places water on (not another system's effluent)."""
         out = [s.route for s in self.sources if s.effluent is None and s.seller is None] + [o.route for o in self.outfalls]
         out += [c.septic_to for c in self.customers if c.septic > 0]
+        out += [self.component[k] for k in ("ground_to", "land_to") if self.component and k in self.component]
         if self.leaks > 0:
             out.append(self.leaks_to)
         return list(dict.fromkeys(out))
@@ -484,14 +546,53 @@ class UtilityChain:
         self._returns += returned
         self._return_parts.append((returned, dict(kg or {})))
 
+    def component_day(self, ledger, cday: dict):
+        """The component's day (B3), m3, before the system plans: ``withdrawal`` (its own production), ``gain``,
+        ``storage_change``, ``consumption``, ``sewer``, ``ground``, ``land``, ``loss``, ``classes`` {class: m3}, and
+        what it reports beside (``unmet`` {class or "": m3}, ``customers`` {name: m3}, ``means`` {name: value}).
+        Refused: a return to a destination with no route, a return outside the three, and classes and losses that
+        aren't its production."""
+        k = f"utility:{self.name}:component:"
+        w, back = cday["withdrawal"], cday["sewer"] + cday["ground"] + cday["land"]
+        tol = 1e-9 * max(w, cday["consumption"] + back, 1e-12) + 1e-9
+        if abs(cday["return"] - back) > tol:
+            raise ValueError(f"utility {self.name}: its component returned {cday['return']} m3 and {back} m3 by "
+                             "destination (sewer, ground, land); a return elsewhere has no route")
+        for dest, key in (("ground", "ground_to"), ("land", "land_to")):
+            if cday[dest] > tol and key not in self.component:
+                raise ValueError(f"utility {self.name}: its component returned {cday[dest]} m3 to the {dest} and the "
+                                 f"system has no {key} route")
+        if abs(sum(cday["classes"].values()) + cday["loss"] - w) > tol:
+            raise ValueError(f"utility {self.name}: its component's classes ({sum(cday['classes'].values())} m3) and "
+                             f"losses ({cday['loss']} m3) aren't its production ({w} m3)")
+        self._cday = cday
+        for n, v in cday.get("unmet", {}).items():
+            ledger.enter(k + (f"unmet:{n}" if n else "unmet"), v)
+        for n, v in cday.get("customers", {}).items():
+            ledger.enter(k + f"customers:{n}", v)
+        for n, v in cday.get("means", {}).items():
+            ledger.enter(k + n, v)
+
     def plan(self, ledger, day: dt.date, systems: dict | None = None) -> dict[str, float]:
         """Before the models' day: the demand, the production asked, and each source's request (m3). Another system's
         effluent is asked of it here (its ``release`` gives it)."""
         k = f"utility:{self.name}:"
         classes = {c.name: c.on(day) for c in self.customers}
         sales = dict(self._sales_asked)
-        demand = sum(classes.values()) + self._withdrawals + sum(sales.values())
-        asked = demand / (1.0 - self.losses)
+        if self.component is not None:  # its own production from its component; its users and sales at its loss share
+            if self._cday is None:
+                raise RuntimeError(f"utility {self.name}: planned before its component's day")
+            cd = self._cday
+            classes = dict(cd["classes"])
+            demand = sum(classes.values()) + self._withdrawals + sum(sales.values())
+            share = cd["loss"] / cd["withdrawal"] if cd["withdrawal"] > 0 else 0.0
+            asked = cd["withdrawal"] + (self._withdrawals + sum(sales.values())) / (1.0 - share)
+            ledger.enter(k + "component:withdrawal", cd["withdrawal"])
+            ledger.enter(k + "component:loss", cd["loss"])
+            ledger.enter(k + "component:loss_share", share)
+        else:
+            demand = sum(classes.values()) + self._withdrawals + sum(sales.values())
+            asked = demand / (1.0 - self.losses)
         for n, v in classes.items():
             ledger.enter(k + f"demand:{n}", v)
         ledger.enter(k + "users_withdrawal", self._withdrawals)
@@ -579,6 +680,9 @@ class UtilityChain:
         for route, v in self.held["ground"].items():
             requests[route] = requests.get(route, 0.0) + v
             ledger.enter(k + f"to_ground:{route}", v)
+        for route, v in self.held.get("land", {}).items():  # a component's water onto the land (B3)
+            requests[route] = requests.get(route, 0.0) + v
+            ledger.enter(k + f"to_land:{route}", v)
         self._reuse_asked = {}
         return requests
 
@@ -636,10 +740,15 @@ class UtilityChain:
                 ledger.enter(k + f"sale:{n}:delivered", s * d["sales"].get(n, 0.0))
             ledger.enter(k + "sales_delivered", s * sum(d["sales"].values()))
         ledger.enter(k + "losses", losses)
+        # a component's own losses went where its returns and consumption say (B3); the rest are the users' and
+        # sales' share of the losses, unaccounted
+        comp_loss = s * self._cday["loss"] if self.component is not None else 0.0
         leaks = self.leaks * losses
         ledger.enter(k + "leaks", leaks)
-        ledger.enter(k + "unaccounted", losses - leaks)
-        sewer, ground = 0.0, {}
+        ledger.enter(k + "unaccounted", losses - leaks - comp_loss)
+        if self.component is not None:
+            ledger.enter(k + "component:loss_met", comp_loss)
+        sewer, ground, land = 0.0, {}, {}
         consumed = 0.0
         for c in self.customers:
             got = s * d["classes"][c.name]
@@ -653,6 +762,23 @@ class UtilityChain:
                 ground[c.septic_to] = ground.get(c.septic_to, 0.0) + c.septic * got
         if leaks > 0:
             ground[self.leaks_to] = ground.get(self.leaks_to, 0.0) + leaks
+        if self.component is not None:  # its day at the share delivered, by where its water went (B3)
+            cd, kc = self._cday, k + "component:"
+            for n in self.component_classes:
+                ledger.enter(k + f"delivered:{n}", s * cd["classes"].get(n, 0.0))
+            ledger.enter(kc + "delivered", s * cd["withdrawal"])
+            ledger.enter(kc + "sewer", s * cd["sewer"])
+            ledger.enter(kc + "ground", s * cd["ground"])
+            ledger.enter(kc + "land", s * cd["land"])
+            ledger.enter(kc + "consumed", s * cd["consumption"])
+            ledger.enter(kc + "storage_less_gain", s * (cd["storage_change"] - cd["gain"]))
+            sewer += s * cd["sewer"]
+            consumed += s * cd["consumption"]
+            if s * cd["ground"] > 0:
+                ground[self.component["ground_to"]] = ground.get(self.component["ground_to"], 0.0) + s * cd["ground"]
+            if s * cd["land"] > 0:
+                land[self.component["land_to"]] = s * cd["land"]
+            self._cday = None
         ledger.enter(k + "consumed", consumed)
         ledger.enter(k + "users_return", self._returns)
         inflow = self.infiltration_on(d["date"]) * DAY if "date" in d else self.infiltration_on(None) * DAY
@@ -661,6 +787,9 @@ class UtilityChain:
         ledger.enter(k + "sewer", sewer)
         ledger.enter(k + "held_to_ground", sum(ground.values()))
         self.held = {"sewer": sewer, "ground": ground}
+        if land:
+            ledger.enter(k + "held_to_land", sum(land.values()))
+            self.held["land"] = land
         self._withdrawals = self._returns = 0.0
         self._sales_asked = {}
         self._planned = False
@@ -868,9 +997,14 @@ class UtilityChain:
                     rtol=rtol)
         ledger.pair(k + "produced", [k + "delivered", k + "losses"], rtol=rtol)
         sales = [k + "sales"] if self.sells else []
-        ledger.pair(k + "demand", [k + f"demand:{c.name}" for c in self.customers] + [k + "users_withdrawal"] + sales)
-        ledger.pair(k + "delivered", [k + f"delivered:{c.name}" for c in self.customers] + [k + "users_delivered"]
+        names = [c.name for c in self.customers] + list(self.component_classes)
+        ledger.pair(k + "demand", [k + f"demand:{n}" for n in names] + [k + "users_withdrawal"] + sales)
+        ledger.pair(k + "delivered", [k + f"delivered:{n}" for n in names] + [k + "users_delivered"]
                     + ([k + "sales_delivered"] if self.sells else []), rtol=rtol)
+        if self.component is not None:  # its day by where its water went, and its classes and losses its production
+            kc = k + "component:"
+            ledger.pair(kc + "delivered", [kc + "sewer", kc + "ground", kc + "land", kc + "consumed",
+                                           kc + "storage_less_gain"], rtol=rtol)
         if self.sells:  # booked at both ends: each sale is what its buyer asked of this tap, and what it got
             ledger.pair(k + "sales", [k + f"sale:{n}" for n in self.sells])
             ledger.pair(k + "sales_delivered", [k + f"sale:{n}:delivered" for n in self.sells], rtol=rtol)
@@ -881,7 +1015,8 @@ class UtilityChain:
         for c in self.customers:
             ledger.pair(k + f"delivered:{c.name}", [k + f"sewered:{c.name}", k + f"septic:{c.name}",
                                                     k + f"consumed:{c.name}"])
-        ledger.pair(k + "losses", [k + "leaks", k + "unaccounted"])
+        ledger.pair(k + "losses", [k + "leaks", k + "unaccounted"]
+                    + ([k + "component:loss_met"] if self.component is not None else []))
         ledger.pair(k + "plant_outflow", [k + "outfall", k + "reuse"])
         if self.several:  # each plant's outflow to its outfall and reuse; the system's, their sums
             for o in self.outfalls:

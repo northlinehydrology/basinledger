@@ -390,6 +390,31 @@ share, the rest consumed).
   priorities don't mix within a system. Production asked = demand / (1 - losses). A source can be any withdrawal
   route (`swat:place_of_use:`, `well:`, `offsite:`, an import), or `effluent:<system>`, another system's treated
   plant outflow, taken before it reaches its outfall (reuse: a data center supplied from a town's plant).
+- **A system's demand from a component** (design 0028, B3; Andrew's decision 3, Dec 6, 2026: split by job). With
+  `component = "package.module:Class"` (and `config`, `forcing`, `inputs` and `variables`, as a user's), the town's
+  own demand, losses and returns come from a BMI component stepped through each day before the systems plan; the
+  chain keeps its sources and their split, the users on its tap, sales, reuse, the overnight hold, the shortfall and
+  the routes. The chain never models demand, and the component never chooses a route. `customers`, `demand`,
+  `sewered`, `losses`, `leaks` and `septic_effluent` are the component's job, and refused beside it. The chain reads
+  the component's production (`withdrawal`), its classes (`water_user_<class>_water__volume_flux`, class indoor,
+  outdoor, pool or commercial), its losses (`water_user_loss_water__volume_flux`), its returns by destination
+  (`water_user_water__<dest>_return_volume_flux`: `sewer` to the plant, `ground` to `ground_to`, a `ground:` route for
+  septic water and leaks, `land` to `land_to`, a `land:` route for lawns), its consumption, and what it reports
+  beside (each class's and its total unmet demand, `water_user_water__day_over_mean_ratio`). Under
+  `utility:<name>:component:`: its `withdrawal` and `loss` asked, and at the day's share delivered its `delivered` =
+  `sewer` + `ground` + `land` + `consumed` + `storage_less_gain`; its classes are the system's `demand:<class>` and
+  `delivered:<class>`, and its losses delivered (`loss_met`) join the system's `losses` beside the users' share.
+  The users on its tap are asked at its loss share of the day [A]. Its ground and land returns leave the next day.
+  A return to a destination with no route, a return elsewhere, and classes and losses that aren't its production
+  are refused on the day. A restriction rule's `cut = {outdoor = ...}` reaches it as
+  `water_user_outdoor_water__restriction_fraction` (another class is refused). **A campus inside its city's record**:
+  `customers_in_record = true` (every user on its tap) or a list of users sets
+  `water_user_customer_water__withdrawal_volume_flux` and `__return_volume_flux` on the component each day, their
+  sums over those users, and books its `from_indoor` and `uncovered` (`water_user_customer_water__<>_volume_flux`
+  [A]); the component's production plus their withdrawal is then its record. A restart fast-forwards it with the
+  saved ledger's inputs. Not built: its mass with transport (refused), replays (refused), and a component's
+  constrained mode's totals from a run of its own (B20: until then the study writes them into its config).
+  `basinledger.testing:SyntheticTown` stands in for waterledger-models' SupplySystemBmi with its names.
 - **Wholesale** (design 0028, B16; asked Dec 6, 2026, for the Little River study). A source may be another
   system's tap, `utility:<seller>`, by share or in priority like any other. The buyer's day asks the seller for its part of production; the sale joins the seller's demand beside its
   classes and users (`utility:<seller>:sales`, `:sale:<buyer>`), so the seller produces it from its own sources with

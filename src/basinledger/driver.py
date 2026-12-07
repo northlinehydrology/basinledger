@@ -565,6 +565,10 @@ class Basin:
         # utilities, users, rules
         self.utilities = ordered({u["name"]: UtilityChain.from_config(u, cfg.path.parent) for u in cfg.utilities})
         held = (saved or {}).get("utilities_held") or {}
+        self.system_components = {}  # a system whose demand comes from a component (B3): its WaterUser
+        for u in self.utilities.values():
+            if u.component is not None:
+                self._part(f"utility {u.name}", lambda u=u: self._system_component(u, L))
         for u in self.utilities.values():
             u.declare(L, rtol=FLOAT32)
             if u.name in held:
@@ -659,6 +663,7 @@ class Basin:
             self._part(f"transfer {x['name']}", lambda x=x: self._add_transfer(x, held_t.get(x["name"], 0.0), L))
         self.pools = OP.pools(swat_dir) if swat_dir is not None else {}
         self.restricted = {}  # system -> its classes behind a restriction
+        self._restricted_components = set()  # systems whose component takes a restriction's outdoor cut (B3)
         # stream temperature during the run ([outputs] temperature = true): the reach heat balance each day after
         # MODFLOW 6, from the models' values in memory (temperature.Stepper); rules read it the next day
         self.stream_temperature = None
@@ -735,6 +740,8 @@ class Basin:
             self.series = saved["series"]
             self.rule_memory = saved["rule_memory"]
             for _, wu in self.users:
+                wu.fast_forward(self.day)
+            for wu in self.system_components.values():
                 wu.fast_forward(self.day)
 
         # the record of the flow side, for replays of the salt (replay.py; [replay] record)
@@ -1417,6 +1424,17 @@ class Basin:
                 if name not in self.utilities:
                     raise KeyError(f"{where}: no utility {name!r}")
                 from . import operations as OP
+                if self.utilities[name].component is not None:  # its component takes the outdoor cut (B3)
+                    from .chain import RESTRICTION
+                    cuts = sorted({c for s in settings["stages"] for c in s["cut"]})
+                    if cuts != ["outdoor"]:
+                        raise KeyError(f"{where}: utility {name!r}'s demand is its component's; a restriction cuts "
+                                       f"its outdoor use only (cut = {{outdoor = ...}}), not {cuts}")
+                    if RESTRICTION not in self.system_components[name].bmi.get_input_var_names():
+                        raise KeyError(f"{where}: utility {name!r}'s component takes no {RESTRICTION}")
+                    self._restricted_components.add(name)
+                    self.rules.append(R.Rule(r.get("name", r["kind"]), fn, settings))
+                    return
                 if name not in self.restricted:
                     self.restricted[name] = OP.restrict(self.utilities[name])
                     OP.declare_restricted(self.ledger, name, self.restricted[name])
@@ -2348,6 +2366,89 @@ class Basin:
             out[k] = (lambda value: (lambda t: value))(float(v))
         return out
 
+    def _system_component(self, chain, L):
+        """A system's demand from a component (chain.py; design 0028, B3): its component started as a user's, with its
+        weather, constant inputs, the in-record users' water and the day's restriction, and the volumes the chain
+        reads tracked. Refused: a component with no classes, transport (its mass isn't built), and in-record users
+        for a component that takes none."""
+        from .chain import (CLASS_UNMET, CLASS_VOLUME, COMPONENT_CLASSES, CUSTOMER_IN, CUSTOMER_OUT, DAY_RATIO,
+                            DESTINATIONS, LOSS, RESTRICTION, RETURN_TO, UNMET)
+        from . import units as U
+        spec, name = chain.component, chain.name
+        if self.cfg.transport:
+            raise NotImplementedError(f"utility {name}: a system's component with transport isn't built (its returns' "
+                                      "mass by destination)")
+        u = C.UserConfig(name=f"utility:{name}", component=spec["component"], config=spec.get("config"),
+                         withdrawal=None, returns="", variables=dict(spec.get("variables", {})),
+                         forcing=C._user_forcing(self.cfg.path, self.cfg.path.parent,
+                                                 {"name": name, "forcing": spec.get("forcing")}),
+                         inputs=dict(spec.get("inputs", {})))
+        comp = load_component(u.component)
+        wu = WaterUser(u.name, comp, str(u.config) if u.config else None, variables=u.variables or None)
+        wu.inputs = self._forcing(u, comp)
+        outs, ins = set(comp.get_output_var_names()), set(comp.get_input_var_names())
+        chain.component_classes = [c for c in COMPONENT_CLASSES if CLASS_VOLUME.format(c) in outs]
+        if not chain.component_classes:
+            raise ValueError(f"utility {name}: {u.component} reports none of the classes "
+                             f"({', '.join(CLASS_VOLUME.format(c) for c in COMPONENT_CLASSES)})")
+        names = {c: CLASS_VOLUME.format(c) for c in chain.component_classes}
+        names.update({f"unmet:{c}": CLASS_UNMET.format(c) for c in chain.component_classes
+                      if CLASS_UNMET.format(c) in outs})
+        names.update({"unmet:": UNMET, "loss": LOSS, **{d: RETURN_TO.format(d) for d in DESTINATIONS}})
+        names.update({f"customers:{c}": CUSTOMER_IN.format(c) for c in CUSTOMER_OUT})
+        integrals = {}
+        for key, v in names.items():
+            if v in outs:
+                integrals[key] = (v, U.factor(U.VOLUME_FLUX, comp.get_var_units(v), v))
+        wu.track(integrals=integrals)
+        if DAY_RATIO in outs:
+            wu.report["day_over_mean_ratio"] = (DAY_RATIO, "mean")
+        k = f"utility:{name}:"
+        rec = spec.get("customers_in_record", False)
+        if rec:
+            lacks = [CUSTOMER_IN.format(x) for x in ("withdrawal", "return") if CUSTOMER_IN.format(x) not in ins]
+            if lacks:
+                raise ValueError(f"utility {name}: customers_in_record, and {u.component} takes no {lacks}")
+            on_tap = [x.name for x in self.cfg.users if kind(x.withdrawal or "")[0] == "utility"
+                      and kind(x.withdrawal)[1] == name]
+            if rec is not True:
+                off = sorted(set(rec) - set(on_tap))
+                if off:
+                    raise ValueError(f"utility {name}: customers_in_record names {off}, not users on its tap")
+            chain.in_record = on_tap if rec is True else list(rec)
+            for x in ("withdrawal", "return"):
+                wu.inputs[CUSTOMER_IN.format(x)] = self._by_day(k + f"in_record:{x}", 1.0 / DAY)
+        else:
+            chain.in_record = []
+        if RESTRICTION in ins and RESTRICTION not in u.inputs:
+            wu.inputs[RESTRICTION] = self._by_day(k + "component:restriction")
+        self.system_components[name] = wu
+
+    def _system_components_day(self, L, d: int, controls: dict):
+        """Each system's component through the day, before the systems plan (B3): the in-record users' water of the
+        day and the restriction's cut set, then its day handed to the chain."""
+        from .chain import CUSTOMER_OUT, DESTINATIONS
+        for name, wu in self.system_components.items():
+            chain, k = self.utilities[name], f"utility:{name}:"
+            if chain.in_record:
+                w = sum(self._uses[n].withdrawal for n in chain.in_record if n in self._uses)
+                r = sum(self._uses[u.name].returned for u, _ in self.users
+                        if u.name in chain.in_record and u.returns == f"utility:{name}" and u.name in self._uses)
+                L.enter(k + "in_record:withdrawal", w)
+                L.enter(k + "in_record:return", r)
+            if name in self._restricted_components:
+                L.enter(k + "component:restriction", controls.get(f"utility:{name}", {}).get("cut:outdoor", 0.0))
+            use = wu.advance_day(d)
+            i = use.integrals
+            chain.component_day(L, {
+                "withdrawal": use.withdrawal, "gain": use.gain, "storage_change": use.storage_change,
+                "consumption": use.consumption, "return": use.returned, "loss": i.get("loss", 0.0),
+                **{dest: i.get(dest, 0.0) for dest in DESTINATIONS},
+                "classes": {c: i[c] for c in chain.component_classes},
+                "unmet": {key[6:]: v for key, v in i.items() if key.startswith("unmet:")},
+                "customers": {c: i[f"customers:{c}"] for c in CUSTOMER_OUT if f"customers:{c}" in i},
+                "means": dict(use.reported)})
+
     @staticmethod
     def _daily_step(comp) -> bool:
         """A component whose time step is a day or more: it takes the day's weather, not its first hour's."""
@@ -2943,6 +3044,8 @@ class Basin:
             if kind(u.withdrawal)[0] != "plant":  # (a user a plant's outfall feeds steps once it has released)
                 self._user_day(L, rt, u, wu, d, month)
         today = self.start + dt.timedelta(days=d)
+        if self.system_components:  # a system's own demand from its component (B3)
+            self._system_components_day(L, d, controls)
         for chain in plan_order(self.utilities):  # what each system asks of its sources (chain.py), buyers first
             for route, vol in chain.plan(L, today, self.utilities).items():
                 rt.request(route, vol)
@@ -4060,6 +4163,7 @@ class Basin:
         if getattr(self, "recorder", None) is not None:
             steps.append(self.recorder.close)
         steps += [wu.finalize for _, wu in self.users] + [site.finalize for site in self.sites]
+        steps += [wu.finalize for wu in getattr(self, "system_components", {}).values()]
         if getattr(self, "grid", None) is not None:
             steps.append(self.grid.finalize)
         steps += [m.finalize for m in (self.mf6, self.swat) if m is not None]

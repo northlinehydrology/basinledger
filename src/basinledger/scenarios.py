@@ -93,7 +93,8 @@ SET_KEYS = {"name", "description", "example", "folder", "warm_up", "run", "compa
 SCENARIO_KEYS = {"name", "description", "users", "wells", "ground", "places_of_use", "point_sources", "utilities",
                  "scale", "remove", "rules", "transfers", "sites", "recharge_map"}
 UTILITY_KEYS = {"name", "sources", "shares", "losses", "leaks", "customers", "outfall", "outfalls", "outfall_shares",
-                "demand", "sewered", "infiltration"}
+                "demand", "sewered", "infiltration", "component", "config", "forcing", "inputs", "variables",
+                "ground_to", "land_to", "customers_in_record"}
 
 
 @dataclass
