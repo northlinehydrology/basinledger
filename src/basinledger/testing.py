@@ -66,6 +66,7 @@ class SyntheticUser(Bmi):
         self._mode = str(cfg.pop("mode", "free"))  # design 0028's modes, only reported (B11)
         # a constrained user's model totals by period (B20): kept, not used
         self.model_totals = cfg.pop("model_totals", None)
+        self.model_outdoor_totals = cfg.pop("model_outdoor_totals", None)
         cfg.pop("record_granularity", None)
         # what its source delivered yesterday, given back (B4): taken as an input and kept by day, nothing else
         self.delivered_seen: dict[int, float] = {}
@@ -509,6 +510,7 @@ class SyntheticTown(SyntheticUser):
                 cfg = tomllib.load(f)
         self._mode = str(cfg.pop("mode", "free"))  # design 0028's modes and model totals (B11, B20): kept, not used
         self.model_totals = cfg.pop("model_totals", None)
+        self.model_outdoor_totals = cfg.pop("model_outdoor_totals", None)
         cfg.pop("record_granularity", None)
         unknown = set(cfg) - set(self.p)
         if unknown:

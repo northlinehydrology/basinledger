@@ -84,6 +84,8 @@ CONTROLS = {
 INFLOW = "water_user_inflow_water__volume_flux"  # the input a plant's outflow sets (role "inflow_input")
 INFLOW_CONCENTRATION = "water_user_inflow_water_{}__mass_concentration"
 DELIVERED = "water_user_water__delivered_volume_flux"  # the input yesterday's delivered water sets (B4)
+OUTDOOR_WITHDRAWAL = "water_user_outdoor_water__withdrawal_volume_flux"  # out, m3 s-1 in production terms: a
+# component's outdoor water, added up in a constrained user's standalone pass (B20, model_outdoor_totals)
 VOLUME_ROLES = ("withdrawal", "gain", "consumption", "return")
 CONSTITUENT = "water_user_return_water_{}__mass_flux"
 # a user that holds its wells as arrays (design 0028, B7; waterledger-models' HomeWellsBmi): one value a well, on a grid

@@ -2845,8 +2845,11 @@ with the weather and constant inputs Basin Ledger sets on it and nothing else (n
 customers or delivered water, as waterledger-models' `standalone_totals`). Its withdrawal is added up by its record's
 periods (`record_granularity`: day, month or year [A: month]), whole periods only [A], and the config is written again
 with `model_totals` (`users/<name>/constrained.<ext>`; the free copy beside it, `standalone.<ext>`) for the user to
-start from. A run needs nothing precomputed, and one forcing drives both passes. Given `model_totals` are used as they
-are. A phased user without them is refused, and a replay doesn't run the pass: it needs the totals in the config [A].
+start from. A run needs nothing precomputed, and one forcing drives both passes. A component that reports its outdoor
+water (`water_user_outdoor_water__withdrawal_volume_flux`, m3 s-1 in production terms) has it added up by the same
+periods beside, `model_outdoor_totals`, for a constrained mode that puts a period's difference from the record on
+outdoor water first (Andrew, Dec 7, 2026); one that doesn't is written nothing more. Given `model_totals` are used as
+they are. A phased user without them is refused, and a replay doesn't run the pass: it needs the totals in the config [A].
 
 **What is compared.** Every case is the baseline with the changes, run from one warm-up through the same weather.
 Over the compared period, each case against the baseline:

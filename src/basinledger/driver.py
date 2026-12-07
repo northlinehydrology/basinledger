@@ -78,8 +78,8 @@ from .ledger import FLOAT32, Ledger
 from .mapping import AreaMap
 from .routes import Router, kind
 from .units import DAY
-from .users import (INFLOW, INFLOW_CONCENTRATION, SOIL_FC, SOIL_INPUTS, SOIL_TEMPERATURE, SOIL_WATER, WELL_COUNTS,
-                    WELL_GROUND, WELL_HEAD, WELL_Q, WaterUser, load_component)
+from .users import (INFLOW, INFLOW_CONCENTRATION, OUTDOOR_WITHDRAWAL, SOIL_FC, SOIL_INPUTS, SOIL_TEMPERATURE,
+                    SOIL_WATER, WELL_COUNTS, WELL_GROUND, WELL_HEAD, WELL_Q, WaterUser, load_component)
 
 
 def _example_function(cfg: C.ExampleConfig, spec: str, default: str):
@@ -3442,7 +3442,8 @@ class Basin:
         return dataclasses.replace(u, config=calibrated_config(changes, u.config, self.folder / "users" / u.name,
                                                                f"user {u.name}"))
 
-    STANDALONE_DROPPED = ("model_totals", "customers_in_record", "missing")  # not in a standalone pass (B20)
+    STANDALONE_DROPPED = ("model_totals", "model_outdoor_totals", "customers_in_record",
+                          "missing")  # not in a standalone pass (B20)
 
     def _constrained_config(self, u, config):
         """A ``constrained`` user's model totals, from a standalone pass over the run's own forcing (design 0028,
@@ -3452,9 +3453,13 @@ class Basin:
         delivered water), and its withdrawal added up by its record's periods (``record_granularity``: day, month or
         year [A: month]). Only whole periods are kept [A]: a period the run covers in part would scale the record's
         total against part of the model's. The config is written again with ``model_totals`` (the run's
-        ``users/<name>/constrained.<ext>``) and the user starts from it; any other config is as it is."""
+        ``users/<name>/constrained.<ext>``) and the user starts from it; any other config is as it is. A component
+        reporting its outdoor water (``water_user_outdoor_water__withdrawal_volume_flux``, production terms) has it
+        added up by the same periods beside, ``model_outdoor_totals``, for a constrained mode that puts the
+        difference from the record on outdoor water first; one that doesn't is written nothing more."""
         if config is None:
             return config
+        from . import units as U
         from .phases import _absolute, read_config, write_config
         config = Path(config)
         try:
@@ -3479,11 +3484,18 @@ class Basin:
         wu = WaterUser(u.name, comp, str(write_config(folder / "standalone", free, config)),
                        variables=u.variables or None)
         wu.inputs = self._forcing(u, comp)
-        totals, days = {}, {}
+        outdoor = OUTDOOR_WITHDRAWAL in comp.get_output_var_names()
+        if outdoor:
+            wu.track(integrals={"outdoor": (OUTDOOR_WITHDRAWAL, U.factor(
+                U.VOLUME_FLUX, comp.get_var_units(OUTDOOR_WITHDRAWAL), OUTDOOR_WITHDRAWAL))})
+        totals, outdoors, days = {}, {}, {}
         try:
             for d in range(self.days):
                 key = (self.start + dt.timedelta(days=d)).isoformat()[:width]
-                totals[key] = totals.get(key, 0.0) + wu.advance_day(d).withdrawal
+                use = wu.advance_day(d)
+                totals[key] = totals.get(key, 0.0) + use.withdrawal
+                if outdoor:
+                    outdoors[key] = outdoors.get(key, 0.0) + use.integrals["outdoor"]
                 days[key] = days.get(key, 0) + 1
         finally:
             wu.finalize()
@@ -3496,6 +3508,8 @@ class Basin:
             return calendar.monthrange(int(key[:4]), int(key[5:]))[1]
         out = dict(cfg)
         out["model_totals"] = {k: v for k, v in totals.items() if days[k] == length(k)}
+        if outdoor:
+            out["model_outdoor_totals"] = {k: v for k, v in outdoors.items() if days[k] == length(k)}
         _absolute(out, config.parent)
         return write_config(folder / "constrained", out, config)
 

@@ -87,6 +87,12 @@
   class's in delivered water (`component:unmet_delivered:<class>`), its total in production
   (`component:unmet_production`). Transport and replays with one are refused.
   `basinledger.testing:SyntheticTown` stands in for SupplySystemBmi. Tests `tests/test_town_component.py`.
+- A constrained user's standalone pass adds up its outdoor water too (design 0028, B20; docs/design.md, Scenarios of
+  water users): a component reporting `water_user_outdoor_water__withdrawal_volume_flux` (m3 s-1, production terms)
+  has it summed by the same whole record periods into `model_outdoor_totals`, written beside `model_totals` in
+  `constrained.<ext>`, for a constrained mode that puts the difference from the record on outdoor water first; one
+  that doesn't report it is written nothing more. `SyntheticUser` and `SyntheticTown` take `model_outdoor_totals`.
+  Tests `tests/test_standalone_pass.py`, with one on waterledger-models' `SupplySystemBmi` where it is importable.
 - Ground and land returns that leave the area (design 0028; docs/design.md, Returns by destination), asked for Little
   River's standalone chain check: a system component's `ground_to` and `land_to`, and a user's `ground_return` and
   `land_return`, may be `offsite:<name>`, booked as leaving (with its mass where transport runs) in any run, coupled
