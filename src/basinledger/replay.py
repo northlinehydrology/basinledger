@@ -916,7 +916,13 @@ class ReplayBasin(Basin):
 
         # the water systems: their water again from the routes' recorded lines (chain.py is accounting), and their
         # mass from the replay's concentrations
-        self.utilities = ordered({u["name"]: UtilityChain.from_config(u, cfg.path.parent) for u in cfg.utilities})
+        from .calibration import calibrated_system, user_parameters
+        self._user_params = user_parameters(self.parameters, [u.name for u in cfg.users],
+                                            [u["name"] for u in cfg.utilities])
+        self.utilities = ordered({
+            u["name"]: UtilityChain.from_config(
+                u if u.get("component") else calibrated_system(self._user_params.get(f"utility:{u['name']}"), u),
+                cfg.path.parent) for u in cfg.utilities})
         with_component = sorted(n for n, c in self.utilities.items() if c.component is not None)
         if with_component:
             raise ReplayRefused(f"replay: utilities {with_component} take their demand from a component; replaying "
@@ -956,6 +962,7 @@ class ReplayBasin(Basin):
                     raise ReplayRefused(f"replay: user {u.name} takes in a plant's outflow and has forcing; running "
                                         "it again from a record isn't built")
                 comp = load_component(u.component)
+                u = self._calibrated_user(u)
                 wu = WaterUser(u.name, comp, str(u.config) if u.config else None, variables=u.variables or None,
                                constituents=u.constituents, report=u.report or None)
                 wu.inputs = {}
@@ -964,6 +971,7 @@ class ReplayBasin(Basin):
                     raise ReplayRefused(f"replay: user {u.name} takes in a plant's outflow, and its component "
                                         "takes or reports none")
                 wu.inputs[wu.inflow_var] = self._by_day(kk + "inflow", 1.0 / 86400.0)
+                self._delivered_input(kk, wu)
                 self.users.append((u, wu))
                 self.rerun.add(u.name)
                 L.pair(f"utility:{name}:outfall", kk + "inflow")
@@ -987,12 +995,14 @@ class ReplayBasin(Basin):
                                         "returns by destination held overnight; running it again from a record "
                                         "isn't built")
                 comp = load_component(u.component)
+                u = self._calibrated_user(u)
                 wu = WaterUser(u.name, comp, str(u.config) if u.config else None, variables=u.variables or None,
                                constituents=u.constituents, report=u.report or None)
                 if "water_user_well_water__withdrawal_volume_flux" in wu.bmi.get_output_var_names():
                     raise ReplayRefused(f"replay: user {u.name} holds its wells as arrays and takes in the aquifer's "
                                         "water; running it again from a record isn't built")
                 wu.inputs = self._forcing(u, comp)
+                self._delivered_input(f"user:{u.name}:", wu)
                 self.users.append((u, wu))
                 self.rerun.add(u.name)
                 if u.parts:
@@ -1132,7 +1142,10 @@ class ReplayBasin(Basin):
             self._systems_after_replay(L, date)
         if self._land_cfg and self.transport:
             self._land_hold(L)
-        self._delivered_back(L, self.rerun)  # (a user not rerun has the recorded run's, above)
+        for name in self.rerun:  # what a rerun user's source delivered, the recorded run's (B4; the others' above)
+            a = f"user:{name}:delivered_back"
+            if a in j["ledger"]:
+                L.enter(a, j["ledger"][a])
         t3 = time.perf_counter()
 
         for k in self.series:

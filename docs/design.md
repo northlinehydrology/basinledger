@@ -2571,8 +2571,17 @@ it names.
   Ledger writes its own PEST++ files, where each point is an ordinary parameter row. Tested: the weights honour
   each point and add to 1, far from all points they give the points' declustered mean; on the small model each
   point's value lands at its cell and the field is the kriged one.
-- **Water users:** parameters in each component's config file, e.g. `CoolingWaterBmi`'s cycles of concentration.
-  These are set from the applicant's data, not calibrated; a user parameter in the list is refused.
+- **Water users** (design 0028, B8; Dec 6, 2026): a parameter of model `user` multiplies one setting. Its target is
+  `<user>:<setting>`, a key of the user's component config, or `utility:<system>:<setting>`, a key of a system's
+  component config (B3) or, for a system without one, of its own `[[utilities]]` table. A setting is dotted into the
+  config's tables (`classes.indoor.per_capita`); a step into a list of tables picks the one whose `name` it is
+  (`customers.homes.demand`). A number is multiplied, or each number of a list (12 monthly values) [A]; a string, a
+  flag or a key the config lacks is refused, as are a name the run doesn't have and a setting given twice. The
+  changed config is written to the run's `users/<name>/calibrated.<ext>` (`utilities/<system>/` for a system's), in
+  its own format with relative paths made absolute, and the component starts from it; a phased user's phases build
+  on it, and a phase setting the same key is refused. Indoor use, an outdoor application ratio, a pond's seepage and
+  a system's losses are the first targets. A user set from an applicant's data stays out of the list. A replay
+  rerunning a user starts it from the same copy, and the parameters are part of the run's identity.
 - A parameter for a model the example doesn't run is refused.
 - A restart writes the parameters into the new run's files again (MODFLOW 6's; SWAT+'s saved state already has
   them), and matches the unbroken run bit for bit (tested).

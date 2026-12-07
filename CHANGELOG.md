@@ -87,6 +87,12 @@
   class's in delivered water (`component:unmet_delivered:<class>`), its total in production
   (`component:unmet_production`). Transport and replays with one are refused.
   `basinledger.testing:SyntheticTown` stands in for SupplySystemBmi. Tests `tests/test_town_component.py`.
+- Water users' parameters in calibration (design 0028, B8; docs/design.md, Calibration): model `user`, target
+  `<user>:<setting>` or `utility:<system>:<setting>`, a multiplier on a number (or each number of a list) in the
+  user's or system's component config, or in a system's own `[[utilities]]` table (a customer class by its name,
+  `customers.homes.demand`), written to the run's `users/<name>/calibrated.<ext>` before it starts. Refused: an
+  unknown name, a target with no setting, a setting given twice or missing, a string or flag, a phase setting the
+  same key. Until now such a parameter was accepted and did nothing. Tests `tests/test_user_parameters.py`.
 - Delivered water back to the user (design 0028, B4; docs/design.md, Water users): a well route on a WEL package
   with `AUTO_FLOW_REDUCE`, or a multi-aquifer well, books `route:well:<name>:shortfall` and pairs `requested =
   delivered + shortfall` (any other well still pairs exactly); a component taking

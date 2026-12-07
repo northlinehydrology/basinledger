@@ -34,6 +34,7 @@ through the saved days with the inputs it was given, so it continues exactly too
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime as dt
 import importlib.util
 import json
@@ -563,7 +564,14 @@ class Basin:
             L.zero("swatplus:aquifer_outflow", atol=1e-9)
 
         # utilities, users, rules
-        self.utilities = ordered({u["name"]: UtilityChain.from_config(u, cfg.path.parent) for u in cfg.utilities})
+        # water users' parameters (calibration, model user; B8): each user's or system's settings, multiplied
+        from .calibration import calibrated_system, user_parameters
+        self._user_params = user_parameters(self.parameters, [u.name for u in cfg.users],
+                                            [u["name"] for u in cfg.utilities])
+        self.utilities = ordered({
+            u["name"]: UtilityChain.from_config(
+                u if u.get("component") else calibrated_system(self._user_params.get(f"utility:{u['name']}"), u),
+                cfg.path.parent) for u in cfg.utilities})
         held = (saved or {}).get("utilities_held") or {}
         self.system_components = {}  # a system whose demand comes from a component (B3): its WaterUser
         for u in self.utilities.values():
@@ -911,6 +919,7 @@ class Basin:
                               dry_mode=(u.variables or {}).get("dry_mode"))
         else:
             comp = load_component(u.component)
+        u = self._calibrated_user(u)
         wu = WaterUser(u.name, comp, str(u.config) if u.config else None,
                        variables=u.variables or None, constituents=u.constituents,
                        report=u.report or None)
@@ -950,8 +959,7 @@ class Basin:
             L.pair(k + "inflow", k + "inflow_taken")  # it takes in all the plant sends
         elif "inflow" in wu.var:  # water received from no plant would come from nowhere
             L.zero(k + "inflow_taken", atol=0.0)
-        if getattr(wu, "delivered_var", None) is not None:  # what its source delivered yesterday, given back (B4)
-            wu.inputs[wu.delivered_var] = self._yesterday(k + "delivered_back", 1.0 / DAY / wu.delivered_factor)
+        self._delivered_input(k, wu)  # what its source delivered yesterday, given back (B4)
         parts = u.parts
         for dest, route in parts.items():  # returns by destination (B1): each part its component reports, its route
             if f"{dest}_return" not in wu.var:
@@ -2535,7 +2543,10 @@ class Basin:
         if self.cfg.transport:
             raise NotImplementedError(f"utility {name}: a system's component with transport isn't built (its returns' "
                                       "mass by destination)")
-        u = C.UserConfig(name=f"utility:{name}", component=spec["component"], config=spec.get("config"),
+        from .calibration import calibrated_config
+        config = calibrated_config(self._user_params.get(f"utility:{name}"), spec.get("config"),
+                                   self.folder / "utilities" / name, f"utility {name}")
+        u = C.UserConfig(name=f"utility:{name}", component=spec["component"], config=config,
                          withdrawal=None, returns="", variables=dict(spec.get("variables", {})),
                          forcing=C._user_forcing(self.cfg.path, self.cfg.path.parent,
                                                  {"name": name, "forcing": spec.get("forcing")}),
@@ -3317,6 +3328,26 @@ class Basin:
             v = col[d] if 0 <= d < len(col) else 0.0
             return 0.0 if v != v else v * factor
         return value
+
+    def _calibrated_user(self, u):
+        """A user with its calibration parameters (model user, B8) in a copy of its config, written to the run's
+        ``users/<name>/``; as it is with none. A phase setting a key a parameter multiplies is refused."""
+        changes = getattr(self, "_user_params", {}).get(u.name)
+        if not changes:
+            return u
+        from .calibration import calibrated_config
+        for ph in u.phases or ():  # a phase's own key would replace the calibrated one
+            hit = sorted({c[0][0] for c in changes} & set(ph.overrides))
+            if hit:
+                raise ValueError(f"user {u.name}: a phase sets {hit}, which a calibration parameter multiplies; one "
+                                 "or the other")
+        return dataclasses.replace(u, config=calibrated_config(changes, u.config, self.folder / "users" / u.name,
+                                                               f"user {u.name}"))
+
+    def _delivered_input(self, k: str, wu):
+        """What its source delivered yesterday on a component that takes it (B4), from ``<k>delivered_back``."""
+        if getattr(wu, "delivered_var", None) is not None:
+            wu.inputs[wu.delivered_var] = self._yesterday(k + "delivered_back", 1.0 / DAY / wu.delivered_factor)
 
     def _yesterday(self, account: str, factor: float = 1.0):
         """An input read from the ledger by day, a day late: the account's entry on the day before the one the time
