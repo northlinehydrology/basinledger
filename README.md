@@ -312,8 +312,9 @@ Continuous testing:
 - **Before a release:** every reference compared on the machine it was recorded on, where a skip fails:
   `BASINLEDGER_REFERENCES=strict SWATPLUS_EXCHANGE=<the SWAT+ build> uv run pytest tests/test_golden.py`
   (tests/golden.py says which build).
-- **Every night:** a run checks against the newest releases of swatplus-bmi, waterledger-models, flopy and
-  MODFLOW 6 (`nightly.yml`).
+- **Every night** (`nightly.yml`): every push check again on uv.lock's packages; the suite on Ubuntu, macOS and
+  Windows against the newest releases of swatplus-bmi, waterledger-models, flopy and MODFLOW 6; and a canary on the
+  unreleased main of swatplus-bmi, epaswmm-bmi, pypsa-bmi and waterledger-models, which doesn't fail the run.
 
 ## Use
 
