@@ -313,9 +313,15 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # phases = [{from = "2027-01-01", mw = 60}, {from = "2030-01-01", mw = 300}]  its size on a dated schedule, off
     #                                   before the first: mw (CoolingWaterBmi's it_capacity_mw), config = {key = value}
     #                                   (the component's config for the phase) or multiplier (phases.py)
-    # ground_return = "ground:pond"   a second return: the part of its return its component reports going to the
-    #                                   ground (water_user_water__ground_return_volume_flux, a pond's seepage); the
-    #                                   rest goes to return
+    # ground_return = "ground:pond"   returns by destination (design 0028, B1): the part of its return its
+    #                                   component reports going to the ground (water_user_water__ground_return_volume_
+    #                                   flux, a pond's seepage, a septic field) to a ground: route; the rest to return
+    # sewer_return = "utility:city"   the same for the sewer (water_user_water__sewer_return_volume_flux), to a
+    #                                   water system's sewer; stream_return = "swat:point_source:..." or "outfall:..."
+    #                                   (__stream_return_volume_flux); land_return = "land:..." (__land_return_
+    #                                   volume_flux), held overnight as a return to the land is. Each part carries the
+    #                                   mass its component reports in it (water_user_<dest>_return_water_<name>__
+    #                                   mass_flux)
 
     [[users]]                           # a user a water system's outfall feeds (outfall = "user:lagoon"): a lagoon
     name = "lagoon"
@@ -402,10 +408,18 @@ class UserConfig:
     report: dict = field(default_factory=dict)   # other outputs booked each day (users.WaterUser)
     phases: list | None = None                   # phases.Phase: its size on a dated schedule (phases.py)
     return_temperature: list | None = None       # its returned water, C, 12 months, for a component that reports none
-    ground_return: str | None = None             # a ground: route for the part of its return its component reports
-                                                 #   going to the ground (seepage); the rest goes to returns
+    ground_return: str | None = None             # returns by destination (B1): a ground: route for the part of its
+                                                 #   return its component reports going to the ground (seepage);
+    sewer_return: str | None = None              #   a utility: route for its sewer part; a point source or outfall
+    stream_return: str | None = None             #   for its stream part; a land: route for its land part. The rest
+    land_return: str | None = None               #   goes to returns
     bus: str | None = None                       # [grid]: a demand user's bus, where its electricity is load (grid.py)
     generator: str | None = None                 # [grid]: a plant user's generator, whose dispatch sets its generation
+
+    @property
+    def parts(self) -> dict[str, str]:
+        """Its returns by destination with a route: destination (sewer, stream, ground, land) -> route."""
+        return {d: r for d in RETURN_PARTS if (r := getattr(self, f"{d}_return")) is not None}
 
 
 @dataclass
@@ -595,7 +609,8 @@ def _user(path: Path, base: Path, u: dict) -> UserConfig:
         withdrawal=u.get("withdrawal"), returns=u["return"],
         variables=u.get("variables", {}), constituents=u.get("constituents"), forcing=_user_forcing(path, base, u),
         inputs=u.get("inputs", {}), report=u.get("report", {}), phases=phases,
-        return_temperature=_return_temperature(path, u), ground_return=_ground_return(path, u),
+        return_temperature=_return_temperature(path, u),
+        **{f"{d}_return": _return_part(path, u, d) for d in RETURN_PARTS},
         bus=_name(path, u, "bus"), generator=_name(path, u, "generator"))
 
 
@@ -623,14 +638,24 @@ def _user_forcing(path: Path, base: Path, u: dict) -> dict | None:
     return f
 
 
-def _ground_return(path: Path, u: dict) -> str | None:
-    """A user's second return, to the ground: a ground: route apart from its return."""
-    g = u.get("ground_return")
+# a return's parts by destination (design 0028, B1): each one's key, <dest>_return, and the routes it may take
+RETURN_PARTS = ("sewer", "stream", "ground", "land")
+PART_ROUTES = {"sewer": ("utility:",), "stream": ("swat:point_source:", "outfall:"), "ground": ("ground:",),
+               "land": ("land:",)}
+_PART_WHAT = {"sewer": "a water system's sewer (utility:)", "stream": "a SWAT+ point source or an outfall",
+              "ground": "a ground: route ([[ground]])", "land": "a land: route ([[land]])"}
+
+
+def _return_part(path: Path, u: dict, d: str) -> str | None:
+    """A user's return to destination ``d``: a route of that kind, apart from its return and its other parts."""
+    key = f"{d}_return"
+    g = u.get(key)
     if g is None:
         return None
-    if not isinstance(g, str) or not g.startswith("ground:") or g == u.get("return"):
-        raise ValueError(f"{path}: user {u.get('name')!r} ground_return is a ground: route ([[ground]]) apart from its "
-                         f"return; got {g!r}")
+    others = [u.get("return")] + [u.get(f"{x}_return") for x in RETURN_PARTS if x != d]
+    if not isinstance(g, str) or not g.startswith(PART_ROUTES[d]) or g in others:
+        raise ValueError(f"{path}: user {u.get('name')!r} {key} is {_PART_WHAT[d]} apart from its return and its "
+                         f"other returns; got {g!r}")
     return g
 
 
@@ -661,9 +686,10 @@ def fed_users(utilities: list[dict], users: list[UserConfig], where: str = "") -
                 raise ValueError(f"{where}user {u.name!r}: a user a plant's outfall feeds takes all the plant "
                                  "sends; it has no phases (to take it out of a scenario, send the system's outfall "
                                  "elsewhere)")
-            if u.returns.startswith(("utility:", "user:")):
-                raise ValueError(f"{where}user {u.name!r}: a user a plant's outfall feeds returns to the models, not "
-                                 f"to a water system ({u.returns!r})")
+            for r in (u.returns, u.sewer_return):
+                if r is not None and r.startswith(("utility:", "user:")):
+                    raise ValueError(f"{where}user {u.name!r}: a user a plant's outfall feeds returns to the models, "
+                                     f"not to a water system ({r!r})")
             u.withdrawal = plant
         elif u.withdrawal is None:
             raise ValueError(f"{where}user {u.name!r} has no withdrawal (no system's outfall feeds it)")

@@ -255,8 +255,8 @@ knows what kind of user it is.
 | constituents | `water_user_return_water_<name>__mass_flux` | kg s-1 | no: one per constituent, in the return |
 | power | `water_user__electric_power` | MW | no: facility electricity, for the power side of a trade-off |
 | limit (input) | `water_user_water__withdrawal_volume_flux_limit` | m3 s-1 | no: a cap a feedback rule sets; infinity means none |
-| ground return | `water_user_water__ground_return_volume_flux` | m3 s-1 | no: the part of the return that goes to the ground (a pond's or lagoon's seepage), sent to the user's `ground_return` route |
-| ground constituents | `water_user_ground_return_water_<name>__mass_flux` | kg s-1 | with a ground return and constituents: the part of each in it |
+| returns by destination | `water_user_water__<dest>_return_volume_flux`, `<dest>` one of `sewer`, `stream`, `ground`, `land` | m3 s-1 | no: the part of the return going there (a pond's or lagoon's seepage to the ground, a food plant's sewer), sent to the user's `<dest>_return` route; each part, and their sum, between 0 and the return |
+| part constituents | `water_user_<dest>_return_water_<name>__mass_flux` | kg s-1 | with a routed part and constituents: the part of each in it |
 | inflow | `water_user_water__inflow_volume_flux` | m3 s-1 | for a user a water system's outfall feeds: what it received from the plant, apart from any withdrawal (a lagoon withdraws nothing) |
 | inflow (input) | `water_user_inflow_water__volume_flux` | m3 s-1 | the plant's outflow, set by Basin Ledger (`variables.inflow_input` maps another name) |
 | inflow concentration (input) | `water_user_inflow_water_<name>__mass_concentration` | kg m-3 | with transport: the plant's effluent's |
@@ -348,9 +348,20 @@ A component with a daily or other step works the same way. The driver only asks 
 - `outfall:<name>`: a return entered in the ledger only;
 - `utility:<name>`: the utility chain.
 
-A user may also name a second return, `ground_return = "ground:<name>"`: the part of its return its component reports
-going to the ground (A plant's outfall into a water user). Each route gets `requested` and `delivered` accounts in
-the ledger, paired every day.
+**Returns by destination** (design 0028, B1). A user may send the parts of its return its component reports by
+destination to their own routes: `sewer_return` (a `utility:` route), `stream_return` (a `swat:point_source:` or an
+`outfall:`), `ground_return` (a `ground:` route) and `land_return` (a `land:` route), each apart from `return` and
+from the others. The rest goes to `return`; a part its component reports with no route stays in the rest. A part its
+component doesn't report is refused, and so is a part without its share of each constituent the return reports (its
+mass couldn't be split). Each route gets `user:<n>:return_to:<route>` and `user:<n>:<sp>:kg_to:<route>`, and
+`return` (or, held, `return_sent`) = the sum of the `return_to`. Where the user's return is held overnight (a user on
+an intake, a water system or a site's storage, or putting water on the land), its parts are held with it at the share
+delivered and leave the next day together; a user on a system returning to its sewer is held whole once it has a
+part, since the parts leave before the system's share is known. Held water's heat goes to each part by its volume
+[A]. A land part is held as a return to the land is, and carries what its component reports in it, or its water at
+the `[[land]]` entry's or its source's concentration [A]; a user has one land route. `[salt]` reads a point source's
+part (`kg_to`), so a user returning there and to the ground is no longer refused. Each route gets `requested` and
+`delivered` accounts in the ledger, paired every day.
 
 **The utility chain** (`chain.py`, built in its first form) is accounting, not a model:
 
@@ -4492,8 +4503,8 @@ ground_return = "ground:decatur_lagoon"       # its seepage, to the water table 
   the return every step. Its balance: inflow + withdrawal + gain = consumption + return + change in storage.
 - **Two returns.** `ground_return` is a `ground:` route apart from `return`. The return route gets the return less the
   ground return; the ground route the ground return. Any user can have one, a mill's tailings pond or a cooling pond
-  (waterledger-models' ponds already report both); for now, not a user whose return is held overnight (one on an
-  intake or a system, or returning to the land or a sewer).
+  (waterledger-models' ponds already report both), and, with returns by destination (B1), a user whose return is
+  held overnight.
 
 ### How it works
 
@@ -4534,8 +4545,11 @@ mass would stop at it), and so is a ground return without its part of each repor
 
 ### Not built (refused)
 
-- `[salt]` with a user returning to a point source and the ground (the salt reads a direct user's whole return);
-- a replay of a run with a user a plant feeds, or with a ground return;
+- (built with B1: `[salt]` with a user returning to a point source and the ground, which reads the point source's
+  part; a replay of a run with a user a plant feeds, which with transport runs it again on the replay's effluent
+  after the plants release, its water checked against the record's, and with returns by destination, from their
+  lines. Still refused in a replay: a user run again, on the aquifer's or a system's water, with parts held
+  overnight)
 - one lagoon fed by several systems' plants; a stated plant `temperature` (the lagoon's discharge leaves at the
   component's temperature, or the user's `return_temperature`);
 - the lagoon's longwave and surface pressure from the run. Its weather is the SWAT+ station's (`forcing = {source =

@@ -14,8 +14,8 @@
 - A user's second return, to the ground (`ground_return = "ground:<name>"`): the part of its return its component
   reports as `water_user_water__ground_return_volume_flux` (a lagoon's or pond's seepage), with its mass
   (`water_user_ground_return_water_<sp>__mass_flux`); the rest goes to `return`. Booked as
-  `user:<n>:return_to:<route>`. Not yet for a user whose return is held overnight, with `[salt]` on a point source, or
-  in replays.
+  `user:<n>:return_to:<route>`. A user whose return is held overnight, `[salt]` on a point source, and replays with
+  returns by destination (B1, below).
 - `basinledger.testing:StubLagoon` and `examples/synthetic/lagoon_town.toml`: a stand-in lagoon until
   waterledger-models' lands.
 - Users' weather from a SWAT+ station adds precipitation (`atmosphere_water__liquid_equivalent_precipitation_rate`,
@@ -53,6 +53,15 @@
 - A package's well entries set in one call (design 0028, B12): the router reads each WEL package's nodes once a day,
   writes its `Q` once (`Modflow6.set_wells`, `Models.set_wells`) and reads its simulated flows once, so a day costs
   the entries rather than their square; runs unchanged to the bit. Tests `tests/test_wells_at_once.py`.
+- Returns by destination (design 0028, B1; docs/design.md, Routes): beside `ground_return`, a user's `sewer_return`
+  (`utility:`), `stream_return` (a point source or an outfall) and `land_return` (`land:`) send the parts of its
+  return its component reports (`water_user_water__<dest>_return_volume_flux`), each with its mass
+  (`water_user_<dest>_return_water_<sp>__mass_flux`), to their routes; the rest goes to `return`. Booked as
+  `user:<n>:return_to:<route>` and `user:<n>:<sp>:kg_to:<route>`. Three refusals lifted: a ground return on a user
+  whose return is held overnight (its parts held with it at the share delivered); `[salt]` at a point source a user
+  with a ground return sends to (the salt reads the point source's part); a replay with a user a plant's outfall
+  feeds (with transport, run again on the replay's effluent). `SyntheticUser` takes `parts`. Tests
+  `tests/test_returns_by_destination.py`.
 - A water system's demand from a component (design 0028, B3; docs/design.md, Water systems with customers):
   `[[utilities]] component` (with `config`, `forcing`, `inputs`, `variables`) steps a town's component each day
   before the systems plan; its classes, losses and returns by destination (sewer to the plant, ground to `ground_to`,

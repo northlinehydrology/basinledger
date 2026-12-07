@@ -646,8 +646,8 @@ class Basin:
         self._ground_cfg = {g.name: g for g in cfg.ground}
         stated = {g.name: g.concentration for g in cfg.ground}
         for u, wu in self.users:
-            for route in (u.returns, u.ground_return):
-                k, name = kind(route) if route else (None, None)
+            for route in (u.returns, *u.parts.values()):
+                k, name = kind(route)
                 if k != "ground" or name not in stated:
                     continue
                 missing = [sp for sp in self.transport if sp not in wu.constituents and sp not in stated[name]]
@@ -915,7 +915,7 @@ class Basin:
                 raise ValueError(f"user {u.name}: withdrawal from {u.withdrawal}, which water is also put into; SWMM "
                                  "books a node's lateral flow net, so the two can't be told apart")
             self.router.swmm_out.add(u.withdrawal)
-        for route in (u.withdrawal, u.returns) + ((u.ground_return,) if u.ground_return else ()):
+        for route in (u.withdrawal, u.returns, *u.parts.values()):
             k, name = kind(route)
             if k in ("utility", "plant"):
                 if name not in self.utilities:
@@ -935,27 +935,30 @@ class Basin:
             L.pair(k + "inflow", k + "inflow_taken")  # it takes in all the plant sends
         elif "inflow" in wu.var:  # water received from no plant would come from nowhere
             L.zero(k + "inflow_taken", atol=0.0)
-        if u.ground_return is not None:
-            if "ground_return" not in wu.var:
-                raise ValueError(f"user {u.name}: ground_return = {u.ground_return!r}, and {u.component} reports no "
-                                 "ground return (water_user_water__ground_return_volume_flux; or map one, "
-                                 "variables.ground_return)")
-            if supply in ("swat:place_of_use", "utility", "swmm") or back in ("land", "utility"):
-                raise NotImplementedError(f"user {u.name}: a ground return beside a return held overnight (a user on "
-                                          "an intake or a water system, or returning to the land or a sewer) isn't "
-                                          "built")
-            no_ground = sorted(set(wu.constituents) - set(wu.ground_constituents))
-            if no_ground:
-                raise ValueError(f"user {u.name}: its component reports {no_ground} in its return and not the part of "
-                                 "it in its ground return (water_user_ground_return_water_<name>__mass_flux), so "
-                                 "the two returns' mass can't be split")
-            L.pair(k + "return", [k + f"return_to:{u.returns}", k + f"return_to:{u.ground_return}"])
+        parts = u.parts
+        for dest, route in parts.items():  # returns by destination (B1): each part its component reports, its route
+            if f"{dest}_return" not in wu.var:
+                raise ValueError(f"user {u.name}: {dest}_return = {route!r}, and {u.component} reports no {dest} "
+                                 f"return (water_user_water__{dest}_return_volume_flux; or map one, "
+                                 f"variables.{dest}_return)")
+            unsplit = sorted(set(wu.constituents) - set(wu.part_constituents.get(dest, {})))
+            if unsplit:
+                raise ValueError(f"user {u.name}: its component reports {unsplit} in its return and not the part of "
+                                 f"it in its {dest} return (water_user_{dest}_return_water_<name>__mass_flux), so "
+                                 "its returns' mass can't be split")
+        if "land" in parts and back == "land":
+            raise ValueError(f"user {u.name}: its return and its land_return both go to the land; one land route "
+                             "a user")
+        if parts:  # what it returns, or with a hold what it sends today (yesterday's), by route
+            held = self._scaled_by_delivery(u)  # (with parts a user on a system is held whole, below)
+            L.pair(k + ("return_sent" if held else "return"),
+                   [k + f"return_to:{r}" for r in (u.returns, *parts.values())])
         self.users.append((u, wu))
         if "inflow" in wu.var:  # what it received from a plant is in its balance beside what it withdrew
             L.pair(k + "withdrawal", [k + "consumption", k + "return", k + "storage_less_gain_inflow"])
         else:
             L.pair(k + "withdrawal", [k + "consumption", k + "return", k + "storage_less_gain"])
-        if back == "land" and supply not in ("well", "swat:place_of_use", "utility"):
+        if self._land_of(u) is not None and supply not in ("well", "swat:place_of_use", "utility"):
             raise ValueError(f"user {u.name}: water onto the land comes from a well, an intake or a water system, "
                              f"not {u.withdrawal}")
         if self._scaled_by_delivery(u):
@@ -967,15 +970,27 @@ class Basin:
             L.pair(k + "withdrawal", [k + "delivered", k + "unmet"], rtol=FLOAT32)
             L.pair(k + "delivered", [k + "consumption_met", k + "return_due", k + "storage_less_gain_met"],
                    rtol=FLOAT32)
-            if not (supply == "utility" and back == "utility"):
-                self._held[u.name] = self._held_saved.get(u.name) or {"vol": 0.0, "kg": {}, "heat": None}
+            # (a user on a system returning to its sewer goes with the system's held outflow; one with returns by
+            # destination is held whole, its parts with it, since the others leave before the share is known)
+            if not (supply == "utility" and back == "utility" and not parts):
+                self._held[u.name] = self._held_saved.get(u.name) or {"vol": 0.0, "kg": {}, "heat": None,
+                                                                      "parts": {}}
                 L.pair(k + "return_due", [k + "return_sent", k + "return_held_gain"])
 
     @staticmethod
     def _scaled_by_delivery(u) -> bool:
         """A user whose day is scaled by the share of its withdrawal delivered (``_user_share``): on an intake, a
         water system or a site's storage unit, or returning to the land."""
-        return kind(u.withdrawal)[0] in ("swat:place_of_use", "utility", "swmm") or kind(u.returns)[0] == "land"
+        return (kind(u.withdrawal)[0] in ("swat:place_of_use", "utility", "swmm") or kind(u.returns)[0] == "land"
+                or u.land_return is not None)
+
+    @staticmethod
+    def _land_of(u) -> str | None:
+        """The [[land]] entry a user's water goes onto, by its return or its land return (one a user), or None."""
+        for route in (u.returns, u.land_return):
+            if route is not None and kind(route)[0] == "land":
+                return kind(route)[1]
+        return None
 
     def _start_grid(self, cfg, users: bool, saved, restart, L):
         """The grid slot: every demand user at a bus, every plant user at a generator, every generator at a basin bus
@@ -1522,17 +1537,21 @@ class Basin:
             raise ValueError(f"[salt.{sp}] needs the transport model gwt_{sp} and the recharge link")
         # point source -> its direct users, what they report, and the account of the water they send it today: a
         # return held overnight (a user on an intake or a system) sends yesterday's (return_sent), not today's
-        direct: dict[str, list[tuple[str, set, str]]] = {}
+        # (a user with returns by destination: the part it sends there, return_to:<route>, and its mass,
+        # <species>:kg_to:<route>)
+        direct: dict[str, list[tuple[str, set, str, str]]] = {}
         for u, wu in self.users:
-            k, name = kind(u.returns)
-            if k == "swat:point_source" and u.ground_return is not None:
-                raise NotImplementedError(f"[salt.{sp}] with user {u.name} returning to a point source and the ground "
-                                          "(ground_return) isn't built: the salt reads a direct user's whole return")
-            if k == "swat:point_source":
-                supply = kind(u.withdrawal)[0]
-                held = supply in ("swat:place_of_use", "utility", "swmm")
-                direct.setdefault(name, []).append((u.name, set(wu.constituents),
-                                                    f"user:{u.name}:{'return_sent' if held else 'return'}"))
+            for route in (u.returns, *u.parts.values()):
+                k, name = kind(route)
+                if k != "swat:point_source":
+                    continue
+                if u.parts:
+                    water, kg = f"user:{u.name}:return_to:{route}", f"user:{u.name}:{{}}:kg_to:{route}"
+                else:
+                    held = self._scaled_by_delivery(u) and not (kind(u.withdrawal)[0] == "utility"
+                                                                and kind(u.returns)[0] == "utility")
+                    water, kg = f"user:{u.name}:{'return_sent' if held else 'return'}", f"user:{u.name}:{{}}:kg"
+                direct.setdefault(name, []).append((u.name, set(wu.constituents), water, kg))
         # point source -> the water systems whose plants discharge there, with the account of each plant's water
         outfalls: dict[str, list[tuple[str, str]]] = {}
         for chain in getattr(self, "utilities", {}).values():
@@ -1617,7 +1636,11 @@ class Basin:
             L.enter(k + "return_held", due)
             self._held[u.name] = {
                 "vol": due, "kg": {c: share * kg for c, kg in use.constituents.items()},
-                "heat": None if use.return_temperature is None else due * use.return_temperature}
+                "heat": None if use.return_temperature is None else due * use.return_temperature,
+                # its returns by destination (B1), each at the share, by route
+                "parts": {r: {"vol": share * use.parts.get(dest, 0.0),
+                              "kg": {c: share * m for c, m in use.part_constituents.get(dest, {}).items()}}
+                          for dest, r in u.parts.items()}}
         if self.grid is not None:  # a plant's electricity, fuel and heat scale with its water (grid.py)
             self.grid.share(u.name, share)
         return due
@@ -1676,7 +1699,8 @@ class Basin:
                               "water carries none into SWAT+ (booked as unstated_m3)", S.StartWarning, stacklevel=3)
         if not self.utilities:
             return
-        returning = {kind(u.returns)[1] for u in cfg.users if kind(u.returns)[0] == "utility"}
+        returning = {kind(r)[1] for u in cfg.users for r in (u.returns, u.sewer_return)
+                     if r is not None and kind(r)[0] == "utility"}
         bad = []
         for chain in self.utilities.values():
             derivable = {s.route: self._derivable(s.route, species) for s in chain.sources}
@@ -1719,7 +1743,7 @@ class Basin:
         """The ground: routes carrying septic water: a system's septic classes', and a user's return to the ground."""
         out = [c.septic_to for chain in getattr(self, "utilities", {}).values() for c in chain.customers
                if c.septic > 0]
-        out += [u.returns for u in self.cfg.users if kind(u.returns)[0] == "ground"]
+        out += [r for u in self.cfg.users for r in (u.returns, u.ground_return) if r and kind(r)[0] == "ground"]
         return list(dict.fromkeys(out))
 
     def _derivable(self, route: str, species: list[str]) -> set[str]:
@@ -1997,8 +2021,8 @@ class Basin:
         is refused."""
         species = list(self.transport)
         for u, wu in self.users:
-            back, name = kind(u.returns)
-            if back != "land" or not species:
+            name = self._land_of(u)
+            if name is None or not species:
                 continue
             derivable = set(species) if kind(u.withdrawal)[0] == "utility" else self._derivable(u.withdrawal, species)
             missing = [sp for sp in species if sp not in wu.constituents
@@ -2014,16 +2038,20 @@ class Basin:
         water's today, times what was delivered. Read from the day's ledger lines, so a replay holds it alike."""
         x = {sp: t.concentration() for sp, t in self.transport.items()}
         for u, wu in self.users:
-            back, name = kind(u.returns)
-            if back != "land" or not self.transport:
+            name = self._land_of(u)
+            if name is None or not self.transport:
                 continue
             k = f"user:{u.name}:"
-            delivered, share = L.today(k + "delivered"), L.today(k + "delivered_share")
+            share = L.today(k + "delivered_share")
+            # a land return (B1) carries its own part: what its component reported in it, or its water at the
+            # stated or the source's concentration [A]; a whole return to the land, the withdrawal's delivered mass
+            part = u.land_return is not None
+            delivered = share * L.today(k + "land_reported") if part else L.today(k + "delivered")
             stated = self._land_cfg[name].concentration
             kg = {}
             for sp in self.transport:
                 if sp in wu.constituents:
-                    kg[sp] = share * L.today(k + f"{sp}:kg_reported")
+                    kg[sp] = share * L.today(k + (f"{sp}:kg_reported:land" if part else f"{sp}:kg_reported"))
                     continue
                 if sp in stated:
                     c = stated[sp]
@@ -2047,8 +2075,8 @@ class Basin:
         handed to salt.py for the salted ones, HRU by HRU by each route's weights."""
         from .routes import LAND_MASS
         for u, _ in self.users:
-            back, name = kind(u.returns)
-            if back == "land":
+            name = self._land_of(u)
+            if name is not None:
                 for sp, m in self._land_held.get(u.name, {}).items():
                     by = self._land_kg.setdefault(sp, {})
                     by[name] = by.get(name, 0.0) + m
@@ -2095,7 +2123,7 @@ class Basin:
     def _land_after_modflow(self, L):
         """A user on a well putting its water on the land: its day at the share its well delivered, held overnight."""
         for u, _ in self.users:
-            if kind(u.returns)[0] == "land" and kind(u.withdrawal)[0] == "well":
+            if self._land_of(u) is not None and kind(u.withdrawal)[0] == "well":
                 r = f"route:{u.withdrawal}:"
                 asked, got = L.today(r + "requested"), L.today(r + "delivered")
                 self._user_share(L, u, min(got / asked, 1.0) if asked > 0 else 1.0)
@@ -3184,6 +3212,10 @@ class Basin:
         if held is not None:  # yesterday's return, scaled by what its intake delivered, leaves today
             for c, kg in use.constituents.items():
                 L.enter(k + f"{c}:kg_reported", kg)
+            if u.land_return is not None:  # its land part today, held with its mass (_land_hold)
+                L.enter(k + "land_reported", use.parts.get("land", 0.0))
+                for c, kg in use.part_constituents.get("land", {}).items():
+                    L.enter(k + f"{c}:kg_reported:land", kg)
             sent_kg = held["kg"]
             for c in set(use.constituents) | set(sent_kg):
                 L.enter(k + f"{c}:kg", sent_kg.get(c, 0.0))
@@ -3203,15 +3235,23 @@ class Basin:
             L.enter(k + name, v)
         ret = use.returned if held is None else held["vol"]
         reported = use.constituents if held is None else held["kg"]  # the return's mass, kg
-        # a user with two returns (never held, checked at start-up): the part its component reports going to the
-        # ground on ground_return, the rest, and the rest of its mass, on its return
+        # returns by destination (B1): each part its component reports, and its mass, on its route (held overnight
+        # with the rest where the user's return is); the rest, and the rest of its mass, on its return
         backs = [(u.returns, ret, reported)]
-        if u.ground_return is not None:
-            g, g_kg = use.ground_returned, use.ground_constituents
-            backs = [(u.returns, ret - g, {c: kg - g_kg.get(c, 0.0) for c, kg in reported.items()}),
-                     (u.ground_return, g, dict(g_kg))]
-            for route, v, _ in backs:
+        if u.parts:
+            if held is None:
+                got = {r: (use.parts.get(dest, 0.0), use.part_constituents.get(dest, {}))
+                       for dest, r in u.parts.items()}
+            else:
+                hp = held.get("parts") or {}
+                got = {r: (hp.get(r, {}).get("vol", 0.0), hp.get(r, {}).get("kg", {})) for r in u.parts.values()}
+            rest = ret - sum(v for v, _ in got.values())
+            rest_kg = {c: m - sum(g.get(c, 0.0) for _, g in got.values()) for c, m in reported.items()}
+            backs = [(u.returns, rest, rest_kg)] + [(r, v, dict(g)) for r, (v, g) in got.items()]
+            for route, v, kg in backs:
                 L.enter(k + f"return_to:{route}", v)
+                for c in wu.constituents:
+                    L.enter(k + f"{c}:kg_to:{route}", kg.get(c, 0.0))
         for route, v, kg in backs:
             if self._ps_species and kind(route)[0] == "swat:point_source":  # a load SWAT+ carries in the stream
                 for sp in self._ps_species:
@@ -3223,7 +3263,8 @@ class Basin:
                     m = kg.get(sp, 0.0) if sp in wu.constituents else stated.get(sp, 0.0) * v
                     by = self._ground_kg.setdefault(sp, {})
                     by[route] = by.get(route, 0.0) + m
-        for route, vol, is_return in [(u.withdrawal, use.withdrawal, False)] + [(r, v, True) for r, v, _ in backs]:
+        for route, vol, is_return, kg in [(u.withdrawal, use.withdrawal, False, None)] + [
+                (r, v, True, m) for r, v, m in backs]:
             kd, name = kind(route)
             if kd == "plant":  # the plant's outflow it took in, booked against the plant's (user:<name>:inflow)
                 continue
@@ -3231,7 +3272,7 @@ class Basin:
                 if not is_return:
                     self.utilities[name].add_user(vol, 0.0)
                 elif held is not None or kind(u.withdrawal)[0] != "utility":
-                    self.utilities[name].add_return(vol, reported)
+                    self.utilities[name].add_return(vol, kg)
                 # else: its delivered share goes to the sewer after the day (_systems_after)
             else:
                 rt.request(route, vol)
@@ -3240,8 +3281,8 @@ class Basin:
                 # heat, m3 C, for the stream temperature, and the water it is for: a route may also carry water
                 # with no stated temperature (another user's, a site's, a plant's), which the stream takes apart
                 if held is not None:
-                    if held["heat"] is not None:
-                        L.enter(f"route:{route}:heat_m3C", held["heat"])
+                    if held["heat"] is not None:  # its parts at the return's mean temperature [A]
+                        L.enter(f"route:{route}:heat_m3C", held["heat"] * (vol / ret if ret > 0 else 0.0))
                         L.enter(f"route:{route}:heat_m3", vol)
                 elif use.return_temperature is not None:
                     L.enter(f"route:{route}:heat_m3C", vol * use.return_temperature)

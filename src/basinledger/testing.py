@@ -63,9 +63,18 @@ class SyntheticUser(Bmi):
                 cfg = tomllib.load(f)
         self._dt = float(cfg.pop("time_step", 3600.0))
         self._intake = list(cfg.pop("intake_species", []))
+        # returns by destination (design 0028, B1): parts = {ground = 0.2, ...}, each a share of the return, with
+        # that share of each constituent in it (well mixed)
+        self._parts = {d: float(x) for d, x in cfg.pop("parts", {}).items()}
+        if set(self._parts) - {"sewer", "stream", "ground", "land"} or sum(self._parts.values()) > 1.0 + 1e-12:
+            raise ValueError(f"parts: shares of the return to sewer, stream, ground or land; got {self._parts}")
         for c in self._intake:
             self._inputs[f"water_user_intake_water_{c}__mass_concentration"] = "kg m-3"
             self._outputs[f"water_user_return_water_{c}__mass_flux"] = "kg s-1"
+        for d in self._parts:
+            self._outputs[f"water_user_water__{d}_return_volume_flux"] = "m3 s-1"
+            for c in ["dissolved_solids", *self._intake]:
+                self._outputs[f"water_user_{d}_return_water_{c}__mass_flux"] = "kg s-1"
         self._v.update({k: np.zeros(1) for k in [*self._outputs, *self._inputs] if k not in self._v})
         unknown = set(cfg) - set(self.p)
         if unknown:
@@ -97,6 +106,12 @@ class SyntheticUser(Bmi):
         for c in self._intake:  # evaporation carries none: what is taken in is returned
             self._v[f"water_user_return_water_{c}__mass_flux"][0] = \
                 w * self._v[f"water_user_intake_water_{c}__mass_concentration"][0]
+        for d, x in getattr(self, "_parts", {}).items():
+            self._v[f"water_user_water__{d}_return_volume_flux"][0] = \
+                x * self._v["water_user_water__return_volume_flux"][0]
+            for c in ["dissolved_solids", *self._intake]:
+                self._v[f"water_user_{d}_return_water_{c}__mass_flux"][0] = \
+                    x * self._v[f"water_user_return_water_{c}__mass_flux"][0]
 
     def update_until(self, time):
         while self._t + self._dt <= time + 1e-9:
