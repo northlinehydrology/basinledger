@@ -312,6 +312,15 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # phases = [{from = "2027-01-01", mw = 60}, {from = "2030-01-01", mw = 300}]  its size on a dated schedule, off
     #                                   before the first: mw (CoolingWaterBmi's it_capacity_mw), config = {key = value}
     #                                   (the component's config for the phase) or multiplier (phases.py)
+    # bus = "London"                    with a [grid]: a demand user's bus, where its hourly electricity is load
+    # generator = "Frankfurt Gas"       with a [grid]: a plant user's generator, whose dispatch sets its generation
+    #                                   (its roles: grid.PLANT and grid.HEAT, mapped under variables like the others)
+
+    [grid]                              # optional: a PyPSA network through pypsa-bmi (grid.py; basinledger[grid])
+    network = "grid/meshed.toml"        # pypsa-bmi's config (window_hours = 24), or a network file; first snapshot
+                                        #   the run's first day at 00:00
+    basin_buses = ["Frankfurt"]         # the buses inside the basin: each generator there maps to a plant user, or
+    without_water = ["Frankfurt Wind"]  #   is listed here as using no water
 
     [[sites]]                           # optional: a nested SWMM site (coupling/swmm.py; needs basinledger[swmm]),
                                         #   as many as a study has, each in a worker process (coupling/site_worker.py)
@@ -381,6 +390,8 @@ class UserConfig:
     report: dict = field(default_factory=dict)   # other outputs booked each day (users.WaterUser)
     phases: list | None = None                   # phases.Phase: its size on a dated schedule (phases.py)
     return_temperature: list | None = None       # its returned water, C, 12 months, for a component that reports none
+    bus: str | None = None                       # [grid]: a demand user's bus, where its electricity is load (grid.py)
+    generator: str | None = None                 # [grid]: a plant user's generator, whose dispatch sets its generation
 
 
 @dataclass
@@ -604,7 +615,43 @@ def _user(path: Path, base: Path, u: dict) -> UserConfig:
         withdrawal=u["withdrawal"], returns=u["return"],
         variables=u.get("variables", {}), constituents=u.get("constituents"), forcing=u.get("forcing"),
         inputs=u.get("inputs", {}), report=u.get("report", {}), phases=phases,
-        return_temperature=_return_temperature(path, u))
+        return_temperature=_return_temperature(path, u),
+        bus=_name(path, u, "bus"), generator=_name(path, u, "generator"))
+
+
+def _name(path: Path, u: dict, key: str) -> str | None:
+    v = u.get(key)
+    if v is not None and (not isinstance(v, str) or not v):
+        raise ValueError(f"{path}: user {u.get('name')!r} {key} is the network's name for it, a string; got {v!r}")
+    return v
+
+
+GRID_KEYS = {"network", "basin_buses", "without_water"}
+
+
+def _grid(path: Path, base: Path, c: dict, users: list) -> dict | None:
+    """``[grid]`` (grid.py; docs/power-and-grid.md): the network (pypsa-bmi's config, or a PyPSA network file), the
+    buses inside the basin, and the basin's generators that use no water."""
+    mapped = [u.name for u in users if u.bus is not None or u.generator is not None]
+    if "grid" not in c:
+        if mapped:
+            raise ValueError(f"{path}: users {mapped} name a bus or a generator, which needs a [grid]")
+        return None
+    g = c["grid"]
+    if not isinstance(g, dict) or set(g) - GRID_KEYS or "network" not in g:
+        raise ValueError(f"{path}: [grid] takes network (pypsa-bmi's config, or a PyPSA network file), basin_buses "
+                         f"and without_water; got {sorted(g) if isinstance(g, dict) else g!r}")
+    for k in ("basin_buses", "without_water"):
+        v = g.get(k, [])
+        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+            raise ValueError(f"{path}: [grid] {k} is a list of the network's names; got {v!r}")
+    if "basin_buses" not in g:
+        raise ValueError(f"{path}: [grid] basin_buses names the buses inside the basin (an empty list if none is), "
+                         "so every generator there is mapped to a plant user or said to use no water")
+    if "replay" in c:
+        raise ValueError(f"{path}: [grid] with [replay] isn't built")
+    return {"network": _path(base, g["network"]), "basin_buses": list(g["basin_buses"]),
+            "without_water": list(g.get("without_water", []))}
 
 
 def _return_temperature(path: Path, u: dict) -> list | None:
@@ -691,6 +738,7 @@ class ExampleConfig:
     budget_areas: list = field(default_factory=list)  # [budget] areas: files of areas, a budget for each (budget.py)
     riparian_et: dict | None = None  # [riparian_et]: cells (a path), width_m, extinction_depth, package (riparian.py)
     kettles: dict | None = None  # [kettles]: depressions, map (paths), share by class (coupling/kettles.py)
+    grid: dict | None = None  # [grid]: network, basin_buses, without_water (grid.py)
 
     @property
     def surface(self) -> str | None:
@@ -778,7 +826,7 @@ def load(path: str | Path) -> ExampleConfig:
     known = {"name", "description", "run", "swatplus", "modflow6", "recharge", "wells", "users", "calibration",
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
              "groundwater_to_soil", "irrigation", "lakes", "salt", "replay", "ground", "transfers", "land",
-             "soil_cover", "budget", "riparian_et", "sites", "forcing", "kettles"}
+             "soil_cover", "budget", "riparian_et", "sites", "forcing", "kettles", "grid"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
     mf = c.get("modflow6", {})
@@ -1170,6 +1218,7 @@ def load(path: str | Path) -> ExampleConfig:
         kettles=kettles,
         sites=sites,
         forcing={k: _path(base, v) for k, v in forcing.items()},
+        grid=_grid(path, base, c, users),
     )
 
 

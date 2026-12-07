@@ -66,10 +66,13 @@ EXAMPLES = {
     "site_user": ("swmm",),
     "site_reuse": ("swmm",),
     "campuses": ("swatplus", "swmm"),
+    "campus_handover": ("swatplus", "swmm"),
 }
 # examples that need longer than DAYS to show what they test (monthly: three monthly steps; site_user: its rule acting
-# on day 21 and its user's return stopping on day 25)
-LONGER = {"monthly": 90, "site_user": 40}
+# on day 21 and its user's return stopping on day 25; campus_handover: its land handed over on day 31)
+LONGER = {"monthly": 90, "site_user": 40, "campus_handover": 40}
+# examples whose SWAT+ project a script of theirs writes first (campus_handover: its scenario table, handover.py)
+PREPARE = {"campus_handover": "handover"}
 PACKAGES = ("numpy", "swatplus-bmi", "modflowapi", "epaswmm-bmi", "swmm-toolkit", "flopy")
 # a release compares every reference: a skip fails (BASINLEDGER_REFERENCES=strict)
 STRICT = os.environ.get("BASINLEDGER_REFERENCES", "").lower() == "strict"
@@ -155,6 +158,13 @@ def run(name: str, days: int, runs: Path) -> dict[str, np.ndarray]:
     """One example's ledger and series, ``days`` days, in ``runs``."""
     from basinledger import config as C
     from basinledger.driver import Basin
+    if name in PREPARE:
+        import importlib
+        sys.path.insert(0, str(EXAMPLES_DIR))
+        try:
+            importlib.import_module(PREPARE[name]).write()
+        finally:
+            sys.path.remove(str(EXAMPLES_DIR))
     cfg = C.load(EXAMPLES_DIR / f"{name}.toml")
     cfg.run_folder = runs
     with warnings.catch_warnings():

@@ -1,0 +1,40 @@
+name = "synthetic-campus-handover"
+description = """The east campus of campuses.toml handed its land on a date: its 3.25 ha of Osu_1hru's one HRU are SWAT+'s
+until Feb 1, 2010 and SWMM's from then (site/campus_east_built.inp starts that day). SWAT+'s own scenario table takes
+the land out of the HRU that morning (handover.py writes the project: run it first); Basin Ledger holds the HRU's
+drop in area to the footprint on the day, books the water SWAT+ held on the land, and starts SWMM. From then the
+campus's TSS goes into SWAT+ as sediment and its silt and clay, and its nitrate as nitrate, with its water through a
+point source on cha01, and the sediment's channel is booked from SWAT+'s day. For the engine's tests only: the
+places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/synthetic-campus-handover"
+days = 60
+
+[swatplus]
+project = "../../runs/swatplus-projects/Osu_1hru_handover"   # uv run python examples/synthetic/handover.py
+point_sources = [{name = "east", channel = "cha01"}]
+
+[modflow6]
+builder = "model:build"
+model = "gwf"
+
+[recharge]
+package = "rch"
+map = "all:aqu001"
+area_check = false        # as in basin.toml: Osu_1hru's 10 ha aquifer spread over the whole grid, on purpose
+
+[[sites]]
+name = "east"
+inp = "site/campus_east_built.inp"
+from = 2010-02-01                         # SWAT+'s land until then; the scenario table hands it over that morning
+rain = {RG1 = "forcing:campus"}
+outfalls = {OUT1 = "swat:point_source:east"}
+flooding = "swat:point_source:east"
+recharge_map = "maps/campus_east_recharge.csv"
+footprint = "maps/campus_footprint.csv"   # 3.25 ha of hru0001
+loads = {TSS = ["sed", {constituent = "sil", share = 0.6}, {constituent = "cla", share = 0.3}], NO3 = "no3"}
+                                          # TSS as sediment, 60% silt and 30% clay [A]; nitrate as N
+
+[forcing]                                 # hourly, from Osu_1hru's records (weather/campus.py)
+campus = "weather/campus.csv"
