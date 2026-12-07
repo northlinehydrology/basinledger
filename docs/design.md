@@ -2785,6 +2785,12 @@ active phase's hours. A withdrawal limit reaches the component divided by the mu
 the user takes. The user's balance holds step by step, since every term of it is multiplied together. A
 `scale` on a user with phases of its own multiplies the two schedules.
 
+**Modes.** Each user's mode (design 0028, decision 2: replay, constrained or free), as its component's `get_mode`
+gives it, is kept with the run in summary.json (`modes`; a system's component under `utility:<name>`). A case whose
+mode for a user it shares with the baseline differs from the baseline's is refused at the comparison (B11), so a
+difference is never a change of mode. A user with no mode given (a component without `get_mode`, or one the case
+replays from the base's record) and a run from before modes were kept are taken as they are [A].
+
 **What is compared.** Every case is the baseline with the changes, run from one warm-up through the same weather.
 Over the compared period, each case against the baseline:
 

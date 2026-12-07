@@ -63,6 +63,7 @@ class SyntheticUser(Bmi):
                 cfg = tomllib.load(f)
         self._dt = float(cfg.pop("time_step", 3600.0))
         self._intake = list(cfg.pop("intake_species", []))
+        self._mode = str(cfg.pop("mode", "free"))  # design 0028's modes, only reported (B11)
         # returns by destination (design 0028, B1): parts = {ground = 0.2, ...}, each a share of the return, with
         # that share of each constituent in it (well mixed)
         self._parts = {d: float(x) for d, x in cfg.pop("parts", {}).items()}
@@ -116,6 +117,10 @@ class SyntheticUser(Bmi):
     def update_until(self, time):
         while self._t + self._dt <= time + 1e-9:
             self.update()
+
+    def get_mode(self):
+        """Its mode (replay, constrained or free), as waterledger-models' users give it; it runs the same in each."""
+        return getattr(self, "_mode", "free")
 
     def finalize(self):
         pass

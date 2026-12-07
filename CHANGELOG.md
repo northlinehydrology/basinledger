@@ -87,6 +87,11 @@
   class's in delivered water (`component:unmet_delivered:<class>`), its total in production
   (`component:unmet_production`). Transport and replays with one are refused.
   `basinledger.testing:SyntheticTown` stands in for SupplySystemBmi. Tests `tests/test_town_component.py`.
+- Modes in a run's identity (design 0028, B11; docs/design.md, Scenarios of water users): each user's mode (replay,
+  constrained or free, as its component's `get_mode` gives it; `utility:<name>` for a system's component) is kept in
+  summary.json (`modes`). A case compared with a baseline that runs a user they share in another mode is refused, so
+  a difference is never a change of mode; a user with no mode given, and a run from before modes were kept, are
+  taken as they are. Tests `tests/test_modes.py`.
 
 ## 0.33.0 (2026-12-05)
 

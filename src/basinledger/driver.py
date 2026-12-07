@@ -4350,7 +4350,19 @@ class Basin:
         if getattr(self, "grid", None) is not None:  # each generator's day, and the grid's totals (grid.py)
             self.grid.write_generators(out / "grid_generators.csv", dates)
             summary["grid"] = self.grid.summary(self.ledger)
+        summary["modes"] = self.user_modes()
         (out / "summary.json").write_text(json.dumps(summary, indent=2))
+        return out
+
+    def user_modes(self) -> dict[str, str | None]:
+        """Each water user's mode (design 0028, decision 2: replay, constrained or free), as its component gives it
+        (``get_mode``), or None for one that has none; a system's component under ``utility:<name>``. Kept with the
+        run (summary.json), so a scenario is never set against a base that ran a user in another mode (B11)."""
+        def mode(bmi):
+            m = getattr(bmi, "get_mode", None)
+            return str(m()) if callable(m) else None
+        out = {u.name: mode(wu.bmi) for u, wu in self.users if getattr(wu, "bmi", None) is not None}
+        out.update({f"utility:{n}": mode(wu.bmi) for n, wu in getattr(self, "system_components", {}).items()})
         return out
 
     def _write_stage_floors(self, path: Path):
