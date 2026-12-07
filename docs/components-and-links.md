@@ -86,6 +86,7 @@ Four slots, each holding zero or one model, except users, which hold any number:
 | groundwater | MODFLOW 6 (one model, or several coupled in one simulation) | `[modflow6]` |
 | sites | SWMM through epaswmm-bmi, each site in a worker process of its own | `[[sites]]` |
 | users | any water-user BMI component | `[[users]]` |
+| grid | a PyPSA network through `pypsa-bmi` (added Dec 5, 2026: power-and-grid.md, round P3) | `[grid]` |
 
 Utilities stay accounting (`chain.py`), not a model. The driver keeps `self.swat`, `self.sw` and `self.mf6`, any of
 which may be `None`. This isn't a plug-in framework: the four slots and their order are fixed in the driver, which is

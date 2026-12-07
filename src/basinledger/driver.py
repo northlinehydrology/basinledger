@@ -124,6 +124,7 @@ def add_et_leaves_mass(cfg: C.ExampleConfig, ws: Path) -> list[str]:
 
 class Basin:
     areas = area_budget = None  # [budget] areas (budget.py): none without the section, and in a replay (no flow solved)
+    grid = None  # [grid]: the grid slot (grid.GridSlot)
     stream_temperature = None  # [outputs] temperature: the reach heat balance during the run (temperature.Stepper)
     _record_rel = 0.0  # a replay's record precision (replay.Precision.rel): 0 in a run and from a float64 record
 
@@ -149,6 +150,9 @@ class Basin:
         for site in getattr(self, "sites", None) or []:
             with contextlib.suppress(Exception):
                 site.finalize()
+        if getattr(self, "grid", None) is not None:
+            with contextlib.suppress(Exception):
+                self.grid.finalize()
         for name in ("mf6", "swat"):
             model = getattr(self, name, None)
             if model is not None:
@@ -582,6 +586,11 @@ class Basin:
         if users:
             for u in cfg.users:
                 self._part(f"user {u.name}", lambda u=u: self._add_user(u, L))
+        # the grid slot ([grid], grid.py): a PyPSA network between the users who use its electricity and the plants
+        # that make it, its maps checked once the users exist (before a restart replays the plants' days)
+        self.grid = None
+        if cfg.grid is not None:
+            self._part("[grid]", lambda: self._start_grid(cfg, users, saved, restart, L))
         # nested SWMM sites (coupling/swmm.py)
         self.sites = []
         # a restart replays each site through the saved days (docs/design.md, A nested site's mass and heat, part 4)
@@ -596,6 +605,9 @@ class Basin:
             # each in a worker process of its own: swmm-toolkit holds one model per process (coupling/site_worker.py)
             for s in cfg.sites:
                 self._part(f"site {s.name}", lambda s=s: self._add_site(s, L))
+        self._site_offset = {site.name: site.offset for site in self.sites}
+        if getattr(self, "_dated_land", None) and self.swat is not None:
+            self._part("the sites' land handed over on a date", lambda: self._handover_setup(L, saved))
         # water into the sites' nodes (routes.py, swmm:<site>:<node>), checked once the sites exist
         self.router.sites = {site.name: site for site in self.sites}
         self._site_state = {site.name: (self._sites_saved[site.name]["state"] if site.name in self._sites_saved
@@ -677,6 +689,8 @@ class Basin:
         if self.sites:
             self._part("the sites' mass", self._sites_mass)
         self._site_loads = {}   # (point source, constituent) -> the sites' passed accounts on it
+        from .coupling.swmm import load_pairs
+        self._load_pairs = {site.name: load_pairs(site.cfg.loads) for site in self.sites if site.cfg.loads}
         if any(site.cfg.loads for site in self.sites):
             self._part("the sites' loads into SWAT+", lambda: self._sites_loads(L))
         if self._land_cfg and self.transport:
@@ -935,7 +949,7 @@ class Basin:
         if back == "land" and supply not in ("well", "swat:place_of_use", "utility"):
             raise ValueError(f"user {u.name}: water onto the land comes from a well, an intake or a water system, "
                              f"not {u.withdrawal}")
-        if supply in ("swat:place_of_use", "utility", "swmm") or back == "land":
+        if self._scaled_by_delivery(u):
             # (a return to the land is held overnight whatever its supply: its mass is the delivered water's, known
             # only after the models' day; docs/design.md, Mass through the human-system routes, part 4)
             # the intake's or the system's delivery is known only after the models' day, and the return enters them
@@ -948,13 +962,52 @@ class Basin:
                 self._held[u.name] = self._held_saved.get(u.name) or {"vol": 0.0, "kg": {}, "heat": None}
                 L.pair(k + "return_due", [k + "return_sent", k + "return_held_gain"])
 
+    @staticmethod
+    def _scaled_by_delivery(u) -> bool:
+        """A user whose day is scaled by the share of its withdrawal delivered (``_user_share``): on an intake, a
+        water system or a site's storage unit, or returning to the land."""
+        return kind(u.withdrawal)[0] in ("swat:place_of_use", "utility", "swmm") or kind(u.returns)[0] == "land"
+
+    def _start_grid(self, cfg, users: bool, saved, restart, L):
+        """The grid slot: every demand user at a bus, every plant user at a generator, every generator at a basin bus
+        mapped or said to use no water (grid.GridSlot). Its links are all through users, so a run without them
+        leaves the grid out."""
+        if not users:
+            warnings.warn("[grid] is left out of a run without its water users: its links are all through them",
+                          EX.TakeoverNote, stacklevel=2)
+            return
+        from .grid import GridSlot
+        self.grid = GridSlot(cfg.grid, self.start, self.days, self.day, self.users, L, self._problem,
+                             saved=(saved or {}).get("grid"), restart=restart,
+                             awaiting={u.name for u, _ in self.users if self._scaled_by_delivery(u)})
+
+    def _day_users(self, d: int):
+        """The users in the day's order. Without a grid, as configured. With one: the demand users (any user not
+        mapped to a generator), then the grid's window on their hourly electricity, then the plants with their
+        generation set from its dispatch (docs/power-and-grid.md, Day order with a grid); their electricity, fuel
+        and heat are booked at the day's end (``GridSlot.close_day``). Each user's day is booked by the caller's loop as it is yielded."""
+        if self.grid is None:
+            yield from self.users
+            return
+        plants = {m.name for m in self.grid.plants}
+        for uw in self.users:
+            if uw[0].name not in plants:
+                yield uw
+        self.grid.window(d, self._uses, self.ledger)
+        for uw in self.users:
+            if uw[0].name in plants:
+                yield uw
+        self.grid.after_plants(d, self._uses, self.ledger)
+
     def _footprints(self, cfg, swat_dir):
         """Each nested site's land, taken from SWAT+'s routing in the run's copy (swatplus.replace_land): its HRUs'
         shares and its aquifers' areas. ``self.site_land``: site -> {HRU: m2}; ``self.hru_kept``: HRU -> the share
         of it SWAT+ still routes."""
         from .coupling.swmm import read_footprint
         self.site_land, self.hru_kept = {}, {}
+        self._dated_land = {}   # site -> {HRU: m2} its land, handed over on its from day (A dated handover)
         land: dict[str, float] = {}
+        dated: dict[str, float] = {}
         for s in cfg.sites:
             if s.footprint is None:
                 self._problem(ValueError(f"site {s.name}: SWAT+ is the surface model, so say where the site's land is: "
@@ -963,21 +1016,25 @@ class Basin:
             elif s.footprint != "outside":
                 own = read_footprint(s.footprint)
                 self.site_land[s.name] = own
+                if s.start is not None:   # SWAT+'s until its from day: its own scenario table takes it out then
+                    self._dated_land[s.name] = own
                 for h, a in own.items():
-                    land[h] = land.get(h, 0.0) + a
-        if not land:
+                    (land if s.start is None else dated)[h] = (land if s.start is None else dated).get(h, 0.0) + a
+        if not land and not dated:
             return
-        shared = {h for h in land if sum(h in own for own in self.site_land.values()) > 1}
+        every = {h: land.get(h, 0.0) + dated.get(h, 0.0) for h in set(land) | set(dated)}
+        shared = {h for h in every if sum(h in own for own in self.site_land.values()) > 1}
         if shared:   # several sites on one HRU: their land together within its area
             area = S.hru_areas(swat_dir)
             for h in sorted(shared & set(area)):
-                if land[h] > area[h] * (1 + 1e-9):
+                if every[h] > area[h] * (1 + 1e-9):
                     on = {n: own[h] for n, own in self.site_land.items() if h in own}
                     self._problem(ValueError(
-                        f"sites {', '.join(on)}: their footprints on SWAT+'s {h} add up to {land[h]:,.1f} m2 "
+                        f"sites {', '.join(on)}: their footprints on SWAT+'s {h} add up to {every[h]:,.1f} m2 "
                         f"({', '.join(f'{n} {a:,.1f}' for n, a in on.items())}), and {h} is {area[h]:,.1f} m2: two "
                         "sites can't both have the same land"))
-                    land[h] = area[h]   # so the hand-over below doesn't refuse it again
+                    if h in land:
+                        land[h] = min(land[h], area[h])   # so the hand-over below doesn't refuse it again
         busy = [what for what, on in (("[groundwater_to_soil]", cfg.groundwater_to_soil), ("[irrigation]", cfg.irrigation),
                                       ("[[land]]", cfg.land), ("[riparian_et]", cfg.riparian_et),
                                       ("[outputs] balance", cfg.outputs.get("balance")),
@@ -986,6 +1043,16 @@ class Basin:
             self._problem(ValueError(f"a site's footprint with {', '.join(busy)}: each reads whole HRUs; not built"))
         from . import weather as W
         self._land_gage = W.hru_gages(swat_dir)
+        if dated:   # handed over on a date by the study's own scenario table: checked here and on the day
+            if cfg.recharge_source == "hru" and (cfg.mf6_builder or cfg.mf6_workspace):
+                self._problem(ValueError(f"sites {', '.join(self._dated_land)} hand their land over on a date, and "
+                                         "[recharge] source = \"hru\" maps each HRU's percolation onto its cells: the "
+                                         "map would need its rows before and after; not built"))
+            for problem in S.handover_problems(swat_dir, dated):
+                self._problem(ValueError(problem))
+            S.records_every_year(swat_dir)  # the land's lag stores, read from SWAT+'s daily records at the handover
+        if not land:
+            return
         self.hru_kept, taken, notes = S.replace_land(swat_dir, land)
         for n in notes:
             warnings.warn(n, S.StartWarning, stacklevel=3)
@@ -994,6 +1061,8 @@ class Basin:
         """What the sites' land did in SWAT+'s terms today, booked beside what SWMM did with it: the percolation and
         the ET SWAT+ computed on it (per area, as on the rest of its HRUs), no longer routed. For comparison only."""
         for name, land in self.site_land.items():
+            if self.day < self._site_offset.get(name, 0):   # still SWAT+'s land (A dated handover)
+                continue
             k = f"site:{name}:swat_land:"
             for var, acct in ((RC.PERCOLATION, "percolation"), (RP.ET, "et")):
                 if self.sw.has(var):
@@ -1009,6 +1078,13 @@ class Basin:
         from .coupling.site_worker import SiteWorker
         from .coupling.swmm import INFLOWS, OUTFLOWS
         rain, rain_bound = self._site_rain(s)
+        offset = 0   # the run's day the site starts on: its from day (A dated handover of a site's land), else 0
+        if s.start is not None:
+            offset = (s.start - self.start).days
+            if offset <= 0:
+                raise ValueError(f"site {s.name}: from {s.start} is on or before the run's first day {self.start}: "
+                                 "a site whose land is SWMM's from the start leaves from out")
+            rain = {g: r[offset:] for g, r in rain.items()}   # the run's rain from the site's first day
         saved = self._sites_saved.get(s.name)
         if saved is not None:  # the warm-up's rain as it was set (a scenario's change starts at the restart)
             with np.load(self._restart_dir / f"site_{s.name}.npz") as z:
@@ -1017,12 +1093,15 @@ class Basin:
                         raise ValueError(f"site {s.name}: gage {g} has no rain in the saved state")
                     rain[g] = rain[g].copy()
                     rain[g][: saved["days"]] = z[f"rain:{g}"]
-        site = SiteWorker(s, self.start, self.days, self.folder, modflow=self.mf6 is not None, rain=rain)
+        site = SiteWorker(s, s.start or self.start, max(0, self.days - offset), self.folder,
+                          modflow=self.mf6 is not None, rain=rain)
+        site.offset = offset
         self.sites.append(site)
         if saved is not None:
-            if saved["days"] != self.day:
+            if saved["days"] != max(0, self.day - offset):
                 raise ValueError(f"site {s.name}: the saved state has {saved['days']} of its days; the restart is "
-                                 f"at day {self.day}")
+                                 f"at day {self.day}" + (f", {self.day - offset} days after its from {s.start}"
+                                                         if offset else ""))
             site.replay(saved)
             for r, q in saved["swmm_rate"].items():
                 self.router.swmm_rate[r] = q
@@ -1076,6 +1155,76 @@ class Basin:
                              "surface model with its own: every model runs on the run's one forcing, so give "
                              "rain = {<gage> = \"swatplus\"} or \"forcing:<place>\" ([forcing])")
 
+    # ---------- a site's land handed over on a date (docs/design.md, A dated handover of a site's land) ----------
+    HANDOVER_TERMS = (("soil_water", "soil_water__depth", 1.0), ("snow", "snowpack__liquid-equivalent_depth", 1.0),
+                      ("lag_surface", "hru_wb:lagsurf", 1e-3), ("lag_lateral", "hru_wb:laglatq", 1e-3),
+                      ("lag_saturation_excess", "hru_wb:lagsatex", 1e-3), ("wetland", "hru_wb:wet_stor", 1e-3))
+
+    def _handover_setup(self, L, saved):
+        """The dated sites' HRUs, each HRU's area the day before (startup's, or the saved run's last day's), and the
+        pairs: each HRU's area handed with the sites' land handed on it, and each site's water at the handover."""
+        if not self.sw.has(S.LAND_AREA):
+            raise ValueError(f"sites {', '.join(self._dated_land)} hand their land over on a date: the driver holds "
+                             f"SWAT+'s change of each HRU's area to it, read through {S.LAND_AREA} (swatplus-bmi "
+                             "0.22.0 or later)")
+        missing = [v for _, v, _ in self.HANDOVER_TERMS if not self.sw.has(v)]
+        if missing:
+            raise ValueError(f"the sites' land handed over on a date: the installed swatplus-bmi offers no {missing}, "
+                             "which the water SWAT+ held on the land is booked by")
+        names = list(self.sw.names(S.LAND_AREA))
+        hrus = sorted({h for land in self._dated_land.values() for h in land})
+        unknown = [h for h in hrus if h not in names]
+        if unknown:
+            raise ValueError(f"the sites' footprints name HRUs {unknown}, which SWAT+ doesn't have")
+        self._area_index = {h: names.index(h) for h in hrus}
+        prev = (saved or {}).get("hru_area_prev")
+        self._hru_area_prev = np.asarray(prev, float) if prev is not None else self.sw.get(S.LAND_AREA).copy()
+        if len(self._hru_area_prev) != len(names):
+            raise ValueError(f"the saved state has {len(self._hru_area_prev)} HRU areas; SWAT+ has {len(names)}")
+        for h in hrus:
+            on = [n for n, land in self._dated_land.items() if h in land]
+            L.pair(f"swat:hru:{h}:area_handed", [f"site:{n}:handover:{h}:m2" for n in on],
+                   bound=f"swat:hru:{h}:area_precision")
+        for n in self._dated_land:
+            k = f"site:{n}:handover:"
+            L.pair(k + "swat_storage", [k + t for t, _, _ in self.HANDOVER_TERMS])
+            L.pair(k + "swat_storage", [k + "swmm_storage", k + "not_carried"])
+
+    def _handover_day(self, L):
+        """Before SWAT+'s day, at the pause: the day's scenario tables have run, so its HRU areas are the day's. Each
+        dated site's HRU's drop since the day before, held to the land the sites hand over today (none on other days);
+        on a site's day, the water SWAT+ held on its land (each term's depth times the land, as SWAT+ reports it at
+        the end of the day before) and what SWMM starts with."""
+        now = self.sw.get(S.LAND_AREA).astype(np.float64)
+        prev = self._hru_area_prev
+        for h, i in self._area_index.items():
+            L.enter(f"swat:hru:{h}:area_handed", float(prev[i] - now[i]))
+            # two 4-byte areas, each from a basin fraction and the landscape's area: a few units in their last place
+            L.enter(f"swat:hru:{h}:area_precision", 4.0 * float(np.spacing(np.float32(prev[i]))))
+        today = [site for site in self.sites if site.name in self._dated_land and site.offset == self.day]
+        if today:
+            values = {}
+            for _, var, _ in self.HANDOVER_TERMS:
+                v = dict(zip(self.sw.names(var), self.sw.get(var).astype(np.float64)))
+                values[var] = v
+            for site in today:
+                land, k = self._dated_land[site.name], f"site:{site.name}:handover:"
+                total = 0.0
+                for term, var, to_m in self.HANDOVER_TERMS:
+                    depth = [values[var][h] for h in land]
+                    if not np.all(np.isfinite(depth)):
+                        raise ValueError(f"site {site.name}: SWAT+ has no {var} for the day before its handover "
+                                         "(print.prt's nyskip years)")
+                    m3 = float(sum(d * to_m * land[h] for d, h in zip(depth, land)))
+                    L.enter(k + term, m3)
+                    total += m3
+                for h, a in land.items():
+                    L.enter(k + f"{h}:m2", a)
+                L.enter(k + "swat_storage", total)
+                L.enter(k + "swmm_storage", float(site.storage0))
+                L.enter(k + "not_carried", total - float(site.storage0))
+        self._hru_area_prev = now
+
     def _sites_loads(self, L):
         """The sites' ``loads`` (docs/design.md, Outfall loads into SWAT+'s point sources): each site's checked, each
         outfall's load paired with what went on to SWAT+ and what didn't, and each point source's constituent with
@@ -1088,11 +1237,15 @@ class Basin:
             L.pair(a + "from_sites:kg", passed)
             L.pair(a + "set:kg", a + "from_sites:kg")
             L.pair(a + "set:kg", a + "received:kg", rtol=FLOAT32)
+        # sediment's books in SWAT+'s channels: each channel the sites' sediment reaches, its budget as SWAT+ reports it
+        self._sed_channels = self._site_sediment_channels()
+        if self._sed_channels:
+            self._sediment_setup(L)
 
     def _site_loads_check(self, site, L):
         """A site's ``loads``: each mapped pollutant SWMM's, each constituent one SWAT+ takes on a point source and no
         [transport] species carries, and an outfall on a point source to take them."""
-        from .coupling.swmm import POINT_SOURCE_LOADS, RECALL_ONLY
+        from .coupling.swmm import LOADS_SINCE, POINT_SOURCE_LOADS, RECALL_ONLY, load_pairs
         s, k = site.cfg, f"site:{site.name}:"
         if self.swat is None:
             raise ValueError(f"site {s.name}: loads go into SWAT+'s point sources, and the run has no SWAT+")
@@ -1101,13 +1254,15 @@ class Basin:
             raise ValueError(f"site {s.name}: loads names pollutants {unknown}, which SWMM's .inp doesn't have "
                              f"({site.pollutants or 'none'})")
         carried = {x: sp for sp, x in self._ps_species.items()}
-        for p, (x, _) in s.loads.items():
+        pairs = load_pairs(s.loads)
+        for p, x, _, _ in pairs:
             if site.pollutant_units.get(p) == "#/L":
                 raise ValueError(f"site {s.name}: loads {p} is in counts (#/L), and SWAT+'s {x} is a mass")
             if x in RECALL_ONLY:
-                raise ValueError(f"site {s.name}: loads {p} = {x}: SWAT+'s point sources carry {x} in their recall "
-                                 f"records, but swatplus-bmi can't set it (point_source_water_{x}__mass_flow_rate); "
-                                 f"only {', '.join(POINT_SOURCE_LOADS)} for now, and {x} is swatplus-bmi's to add")
+                raise ValueError(f"site {s.name}: loads {p} = {x}: a point source's temperature isn't a load; SWAT+ "
+                                 "62.0.1 reads it from the recall record but replaces a channel inflow's temperature "
+                                 "with one from the air, so it would reach nothing (the site's water carries heat at "
+                                 "its stated temperature)")
             if x not in POINT_SOURCE_LOADS:
                 raise ValueError(f"site {s.name}: loads {p} = {x}: SWAT+ takes {', '.join(POINT_SOURCE_LOADS)} from "
                                  "a site's outfalls (its salt model's ions go through [salt]'s own point-source "
@@ -1118,15 +1273,15 @@ class Basin:
                                  "so its mass goes with the transport's (a point source's load is set once a day)")
             if not self.sw.has(f"point_source_water_{x}__mass_flow_rate"):
                 raise ValueError(f"site {s.name}: loads {p} = {x}: the installed swatplus-bmi offers no "
-                                 f"point_source_water_{x}__mass_flow_rate")
+                                 f"point_source_water_{x}__mass_flow_rate (swatplus-bmi {LOADS_SINCE[x]} or later)")
         points = {o: kind(r)[1] for o, r in s.outfalls.items() if kind(r)[0] == "swat:point_source"}
         if not points:
             raise ValueError(f"site {s.name}: loads go into SWAT+'s point sources, and none of its outfalls drains to "
                              f"one ({s.outfalls})")
         for o in site.outfalls:
-            for p, (x, _) in s.loads.items():
-                a = k + f"outfall:{o}:{p}:"
-                L.pair(a + "kg", [a + "passed:kg", a + "not_passed:kg"])
+            for p, x, _, stem in pairs:
+                a = k + f"outfall:{o}:{stem}"
+                L.pair(k + f"outfall:{o}:{p}:kg", [a + "passed:kg", a + "not_passed:kg"])
                 if o in points:
                     self._site_loads.setdefault((points[o], x), []).append(a + "passed:kg")
 
@@ -1172,12 +1327,18 @@ class Basin:
         return rates, (atol if depth is not None else None)
 
     def _sites_day(self, L, rt):
-        """Every site to the day's end, side by side (each in its worker), then each booked in the config's order."""
-        for site in self.sites:
+        """Every site to the day's end, side by side (each in its worker), then each booked in the config's order. A
+        site handed its land on a date runs from that day (its own day counted from it)."""
+        live = [site for site in self.sites if self.day >= site.offset]
+        for site in live:
             rt.apply_swmm(site)
-            site.begin_day(self.day)
+            site.begin_day(self.day - site.offset)
         for site in self.sites:
-            self._site_day(site, site.end_day(), L, rt)
+            if self.day >= site.offset:
+                self._site_day(site, site.end_day(), L, rt)
+            else:   # not yet the site's: its storage units' depths are none
+                for st in site.storages:
+                    self.series.setdefault(f"site:{site.name}:depth:{st}", []).append(float("nan"))
 
     def _site_day(self, site, d, L, rt):
         """Book a site's day: outfalls and flooding on their routes, the rest in the ledger."""
@@ -1200,15 +1361,17 @@ class Basin:
             L.enter(k + "rain:set", d.rain_set)
             if site.rain_bound is not None:
                 L.enter(k + "rain:bound", site.rain_bound[0] + site.rain_bound[1] * d.rain_set)
+        pairs = self._load_pairs.get(site.name, ())
         for (o, p), kg in d.loads.items():
             L.enter(k + f"outfall:{o}:{p}:kg", kg)
-            if p in s.loads:   # into SWAT+'s point source, the mapped share (docs/design.md, Outfall loads)
-                x, share = s.loads[p]
+            for p2, x, share, stem in pairs:   # into SWAT+'s point source, the mapped share (design.md, Outfall loads)
+                if p2 != p:
+                    continue
                 route = s.outfalls[o]
                 on = kind(route)[0] == "swat:point_source"
                 passed = share * kg if on else 0.0
-                L.enter(k + f"outfall:{o}:{p}:passed:kg", passed)
-                L.enter(k + f"outfall:{o}:{p}:not_passed:kg", kg - passed)
+                L.enter(k + f"outfall:{o}:{stem}passed:kg", passed)
+                L.enter(k + f"outfall:{o}:{stem}not_passed:kg", kg - passed)
                 if on:
                     by = self._site_point.setdefault(x, {})
                     by[route] = by.get(route, 0.0) + passed
@@ -1433,6 +1596,8 @@ class Basin:
             self._held[u.name] = {
                 "vol": due, "kg": {c: share * kg for c, kg in use.constituents.items()},
                 "heat": None if use.return_temperature is None else due * use.return_temperature}
+        if self.grid is not None:  # a plant's electricity, fuel and heat scale with its water (grid.py)
+            self.grid.share(u.name, share)
         return due
 
     def _systems_after(self, L):
@@ -1663,6 +1828,70 @@ class Basin:
             for (p, x2) in self._site_loads:
                 if x2 == x:
                     L.enter(f"point_source:{p}:{x}:received:kg", float(got[p]))
+
+    # each channel's sediment budget, as SWAT+ reports it (swatplus-bmi 0.22.0; docs/design.md, Sediment's ledger)
+    SED = "channel_water_sed__"
+    # (account, variable, sign): in = what entered (inflow, the bank's erosion), out = what left or stayed (the gain in
+    # storage, deposition on the floodplain and the bed, outflow, seepage, the outflow share, a groundwater loss: the
+    # exchange is reported negative out of the channel, so its loss is the exchange's negative)
+    SED_IN = (("in", "inflow_mass_rate", 1.0), ("bank_erosion", "bank_erosion_mass_rate", 1.0))
+    SED_OUT = (("floodplain_deposition", "floodplain_deposition_mass_rate", 1.0),
+               ("bed_deposition", "bed_deposition_mass_rate", 1.0), ("out", "outflow_mass_rate", 1.0),
+               ("seepage", "seepage_mass_rate", 1.0), ("outflow_taken", "outflow_taken_mass_rate", 1.0),
+               ("groundwater_loss", "groundwater_mass_exchange_rate", -1.0))
+
+    def _site_sediment_channels(self) -> list[str]:
+        """The channels the sites' sediment (``sed`` or a size class) reaches through their point sources: the
+        channels whose sediment budget the ledger books from SWAT+'s day."""
+        from .coupling.swmm import SEDIMENT
+        dest = dict(self.cfg.point_sources)
+        return sorted({dest[p] for p, x in self._site_loads
+                       if x in SEDIMENT and p in dest and not dest[p].startswith("res:")})
+
+    def _sediment_setup(self, L):
+        """Each channel's sediment budget declared: what entered paired with the gain in storage and what left, every
+        day, to SWAT+'s 4-byte reals; the bed's erosion booked beside, as reported (SWAT+ 62.0.1 never adds it to the
+        water). The storage the day before: what SWAT+ holds now (its start, or a restart's saved day)."""
+        names = [f"{self.SED}{v}" for _, v, _ in self.SED_IN + self.SED_OUT] + [
+            f"{self.SED}bed_erosion_mass_rate", f"{self.SED}mass"]
+        missing = [v for v in names if not self.sw.has(v)]
+        if missing:
+            raise ValueError(f"the sites' sediment into SWAT+'s channels {self._sed_channels}: the installed "
+                             f"swatplus-bmi offers no {', '.join(missing[:3])}{' ...' if len(missing) > 3 else ''} "
+                             "(a channel's sediment budget, swatplus-bmi 0.22.0), which the ledger books it by")
+        cha = list(self.sw.names(f"{self.SED}mass"))
+        unknown = [c for c in self._sed_channels if c not in cha]
+        if unknown:
+            raise ValueError(f"point sources drain to channels {unknown}, which SWAT+ doesn't have")
+        self._sed_index = np.array([cha.index(c) for c in self._sed_channels])
+        self._sed_mass = self.sw.get(f"{self.SED}mass").astype(np.float64)[self._sed_index]
+        for c in self._sed_channels:
+            k = f"channel:{c}:sed:"
+            L.pair(k + "entered:kg", [k + a + ":kg" for a, _, _ in self.SED_IN])
+            L.pair(k + "entered:kg", [k + "storage_change:kg"] + [k + a + ":kg" for a, _, _ in self.SED_OUT],
+                   rtol=FLOAT32, bound=k + "precision:kg")
+
+    def _site_sediment_read(self, L):
+        """Each channel's sediment budget for the day just done, as SWAT+ reports it (kg s-1 over the day, kg),
+        booked, never computed: the storage's change is SWAT+'s storage today less yesterday's."""
+        got = {v: self.sw.get(f"{self.SED}{v}").astype(np.float64)[self._sed_index]
+               for _, v, _ in self.SED_IN + self.SED_OUT}
+        bed = self.sw.get(f"{self.SED}bed_erosion_mass_rate").astype(np.float64)[self._sed_index]
+        mass = self.sw.get(f"{self.SED}mass").astype(np.float64)[self._sed_index]
+        for i, c in enumerate(self._sed_channels):
+            k = f"channel:{c}:sed:"
+            terms = {a: sign * got[v][i] * DAY for a, v, sign in self.SED_IN + self.SED_OUT}
+            if not all(np.isfinite(x) for x in terms.values()) or not np.isfinite(mass[i]):
+                raise ValueError(f"channel {c}: SWAT+'s sediment budget isn't a number on day {self.day}")
+            for a, x in terms.items():
+                L.enter(k + a + ":kg", float(x))
+            L.enter(k + "entered:kg", float(sum(terms[a] for a, _, _ in self.SED_IN)))
+            L.enter(k + "storage:kg", float(mass[i]))
+            L.enter(k + "storage_change:kg", float(mass[i] - self._sed_mass[i]))
+            L.enter(k + "bed_erosion_reported:kg", float(bed[i] * DAY))   # beside: not in SWAT+'s water
+            # SWAT+'s 4-byte reals: the storage's last places, on each side of the change
+            L.enter(k + "precision:kg", FLOAT32 * float(abs(mass[i]) + abs(self._sed_mass[i])))
+        self._sed_mass = mass
 
     def _point_add(self, sp: str, route: str, kg: float, m3: float):
         self._point_kg.setdefault(sp, {})[route] = self._point_kg.get(sp, {}).get(route, 0.0) + kg
@@ -2674,7 +2903,7 @@ class Basin:
         self._site_point = {}  # SWAT+ constituent -> point source route -> the sites' kg into it today (loads)
         self._land_kg = {}  # species -> land route -> kg onto the fields today
         month = (self.start + dt.timedelta(days=d)).month
-        for u, wu in self.users:
+        for u, wu in self._day_users(d):  # with a [grid]: demand users, the grid's window, then plants
             if kind(u.withdrawal)[0] != "plant":  # (a user a plant's outfall feeds steps once it has released)
                 self._user_day(L, rt, u, wu, d, month)
         today = self.start + dt.timedelta(days=d)
@@ -2716,6 +2945,8 @@ class Basin:
         # nested sites: SWMM to the day's end, its water onto routes before the surface model's day
         self._site_recharge = []
         self._site_cells = []  # (site, m3 per cell) of today's recharge, for the mass that goes with it
+        if getattr(self, "_area_index", None):   # a site's land handed over on a date: SWAT+'s areas for the day
+            self._handover_day(L)
         if self.sites:
             self._sites_day(L, rt)
         if self._held:  # users drawing from a site's storage unit: their day at the share it gave
@@ -2769,6 +3000,8 @@ class Basin:
                     self.series[f"conductance_us_cm:{c}"].append(conductance(sc["base"], sc["slopes"], mg_l))
         if self.recorder is not None:  # the day's flow side, for replays (replay.py)
             self.recorder.day(self)
+        if self.grid is not None:  # the plants' day, once their intakes' shares are known (grid.py)
+            self.grid.close_day(d, L)
         L.close_day()
         self.day += 1
 
@@ -3010,6 +3243,8 @@ class Basin:
                 L.enter(f"kettles:{c}:taken", v)
         if self._site_loads:
             self._site_point_received(L)
+        if getattr(self, "_sed_channels", None):
+            self._site_sediment_read(L)
         if self._land_cfg and self.surface:
             self._land_mass_read(L)
         for tr in self.transfers.values():
@@ -3651,8 +3886,10 @@ class Basin:
             "transfers_held": {n: tr.state() for n, tr in self.transfers.items()},
             **({"routing_fix": self.cfg.routing_fix} if self.cfg.routing_fix is not None else {}),
             **({"sites": sites} if sites else {}),
+            **({"hru_area_prev": self._hru_area_prev.tolist()} if getattr(self, "_area_index", None) else {}),
             **({"hru_water": self.hru_water.state()} if getattr(self, "hru_water", None) is not None else {}),
             **({"temperature": self.stream_temperature.state()} if self.stream_temperature is not None else {}),
+            **({"grid": self.grid.state(folder)} if getattr(self, "grid", None) is not None else {}),
         }))
 
     # ---------- outputs ----------
@@ -3762,6 +3999,9 @@ class Basin:
                 "share_over": DEFAULTED_SHARE, "reach_days": len(result["defaulted"]),
                 "reaches": sorted({r[1] for r in result["defaulted"]}),
                 "unstated_point_sources": sorted(self.stream_temperature.unstated)}
+        if getattr(self, "grid", None) is not None:  # each generator's day, and the grid's totals (grid.py)
+            self.grid.write_generators(out / "grid_generators.csv", dates)
+            summary["grid"] = self.grid.summary(self.ledger)
         (out / "summary.json").write_text(json.dumps(summary, indent=2))
         return out
 
@@ -3783,6 +4023,8 @@ class Basin:
         if getattr(self, "recorder", None) is not None:
             steps.append(self.recorder.close)
         steps += [wu.finalize for _, wu in self.users] + [site.finalize for site in self.sites]
+        if getattr(self, "grid", None) is not None:
+            steps.append(self.grid.finalize)
         steps += [m.finalize for m in (self.mf6, self.swat) if m is not None]
         first = None
         for step in steps:

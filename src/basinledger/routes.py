@@ -313,6 +313,9 @@ class Router:
                                  f"{sorted(site.cfg.withdrawals)}")
         for name, routes in by_site.items():
             site = self.sites[name]
+            if site.cfg.start is not None:
+                raise ValueError(f"site {name}: its land is handed over {site.cfg.start} (from), and routes {routes} "
+                                 "put water in or draw from it: before then it doesn't run; not built")
             routes = [r for r in routes if r not in self.swmm_out]
             if site.own_inflows:
                 raise ValueError(f"site {name}: its .inp has external inflows of its own ([INFLOWS]) and routes "

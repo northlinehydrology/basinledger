@@ -24,6 +24,58 @@
   (the ponds and the lagoon); a `[forcing]` place adds precipitation. CoolingWaterBmi takes none of them, so a data
   center's run is unchanged; LakeCoolingBmi now gets the station's wind where it ran on its configured one.
 
+## 0.33.0 (2026-12-05)
+
+- The grid slot (`[grid]`, `basinledger[grid]`; docs/power-and-grid.md, round P3, approved by Andrew Dec 5, 2026, for
+  the Little River study; `grid.py`): a PyPSA network dispatched a day at a time through pypsa-bmi (0.1.2 or later,
+  for its `get_state` and `set_state`, which restarts use). Demand
+  users at buses (`bus = "..."`) put their hourly electricity on the grid; plant users at generators
+  (`generator = "..."`) take their generation from its dispatch, through one interface that waterledger-models'
+  `GasPlantBmi` (on-site gas at a campus's bus) and `ThermalPlantBmi` (the existing fleet, unreleased) both fit. The
+  maps are checked at start-up, and every generator at a basin bus must be mapped to a plant user or listed as using
+  no water. Users step in two passes around the grid's window. The `grid:` accounts close the network's energy
+  balance each day (generation + unserved + storage discharging = load + losses + storage charging) and tie it to
+  the users' electricity and the plants' electricity made; the `heat:` accounts close each plant's fuel and each
+  demand user's electricity on their heat, with latent heat tied to the water evaporated and sensible heat to the
+  return's heat above its intake. Fuel and CO2 by carrier in the ledger, and by generator in
+  `outputs/grid_generators.csv`: a mapped plant's own fuel, booked once; any other generator's at the network's
+  efficiency. A plant's availability reaches the grid a day late; what it couldn't make of the dispatch is booked
+  (`grid:not_made`), never smoothed. A plant whose intake falls short makes the share of its dispatch its water
+  carried: its day scales by the share delivered, electricity, fuel and heat with its water, and the rest is
+  `grid:plant:<p>:water_short`. Restarts carry the network's storage and unit status, to the byte. Off unless
+  set: without `[grid]` every run is as before. Example `examples/synthetic/grid_alone.toml` and `grid.toml` (PyPSA's
+  `ac_dc_meshed` on the synthetic run's clock); tests `tests/test_grid.py`. Restarts carry the network through
+  pypsa-bmi's own `get_state` and `set_state`.
+- The dev lock takes waterledger-models 3.25.0 (GasPlantBmi), pypsa-bmi 0.1.2 and swatplus-bmi 0.22.0. swatplus-bmi
+  0.21.0 still runs everything that existed before; the new loads and the handover need 0.22.0 and are refused by name
+  without it.
+- docs/power-and-grid.md: public outputs may name public plants; CEII and anything under an NDA stay out.
+- A site's loads onto the rest of SWAT+'s point-source record (docs/design.md, "Outfall loads into SWAT+'s point
+  sources without transport"; swatplus-bmi 0.22.0): `[[sites]] loads` maps a SWMM pollutant to `sed`,
+  the size classes `san`, `sil`, `cla`, `sag`, `lag`, `grv`, `orgn`, `sedp`, `nh3`, `no2`, `chla`, `cbod` and `dox`
+  as it did to `no3` and `solp`, each outfall's load paired with what went on and what didn't, and each point
+  source's constituent with the sites' loads and what SWAT+ carried, the same day. One pollutant can be passed as
+  several constituents, a list (`TSS = ["sed", {constituent = "sil", share = 0.6}]`), its accounts named
+  `outfall:<o>:<p>:<x>:`; the size classes from one pollutant take at most its mass. A point source's temperature is
+  refused as no load (SWAT+ 62.0.1 replaces it); a constituent the installed swatplus-bmi doesn't set is refused
+  with the release that does. Users' and systems' returns reach a point source only through a `[transport]`
+  species, which the new fields aren't, so they're unchanged.
+- Sediment's ledger line: each channel the sites' sediment reaches books its sediment budget as SWAT+ reports it
+  (swatplus-bmi 0.22.0's `channel_water_sed__*`), never computed, and closes every day: what entered
+  (`channel:<c>:sed:in:kg`, `:bank_erosion:kg`) paired with the gain in storage (`:storage_change:kg`, from
+  `:storage:kg`) and what left (`:floodplain_deposition:kg`, `:bed_deposition:kg`, `:out:kg`, `:seepage:kg`,
+  `:outflow_taken:kg`, `:groundwater_loss:kg`), to SWAT+'s 4-byte reals. The bed's erosion is booked beside
+  (`:bed_erosion_reported:kg`): SWAT+ 62.0.1 reports it but never adds it to the water.
+- A site's land handed from SWAT+ to SWMM on a date (`[[sites]] from`; docs/design.md, "A dated handover of a site's
+  land"; swatplus-bmi 0.22.0's `land_surface__area`): SWAT+'s land until then, the study's own scenario table
+  (`hru_fr_update`) taking it out of the HRUs that morning, checked at start-up in the table's files and on the day
+  (each footprint HRU's drop paired with the land the sites hand over, `swat:hru:<h>:area_handed`). The water SWAT+
+  held on the land is booked from its values (`site:<n>:handover:swat_storage`: soil water, snow, its lag stores, a
+  wetland's water), with SWMM's start (`:swmm_storage`) and what neither carries on (`:not_carried`). The site runs
+  from its day (its .inp starting then) and restarts carry it. Refused with HRU-by-HRU recharge, routes into the
+  site, and `from` on the run's first day. Example `campus_handover.toml` (`handover.py` writes its project).
+  Without `from` every run is as before.
+
 ## 0.32.0 (2026-12-04)
 
 - A delay between the soil and the water table (docs/design.md, "A delay between the soil and the water table";

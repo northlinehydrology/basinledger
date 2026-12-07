@@ -97,6 +97,10 @@ class DailyUse:
     return_temperature: float | None = None  # flow-weighted mean, degC
     energy: float | None = None  # MWh
     reported: dict[str, float] = field(default_factory=dict)  # other outputs the example asked for (``report``)
+    # what the grid slot reads (grid.py), filled only for the variables ``WaterUser.track`` names:
+    hourly: dict[str, np.ndarray] = field(default_factory=dict)  # each hour of the day's time-weighted mean
+    integrals: dict[str, float] = field(default_factory=dict)  # each variable x its factor, integrated over the day
+    heat_above_intake: float | None = None  # sum of return x (return temperature - intake temperature) x dt, m3 C
 
     def rate(self, volume: float) -> float:
         """A day's volume as the day's mean rate, m3 s-1."""
@@ -195,6 +199,26 @@ class WaterUser:
         for c, v in self.ground_constituents.items():
             self._factor["g:" + c] = U.factor(U.MASS_FLUX, self.bmi.get_var_units(v), v)
         self._buf = np.zeros(1, dtype=np.float64)
+        self._hourly: dict[str, tuple[str, float]] = {}
+        self._integrals: dict[str, tuple[str, float]] = {}
+        self._intake_temperature: str | None = None
+
+    def track(self, hourly: dict[str, tuple[str, float]] | None = None,
+              integrals: dict[str, tuple[str, float]] | None = None, intake_temperature: str | None = None):
+        """What the grid slot needs from the day (grid.py), beside the roles: ``hourly`` name -> (variable, factor),
+        each hour of the day's time-weighted mean of the variable x factor (a power in MW: the hour's MWh);
+        ``integrals`` name -> (variable, factor per second), the day's integral (a power in MW with 1/3600: MWh; a
+        volume flux with 1: m3); ``intake_temperature``, a variable (input or output, degC) the return's heat above
+        the intake is taken against. Nothing is tracked unless asked, so a run without a grid steps as before."""
+        for v, _ in [*(hourly or {}).values(), *(integrals or {}).values()]:
+            if v not in self.bmi.get_output_var_names() and v not in self.bmi.get_input_var_names():
+                raise KeyError(f"{self.name}: {v!r} is not a variable of {self.bmi.get_component_name()}")
+        self._hourly.update(hourly or {})
+        self._integrals.update(integrals or {})
+        if intake_temperature is not None:
+            if "temperature" not in self.var:
+                raise KeyError(f"{self.name}: the return's heat above the intake needs its return temperature")
+            self._intake_temperature = intake_temperature
 
     def _get(self, var: str) -> float:
         buf = np.zeros(self.bmi.get_grid_size(self.bmi.get_var_grid(var)),
@@ -281,6 +305,8 @@ class WaterUser:
                 heat += r * dt * self._role("temperature")
             if "power" in self.var:
                 energy += self._role("power") * dt / 3600.0
+            if self._hourly or self._integrals or self._intake_temperature:
+                self._track_step(out, day, t0 * self.seconds, dt, r)
             for name, (v, how) in self.report.items():
                 x = float(self._get(v))
                 if how == "MW":
@@ -295,6 +321,25 @@ class WaterUser:
         if "power" in self.var:
             out.energy = energy
         return out
+
+    def _track_step(self, out: DailyUse, day: int, t0: float, dt: float, r: float):
+        """One step's share of what ``track`` asked for. ``t0`` in seconds since the run's start."""
+        for name, (v, f) in self._integrals.items():
+            out.integrals[name] = out.integrals.get(name, 0.0) + self._get(v) * f * dt
+        if self._hourly:
+            a = t0 - day * U.DAY
+            b = a + dt
+            for name, (v, f) in self._hourly.items():
+                x = self._get(v) * f
+                arr = out.hourly.setdefault(name, np.zeros(24))
+                lo, h = a, int(a // 3600.0)
+                while lo < b and h < 24:
+                    hi = min(b, (h + 1) * 3600.0)
+                    arr[h] += x * (hi - lo) / 3600.0
+                    lo, h = hi, h + 1
+        if self._intake_temperature is not None:
+            t_in = self._get(self._intake_temperature)
+            out.heat_above_intake = (out.heat_above_intake or 0.0) + r * dt * (self._role("temperature") - t_in)
 
     def finalize(self):
         self.bmi.finalize()
