@@ -341,6 +341,10 @@ A component with a daily or other step works the same way. The driver only asks 
     route's request splits by weight into a WEL entry per cell, and its delivered is their sum. This serves a
     town's septic water and leaks across its service area, and domestic wells grouped by HUC-12. With transport
     (0.17.0) a well over several cells takes each cell's concentration by what it gave;
+  - Set at once (design 0028, B12; Dec 6, 2026): each day the router reads a WEL package's nodes once, writes its
+    `Q` once with every well's and ground return's rate, and reads its simulated flows once, so a day costs the
+    entries, not their square. Writing the whole array for each entry ran tens of thousands of home-well cells at
+    minutes a day. The rates are the same, and the runs unchanged to the bit;
 - `outfall:<name>`: a return entered in the ledger only;
 - `utility:<name>`: the utility chain.
 

@@ -210,26 +210,48 @@ class Router:
         if self.mf6 is None:
             self._entries, self._ground_entries = {}, {}
             return
-        self._entries = {name: (pkg, node if self._maw(node) else self.mf6.entry(pkg, node))
-                         for name, (pkg, node) in self.wells.items()}
-        self._ground_entries = {name: (pkg, self.mf6.entry(pkg, node)) for name, (pkg, node) in self.grounds.items()}
+        wel = {name: v for name, v in self.wells.items() if not self._maw(v[1])}
+        self._entries = {**{name: v for name, v in self.wells.items() if self._maw(v[1])}, **self._entry_numbers(wel)}
+        self._entries = {name: self._entries[name] for name in self.wells}  # the config's order
+        self._ground_entries = self._entry_numbers(self.grounds)
+        rates: dict[str, dict[int, float]] = defaultdict(dict)  # package -> entry -> m3 d-1, set once per package
         for name, (pkg, i) in self._ground_entries.items():  # injected: positive into the aquifer
-            self.mf6.set_well(pkg, i, self.req.get(f"ground:{name}", 0.0))
+            rates[pkg][i] = self.req.get(f"ground:{name}", 0.0)
         for name, (pkg, i) in self._entries.items():
             q = -self.req.get(f"well:{name}", 0.0)
             maw = self._maw(i)
             if maw:
                 maw[0].set_maw_rate(pkg, maw[1], q)
             else:
-                self.mf6.set_well(pkg, i, q)
+                rates[pkg].pop(i, None)  # a well at a ground return's entry sets it last, as before
+                rates[pkg][i] = q
+        for pkg, by in rates.items():
+            self.mf6.set_wells(pkg, list(by), list(by.values()))
+
+    def _entry_numbers(self, wells: dict) -> dict:
+        """name -> (package, entry) for WEL wells (name -> (package, node)), one read of each package's nodes."""
+        out = {}
+        by_pkg: dict[str, list[str]] = defaultdict(list)
+        for name, (pkg, _) in wells.items():
+            by_pkg[pkg].append(name)
+        for pkg, names in by_pkg.items():
+            for name, i in zip(names, self.mf6.entries(pkg, [wells[n][1] for n in names])):
+                out[name] = (pkg, int(i))
+        return {name: out[name] for name in wells}
 
     def read_wells(self):
         got = {}
+        sim: dict[str, np.ndarray] = {}  # each package's simulated flows, read once
+
+        def simvals(pkg):
+            if pkg not in sim:
+                sim[pkg] = self.mf6.simvals(pkg)
+            return sim[pkg]
         for name, (pkg, i) in self._ground_entries.items():
-            got[f"ground:{name}"] = self.mf6.simvals(pkg)[i]
+            got[f"ground:{name}"] = simvals(pkg)[i]
         for name, (pkg, i) in self._entries.items():
             if not self._maw(i):
-                got[f"well:{name}"] = -self.mf6.simvals(pkg)[i]
+                got[f"well:{name}"] = -simvals(pkg)[i]
         for route, subs in self.groups.items():
             if route in self.used:
                 self.ledger.enter(f"route:{route}:requested", self.req.get(route, 0.0))
@@ -238,7 +260,7 @@ class Router:
             r = f"ground:{name}"
             if r in self.used:
                 self.ledger.enter(f"route:{r}:requested", self.req.get(r, 0.0))
-                self.ledger.enter(f"route:{r}:delivered", self.mf6.simvals(pkg)[i])
+                self.ledger.enter(f"route:{r}:delivered", simvals(pkg)[i])
         for name, (pkg, i) in self._entries.items():
             r = f"well:{name}"
             if r in self.used:
@@ -250,7 +272,7 @@ class Router:
                     self.ledger.enter(f"route:{r}:from_aquifer", -float(v.simvals(pkg)[v.maw_connections(pkg, k)].sum()))
                     self.ledger.enter(f"route:{r}:from_wellbore", v.maw_wellbore(pkg, k))
                 else:
-                    self.ledger.enter(f"route:{r}:delivered", -self.mf6.simvals(pkg)[i])
+                    self.ledger.enter(f"route:{r}:delivered", -simvals(pkg)[i])
 
     def hold_wells(self):
         """Each day at MODFLOW 6's own steps: the wells' requests booked and added to the step's."""
@@ -265,16 +287,22 @@ class Router:
     def release_wells(self, days: int):
         """After each of MODFLOW 6's own steps is prepared: each well pumps its period's held volume at the period's
         mean rate (``days``, the period's length)."""
-        self._entries = {name: (pkg, self.mf6.entry(pkg, node)) for name, (pkg, node) in self.wells.items()}
+        self._entries = self._entry_numbers(self.wells)
+        rates: dict[str, dict[int, float]] = defaultdict(dict)
         for name, (pkg, i) in self._entries.items():
-            self.mf6.set_well(pkg, i, -self.held.get(f"well:{name}", 0.0) / days)
+            rates[pkg][i] = -self.held.get(f"well:{name}", 0.0) / days
+        for pkg, by in rates.items():
+            self.mf6.set_wells(pkg, list(by), list(by.values()))
 
     def read_step_wells(self):
         """After each of MODFLOW 6's own steps in the period: what each well pumped over it (added up for the day)."""
+        sim: dict[str, np.ndarray] = {}
         for name, (pkg, i) in self._entries.items():
             r = f"well:{name}"
             if r in self.used:
-                self.ledger.enter(f"route:{r}:delivered", -self.mf6.simvals(pkg)[i])
+                if pkg not in sim:
+                    sim[pkg] = self.mf6.simvals(pkg)
+                self.ledger.enter(f"route:{r}:delivered", -sim[pkg][i])
 
     def let_go_wells(self):
         """At the period's end, after its steps: each well's held volume let go."""

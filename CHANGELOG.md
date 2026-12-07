@@ -50,6 +50,9 @@
 - Inflow and infiltration by month or date (design 0028, B18; docs/design.md, Water systems with customers): a
   system's `infiltration` takes 12 monthly values (m3 s-1) or a dated CSV (`date,m3_s`, held to the next date) beside
   a constant. Tests `tests/test_infiltration.py`.
+- A package's well entries set in one call (design 0028, B12): the router reads each WEL package's nodes once a day,
+  writes its `Q` once (`Modflow6.set_wells`, `Models.set_wells`) and reads its simulated flows once, so a day costs
+  the entries rather than their square; runs unchanged to the bit. Tests `tests/test_wells_at_once.py`.
 
 ## 0.33.0 (2026-12-05)
 
