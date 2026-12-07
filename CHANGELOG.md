@@ -53,6 +53,9 @@
 - A package's well entries set in one call (design 0028, B12): the router reads each WEL package's nodes once a day,
   writes its `Q` once (`Modflow6.set_wells`, `Models.set_wells`) and reads its simulated flows once, so a day costs
   the entries rather than their square; runs unchanged to the bit. Tests `tests/test_wells_at_once.py`.
+- A user with no return needs no route (design 0028, B13; docs/design.md, Routes): `return` left out (or
+  placement's `return = "none"`) for a consumed-only user, in place of a dummy outfall; it reads as `none:<name>`,
+  books no route, and a day with a return is refused. Tests `tests/test_no_return.py`.
 - Wells as arrays (design 0028, B7; docs/design.md, Routes): a user whose component reports each well's withdrawal
   (`water_user_well_water__withdrawal_volume_flux`, one value a well; waterledger-models' HomeWellsBmi) gets each
   day each well's cell's head (`water_user_well_water__head`) and, with transport, its concentration, as arrays;

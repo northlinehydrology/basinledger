@@ -795,7 +795,9 @@ def place(r: Record, ctx: Context, rules: Rules | None = None) -> Placement:
         _check_route(r, ctx, s, True, own_site)
         withdrawal = s
     d = r.returns
-    if d == "sewer":
+    if d == "none":  # consumed only: no return route (design 0028, B13)
+        returns = None
+    elif d == "sewer":
         if s.startswith("utility:"):
             returns = s
         elif s.startswith("reuse:"):  # back to the sewer of the plant whose effluent it takes
@@ -835,7 +837,8 @@ def place(r: Record, ctx: Context, rules: Rules | None = None) -> Placement:
         raise PlacementError(f"{where}: a footprint places wells, a return to the ground and SWAT+'s land, and this "
                              "run has neither MODFLOW 6 nor SWAT+; give impervious to make its land a SWMM site, or "
                              "leave the area out")
-    user = {"name": n, "component": component, "withdrawal": withdrawal, "return": returns}
+    user = {"name": n, "component": component, "withdrawal": withdrawal,
+            **({"return": returns} if returns is not None else {})}
     config = r.config or (str(rules.config) if rules.config is not None else None)
     if config is not None:
         user["config"] = config

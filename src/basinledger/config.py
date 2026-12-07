@@ -298,7 +298,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     component = "basinledger.testing:SyntheticUser"
     config = "user.toml"
     withdrawal = "well:pw1"             # source: a MODFLOW 6 well (later: a SWAT+ place of use, a utility)
-    return = "outfall:creek"            # sink: an outfall account (later: a SWAT+ point source, a sewer)
+    return = "outfall:creek"            # sink: an outfall account (later: a SWAT+ point source, a sewer); left out
+                                        #   for a user that returns nothing (B13: livestock, a reported irrigator),
+                                        #   whose return must then be nothing every day
     # variables = {withdrawal = "...", gain = "..."}   for components without the common names
     # forcing = {source = "nextgen", catchment = "cat-652059"}   hourly weather inputs (forcing.py)
     # forcing = {source = "swatplus", station = "sta035"}         or from a SWAT+ station's daily files
@@ -614,7 +616,7 @@ def _user(path: Path, base: Path, u: dict) -> UserConfig:
     return UserConfig(
         name=u["name"], component=u["component"],
         config=_path(base, u["config"]) if u.get("config") else None,
-        withdrawal=u.get("withdrawal"), returns=u["return"],
+        withdrawal=u.get("withdrawal"), returns=u.get("return") or f"none:{u['name']}",  # B13: none, consumed
         variables=u.get("variables", {}), constituents=u.get("constituents"), forcing=_user_forcing(path, base, u),
         inputs=u.get("inputs", {}), report=u.get("report", {}), phases=phases,
         return_temperature=_return_temperature(path, u),

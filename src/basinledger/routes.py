@@ -14,6 +14,8 @@ A route is a string naming a source or sink:
                                   storage unit the site lists in ``withdrawals``, a user's withdrawal (water reused
                                   from a pond), taken while the unit is above its minimum depth
     outfall:<name>                recorded in the ledger only (discharge)
+    none:<user>                   no route: a user with no return (no ``return``; design 0028, B13), whose
+                                  return must be nothing every day
     offsite:<name>                water from or to outside the basin, recorded in the ledger only (either way)
 
 (``utility:<name>`` routes go to the utility chain, which then requests these. A system's ``outfall = "user:<name>"``
@@ -56,7 +58,8 @@ def kind(route: str) -> tuple[str, str]:
     for k in KINDS:
         if route.startswith(k + ":"):
             return k, route[len(k) + 1:]
-    for k in ("utility", "plant", "user"):  # a water system; its plant's outflow; a user a plant's outfall feeds
+    for k in ("utility", "plant", "user", "none"):  # a water system; its plant's outflow; a user a plant's outfall
+        # feeds; a user's missing return (B13)
         if route.startswith(k + ":"):
             return k, route[len(k) + 1:]
     raise ValueError(f"unknown route {route!r} (known: {', '.join(KINDS)}, utility)")

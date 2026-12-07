@@ -346,6 +346,9 @@ A component with a daily or other step works the same way. The driver only asks 
     entries, not their square. Writing the whole array for each entry ran tens of thousands of home-well cells at
     minutes a day. The rates are the same, and the runs unchanged to the bit;
 - `outfall:<name>`: a return entered in the ledger only;
+- no route (design 0028, B13): a user that returns nothing (livestock, a reported irrigator) leaves `return` out,
+  in place of a dummy `outfall:<name>_none`; it reads as `none:<name>`, and a return on any day is refused (it
+  needs a route). Placement's `return = "none"` writes such a user;
 - `utility:<name>`: the utility chain.
 
 **Returns by destination** (design 0028, B1). A user may send the parts of its return its component reports by

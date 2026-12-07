@@ -157,6 +157,11 @@ def test_routes_snapped_named_and_passed_through(ctx):
     assert p.tables["wells"][0]["cells"] == [[0, 8, 1, 1.0]]
 
 
+def test_a_consumed_only_record_has_no_return(ctx):
+    p = P.place(P.record(_row(supply="offsite:x", **{"return": "none"})), ctx, _rules())  # B13
+    assert "return" not in p.tables["users"][0]
+
+
 def test_a_record_in_another_crs(town_hru_map):
     pytest.importorskip("pyproj")
     g = P.context_from_example(TOWN, crs="EPSG:3857", hru_map=town_hru_map)

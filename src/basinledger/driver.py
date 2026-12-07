@@ -927,6 +927,8 @@ class Basin:
             self.router.swmm_out.add(u.withdrawal)
         for route in (u.withdrawal, u.returns, *u.parts.values()):
             k, name = kind(route)
+            if k == "none":
+                continue
             if k in ("utility", "plant"):
                 if name not in self.utilities:
                     raise KeyError(f"user {u.name}: no utility named {name!r}")
@@ -970,6 +972,8 @@ class Basin:
             L.pair(k + "withdrawal", [k + "consumption", k + "return", k + "storage_less_gain_inflow"])
         else:
             L.pair(k + "withdrawal", [k + "consumption", k + "return", k + "storage_less_gain"])
+        if back == "none" and parts:
+            raise ValueError(f"user {u.name}: returns by destination, and no return route; give it one")
         if self._land_of(u) is not None and supply not in ("well", "swat:place_of_use", "utility"):
             raise ValueError(f"user {u.name}: water onto the land comes from a well, an intake or a water system, "
                              f"not {u.withdrawal}")
@@ -3318,6 +3322,9 @@ class Basin:
             L.enter(k + "storage_less_gain_inflow", use.storage_change - use.gain - use.inflow)
         L.enter(k + "consumption", use.consumption)
         L.enter(k + "return", use.returned)
+        if kind(u.returns)[0] == "none" and abs(use.returned) > 1e-9:  # a user with no return route (B13)
+            raise ValueError(f"user {u.name} returned {use.returned} m3 on day {d} and has no return route; give it "
+                             "one (return = ...)")
         held = self._held.get(u.name)
         if held is not None:  # yesterday's return, scaled by what its intake delivered, leaves today
             for c, kg in use.constituents.items():
@@ -3382,8 +3389,8 @@ class Basin:
         for route, vol, is_return, kg in [(u.withdrawal, use.withdrawal, False, None)] + [
                 (r, v, True, m) for r, v, m in backs]:
             kd, name = kind(route)
-            if kd == "plant":  # the plant's outflow it took in, booked against the plant's (user:<name>:inflow)
-                continue
+            if kd in ("plant", "none"):  # the plant's outflow it took in, booked against the plant's
+                continue                  # (user:<name>:inflow); a user with no return route (B13)
             if kd == "utility":
                 if not is_return:
                     self.utilities[name].add_user(vol, 0.0)
