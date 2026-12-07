@@ -903,7 +903,8 @@ class Basin:
                              f"water's temperature ({wu.var['temperature']}); one or the other")
         if kind(u.withdrawal)[0] == "swmm":  # from a storage unit the site lists in withdrawals (checked once built)
             if u.withdrawal in [x.returns for x in self.cfg.users] + [
-                    r for x in self.cfg.utilities for r in [x.get("outfall")] if r]:
+                    r for x in self.cfg.utilities for r in [x.get("outfall")] + [
+                        o.get("route") for o in x.get("outfalls", []) if isinstance(o, dict)] if r]:
                 raise ValueError(f"user {u.name}: withdrawal from {u.withdrawal}, which water is also put into; SWMM "
                                  "books a node's lateral flow net, so the two can't be told apart")
             self.router.swmm_out.add(u.withdrawal)
@@ -1514,11 +1515,13 @@ class Basin:
                 held = supply in ("swat:place_of_use", "utility", "swmm")
                 direct.setdefault(name, []).append((u.name, set(wu.constituents),
                                                     f"user:{u.name}:{'return_sent' if held else 'return'}"))
-        outfalls: dict[str, list[str]] = {}  # point source -> the water systems whose plants discharge there
+        # point source -> the water systems whose plants discharge there, with the account of each plant's water
+        outfalls: dict[str, list[tuple[str, str]]] = {}
         for chain in getattr(self, "utilities", {}).values():
-            k, name = kind(chain.outfall)
-            if k == "swat:point_source":
-                outfalls.setdefault(name, []).append(chain.name)
+            for o in chain.outfalls:
+                k, name = kind(o.route)
+                if k == "swat:point_source":
+                    outfalls.setdefault(name, []).append((chain.name, chain.outfall_account(o.route)))
         # septic chloride once (docs/design.md, Mass through the human-system routes, part 3): septic water on a
         # ground: route carries its own; a land source in group septic only what no route carries, and says so
         routed = self._routed_septic()
@@ -1765,10 +1768,11 @@ class Basin:
             for sp, m in by.items():
                 g = self._ground_kg.setdefault(sp, {})
                 g[route] = g.get(route, 0.0) + m
-        if kind(chain.outfall)[0] == "swat:point_source":
-            for sp in self._ps_species:
-                self._point_add(sp, chain.outfall, got["outfall"].get(sp, 0.0),
-                                L.today(f"utility:{chain.name}:outfall"))
+        for o in chain.outfalls:  # each plant's, where its sewer is split across several
+            if kind(o.route)[0] == "swat:point_source":
+                for sp in self._ps_species:
+                    self._point_add(sp, o.route, got["outfalls"][o.route].get(sp, 0.0),
+                                    L.today(f"utility:{chain.name}:{chain.outfall_account(o.route)}"))
 
     def _sites_mass(self):
         """At start-up: what each site's water carries (docs/design.md, A nested site's mass and heat). Its species
@@ -2937,15 +2941,16 @@ class Basin:
             from .operations import book_restricted
             book_restricted(L, name, classes)
         for chain in self.utilities.values():  # yesterday's plant outflow, less reuse, and septic water and leaks
-            for route, vol in chain.release(L).items():
+            for route, vol in chain.release(L, today).items():
                 if kind(route)[0] == "user":  # into the user the plant's outfall feeds, stepped below
                     L.enter(route + ":inflow", vol)
                 else:
                     rt.request(route, vol)
-            out = L.today(f"utility:{chain.name}:outfall")
-            if chain.temperature is not None and out > 0:  # the plant's outflow at its stated temperature [A]
-                L.enter(f"route:{chain.outfall}:heat_m3C", out * chain.temperature[month - 1])
-                L.enter(f"route:{chain.outfall}:heat_m3", out)
+            for o in chain.outfalls:  # each plant's outflow at its stated temperature [A]
+                out = L.today(f"utility:{chain.name}:{chain.outfall_account(o.route)}")
+                if o.temperature is not None and out > 0:
+                    L.enter(f"route:{o.route}:heat_m3C", out * o.temperature[month - 1])
+                    L.enter(f"route:{o.route}:heat_m3", out)
         for chain in self.utilities.values():  # and their mass (chain.py, mass_release)
             if self._system_species:
                 self._systems_release(L, chain, today)

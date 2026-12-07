@@ -37,6 +37,12 @@
   with transport the sale carries the seller's mixed water. Buyers plan before sellers and sellers settle first,
   whatever the config's order; a cycle of sales and a system buying from itself are refused. Was refused ("a source
   can't be another utility"). Tests `tests/test_wholesale.py`.
+- A system's sewer split across plants (design 0028, B17; docs/design.md, Water systems with customers):
+  `outfalls = [{route, share, effluent, temperature}, ...]` in place of `outfall`, shares constant, 12 monthly or
+  dated (`outfall_shares`, a CSV). Each plant takes its share of yesterday's sewer at its own effluent and
+  temperature; reuse takes from each in proportion to its outflow; `plant:<route>:outflow` = `outfall:<route>` +
+  `plant:<route>:reuse`, summing to the system's. Point sources' loads and the salt read each plant's own. Scenarios
+  may change a system's outfall to outfalls and back. Tests `tests/test_sewer_split.py`.
 
 ## 0.33.0 (2026-12-05)
 

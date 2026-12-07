@@ -1158,7 +1158,7 @@ class ReplayBasin(Basin):
         for chain in plan_order(self.utilities):
             chain.plan(L, today, self.utilities)
         for chain in self.utilities.values():
-            chain.release(L)
+            chain.release(L, today)
         for chain in self.utilities.values():
             if self._system_species:
                 self._systems_release(L, chain, today)

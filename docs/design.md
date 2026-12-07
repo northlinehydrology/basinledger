@@ -389,6 +389,18 @@ share, the rest consumed).
   seller's mixed water of the day (`utility:<seller>:<sp>:sale:<buyer>:kg` = the buyer's source's kg). Before this, a
   study took sales off the seller's record and bought from `offsite:`, which left the seller's wells under-pumping
   by its sales.
+- **A sewer split across plants** (design 0028, B17; asked Dec 6, 2026, for the Little River study).
+  `outfalls = [{route, share, effluent, temperature}, ...]` in place of `outfall`: each share a constant or 12
+  monthly values summing to 1, or dated in `outfall_shares = "file.csv"` (date, a column per outfall's route, each row
+  summing to 1 and held to the next date). Yesterday's sewer leaves through each plant at the day's share, each at
+  its own effluent (its `effluent` over the system's, by species) and its own temperature (stated per outfall, only
+  for a SWAT+ point source). Reuse takes from every plant in proportion to its outflow, at its own concentration
+  [A], so the reusing system gets the plants' water mixed by their outflow. Booked under `utility:<name>:`:
+  `plant:<route>:outflow` = `outfall:<route>` + `plant:<route>:reuse` for each plant, and the system's
+  `plant_outflow`, `outfall` and `reuse` are their sums (with transport, `<sp>:outfall:<route>:kg` sums to
+  `<sp>:outfall:kg`). A point source's load and the salt take each plant's own. A user (`user:<name>`) can't be one
+  of several outfalls. Several systems into one plant already sum on the plant's route; before this a shared
+  sewershed went to its largest plant, the totals right and each plant's share wrong.
 - **Shortfall.** What the sources delivered is known only after the models' day. So the system's day scales by
   production delivered / asked:
   - each class and user gets that share, and the rest is unmet;
