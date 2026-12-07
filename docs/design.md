@@ -1139,9 +1139,9 @@ profile, the day just done.
   A project whose HRUs send recharge elsewhere would fail that pair, and should say so. A project with no aquifers
   has nothing to hold it to.
 - **What it changes.** Where the water lands within a catchment, not how much.
-- **Not built:** an unsaturated zone between the soil profile and the water table (MODFLOW 6's UZF); SWAT+ 62.0.1
-  has none either, with its delay commented out. A one-parameter delay in the handoff is (below). Water back up from
-  the water table into the soil is below that.
+- **An unsaturated zone between the soil profile and the water table:** SWAT+ 62.0.1 has none, with its delay
+  commented out. A one-parameter delay in the handoff is below; MODFLOW 6's UZF on chosen cells is its own section
+  ("The unsaturated zone through MODFLOW 6's UZF"). Water back up from the water table into the soil is below that.
 
 **A delay between the soil and the water table (approved by Andrew Nov 30, 2026, for the Virginia study; released in 0.32.0;
 `[recharge.delay]`, `coupling/recharge.py`'s `RechargeDelay`).** Without it, water out of the bottom of SWAT+'s
@@ -1184,10 +1184,12 @@ unsaturated zone below the soil profile".
   started with), and a restart carries on bit for bit. A restart from a warm-up run without the delay, or the other
   way round, is refused: the water in transit would appear or vanish.
 - **Default off.** Without `[recharge.delay]` the link is as before, to the byte (every golden reference unchanged).
-- **Water only.** With `[transport]` or `[salt]` the delay is refused: the recharge's mass would reach MODFLOW 6 with
-  water it didn't leave the soil with. A solute's travel time through the unsaturated zone is not the water's: a
-  pressure signal crosses in weeks to months, dissolved nitrate moves with the water itself, about water content x
-  thickness / recharge (decades at 10 m and 100 mm a year). It is its own design, for the nitrogen stage.
+- **Mass in a store of its own** (since Dec 7, 2026; "Mass through the unsaturated zone" below). With
+  `[transport]`, each species' recharge mass goes through a store beside the water's, emptied at the same rate, so
+  the store is well mixed [A]. That is fair where the unsaturated zone is thin, as the Dowagiac uses it (under 3 m). A
+  solute's travel time through a thick one is not the water's: a pressure signal crosses in weeks to months,
+  dissolved nitrate moves with the water itself, about water content x thickness / recharge (decades at 10 m and 100
+  mm a year), which is what UZF with UZT is for. `[salt]` with the delay stays refused.
 - **Starting.** The store starts empty, so a cold start's first months take less recharge than SWAT+ sends; a warm-up
   of a few tau (or a year) fills it. A restart from a warm-up run with the delay carries the store over.
 
@@ -2686,8 +2688,9 @@ source). All of them start from one warm-up:
   option, which the exchange refuses) if used. SFR without storage holds no water from day to day.
   At the end of the warm-up the driver saves heads (`X`), and each lake's stage (LAK `XNEWPAK`) and multi-aquifer
   well's head and wellbore storage head (MAW `HEAD`, `XSTO`) beside them, set back before the first day (built Nov
-  15, 2026: a model's own pond and an idle farm well restart to the last digit, 1.47 m off without; UZF and CSUB
-  still start from their files, and the start-up says so). Each scenario starts a new MODFLOW 6 simulation covering
+  15, 2026: a model's own pond and an idle farm well restart to the last digit, 1.47 m off without; a coupled UZF's
+  waves, built Dec 6, below; CSUB and a UZF left as the model's still start from their files, and the start-up says
+  so). Each scenario starts a new MODFLOW 6 simulation covering
   only the days left: the example's builder is called for them, or a copied model is cut to them
   (`remaining_simulation`, `timesteps.remaining_days`, built Nov 14, 2026): its steps rewritten to days first, the
   periods already over left out, the one the restart falls in shortened, every input file's period blocks renumbered
@@ -2695,7 +2698,7 @@ source). All of them start from one warm-up:
   days run. The files are changed as text, so nothing else in them is rewritten or rounded. The saved heads are then
   put straight into memory after initialize, not into the IC file, which would round them. Restarted runs match the
   unbroken run bit for bit (built and tested, a copied model of monthly periods included). Advanced packages (MAW,
-  UZF, LAK, SFR with storage) will need their own state saved.
+  LAK, and UZF through `[recharge.uzf]`) have their own state saved; SFR with storage would need its own.
 - **Water users:** a component's state, if any, is saved through `get_state`/`set_state` where the component offers
   them (CSDMS bmi PR #112). `CoolingWaterBmi` keeps no state between hours.
 - **Weather:** SWAT+'s gage records are part of its state, so a case keeps the warm-up's weather up to its restart
@@ -4469,6 +4472,246 @@ budget has the strip's ET as its own term (`riparian_et`), the ledger's, and clo
 Not tested here: a one-cell grid's `[budget] areas` fails (the grid has no connections). That was there before this
 build, and the area test runs on the 10 x 10 aquifer instead.
 
+## The unsaturated zone through MODFLOW 6's UZF (asked Dec 6, 2026, for the Dowagiac study; built Dec 6, not released)
+
+### Why
+
+- **The Dowagiac's water table is deep.** By area 13% of its domain is within 3 m of the land and 59% within 12 m
+  (dowagiac-basin-study, MF6_BUILD.md, "The unsaturated zone"). Its check of SWAT+'s own daily percolation through
+  1-D UZF columns found the recharge delay (`[recharge.delay]`) good to about 3 m and wrong below 6 m: UZF moves the
+  spring percolation peak to the summer and autumn at 6 m and to any month at 12-22 m, which no fixed linear store
+  follows (the kinematic wave travels faster when it is wetter).
+- **Nitrate decides it.** Andrew chose UZF, with UZT for transport, on Dec 6: the water, and the nitrate in it, takes
+  about 5-18 years through 6-22 m of outwash and till; a store fitted to the pressure wave would bring nitrate years
+  early. UZT is the next step, built on this link.
+- **Basin Ledger refused UZF until now** (`coupling/existing.py`): a UZF package left as the model's takes
+  infiltration of its own, which is recharge again.
+
+### The setting
+
+```toml
+[recharge]
+source = "hru"
+package = "rch"                    # recharge on the cells without UZF, and the water that goes straight in
+map = "maps/hru_cells.csv"
+
+[recharge.uzf]
+package = "uzf"                    # the model's UZF package, in the run's copy
+cells = "maps/uzf_cells.csv"       # optional: the cells with UZF (layer,row,col | layer,icell2d | node)
+sy_tolerance = 1e-6                # optional: how far SY may differ from thts - thtr in a UZF cell
+closure_rtol = 1e-6                # optional: UZF's own budget, held to this share of its day's water
+```
+
+- **Which cells.** A cell whose node has a UZF land entry (LANDFLAG 1) takes its share of SWAT+'s percolation as
+  UZF's infiltration (FINF); every other mapped cell takes it as recharge, through `[recharge.delay]` if that is set.
+  So the choice is made per cell, where the study builds UZF (for the Dowagiac: where the water table is deeper than
+  about 3 m). `cells` writes the choice in the study's TOML, and the start-up holds the model's land cells equal to
+  it, naming the cells that differ either way. Without it, the model's land cells are the choice, and the start-up
+  says how many.
+- **The mix is the Dowagiac's plan** (Andrew, Dec 6): UZF on the cells whose water table is deeper than 3 m in the
+  basin and the South Branch Paw Paw's gage basin, the delay on every other cell, a ring of about 7,400 cells around
+  the basin among them (dowagiac-basin-study, MF6_BUILD.md, "The ring kept, on the store"). Each cell's recharge goes
+  whole one way or the other; the groundwater below joins them, and its lateral flow across the seam is MODFLOW 6's
+  own. **Switching cells** (the study's check with the ring on UZF) is the cells file and the model's UZF package,
+  written from one list (the example's `write_uzf_cells` and `build_uzf(cells=...)`); `[recharge.delay]` may give a
+  tau on every cell, UZF's too, where it is unused, so the delay's map stays as it is.
+- **The recharge package stays.** It must still have an entry on every mapped cell, UZF's too: the water that goes
+  straight to the water table (groundwater the soil didn't take, a site's infiltration, a closed depression's water)
+  goes in through it, as before. On a UZF cell the surface model's part is zero.
+
+### What it does each day
+
+- **Infiltration.** After SWAT+'s day, each cell's percolation (m d-1, through the HRU-to-cell map, as for recharge)
+  is set on its land entry's FINF in MODFLOW 6's input memory (`__INPUT__/<model>/<uzf>/FINF`), which UZF copies into
+  its cells when the solve starts. The rest of the cells go to the recharge package as before. Nothing else in UZF is
+  set: its cells' properties, chains and waves are the model's.
+- **Below layer 1.** A land cell may be chained (IVERTCON) to UZF cells below it, so the unsaturated zone continues
+  into layers 2 and 3 where the water table is there. MODFLOW 6 passes the water down the chain inside its solve and
+  puts it into the groundwater at the cell where the water table is.
+- **What UZF does with it.** Into storage in its waves, down to the water table (UZF's flow into the groundwater,
+  booked in MODFLOW 6's budget as UZF-GWRCH), or rejected where the cell can't take it (infiltration faster than
+  VKS, or the water table at the land).
+
+### The checks at start-up (refused, all listed at once)
+
+- **Storage where the water table can sit.** Every UZF cell's node has convertible storage (STO ICONVERT 1), and its
+  specific yield equals the cell's thts - thtr (within `sy_tolerance`). UZF places the water table by specific
+  yield, so over a layer with confined storage the chain goes wrong: in the Dowagiac's one-column test it emptied
+  its whole profile on the first day and gave nothing after (118 m3 on day 1 against 8.2 of infiltration;
+  `scripts/uzf_chain_column.py`); in the synthetic aquifer, layer 2 confined, it gives the groundwater nothing at
+  all and the infiltration piles up in UZF's storage (`tests/test_uzf.py`). The two are one parameter: a study calibrates them together. NPF's ICELLTYPE may
+  stay 0 (transmissivity fixed), as the Dowagiac keeps it.
+- **ET is SWAT+'s.** UZF's own ET (SIMULATE_ET, UNSAT_ETWC, UNSAT_ETAE, LINEAR_GWET, SQUARE_GWET) is off:
+  SWAT+'s plants take the soil's water, and riparian or groundwater ET has links of its own.
+- **No seepage through UZF** (SIMULATE_GWSEEP off). Groundwater at the land goes through the seepage drains to
+  SWAT+'s channels, or up into the soil (`[groundwater_to_soil]`); UZF's seepage would have nowhere stated to go.
+- **No mover, no area multiplier.** The rejected water stays in UZF's budget (below), and a land cell's area is its
+  cell's, so the infiltration set is the volume taken.
+- **One land entry per node, and every land entry on the recharge map.** Basin Ledger sets every land cell's
+  infiltration; a land cell SWAT+'s map doesn't reach would get none.
+- **Transient throughout.** UZF's waves start at the first transient period, and a steady period resets them.
+- **Not built yet, refused by name:** UZF with `[salt]`, with `[replay]`, at MODFLOW 6's own steps, and with several
+  groundwater models coupled. With `[transport]`, UZT carries the mass (since Dec 7, 2026; "Mass through the
+  unsaturated zone" below).
+
+### The ledger
+
+| Account | What |
+|---|---|
+| `recharge:to_uzf` | SWAT+'s percolation on UZF's cells, set as infiltration |
+| `recharge:to_rch` | the rest of it, to the recharge package (through the delay if set) |
+| `uzf:applied` | what UZF took as infiltration (its APPLIEDINF) |
+| `uzf:to_water_table` | what UZF put into the groundwater (its flow into MODFLOW 6's cells) |
+| `uzf:storage_change` | the change in UZF's water (its STORAGE term), positive a gain |
+| `uzf:rejected` | infiltration UZF couldn't take, out of the coupled models (below) |
+| `uzf:residual`, `uzf:closure_bound` | UZF's own budget: applied less the three above, and the tolerance it is held to |
+| `uzf:in_storage` | UZF's water at the day's end, a state (not summed) |
+
+Every day: `recharge:sent` = `recharge:to_uzf` + `recharge:to_rch`; `recharge:to_uzf` = `uzf:applied`; and
+`uzf:applied` = `uzf:to_water_table` + `uzf:storage_change` + `uzf:rejected`, within `closure_rtol` of the larger of
+UZF's gross flow that day and the water it holds, floored at 1 m3 (UZF's own budget closes to about 1e-7 of its infiltration, not to the bit: its storage is the water
+content averaged over the thickness, its recharge the waves' arrivals; on a dry day with nothing applied the
+residual is a few 1e-5 m3 of a profile's water, so gross flow alone is too small a scale). `recharge:received` is what MODFLOW 6's
+groundwater took as recharge, the recharge package's and UZF's flow into the cells together, so the groundwater's
+budget and the balance count it once; `uzf:to_water_table` is one of its senders. With `[recharge.delay]`, the delay
+takes `recharge:to_rch` in place of `recharge:sent`.
+
+**Rejected infiltration** is reported, not lost: `uzf:rejected` leaves the coupled models, the summary gives its
+total and its share of the infiltration, and the basin balance carries it on the link's side. Where the water table
+is deep enough for UZF it should be near zero; a study that sees more has UZF on cells it shouldn't, or VKS too low.
+Sending it to SWAT+'s channels as runoff would need a map from cells to channels, which isn't built.
+
+The summary's `recharge_uzf` gives the cells (land and chained), the run's infiltration, flow to the water table,
+rejected water and residual, UZF's water at the start and end, and the day with the largest closure share. The basin
+balance carries `uzf_storage_gain`, `uzf_rejected` and `uzf_residual`.
+
+### Restarts
+
+UZF's state is its waves: each cell's wave depths, water contents, fluxes and their count (UZDPST, UZTHST, UZFLST,
+UZSPST, NWAVST), its water table at the last step's end (WATAB, WATABOLD) and its water content (WCNEW, WCOLD).
+Saved in `uzf.npz` beside the heads, the wave arrays kept only as far as the most waves any cell holds (full they are
+cells x NWAVESETS x NTRAILWAVES: 1.6 GB on the Dowagiac's grid). MODFLOW 6 resets the waves at its first period, so
+a restart puts them back after the first day is prepared and before it is solved. Tested bit for bit against the
+unbroken run, MODFLOW 6 alone and coupled to SWAT+; started cold instead, the flow to the water table over the days
+after differs by more than 1%. A restart across a change of the setting is refused either way, and so is a saved
+state whose cells or shapes don't match the model.
+
+### Tests
+
+`tests/test_uzf.py`, on the synthetic three-layer aquifer (`examples/synthetic/model.py`'s `build_uzf`, the water
+table in layer 2 about 6 m down, UZF land cells in layer 1 chained into layers 2 and 3 on seven of ten columns;
+`examples/synthetic/uzf.toml` couples it to Osu_1hru): the setting read and its refusals (unknown keys, transport,
+own steps, cells listed twice); every start-up check refusing on a model built to fail it (ET, seepage and mover
+together; confined storage under a chained cell; SY against thts - thtr; the cells against the model's land cells and
+the recharge map; a package that isn't UZF; a steady period; a model with UZF and no link); the chain putting the
+water into layer 2, the run's infiltration = flow to the water table + storage kept + the residuals, to 1e-12;
+layer 2 confined giving the groundwater nothing; restarts bit for bit, alone and coupled, and refused on a changed
+setting or a mismatched state; `[recharge.delay]` on the other cells only; the mix as the Dowagiac plans it, UZF on
+48 basin cells and the store on a 44-cell ring and the basin's column nearest the river, a year, every cell's share each day
+read back from both sides (UZF's infiltration from MODFLOW 6's memory, the store's from the link) and going whole
+one way, the run's recharge = into the groundwater + both stores + UZF's residual, the store holding water on every
+store cell beside UZF's and none on UZF's; the ring switched to UZF from the cells file and the model's UZF package
+alone, the same tau map, the soil's water the same to 1e-12 and only its route below changed; and coupled for two
+years, every ledger pair closed every day, UZF's water at the end
+equal to its start plus its storage changes, and the water arriving months after it infiltrates. On the example over
+730 days: 49,514 m3 infiltrated, 33,317 to the water table, 16,197 kept, a residual of 0.0015 m3.
+
+### What comes next: UZT
+
+Built next, in "Mass through the unsaturated zone: UZT, and the delay's store" below.
+
+## Mass through the unsaturated zone: UZT, and the delay's store (asked Dec 7, 2026, for the Dowagiac study; built Dec 7, not released)
+
+### Why
+
+- **Nitrate is why the Dowagiac has UZF** (Andrew, Dec 6: "the transport is key here"). Its water, and the nitrate
+  in it, takes about 5-18 years through 6-22 m of outwash and till; UZF without transport times the water and drops
+  the mass. UZT, MODFLOW 6's transport through UZF, carries the mass down the same waves.
+- **The mix needs the other half too.** The Dowagiac puts UZF only where the water table is deeper than 3 m and
+  `[recharge.delay]`'s linear store on the rest, the ring included. The store refused transport until now, so a
+  nitrate run with the mix couldn't start. Under 3 m the water takes months, not years, and a well-mixed store is a
+  fair stand-in for its mass [A].
+
+### The setting
+
+Nothing new to write for the delay: `[recharge.delay]` with `[transport.<species>]` is no longer refused. For UZF,
+each species' transport model needs a UZT package on the UZF package, and `[recharge.uzf]` names it if it isn't
+`uzt`:
+
+```toml
+[recharge.uzf]
+package = "uzf"
+cells = "maps/uzf_cells.csv"
+uzt = "uzt"                        # optional: the UZT package's name in each species' transport model
+```
+
+A UZT package (MODFLOW 6's `UZT6`) in `gwt_<species>`, with FLOW_PACKAGE_NAME the UZF package, one feature per UZF
+cell, each feature's starting concentration the study's [A]. Its INFILTRATION concentrations are Basin Ledger's to
+set: zero in the file. No mover, and no UZET (UZF's ET is off).
+
+### What it does each day
+
+The day's recharge mass per cell is worked out as it was (SWAT+'s leached mass over its percolation, HRU by HRU, or
+the stated concentration), on SWAT+'s water before it is split. Then, cell by cell, the mass goes the way its water
+went:
+
+- **A UZF cell:** the cell's concentration is set as its land feature's infiltration concentration (UZT's
+  CONCINFL), so UZT takes SWAT+'s mass with the infiltration: into its storage, down the chain, and to the water table
+  with UZF's flow into the groundwater, at the concentration of the water arriving there. Rejected infiltration leaves
+  at the infiltration's concentration, as its water does.
+- **A cell on the delay's store:** the mass goes into a store of its own beside the water's, emptied at the same rate:
+  dM/dt = m - M / tau, solved exactly over the day as the water is. The water's store and its mass's are the same
+  linear equation, so the store is well mixed: what it lets go carries its concentration, M / S [A], and it holds
+  mass only where it holds water. tau = 0 passes the day's mass through, as it does the water.
+- **The recharge package's entries** take the concentration of all their water: what the store let go (or the
+  day's recharge, without the delay) and a site's recharge, with each one's mass. A UZF cell's entry carries only a
+  site's water and mass.
+
+Only `[transport]` species are built. `[salt]` with UZF or the delay stays refused, by name: its land and stream
+terms would need the same routing, not yet done. Soluble phosphorus through UZT is conservative: UZT has no sorption
+or decay, so its sorption starts at the water table [A]. A study states that.
+
+### The checks at start-up
+
+Refused, all listed at once: no UZT package of that name in a species' transport model; a UZT on another flow
+package; a UZT whose feature count isn't UZF's cells'; a UZT with a mover; a transport model not in meters; `[salt]`
+with UZF or the delay; and, as before, `[replay]` with either.
+
+### The ledger
+
+| Account | What |
+|---|---|
+| `transport:<sp>:recharge:to_uzt` | the mass sent with UZF's infiltration (its cells' concentration times their water) |
+| `transport:<sp>:recharge:to_rch` | the rest, to the recharge package (through the store if set) |
+| `transport:<sp>:uzt:applied` | the mass UZT took with UZF's infiltration (CONCINFL x APPLIEDINF) |
+| `transport:<sp>:uzt:to_water_table` | the mass UZT put into the aquifer's cells (its SIMVALS) |
+| `transport:<sp>:uzt:storage_change` | the change in UZT's mass (less its STORAGE term), positive a gain |
+| `transport:<sp>:uzt:rejected` | the mass with the rejected infiltration (CONCINFL x REJINF), out of the models |
+| `transport:<sp>:uzt:residual`, `:closure_bound` | UZT's own budget, and the tolerance it is held to |
+| `transport:<sp>:uzt:in_storage` | UZT's mass at the day's end: each feature's concentration x UZF's water above thtr there |
+| `transport:<sp>:recharge:delay:released` | what the store let go with its water |
+| `transport:<sp>:recharge:delay:store_change`, `:in_store` | its change, and its mass at the day's end |
+
+Every day: `recharge:sent` = `to_uzt` + `to_rch`; `to_uzt` = `uzt:applied`; `uzt:applied` = `uzt:to_water_table` +
+`uzt:storage_change` + `uzt:rejected` within the closure bound (the share UZF's has, of the larger of the day's gross
+mass and the mass held); `to_rch` = `delay:released` + `delay:store_change`. `recharge:received`, the transport
+model's mass in by recharge, is the recharge package's and UZT's together, so the aquifer's mass budget counts UZT's
+once; its senders are `delay:released` (or `to_rch`), `uzt:to_water_table` and each site's. UZT's mass in storage is
+its features' concentrations times UZF's water above residual content: its day-to-day change matches UZT's storage
+term to rounding (checked on the synthetic aquifer, Dec 7).
+
+### Restarts
+
+UZT's concentrations are rows of the transport model's solution (X, after the cells), so the saved concentrations
+carry them. The delay's mass stores are saved with its water's. Tested bit for bit.
+
+### Tests
+
+`tests/test_uzt.py`, on `build_uzf` with nitrate (SWAT+'s leached nitrate, Osu_1hru): every pair closed every day; UZT's
+mass in storage equal to its start plus its changes; the nitrate reaching the water table later than the water's
+pressure does; the seam, UZF beside the store, each cell's mass going whole one way; tau = 0 on the store the same as
+no store; restarts bit for bit; and each refusal.
+
 ## Closed depressions (kettles) (asked Dec 4, 2026, for the Dowagiac study; released in 0.31.0)
 
 ### Why
@@ -5291,8 +5534,9 @@ swatplus-bmi 0.14.0's own tests cover:
   well on a time series, restarted at day 40 from the unbroken run's heads, gives the unbroken run's heads and well
   rate every day to the last digit. Coupled to Osu_1hru, handed over as a folder and saved on February 10th, the
   restarted run's ledger and heads are the unbroken run's to the last digit (`tests/test_existing.py`).
-- **Still to save:** the state of packages that hold water from day to day (MAW, UZF, LAK, SFR with storage); a
-  model with them restarts with their files' starting state, and the restart says so for each such package.
+- **Still to save:** the state of packages that hold water from day to day beyond MAW, LAK and a coupled UZF (SFR
+  with storage, CSUB); a model with them restarts with their files' starting state, and the restart says so for each
+  such package.
 
 **Built (Nov 14, 2026): one model of a simulation with several.** A simulation can hold more than one groundwater
 model, joined by GWF-GWF exchanges and solved together (an LGR inset and its parent, or neighbors). Basin Ledger
@@ -5541,7 +5785,7 @@ Next:
 3. Two-way refinements: leaks and infiltration in the chain exchanged with MODFLOW 6; SFT for transport with an SFR
    exchange.
 4. Restarts for MODFLOW 6 models with several stress periods (built Nov 14, 2026), and the advanced packages' own
-   state, LAK's and MAW's (built Nov 15; UZF's and CSUB's still to save).
+   state, LAK's and MAW's (built Nov 15), a coupled UZF's waves (built Dec 6; CSUB's still to save).
 5. MODFLOW 6 parameters by pilot point (built Nov 15, 2026: ordinary kriging in numpy, Calibration); USGS groundwater
    levels as observations.
 6. AORC forcing for SWAT+ and the users; the SWAT+ project builder on the hydrofabric, with outputs at every nexus.

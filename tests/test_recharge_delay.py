@@ -203,16 +203,18 @@ def test_config_refusals(tmp_path, delay, match):
         load_with(tmp_path, delay)
 
 
-def test_refused_with_mass_through_the_recharge():
+def test_with_transport_the_mass_has_a_store_of_its_own():
+    """[transport] goes through a store of its own (tests/test_uzt.py); [salt] is refused."""
     cfg = (EX / "transport.toml").read_text()
     assert "[recharge]" in cfg
     p = EX / "_delay_transport.toml"
     p.write_text(cfg.replace("[recharge]", "[recharge.delay]\ntau_days = 30\n\n[recharge]", 1))
     try:
-        with pytest.raises(ValueError, match="delays the water only"):
-            C.load(p)
+        assert C.load(p).recharge_delay == {"tau_days": 30.0}
     finally:
         p.unlink()
+    with pytest.raises(ValueError, match="with \\[salt\\] isn't built"):
+        C._recharge_delay(p, EX, {"tau_days": 30}, {"salt": {"chloride": {}}})
 
 
 # --- on the models ------------------------------------------------------------------------------------------------

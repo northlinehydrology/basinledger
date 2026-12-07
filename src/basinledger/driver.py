@@ -71,6 +71,8 @@ from .coupling.exchange import requests as exchange_requests
 from .coupling import gwsoil as G
 from .coupling.gwsoil import GroundwaterToSoil
 from .coupling import riparian as RP
+from .coupling import uzf as UZ
+from .coupling import uzt as UT
 from .coupling.modflow6 import Models, Modflow6, remaining_simulation
 from .coupling.recharge import RechargeLink
 from .coupling.timesteps import daily_steps, start_date
@@ -209,6 +211,8 @@ class Basin:
         if saved is not None and (Path(restart) / "gw_soil_pieces.npz").exists():  # drains = "piece"'s totals
             with np.load(Path(restart) / "gw_soil_pieces.npz") as z:
                 saved["_gw_soil_pieces"] = {k: z[k] for k in z.files}
+        if saved is not None:  # [recharge.uzf]: UZF's waves (coupling/uzf.py), or None
+            saved["_uzf"] = UZ.load(Path(restart))
 
         # the surface model: SWAT+ from a copy of the project with the objects the run needs, or a NextGen run
         ex = cfg.exchange
@@ -432,10 +436,11 @@ class Basin:
                         self.mf6.set_package_state({k.replace("|", "/"): z[k] for k in z.files})
                 # what a restart doesn't carry: packages holding water from day to day start from their files
                 held = {"uzf": "the unsaturated zone's water", "csub": "compaction"}
+                coupled_uzf = (cfg.recharge_uzf or {}).get("package", "").upper()  # its waves are carried (uzf.py)
                 for v in self._views():
                     for p in EX.flow_packages(v, v.model):
                         t = str(v.get("PACKAGE_TYPE", v.model, p)[0]).strip().lower()
-                        if t in held:
+                        if t in held and not (t == "uzf" and p == coupled_uzf):
                             warnings.warn(f"{p.lower()}: a restart carries MODFLOW 6's heads but not {held[t]} "
                                           f"({t.upper()}), which start from the model's files", EX.TakeoverNote,
                                           stacklevel=2)
@@ -479,6 +484,7 @@ class Basin:
         self.hru_water = None  # [outputs] recirculation: each HRU's water over the run (balance.HruWater)
         self.recharge = None
         self.kettles = None  # [kettles]: closed depressions' inflow into MODFLOW 6's recharge (coupling/kettles.py)
+        self.uzt = {}  # [recharge.uzf] with [transport]: species -> UZT on UZF's cells (coupling/uzt.py)
         self._recharge_senders = []
         if self.mf6 is not None and self.swat is not None:
             self._part("[recharge]", lambda: self._recharge(cfg, swat_dir, saved))
@@ -842,11 +848,16 @@ class Basin:
                 prec = S.hru_area_precision(swat_dir)
                 self.aquifer_bound = np.array([prec[h] for h in self.sw.names(RC.PERCOLATION)])
                 L.pair("recharge:made", "recharge:swat_aquifers", rtol=RC.AQUIFER_RTOL, bound="recharge:precision")
-        delay = self._recharge_delay(cfg, saved) if cfg.recharge_delay is not None else None
+        uzf = self._recharge_uzf(cfg, saved) if cfg.recharge_uzf is not None else None
+        if uzf is None and saved and saved.get("_uzf") is not None:
+            raise ValueError("the saved state holds UZF's waves ([recharge.uzf]), and this run has no [recharge.uzf]: "
+                             "a restart carries on the warm-up's settings")
+        delay = self._recharge_delay(cfg, saved, uzf) if cfg.recharge_delay is not None else None
         if delay is None and saved and saved.get("recharge_delay"):
             raise ValueError("the saved state holds recharge in [recharge.delay]'s store, and this run has no delay: "
                              "a restart carries on the warm-up's settings")
-        self.recharge = RechargeLink(self.swat, self.mf6, self.map, cfg.recharge_package, source, var, delay=delay)
+        self.recharge = RechargeLink(self.swat, self.mf6, self.map, cfg.recharge_package, source, var, delay=delay,
+                                     uzf=uzf)
         # groundwater up into the soil: SWAT+'s side now, MODFLOW 6's on the first day (coupling/gwsoil.py)
         if cfg.groundwater_to_soil:
             gs = cfg.groundwater_to_soil
@@ -887,18 +898,64 @@ class Basin:
                 L.pair("gw_soil:due", "gw_soil:received", rtol=FLOAT32)
         # recharge:received is paired with every sender once the sites are added (_add_site): the surface model's,
         # groundwater SWAT+'s soil didn't take, and each site's
-        self._recharge_senders = ["recharge:sent"]
+        to_rch = "recharge:sent"
+        if uzf is not None:  # [recharge.uzf]: the percolation on UZF's land cells to UZF, the rest to the package
+            to_rch = "recharge:to_rch"
+            L.pair("recharge:sent", ["recharge:to_uzf", "recharge:to_rch"])
+            L.pair("recharge:to_uzf", "uzf:applied")  # what UZF took is what was set
+            # UZF's own budget: applied = into the groundwater + its storage change + rejected, within closure_rtol
+            L.pair("uzf:applied", ["uzf:to_water_table", "uzf:storage_change", "uzf:rejected"], rtol=0.0,
+                   bound="uzf:closure_bound")
+        self._recharge_senders = [to_rch]
         if delay is not None:  # through the store first: what left the soil = what the store let go + its change
-            L.pair("recharge:sent", ["recharge:delay:released", "recharge:delay:store_change"])
+            L.pair(to_rch, ["recharge:delay:released", "recharge:delay:store_change"])
             self._recharge_senders = ["recharge:delay:released"]
+        if uzf is not None:  # recharge:received is the package's and UZF's flow into the groundwater together
+            self._recharge_senders.append("uzf:to_water_table")
         if self.gw_soil is not None and self.gw_soil.rule == "water_table":
             self._recharge_senders.append("gw_soil:returned")
         # what the surface model made, and what the map added to it (+) or couldn't place (-): water from outside
         L.pair("recharge:sent", ["recharge:made", "recharge:by_the_map"])
 
-    def _recharge_delay(self, cfg, saved):
+    def _recharge_uzf(self, cfg, saved):
+        """[recharge.uzf]: SWAT+'s percolation as UZF's infiltration on its land cells (coupling/uzf.py), checked at
+        start-up, with a restart's waves to put back on the first day."""
+        u = cfg.recharge_uzf
+        if isinstance(self.mf6, Models):
+            raise ValueError("[recharge.uzf] with several groundwater models coupled isn't built")
+        steady = EX.steady_periods(self.mf6.ws, self.mf6.model)
+        if steady is not None:
+            raise ValueError(f"[recharge.uzf]: MODFLOW 6 solves a period without storage ({steady}); UZF's waves start "
+                             "at the first transient period and a steady one resets them, so a run with UZF is "
+                             "transient throughout ([modflow6] storage makes a model handed over steady transient)")
+        chosen = UZ.read_cells(u["cells"], self.mf6.node) if u.get("cells") else None
+        link = UZ.UzfLink(self.mf6, u["package"], self.map.node, chosen, u["sy_tolerance"], u["closure_rtol"])
+        link.sync_water_table()  # UZF's water table from the heads in memory (a warm start's), before its waves start
+        st = (saved or {}).get("_uzf")
+        if saved is not None and st is None:
+            raise ValueError("[recharge.uzf]: the saved state has no UZF waves (its warm-up ran without UZF); a restart "
+                             "carries on the warm-up's settings")
+        if st is not None:
+            link.restore(st)
+        self.uzt = {}  # species -> coupling/uzt.py's UztLink: the percolation's mass through UZF's cells
+        bad = []
+        for sp, t in self.transport.items():
+            z = UT.UztLink(t, link, u.get("uzt", "uzt"), u["closure_rtol"])
+            bad += z.problems()
+            t.uzt = z.package
+            self.uzt[sp] = z
+        if bad:
+            raise ValueError("[recharge.uzf] with [transport]: the percolation's mass can't go through UZF's cells as "
+                             "the transport models are:\n- " + "\n- ".join(bad))
+        c = link.summary_cells()
+        warnings.warn(f"{u['package'].lower()}: UZF takes SWAT+'s percolation as infiltration on {c['land']} cells "
+                      f"({c['chained']} UZF cells chained below them), [recharge] the rest; its rejected water is "
+                      "reported (uzf:rejected), leaving the coupled models", EX.TakeoverNote, stacklevel=2)
+        return link
+
+    def _recharge_delay(self, cfg, saved, uzf=None):
         """[recharge.delay]: each cell's tau (the config's, times calibration's multipliers) and the store, empty
-        or a restart's (coupling/recharge.py's ``RechargeDelay``)."""
+        or a restart's (coupling/recharge.py's ``RechargeDelay``). With [recharge.uzf] the cells UZF takes need none."""
         mult = {}
         for q in self.parameters:  # model recharge, target delay.tau:all or delay.tau:zone=<id>
             if q.model != "recharge":
@@ -910,12 +967,14 @@ class Basin:
             if where in mult:
                 raise ValueError(f"parameter {q.name}: a second parameter for delay.tau:{where}")
             mult[where] = q.value
-        tau = RC.delay_tau(cfg.recharge_delay, len(self.mf6.cell_area), self.mf6.node, self.map.node, mult)
+        mapped = self.map.node if uzf is None else self.map.node[~uzf.on[self.map.node]]
+        tau = RC.delay_tau(cfg.recharge_delay, len(self.mf6.cell_area), self.mf6.node, mapped, mult)
         st = (saved or {}).get("recharge_delay")
         if saved is not None and st is None:
             raise ValueError("[recharge.delay]: the saved state has no delay store (its warm-up ran without the "
                              "delay); a restart carries on the warm-up's settings")
-        return RC.RechargeDelay(tau, np.asarray(st["store"], float) if st else None, st["start"] if st else None)
+        return RC.RechargeDelay(tau, np.asarray(st["store"], float) if st else None, st["start"] if st else None,
+                                mass=st.get("mass") if st else None, mass_start=st.get("mass_start") if st else None)
 
     def _add_user(self, u, L):
         if u.phases:  # its size on a dated schedule: a component per phase's config, stepped together (phases.py)
@@ -2901,8 +2960,22 @@ class Basin:
             channels = list(dict.fromkeys(channels + self.exchange.drains[1].channels))
         for sp in self.transport:
             k = f"transport:{sp}:"
-            # what the transport model took is what the surface model sent and each site sent
-            L.pair(k + "recharge:received", [k + "recharge:sent"] + getattr(self, "_recharge_mass_senders", {}).get(sp, []),
+            # what the transport model took is what the surface model sent and each site sent; with UZF and the
+            # delay, the surface model's through UZT and the store first, as its water went
+            senders = [k + "recharge:sent"]
+            rc = self.recharge
+            if isinstance(rc, RC.RechargeLink) and rc.uzf is not None:
+                L.pair(k + "recharge:sent", [k + "recharge:to_uzt", k + "recharge:to_rch"])
+                L.pair(k + "recharge:to_uzt", k + "uzt:applied")
+                L.pair(k + "uzt:applied", [k + "uzt:to_water_table", k + "uzt:storage_change", k + "uzt:rejected"],
+                       rtol=0.0, bound=k + "uzt:closure_bound")
+                senders = [k + "recharge:to_rch"]
+            if isinstance(rc, RC.RechargeLink) and rc.delay is not None:
+                L.pair(senders[0], [k + "recharge:delay:released", k + "recharge:delay:store_change"])
+                senders = [k + "recharge:delay:released"]
+            if isinstance(rc, RC.RechargeLink) and rc.uzf is not None:
+                senders.append(k + "uzt:to_water_table")
+            L.pair(k + "recharge:received", senders + getattr(self, "_recharge_mass_senders", {}).get(sp, []),
                    bound=k + "recharge:record_precision")
             if sp in self.surface and self.surface[sp].recharge and sp in self.land_sources:
                 # SWAT+'s leached mass and the land sources' (surface_mass.LandSources), sent together
@@ -2967,8 +3040,14 @@ class Basin:
                     L.enter(k + "land:to_recharge", float(land.sum()))
                     L.enter(k + "land:held_change", change)
                     L.enter(k + "land:held", float(ls.held.sum()))
-                c, made, sent, dry = sm.recharge_mass(self.recharge, self.mf6, site_m3, site_kg, land_kg=land)
-                t.set_inflow(rp, c)
+                if self._routes_mass():  # through UZT or the delay's store, the way the water went
+                    kg, m3, made = sm.recharge_cells(self.recharge, self.mf6, land_kg=land)
+                    wet = m3 > 0
+                    sent, dry = float(kg[wet].sum()), float(kg[~wet].sum())
+                    self._route_recharge_mass(L, sp, t, rp, np.where(wet, kg, 0.0), site_m3, site_kg)
+                else:
+                    c, made, sent, dry = sm.recharge_mass(self.recharge, self.mf6, site_m3, site_kg, land_kg=land)
+                    t.set_inflow(rp, c)
                 if ls is not None:
                     L.enter(k + "recharge:due", made + float(land.sum()))
                 L.enter(k + "recharge:made", made)
@@ -2981,6 +3060,11 @@ class Basin:
                     # the precision bound of the water's pair, at the day's leached concentration
                     L.enter(k + "recharge:precision", L.today("recharge:precision") * made
                             / max(L.today("recharge:made"), 1e-30))
+            elif self._routes_mass():  # the stated concentration on SWAT+'s water [A], the way the water went
+                c = float(tc["recharge"])
+                self._route_recharge_mass(L, sp, t, rp, c * self.recharge.cells * self.mf6.cell_area, site_m3,
+                                          site_kg)
+                L.enter(k + "recharge:sent", c * L.today("recharge:sent"))
             else:
                 c = float(tc["recharge"])
                 if site_m3 is not None:  # each cell's: the stated concentration on the rest of its water [A]
@@ -3005,6 +3089,39 @@ class Basin:
                     L.enter(k + f"stream:{c}:returned", back)                # the rest, back into the aquifer
             else:
                 t.set_inflow(self.exchange.package, float(tc["stream"]), entries=self.exchange.map.entry_channel >= 0)
+
+    def _routes_mass(self) -> bool:
+        """Whether the recharge's mass goes through UZT or the delay's store ([recharge.uzf], [recharge.delay])."""
+        rc = self.recharge
+        return isinstance(rc, RC.RechargeLink) and (rc.uzf is not None or rc.delay is not None)
+
+    def _route_recharge_mass(self, L, sp, t, rp, kg, site_m3, site_kg):
+        """The day's recharge mass per cell (``kg``, on SWAT+'s water, before it was split) the way its water went
+        (docs/design.md, "Mass through the unsaturated zone"): on UZF's cells as UZT's infiltration concentration, the
+        rest through the delay's store of its own, if set; then each recharge entry at the concentration of all its
+        water (what the store let go, or the rest, and a site's), with their mass."""
+        k = f"transport:{sp}:"
+        rc = self.recharge
+        m3 = rc.cells * self.mf6.cell_area  # SWAT+'s water per cell today
+        kg = np.where(m3 > 0, np.asarray(kg, float), 0.0)
+        rest_kg, rest_m3 = kg, m3
+        if rc.uzf is not None:
+            on = rc.uzf.on
+            self.uzt[sp].set_infiltration(np.divide(kg, m3, out=np.zeros_like(kg), where=on & (m3 > 0)))
+            rest_kg, rest_m3 = np.where(on, 0.0, kg), np.where(on, 0.0, m3)
+            L.enter(k + "recharge:to_uzt", float(kg[on].sum()))
+            L.enter(k + "recharge:to_rch", float(rest_kg.sum()))
+        if rc.delay is not None:
+            d = rc.delay
+            rest_kg, rest_m3 = d.step_mass(sp, rest_kg), d.out
+            L.enter(k + "recharge:delay:released", d.mass_released[sp])
+            L.enter(k + "recharge:delay:store_change", d.mass_change[sp])
+            L.enter(k + "recharge:delay:in_store", d.mass_in_store(sp))  # a state, kg at the day's end: not summed
+        if site_m3 is not None:
+            rest_kg, rest_m3 = rest_kg + site_kg, rest_m3 + site_m3
+        c = np.divide(rest_kg, rest_m3, out=np.zeros_like(rest_kg), where=rest_m3 > 0)
+        nodes = t.entry_nodes(rp)
+        t.set_inflow(rp, np.where(nodes >= 0, c[np.maximum(nodes, 0)], 0.0))
 
     def _sites_recharge_mass(self, L, sp):
         """Today's recharge from the sites, m3 and kg of ``sp`` per cell, each site's water at its stated
@@ -3110,7 +3227,13 @@ class Basin:
             sm = self.surface.get(sp)
             if salt is not None:  # the HRUs' percolation mass (salt.py); other species book theirs with the inflows
                 L.enter(k + "recharge:sent", salt.perc_kg)
-            L.enter(k + "recharge:received", b.recharge)
+            L.enter(k + "recharge:received", b.recharge + b.uzt)  # the recharge package's and UZT's together
+            if sp in getattr(self, "uzt", {}):  # UZT's own budget for the day (coupling/uzt.py)
+                d = self.uzt[sp].after_solve()
+                for a in ("applied", "to_water_table", "storage_change", "rejected", "residual", "closure_bound",
+                          "closure_share"):
+                    L.enter(k + f"uzt:{a}", d[a])
+                L.enter(k + "uzt:in_storage", d["in_storage"])  # a state, kg at the day's end: not summed
             if self._record_rel:  # a replay from a float32 or fewer-bit record: what its flows' rounding can move
                 if rp:
                     L.enter(k + "recharge:record_precision",
@@ -3713,6 +3836,15 @@ class Basin:
         L.enter("recharge:delay:in_store", d.in_store())  # a state, m3 at the day's end: not summed
         return d.released
 
+    def _book_uzf(self, L):
+        """[recharge.uzf]: the day's UZF budget, m3 (coupling/uzf.py): what it took, put into the groundwater, kept
+        and rejected, its residual and the bound it is held to, and its water at the day's end (a state)."""
+        d = self.recharge.uzf.after_solve()
+        for k in ("applied", "to_water_table", "storage_change", "rejected", "residual", "closure_bound",
+                  "closure_share"):
+            L.enter(f"uzf:{k}", d[k])
+        L.enter("uzf:in_storage", d["in_storage"])  # a state, m3 at the day's end: not summed
+
     def _modflow_own_day(self, L, rt):
         """MODFLOW 6 at its own steps (round D): each day the one-way links' water is booked and held; on the step's
         last day it's set as the step's mean rates and the step is solved. Held water is its own account, so every
@@ -3933,6 +4065,8 @@ class Basin:
                 self.exchange.set_limit_state(self._saved_limit)  # where a restart's first day's limit starts
         if not hasattr(self, "_gw_packages"):
             self._start_takeover()
+        if getattr(self.recharge, "uzf", None) is not None:  # a restart's waves, once MODFLOW 6 reset them
+            self.recharge.uzf.before_day()
         back = None
         if self.gw_soil is not None and self.gw_soil.rule == "water_table":
             back = self.gw_soil.returned  # the groundwater SWAT+'s soil didn't take today, on its cells
@@ -3953,6 +4087,9 @@ class Basin:
             L.enter("recharge:sent", sent)
             L.enter("recharge:made", self.recharge.made)
             L.enter("recharge:by_the_map", sent - self.recharge.made)
+            if getattr(self.recharge, "uzf", None) is not None:  # [recharge.uzf]: UZF's cells' share, the package's
+                L.enter("recharge:to_uzf", self.recharge.to_uzf)
+                L.enter("recharge:to_rch", self.recharge.to_rch)
             self._book_delay(L, sent)
         if self.aquifer_check is not None:
             L.enter("recharge:swat_aquifers", float(np.sum(self.sw.get(RC.RECHARGE) * DAY * self.aquifer_check)))
@@ -4006,6 +4143,8 @@ class Basin:
             self.exchange.end_day()
         if self.recharge is not None:
             L.enter("recharge:received", self.recharge.received())
+            if getattr(self.recharge, "uzf", None) is not None:  # SitesRecharge (no surface model) has none
+                self._book_uzf(L)
         if isinstance(self.mf6, Models) and self.recharge is not None:  # each coupled model's share
             for v in self.mf6.views:
                 if v.has_package(self.cfg.recharge_package):
@@ -4184,6 +4323,9 @@ class Basin:
                     take(part.lakes[1].entry_channel[:n] >= 0, "lakes at a fixed stage, through SWAT+'s channels")
             if self.gw_soil is not None and p == self.gw_soil.package.upper():
                 take(np.ones(n, bool), "groundwater up into SWAT+'s soil")
+            uzf = getattr(self.recharge, "uzf", None)
+            if uzf is not None and uzf.mf6 is mf and p == uzf.package:
+                take(np.ones(n, bool), "the unsaturated zone (UZF), SWAT+'s percolation as its infiltration")
             if self.riparian is not None and p == self.riparian.package.upper():
                 take(np.ones(n, bool), "riparian groundwater ET, the strip's share of SWAT+'s unmet demand")
             for lk, s, v in zip(self.cfg.lakes, self.lakes.conn if self.lakes is not None else [],
@@ -4306,6 +4448,8 @@ class Basin:
             return "soil_drains"
         if self.riparian is not None and p == self.riparian.package.upper():
             return "riparian_et"
+        if getattr(self.recharge, "uzf", None) is not None and p == self.recharge.uzf.package:
+            return "recharge"  # [recharge.uzf]: UZF's flow into the groundwater is SWAT+'s recharge, arrived
         lakes = {lk.package.upper() for lk in self.cfg.lakes}
         for part in (getattr(self.exchange, "parts", [self.exchange]) if self.exchange is not None else []):
             if getattr(part, "lakes", None):
@@ -4452,6 +4596,8 @@ class Basin:
                 np.savez(folder / "packages.npz", **{k.replace("/", "|"): v for k, v in state.items()})
             for sp, t in self.transport.items():
                 np.save(folder / f"concentration_{sp}.npy", t.concentration())
+            if getattr(getattr(self, "recharge", None), "uzf", None) is not None:  # UZF's waves (coupling/uzf.py)
+                UZ.save(folder, self.recharge.uzf)
         for sp, s in self.salt.items():
             np.savez(folder / f"salt_{sp}.npz", **s.state())
         if getattr(getattr(self, "gw_soil", None), "pieces", False):  # the per-row report's totals
@@ -4477,7 +4623,7 @@ class Basin:
             "lakes_due": self.lakes.due if self.lakes is not None else None,
             "gw_soil_due": self.gw_soil.due.tolist() if getattr(self, "gw_soil", None) is not None else None,
             "gw_soil_state": self.gw_soil.state() if getattr(self, "gw_soil", None) is not None else None,
-            **({"recharge_delay": {"store": d.store.tolist(), "start": d.start}}
+            **({"recharge_delay": {"store": d.store.tolist(), "start": d.start, **d.mass_state()}}
                if (d := getattr(getattr(self, "recharge", None), "delay", None)) is not None else {}),
             "surface_mass": {sp: sm.state() for sp, sm in self.surface.items()},
             "land_sources": {sp: ls.state() for sp, ls in self.land_sources.items()},
@@ -4543,6 +4689,40 @@ class Basin:
                 "in_store_start_m3": d.start, "in_store_end_m3": d.in_store(),
                 "sent_m3": float(tot.get("recharge:sent", 0.0)),
                 "released_m3": float(tot.get("recharge:delay:released", 0.0))}
+            if d.mass:  # [transport]: each species' mass through the store of its own, kg
+                summary["recharge_delay"]["mass"] = {
+                    sp: {"in_store_start_kg": d.mass_start.get(sp, 0.0), "in_store_end_kg": d.mass_in_store(sp),
+                         "released_kg": float(tot.get(f"transport:{sp}:recharge:delay:released", 0.0))}
+                    for sp in d.mass}
+        u = getattr(getattr(self, "recharge", None), "uzf", None)
+        if u is not None:  # [recharge.uzf]: the run's UZF budget, and its water at the start and end
+            t = self.ledger.table()
+            tot = lambda k: float(np.nansum(t[k])) if k in t else 0.0  # noqa: E731
+            share = np.nan_to_num(np.asarray(t.get("uzf:closure_share", []), float))
+            stored = np.asarray(t.get("uzf:in_storage", []), float)
+            worst = int(np.argmax(np.abs(share))) if len(share) else 0
+            infiltration = tot("recharge:to_uzf")
+            summary["recharge_uzf"] = {
+                "package": u.package.lower(), "cells": u.summary_cells(),
+                "infiltration_m3": infiltration, "to_water_table_m3": tot("uzf:to_water_table"),
+                "storage_change_m3": tot("uzf:storage_change"), "rejected_m3": tot("uzf:rejected"),
+                "rejected_share": tot("uzf:rejected") / infiltration if infiltration else 0.0,
+                "residual_m3": tot("uzf:residual"),
+                "in_storage_start_m3": u.start,
+                "in_storage_end_m3": float(stored[-1]) if len(stored) else u.start,
+                "max_closure_share": float(share[worst]) if len(share) else 0.0,
+                "max_closure_day": self.dates()[worst] if len(share) else None}
+            if getattr(self, "uzt", None):  # [recharge.uzf] with [transport]: each species' run through UZT, kg (coupling/uzt.py)
+                summary["recharge_uzt"] = {}
+                for sp, z in self.uzt.items():
+                    k = f"transport:{sp}:uzt:"
+                    held = t.get(k + "in_storage", np.zeros(0))
+                    end = float(held[-1]) if len(held) else z.in_storage()
+                    summary["recharge_uzt"][sp] = {
+                        "package": z.package.lower(), "applied_kg": tot(k + "applied"),
+                        "to_water_table_kg": tot(k + "to_water_table"), "storage_change_kg": tot(k + "storage_change"),
+                        "rejected_kg": tot(k + "rejected"), "residual_kg": tot(k + "residual"),
+                        "in_storage_start_kg": end - tot(k + "storage_change"), "in_storage_end_kg": end}
         if getattr(self, "gw_soil", None) is not None:
             summary["in_transit_gw_soil"] = self.gw_soil.due_volume()
             if self.gw_soil.rule == "water_table":  # the water-table link's own totals (docs/design.md)
@@ -4739,6 +4919,10 @@ class Basin:
         start is under the run's own mean recharge concentration, flow-weighted. Run it on a year or more after the
         flow's warm-up (``spin_up``'s heads), then start the run from it: ``Basin(cfg, concentrations=...)``.
         Returns the concentrations and, per species, the mean recharge concentration (kg m-3) it was under."""
+        if cfg.recharge_uzf is not None or cfg.recharge_delay is not None:
+            raise NotImplementedError("the transport's steady start with [recharge.uzf] or [recharge.delay] isn't "
+                                      "built: its means would need UZT's features and the delay's mass store; warm "
+                                      "the transport up by running instead")
         b = cls(cfg, run=run, users=users, days=days, prepare=prepare, heads=heads)
         try:
             b._track_transport = True

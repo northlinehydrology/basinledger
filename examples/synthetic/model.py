@@ -347,3 +347,116 @@ def write_small_disv_maps(folder: str | Path, refine: bool = True):
         for c in cells:
             if c["west"]:
                 w.writerow(["cha01", 0, c["icell2d"]])
+
+
+# The unsaturated zone through UZF (uzf.toml, tests/test_uzf.py): Osu_1hru's 10 ha over three layers, the river in
+# layer 2 holding the water table there, about 6 m below the land; UZF on the east columns, chained from layer 1 down
+UZF_TOP, UZF_BOTM = 100.0, [97.0, 85.0, 40.0]
+UZF_STAGE = 93.0          # m: the river's stage, in layer 2 (85-97 m)
+UZF_COLUMNS = range(3, 10)  # columns with UZF; the three by the river take plain recharge
+# Brooks-Corey properties of a sand [A] (Rawls, Brakensiek and Saxton, 1982, as the Dowagiac's check): residual and
+# saturated water content, the saturated vertical conductivity (m d-1) and the exponent 3 + 2 / lambda
+UZF_THTR, UZF_THTS, UZF_VKS, UZF_EPS = 0.020, 0.417, 0.5, 3.0 + 2.0 / 0.592
+UZF_THTI = 0.13           # starting water content [A]: about what 0.1-0.3 m a year keeps at this VKS, so the
+                          #   profile drains from the first day
+UZF_SURFDEP = 0.5         # m [A]
+
+
+def build_uzf(workspace: str | Path, days: int, start: dt.date, et: bool = False, seepage: bool = False,
+              confined: list[int] | None = None, sy: float | None = None, chain: bool = True,
+              columns: list[int] | None = None, steady: bool = False, mover: bool = False,
+              ntrailwaves: int = 7, nwavesets: int = 200, cells: list[tuple[int, int]] | None = None,
+              transport: dict | None = None, uzt: bool = True, uzt_on: str = "uzf",
+              uzt_strt: float | None = None) -> Path:
+    """A 10 x 10 aquifer of 1,000 m2 cells under Osu_1hru, three layers (top 100 m; bottoms 97, 85 and 40 m), the river
+    along the west column in layer 2 at 93 m, so the water table sits in layer 2, about 6 m below the land. UZF has a
+    land cell in layer 1 on each cell of ``columns`` (``UZF_COLUMNS`` unless given; or on ``cells``, (row, col) pairs,
+    for a choice cell by cell), chained (IVERTCON) to UZF cells
+    below it in layers 2 and 3 (``chain=False``: layer 1 alone); every column has a recharge package entry (RCHA), as
+    Basin Ledger needs for the water that goes straight in. Storage is convertible in every layer with specific yield
+    thts - thtr, transmissivity fixed (ICELLTYPE 0), as the Dowagiac's model has it. UZF's ET and seepage are off, and
+    its infiltration is zero in the file: Basin Ledger sets it each day.
+
+    For the start-up's refusals: ``et`` (SIMULATE_ET with UNSAT_ETWC), ``seepage`` (SIMULATE_GWSEEP), ``confined``
+    (layers, 0-based, with confined storage: ICONVERT 0), ``sy`` (every layer's specific yield, against UZF's thts -
+    thtr), ``steady`` (a steady first period), ``mover`` (UZF's MOVER option, with a mover package).
+
+    ``transport``: species -> ``add_transport`` settings (``stream_side`` puts mass sources on the river's cells), a
+    transport model per species with recharge and the river as its sources and, unless ``uzt`` is false, a UZT package
+    (``uzt``) on ``uzt_on``'s flow package, one feature per UZF cell, starting at ``uzt_strt`` (the species' strt
+    unless given) [A]."""
+    ws = Path(workspace)
+    sim = flopy.mf6.MFSimulation(sim_name="synthetic_uzf", sim_ws=ws, exe_name="mf6")
+    periods = [(1.0, 1, 1.0), (float(days), days, 1.0)] if steady else [(float(days), days, 1.0)]
+    flopy.mf6.ModflowTdis(sim, time_units="days", start_date_time=start.isoformat(), nper=len(periods),
+                          perioddata=periods)
+    flopy.mf6.ModflowIms(sim, complexity="complex", outer_dvclose=1e-8, inner_dvclose=1e-10, outer_maximum=200,
+                         rcloserecord=[1e-8, "strict"])
+    gwf = flopy.mf6.ModflowGwf(sim, modelname="gwf", save_flows=True)
+    flopy.mf6.ModflowGwfdis(gwf, length_units="meters", nlay=3, nrow=10, ncol=10, delr=SMALL_CELL, delc=SMALL_CELL,
+                            top=UZF_TOP, botm=UZF_BOTM)
+    flopy.mf6.ModflowGwfnpf(gwf, icelltype=0, k=2.0, k33=0.5)
+    iconvert = [0 if k in (confined or []) else 1 for k in range(3)]
+    flopy.mf6.ModflowGwfsto(gwf, iconvert=iconvert, sy=UZF_THTS - UZF_THTR if sy is None else sy, ss=1e-5,
+                            **({"steady_state": {0: True}, "transient": {1: True}} if steady else
+                               {"transient": {0: True}}))
+    flopy.mf6.ModflowGwfic(gwf, strt=UZF_STAGE + 0.5)
+    flopy.mf6.ModflowGwfrcha(gwf, recharge=0.0, pname="rch")
+    flopy.mf6.ModflowGwfriv(gwf, stress_period_data={0: [((1, r, 0), UZF_STAGE, 20.0, UZF_STAGE - 2.0)
+                                                         for r in range(10)]}, pname="riv", mover=mover)
+    layers = 3 if chain else 1
+    data, period, i = [], [], 0
+    for r, c in uzf_cells(columns, cells):
+        for k in range(layers):
+            below = i + 1 if k < layers - 1 else -1
+            data.append((i, (k, r, c), int(k == 0), below, UZF_SURFDEP, UZF_VKS, UZF_THTR, UZF_THTS, UZF_THTI,
+                         UZF_EPS))
+            period.append((i, 0.0, 0.0, 0.5, 0.1, 0.0, 0.0, 0.0))  # FINF 0; PET 0, extinction depth and water
+            i += 1                                                  # content for ET's options (off unless et)
+    options = {}
+    if et:
+        options.update(simulate_et=True, unsat_etwc=True)
+    if seepage:
+        options["simulate_gwseep"] = True
+    if mover:
+        options["mover"] = True
+    flopy.mf6.ModflowGwfuzf(gwf, pname="uzf", nuzfcells=i, ntrailwaves=ntrailwaves, nwavesets=nwavesets,
+                            packagedata=data, perioddata={0: period}, **options)
+    if mover:  # a mover that moves nothing: UZF's rejected water to the river would be its own route
+        flopy.mf6.ModflowGwfmvr(gwf, maxmvr=1, maxpackages=2, packages=[("uzf",), ("riv",)],
+                                perioddata={0: []})
+    flopy.mf6.ModflowGwfoc(gwf, budget_filerecord="gwf.cbc", head_filerecord="gwf.hds",
+                           saverecord=[("HEAD", "ALL"), ("BUDGET", "ALL")], printrecord=[("BUDGET", "ALL")])
+    if transport:
+        from basinledger.coupling.transport import add_transport
+        for species, settings in transport.items():
+            settings = dict(settings)
+            if settings.pop("stream_side", False):  # mass sources on the river's cells (stage 2)
+                settings["stream_mass"] = ["riv"]
+            gwt = add_transport(sim, gwf, species, sources=[("rch", species), ("riv", species)], **settings)
+            if uzt:  # the percolation's mass through UZF's cells; its infiltration concentration is Basin Ledger's
+                flopy.mf6.ModflowGwtuzt(gwt, pname="uzt", filename=f"gwt_{species}.uzt", flow_package_name=uzt_on,
+                                        packagedata=[(j, float(settings.get("strt", 0.0) if uzt_strt is None
+                                                            else uzt_strt)) for j in range(i)],
+                                        uztperioddata={0: [(j, "INFILTRATION", 0.0) for j in range(i)]})
+    sim.write_simulation(silent=True)
+    return ws
+
+
+def uzf_cells(columns: list[int] | None = None, cells: list[tuple[int, int]] | None = None) -> list[tuple[int, int]]:
+    """The (row, col) cells given UZF: ``cells`` if given, else every row of ``columns`` (``UZF_COLUMNS``)."""
+    if cells is not None:
+        return [(int(r), int(c)) for r, c in cells]
+    return [(r, c) for r in range(10) for c in (UZF_COLUMNS if columns is None else columns)]
+
+
+def write_uzf_cells(path: str | Path, columns: list[int] | None = None, cells: list[tuple[int, int]] | None = None):
+    """``maps/uzf_cells.csv``: the cells given UZF (layer 1 of each), as uzf.toml's [recharge.uzf] cells reads them;
+    the same choice build_uzf is given, so a study's switch of cells between UZF and the recharge package is this file
+    and the model's UZF package, written from one list."""
+    import csv
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["layer", "row", "col"])
+        for r, c in uzf_cells(columns, cells):
+            w.writerow([0, r, c])

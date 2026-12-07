@@ -1,0 +1,30 @@
+name = "synthetic-uzf"
+description = """Osu_1hru over a 10 ha, three-layer MODFLOW 6 aquifer with an unsaturated zone (model.py's build_uzf):
+the water table sits in layer 2, about 6 m below the land, held by the river in the west column. Each HRU's
+percolation goes to MODFLOW 6's UZF as infiltration on the seven east columns, where UZF's land cells in layer 1 are
+chained to UZF cells in layers 2 and 3, and as plain recharge on the three columns by the river ([recharge.uzf];
+docs/design.md, "The unsaturated zone through MODFLOW 6's UZF"). Coupled both ways through the river. For the
+engine's tests only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/synthetic-uzf"
+
+[swatplus]
+project = "{swatplus_refdata}/Osu_1hru"
+
+[modflow6]
+builder = "model:build_uzf"
+
+[recharge]
+source = "hru"
+package = "rch"           # the three river columns, and the water that goes straight in
+map = "all:hru0001"
+area_rtol = 1e-6          # the grid is exactly Osu_1hru's 10 ha
+
+[recharge.uzf]
+package = "uzf"
+cells = "maps/uzf_cells.csv"   # layer 1 of the seven east columns (model.write_uzf_cells)
+
+[exchange]
+package = "riv"
+map = "all:cha01"

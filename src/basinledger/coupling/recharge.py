@@ -28,7 +28,14 @@ didn't take (it is at the water table already), a nested site's infiltration and
 water (``[kettles]``) go straight in [A]. The
 store is booked in the ledger (``recharge:delay:released``, ``recharge:delay:store_change``, and
 ``recharge:delay:in_store`` at the end of each day), so ``recharge:sent`` = released + the store's change, and the
-water in transit is in a restart's state.
+water in transit is in a restart's state. With ``[transport]``, each species' recharge mass goes through a store of its
+own beside the water's, emptied at the same rate (``RechargeDelay.step_mass``): the same equation, so the store is
+well mixed and what it lets go carries its concentration [A] (docs/design.md, "Mass through the unsaturated zone").
+
+**MODFLOW 6's unsaturated zone on chosen cells** (``[recharge.uzf]``, coupling/uzf.py). A cell with a UZF land entry
+takes its recharge as UZF's infiltration instead (``recharge:to_uzf``), and the recharge package (with the delay, if
+set) takes the rest (``recharge:to_rch``). ``received`` is then the recharge package's and UZF's flow into the
+groundwater together.
 """
 
 from __future__ import annotations
@@ -61,11 +68,16 @@ class RechargeDelay:
     1 / sqrt(1 + (w tau)^2) of the swing and lags it by atan(w tau) / w, w = 2 pi / 365.25 d: 89% and 27.7 d at
     tau = 30 d (docs/design.md, A delay between the soil and the water table).
 
+    A species' mass goes through a store of its own, the same way (``step_mass``): dM/dt = m - M / tau, so what it
+    lets go is M / tau, its store's concentration times the water let go: a well-mixed store [A].
+
     ``tau``: days per cell (reduced node), the configured value times any calibration multiplier. ``store``: m3 per
     cell at the start (a restart's), else empty. ``start``: what the run's first day began with, m3 (carried through
-    restarts for the summary)."""
+    restarts for the summary). ``mass``: species -> kg per cell at the start (a restart's), else empty;
+    ``mass_start``: species -> kg the run began with."""
 
-    def __init__(self, tau: np.ndarray, store: np.ndarray | None = None, start: float | None = None):
+    def __init__(self, tau: np.ndarray, store: np.ndarray | None = None, start: float | None = None,
+                 mass: dict | None = None, mass_start: dict | None = None):
         tau = np.asarray(tau, float)
         if not np.all(np.isfinite(tau)) or np.any(tau < 0):
             raise ValueError("[recharge.delay] tau must be finite and at least 0 days in every cell")
@@ -79,6 +91,17 @@ class RechargeDelay:
                              f"{tau.shape[0]}")
         self.start = float(np.sum(self.store)) if start is None else float(start)
         self.released = self.change = 0.0
+        self.out = np.zeros_like(tau)  # m3 per cell let go on the last day stepped
+        self.mass: dict[str, np.ndarray] = {}
+        for sp, m in (mass or {}).items():
+            m = np.asarray(m, float).copy()
+            if m.shape != tau.shape:
+                raise ValueError(f"[recharge.delay] a saved {sp} store of {m.shape[0]} cells; the grid has "
+                                 f"{tau.shape[0]}")
+            self.mass[sp] = m
+        self.mass_start = {sp: float(v) for sp, v in (mass_start or {}).items()}
+        self.mass_released: dict[str, float] = {}
+        self.mass_change: dict[str, float] = {}
 
     def step(self, inflow: np.ndarray) -> np.ndarray:
         """One day: ``inflow`` m3 per cell in, the store updated, and the m3 per cell released returned."""
@@ -87,15 +110,38 @@ class RechargeDelay:
         after = before * self.keep + inflow * self.take
         out = before + inflow - after
         self.store = after
+        self.out = out
         self.released = float(np.sum(out))
         self.change = float(np.sum(after) - np.sum(before))
         return out
+
+    def step_mass(self, species: str, inflow: np.ndarray) -> np.ndarray:
+        """One day of a species: ``inflow`` kg per cell in with the day's water, its store updated, and the kg per
+        cell let go with the water returned. The first call starts an empty store (or a restart's)."""
+        inflow = np.asarray(inflow, float)
+        before = self.mass.get(species)
+        if before is None:
+            before = np.zeros_like(self.tau)
+            self.mass_start.setdefault(species, 0.0)
+        after = before * self.keep + inflow * self.take
+        out = before + inflow - after
+        self.mass[species] = after
+        self.mass_released[species] = float(np.sum(out))
+        self.mass_change[species] = float(np.sum(after) - np.sum(before))
+        return out
+
+    def mass_in_store(self, species: str) -> float:
+        m = self.mass.get(species)
+        return 0.0 if m is None else float(np.sum(m))
 
     def in_store(self) -> float:
         return float(np.sum(self.store))
 
     def state(self) -> dict:
         return {"store": self.store.copy(), "start": self.start}
+
+    def mass_state(self) -> dict:
+        return {"mass": {sp: m.tolist() for sp, m in self.mass.items()}, "mass_start": dict(self.mass_start)}
 
 
 def delay_tau(spec: dict, n_cells: int, node_of, mapped: np.ndarray, multipliers: dict | None = None) -> np.ndarray:
@@ -150,10 +196,12 @@ def delay_tau(spec: dict, n_cells: int, node_of, mapped: np.ndarray, multipliers
 
 class RechargeLink:
     def __init__(self, swat, mf6: Modflow6, amap: AreaMap, package: str = "rch", source_area: np.ndarray | None = None,
-                 var: str = RECHARGE, delay: RechargeDelay | None = None):
+                 var: str = RECHARGE, delay: RechargeDelay | None = None, uzf=None):
         self.swat, self.mf6, self.map, self.package, self.var = swat, mf6, amap, package, var
         self.source_area = amap.mapped_area() if source_area is None else np.asarray(source_area, float)
         self.delay = delay
+        self.uzf = uzf  # [recharge.uzf]: coupling/uzf.py's UzfLink, taking the percolation on its land cells
+        self.to_uzf = self.to_rch = 0.0
         self.made = 0.0
         grid = swat.get_var_grid(var)
         self._buf = np.empty(swat.get_grid_size(grid), dtype=np.float32)
@@ -174,12 +222,24 @@ class RechargeLink:
         if not getattr(self, "_checked", False):
             self.check_package()
             self._checked = True
-        cells = self._through_delay(self.map.to_cells(rate, self.mf6.cell_area))
+        self.cells = self.map.to_cells(rate, self.mf6.cell_area)  # m d-1 per node, before UZF and the delay
+        cells = self._through_delay(self._to_uzf(self.cells))
         if extra is not None:
             cells = cells + np.asarray(extra, float) / self.mf6.cell_area
         self.mf6.set_recharge(self.package, cells)
         self.made = float(np.sum(rate * self.source_area))  # what the surface model made, one day
         return self.map.volume(rate)  # one day
+
+    def _to_uzf(self, cells: np.ndarray) -> np.ndarray:
+        """With [recharge.uzf], the cells UZF has land entries on take the day's recharge (m d-1) as UZF's
+        infiltration; returned is the rest, for the recharge package. ``to_uzf`` and ``to_rch``: the day's m3 each."""
+        if self.uzf is None:
+            return cells
+        on = self.uzf.on
+        self.to_uzf = self.uzf.set_infiltration(np.where(on, cells, 0.0))
+        rest = np.where(on, 0.0, cells)
+        self.to_rch = float(np.sum(rest * self.mf6.cell_area))
+        return rest
 
     def _through_delay(self, cells: np.ndarray) -> np.ndarray:
         """The day's recharge per cell (m d-1) through the delay's store, if there is one: what it releases."""
@@ -230,8 +290,10 @@ class RechargeLink:
                              "the rate itself")
 
     def received(self) -> float:
-        """Volume the recharge package took in on the day just solved, m3."""
-        return float(self.mf6.simvals(self.package).sum())
+        """Volume the recharge package took in on the day just solved, m3, and with [recharge.uzf] UZF's flow into
+        the groundwater with it: what MODFLOW 6's groundwater took as recharge."""
+        q = float(self.mf6.simvals(self.package).sum())
+        return q + self.uzf.to_water_table() if self.uzf is not None else q
 
 
 class SitesRecharge:

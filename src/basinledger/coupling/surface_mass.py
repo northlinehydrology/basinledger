@@ -160,6 +160,21 @@ class SurfaceMass:
         all the mass sent to its cell over all its water (SWAT+'s mass only where SWAT+ sent water). ``land_kg``: kg
         per HRU from the land sources (``LandSources``) added to SWAT+'s leached mass and mapped with it; not in the
         mass made returned."""
+        cell_kg, cell_m3, made = self.recharge_cells(link, mf6, land_kg)
+        wet = cell_m3 > 0
+        if site_m3 is None:
+            c = np.divide(cell_kg, cell_m3, out=np.zeros_like(cell_kg), where=wet)
+        else:
+            kg = np.where(wet, cell_kg, 0.0) + site_kg
+            m3 = cell_m3 + site_m3
+            c = np.divide(kg, m3, out=np.zeros_like(kg), where=m3 > 0)
+        nodes = self.t.entry_nodes(link.package)
+        return (np.where(nodes >= 0, c[np.maximum(nodes, 0)], 0.0), made, float(cell_kg[wet].sum()),
+                float(cell_kg[~wet].sum()))
+
+    def recharge_cells(self, link, mf6, land_kg: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, float]:
+        """Today's recharge mass and water per cell (kg, m3), the mass SWAT+ leached (and ``land_kg``, the land
+        sources', as ``recharge_mass`` takes them) over the cells by the water's map; and the mass made in SWAT+."""
         if self.source == "hru":
             kg_m2 = self.sw.get(LEACHED[self.x]) / 1e4  # kg ha-1 -> kg m-2, the day
             if np.isnan(kg_m2).any():
@@ -175,16 +190,7 @@ class SurfaceMass:
         area = mf6.cell_area
         cell_kg = link.map.to_cells(kg_m2, area) * area
         cell_m3 = link.map.to_cells(link.rate, area) * area
-        wet = cell_m3 > 0
-        if site_m3 is None:
-            c = np.divide(cell_kg, cell_m3, out=np.zeros_like(cell_kg), where=wet)
-        else:
-            kg = np.where(wet, cell_kg, 0.0) + site_kg
-            m3 = cell_m3 + site_m3
-            c = np.divide(kg, m3, out=np.zeros_like(kg), where=m3 > 0)
-        nodes = self.t.entry_nodes(link.package)
-        return (np.where(nodes >= 0, c[np.maximum(nodes, 0)], 0.0), made, float(cell_kg[wet].sum()),
-                float(cell_kg[~wet].sum()))
+        return cell_kg, cell_m3, made
 
     # ---------- SWAT+'s day ----------
     def before_swat(self, water_due: dict[str, float]):

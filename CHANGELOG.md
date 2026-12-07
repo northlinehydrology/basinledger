@@ -140,6 +140,41 @@
   summary.json (`modes`). A case compared with a baseline that runs a user they share in another mode is refused, so
   a difference is never a change of mode; a user with no mode given, and a run from before modes were kept, are
   taken as they are. Tests `tests/test_modes.py`.
+- The unsaturated zone through MODFLOW 6's UZF (docs/design.md, "The unsaturated zone through MODFLOW 6's UZF"; asked
+  Dec 6, 2026, for the Dowagiac study; `coupling/uzf.py`): `[recharge.uzf]` names the model's UZF package, and on the
+  cells with a UZF land entry SWAT+'s daily percolation, through the HRU-to-cell map, is set as UZF's infiltration
+  (FINF) in place of recharge. The rest of the cells take recharge as before, through `[recharge.delay]` if it is set,
+  so UZF and the delay mix cell by cell; `cells` writes the choice in the study's TOML and the start-up holds the model
+  to it. Land cells may be chained (IVERTCON) to UZF cells below them, so the water table can sit in any layer. Refused
+  at start-up, all listed at once: UZF's own ET, seepage, mover or area multiplier; a UZF cell without convertible
+  storage, or with SY not equal to thts - thtr (`sy_tolerance`); a land cell off the recharge map, a UZFAREA not the
+  cell's area, two land entries on one node; a steady period; and, not built yet, transport or salt (UZT is next), a
+  replay, MODFLOW 6's own steps and several groundwater models. Booked as `recharge:to_uzf`, `recharge:to_rch`,
+  `uzf:applied`, `:to_water_table`, `:storage_change`, `:rejected`, `:residual` and `:in_storage`; UZF's budget closes
+  every day within `closure_rtol` (1e-6) of the larger of its gross flow and its water. Rejected infiltration is
+  reported (the summary's `recharge_uzf`, the balance's `uzf_rejected`), not yet sent anywhere. Restarts carry the waves
+  (`uzf.npz`), bit for bit, and refuse a change of the setting. A UZF package not named in `[recharge.uzf]` is still
+  refused. Off unless set: without the section every run is as before.
+- The mix of UZF and the delay as the Dowagiac plans it (Andrew, Dec 6, 2026): tested with UZF in a basin beside a
+  ring of cells on `[recharge.delay]`'s store, each cell's recharge checked every day to go whole to one side of the
+  seam, and with the ring switched to UZF from the cells file and the model's UZF package alone (a tau map may cover
+  UZF's cells, unused there). The synthetic example's `build_uzf` and `write_uzf_cells` take the cells one by one.
+- The percolation's mass through the unsaturated zone (docs/design.md, "Mass through the unsaturated zone: UZT, and
+  the delay's store"; asked Dec 7, 2026, for the Dowagiac study's nitrate; `coupling/uzt.py`): `[recharge.uzf]` and
+  `[recharge.delay]` now take `[transport]`. On UZF's cells each day's concentration of SWAT+'s recharge (its leached
+  mass over its percolation, or the stated concentration) is set as UZT's infiltration concentration, so MODFLOW 6's
+  UZT carries the mass down UZF's waves to the water table; each species' transport model needs a UZT package on the
+  UZF package (`uzt` names it, `uzt` by default). On the delay's cells each species' mass goes through a store of its
+  own beside the water's, emptied at the same rate, so the store is well mixed [A]; the recharge package's entries
+  take the concentration of all their water. Booked as `transport:<sp>:recharge:to_uzt`, `:to_rch`,
+  `transport:<sp>:uzt:applied`, `:to_water_table`, `:storage_change`, `:rejected`, `:residual`, `:in_storage` and
+  `transport:<sp>:recharge:delay:released`, `:store_change`, `:in_store`; UZT's budget closes every day within
+  `closure_rtol`, and `recharge:received` is the recharge package's and UZT's mass together. The summary gives each
+  species' `recharge_uzt` and `recharge_delay`'s `mass`. Restarts carry UZT's concentrations (rows of the transport
+  model's solution) and the mass stores, bit for bit. Refused at start-up: no UZT of that name, one on another flow
+  package, a feature count not UZF's, a mover, a model not in meters; and `[salt]` with UZF or the delay, a replay with
+  the delay and transport, and the transport's steady start with either. UZT has no sorption or decay, so soluble
+  phosphorus is conservative above the water table [A]. The synthetic example `uzt.toml` (`build_uzf`'s `transport`).
 
 ## 0.33.0 (2026-12-05)
 
