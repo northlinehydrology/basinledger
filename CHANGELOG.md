@@ -24,6 +24,13 @@
   (the ponds and the lagoon); a `[forcing]` place adds precipitation. CoolingWaterBmi takes none of them, so a data
   center's run is unchanged; LakeCoolingBmi now gets the station's wind where it ran on its configured one.
 
+- Reference ET as a user's input (design 0028, B0's remaining piece; docs/design.md, Water users): a user's
+  `forcing` takes `reference_et`, a daily CSV (date, then a column per station, cell or place, mm a day: a study's
+  pack's gridMET ETo) or `{file, column}`, with any weather source or alone, set on
+  `atmosphere_bottom_air__reference_evapotranspiration_volume_flux` (m s-1) as the day's mean rate all day. Refused
+  for a component that takes none, beside a constant input of it, with a run day missing, and beside a
+  `[weather.change]` to temperature, solar radiation, humidity or wind. Tests `tests/test_reference_et.py`.
+
 ## 0.33.0 (2026-12-05)
 
 - The grid slot (`[grid]`, `basinledger[grid]`; docs/power-and-grid.md, round P3, approved by Andrew Dec 5, 2026, for

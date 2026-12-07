@@ -297,6 +297,8 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # forcing = {source = "nextgen", catchment = "cat-652059"}   hourly weather inputs (forcing.py)
     # forcing = {source = "swatplus", station = "sta035"}         or from a SWAT+ station's daily files
     # forcing = {source = "forcing", place = "campus"}            or, with no surface model, a [forcing] place
+    #   reference_et = "weather/eto.csv"  with any of them, or alone: reference ET from a daily CSV (date, a column per
+    #                                     station, mm a day: the pack's gridMET ETo), {file, column} for another column
     # inputs = {water_user_intake_water_chloride__mass_concentration = 0.012}   constant inputs [A]
     # report = {unremoved_heat_MWh = "data_center__unremoved_heat_power"}      booked as user:<name>:<key> daily
     # return_temperature = 14.0       its returned water, C (or 12 monthly), for a component that reports none and a
@@ -585,10 +587,34 @@ def _user(path: Path, base: Path, u: dict) -> UserConfig:
         name=u["name"], component=u["component"],
         config=_path(base, u["config"]) if u.get("config") else None,
         withdrawal=u.get("withdrawal"), returns=u["return"],
-        variables=u.get("variables", {}), constituents=u.get("constituents"), forcing=u.get("forcing"),
+        variables=u.get("variables", {}), constituents=u.get("constituents"), forcing=_user_forcing(path, base, u),
         inputs=u.get("inputs", {}), report=u.get("report", {}), phases=phases,
         return_temperature=_return_temperature(path, u), ground_return=_ground_return(path, u),
         bus=_name(path, u, "bus"), generator=_name(path, u, "generator"))
+
+
+def _user_forcing(path: Path, base: Path, u: dict) -> dict | None:
+    """A user's ``forcing``; its ``reference_et`` (a daily CSV, mm a day; forcing.reference_et) made
+    ``{file, column}`` with the file's path absolute. The column is the station, catchment or place by default."""
+    f = u.get("forcing")
+    if f is None:
+        return None
+    where = f"{path}: user {u.get('name')!r} forcing"
+    if not isinstance(f, dict):
+        raise ValueError(f"{where} is a table, {{source = ..., ...}}")
+    f = dict(f)
+    if "reference_et" in f:
+        r = f["reference_et"]
+        r = {"file": r} if isinstance(r, str) else r
+        if not isinstance(r, dict) or set(r) - {"file", "column"} or not isinstance(r.get("file"), str):
+            raise ValueError(f"{where}: reference_et is a daily CSV (mm a day), or {{file, column}}; got {r!r}")
+        column = r.get("column") or f.get("station") or f.get("catchment") or f.get("place")
+        if not column:
+            raise ValueError(f"{where}: reference_et needs its column (the file's station, cell or place)")
+        f["reference_et"] = {"file": _path(base, r["file"]), "column": str(column)}
+    elif "source" not in f:
+        raise ValueError(f"{where}: no source (swatplus, nextgen or forcing) and no reference_et")
+    return f
 
 
 def _ground_return(path: Path, u: dict) -> str | None:

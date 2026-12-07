@@ -14,6 +14,17 @@ and, from a SWAT+ station or a ``[forcing]`` place, what a pond's or a lagoon's 
     atmosphere_bottom_air_flow__speed                         m s-1    a SWAT+ station's wind (SWAT+'s, at its own
                                                                        height: set the component's wind height)
 
+and, where the user's forcing names one (``reference_et``), reference evapotranspiration, which lawns, turf and herds
+work from (design 0028, section 3, B0):
+
+    atmosphere_bottom_air__reference_evapotranspiration_volume_flux   m s-1   a daily series, the day's mean rate all
+                                                                               day [A]; design 0028's name [A: name]
+
+from a daily CSV (``date``, then a column per station, cell or place, mm a day): a study's pack's gridMET ETo (the ASCE
+grass reference), or any daily reference ET the study states. It goes with any source (a SWAT+ station, a NextGen
+catchment, a ``[forcing]`` place), or alone. Set, it wins over the component's own estimate from the other variables.
+SWAT+'s own PET isn't passed: SWAT+ computes it in its day, after the users' (left open).
+
 Surface pressure isn't passed (the components' default is sea level's): CoolingWaterBmi takes it, and a pressure
 from the station's elevation would change every existing data center's run.
 
@@ -59,6 +70,7 @@ HUMIDITY = "atmosphere_bottom_air_water_vapor__relative_saturation"
 PRECIPITATION = "atmosphere_water__liquid_equivalent_precipitation_rate"  # mm s-1
 SHORTWAVE = "land_surface_radiation~incoming~shortwave__energy_flux"     # W m-2
 WIND = "atmosphere_bottom_air_flow__speed"                                # m s-1
+REFERENCE_ET = "atmosphere_bottom_air__reference_evapotranspiration_volume_flux"  # m s-1 [A: name], design 0028
 
 
 def relative_humidity(q: np.ndarray, p_pa: np.ndarray, t_c: np.ndarray) -> np.ndarray:
@@ -166,6 +178,35 @@ def swatplus_inputs(project: Path, station: str, run_start: dt.datetime,
         if days is not None:
             out[name] = DailyToHourly(days, run_start, lambda r, hour, f=factor: max(r[0], 0.0) * f)
     return out
+
+
+def reference_et(path: Path, column: str, run_start: dt.datetime, days: int) -> DailyToHourly:
+    """A user's reference ET from a daily CSV (``date``, then a column per station, cell or place; mm a day, as
+    gridMET's ETo), as its rate, m s-1, the day's mean all day [A]. Every day of the run must be in it."""
+    import csv
+    path = Path(path)
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        rows = [r for r in csv.DictReader(f)]
+    if not rows or "date" not in rows[0]:
+        raise ValueError(f"{path}: reference ET is a CSV with a date column, then a column per station (mm a day)")
+    if column not in rows[0]:
+        raise ValueError(f"{path}: no column {column!r} for reference ET (columns: "
+                         f"{', '.join(k for k in rows[0] if k != 'date')})")
+    days_ = {}
+    for n, r in enumerate(rows, start=2):
+        try:
+            d, v = dt.date.fromisoformat(r["date"].strip()), float(r[column])
+        except (ValueError, AttributeError) as e:
+            raise ValueError(f"{path}, line {n}: {e}") from None
+        if not np.isfinite(v) or v < 0:
+            raise ValueError(f"{path}, line {n}: reference ET {v} on {d}; mm a day, finite and not below zero")
+        days_[d] = [v]
+    first = run_start.date()
+    missing = [first + dt.timedelta(days=i) for i in range(days) if first + dt.timedelta(days=i) not in days_]
+    if missing:
+        raise ValueError(f"{path}: column {column!r} has no reference ET for {missing[0]}"
+                         + (f" and {len(missing) - 1} more of the run's days" if len(missing) > 1 else ""))
+    return DailyToHourly(days_, run_start, lambda r, hour: r[0] / 86_400_000.0)  # mm a day -> m s-1
 
 
 class Hourly:

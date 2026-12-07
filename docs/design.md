@@ -261,6 +261,16 @@ knows what kind of user it is.
 | inflow (input) | `water_user_inflow_water__volume_flux` | m3 s-1 | the plant's outflow, set by Basin Ledger (`variables.inflow_input` maps another name) |
 | inflow concentration (input) | `water_user_inflow_water_<name>__mass_concentration` | kg m-3 | with transport: the plant's effluent's |
 
+**Reference ET for a user** (design 0028, B0; Dec 6, 2026). Lawns, turf and herds work from reference ET. A user's
+`forcing` may name a daily CSV of it, `reference_et = "weather/eto.csv"` (a `date` column, then a column per station,
+cell or place, mm a day: a study's pack's gridMET ETo, the ASCE grass reference), or `{file, column}`; the column is
+the user's station, catchment or place by default. It goes with any weather source, or alone. Basin Ledger sets it on
+`atmosphere_bottom_air__reference_evapotranspiration_volume_flux` (m s-1, design 0028's name [A: name]) as the day's
+mean rate all day [A], and, set, it wins over a component's own estimate from the other weather. Refused: a component
+that takes none, a constant input giving it too, a run day missing from the file, and `[weather.change]` to
+temperature, solar radiation, humidity or wind (the file's ET wouldn't follow the scenario's weather; a change to
+precipitation alone is accepted). SWAT+'s own PET isn't passed: SWAT+ computes it in its day, after the users'.
+
 Units are converted on reading (`units.py`): m3 d-1, L s-1, kW and kg d-1 are accepted, and anything else is
 refused. Names follow the [CSDMS Standard Names](https://csdms.colorado.edu/wiki/CSDMS_Standard_Names) pattern.
 

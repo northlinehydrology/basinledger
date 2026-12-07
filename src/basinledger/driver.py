@@ -49,6 +49,7 @@ from swatplus_bmi.exchange import ExchangeError
 from . import config as C
 from . import rules as R
 from .chain import UtilityChain
+from .forcing import REFERENCE_ET
 from .coupling import existing as EX
 from .coupling import irrigation as IR
 from .coupling import lakes as LK
@@ -2305,7 +2306,7 @@ class Basin:
         constant inputs."""
         takes = set(comp.get_input_var_names())
         out = {}
-        if u.forcing:
+        if u.forcing and "source" in u.forcing:
             start = dt.datetime.combine(self.start, dt.time())
             src = u.forcing.get("source")
             if src == "nextgen" and self.cfg.surface == "nextgen":
@@ -2330,11 +2331,31 @@ class Basin:
                                           f"{f'a {self.cfg.surface}' if self.cfg.surface else 'no'} surface model "
                                           "(nextgen with NextGen, swatplus with SWAT+, a [forcing] place with neither)")
             out.update({k: v for k, v in series.items() if k in takes})
+        if u.forcing and "reference_et" in u.forcing:  # a daily series the study states: its pack's gridMET ETo
+            out[REFERENCE_ET] = self._reference_et(u, takes)
         for k, v in (u.inputs or {}).items():
             if k not in takes:
                 raise KeyError(f"user {u.name}: {k!r} is not an input of {u.component}")
             out[k] = (lambda value: (lambda t: value))(float(v))
         return out
+
+    def _reference_et(self, u: C.UserConfig, takes: set):
+        """A user's reference ET (forcing.reference_et), refused where its component doesn't take it, where a constant
+        input gives it too, and beside a scenario's change to the weather SWAT+ makes its PET from (the file's
+        wouldn't change with it: users and the land would see two atmospheres)."""
+        from .forcing import reference_et
+        r = u.forcing["reference_et"]
+        if REFERENCE_ET not in takes:
+            raise ValueError(f"user {u.name}: reference_et is given, and {u.component} takes no reference ET "
+                             f"({REFERENCE_ET})")
+        if REFERENCE_ET in (u.inputs or {}):
+            raise ValueError(f"user {u.name}: reference ET given twice, as reference_et and a constant input")
+        changed = sorted(set((self.cfg.weather or {}).get("change", {})) & {"temperature", "solar", "humidity", "wind"})
+        if changed:
+            raise ValueError(f"user {u.name}: reference ET from {r['file'].name} beside [weather.change] {changed}: "
+                             "the file's ET wouldn't change with the scenario's weather; give the scenario's own "
+                             "reference ET, or let the component estimate it from the weather")
+        return reference_et(r["file"], r["column"], dt.datetime.combine(self.start, dt.time()), self.days)
 
     @staticmethod
     def _map_cells(cfg: C.ExampleConfig, maps: list[str] | None = None) -> dict[str, list[tuple[int, ...]]]:
