@@ -234,7 +234,11 @@ class UzfLink:
         return self.day
 
     def in_storage(self, old: bool = False) -> float:
-        """UZF's water above residual content, m3: each cell's unsaturated thickness (its top less the water table,
+        """UZF's water above residual content, m3 (``water``, summed)."""
+        return float(np.sum(self.water(old)))
+
+    def water(self, old: bool = False) -> np.ndarray:
+        """UZF's water above residual content per cell, m3: its unsaturated thickness (its top less the water table,
         no less than its bottom) x (water content - thtr) x its area, as UZF's storage term reckons it. ``old``: at
         the start of the day prepared (WATABOLD, and the water content the day starts from)."""
         m, p, n = self.mf6.model, self.package, len(self.nodes)
@@ -244,7 +248,7 @@ class UzfLink:
         wc = self.mf6.get_model_units("WCNEW", m, p)[:n]
         area = self.mf6.get("UZFAREA", m, p)[:n]
         thick = np.clip(top - np.maximum(bot, w), 0.0, None)
-        return float(np.sum(thick * (wc - self.thtr) * area))
+        return thick * (wc - self.thtr) * area
 
     # ---------- state ----------
     def state(self) -> dict[str, np.ndarray]:

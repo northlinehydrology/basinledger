@@ -77,7 +77,7 @@ def variant(tmp_name: str, text: str):
 def test_config_reads_the_setting():
     cfg = C.load(EX / "uzf.toml")
     assert cfg.recharge_uzf == {"package": "uzf", "cells": EX / "maps" / "uzf_cells.csv", "sy_tolerance": 1e-6,
-                                "closure_rtol": 1e-6}
+                                "closure_rtol": 1e-6, "uzt": "uzt"}
     assert C.load(EX / "basin.toml").recharge_uzf is None
 
 
@@ -85,7 +85,6 @@ def test_config_reads_the_setting():
     (('[recharge.uzf]\npackage = "uzf"', '[recharge.uzf]\npackage = "uzf"\nwaves = 7'), "takes package, cells"),
     (('package = "uzf"\n', ''), "package names the model's UZF package"),
     (('package = "uzf"\n', 'package = "uzf"\nsy_tolerance = -1\n'), "sy_tolerance is a number"),
-    (('[exchange]', '[transport.nitrate]\nrecharge = 0.002\nstream = 0.002\n\n[exchange]'), "UZT"),
     (('builder = "model:build_uzf"', 'builder = "model:build_uzf"\nsteps = "own"'), "own steps isn't built"),
     (('[exchange]', '[replay]\nrecord = "record"\n\n[exchange]'), "with \\[replay\\] isn't built"),
 ])

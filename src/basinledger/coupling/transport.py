@@ -192,6 +192,7 @@ class MassBudget:
     flow."""
 
     recharge: float = 0.0                                      # in with recharge
+    uzt: float = 0.0                                           # in from UZT, with UZF's flow to the water table
     wells: dict[str, float] = field(default_factory=dict)      # out with each coupled well
     grounds: dict[str, float] = field(default_factory=dict)    # in with each return to the ground's entry
     to_stream: dict[str, float] = field(default_factory=dict)  # out to each coupled channel (rivers' gains, drains)
@@ -276,6 +277,11 @@ class Transport:
                     str(self._get(p, "PACKAGE_TYPE")[0]).strip().lower() == "src":
                 self.stream_sources[p[4:]] = p
         self._src_checked: set[str] = set()
+        # flow packages whose transport an advanced package carries (FMI's IATP: UZF's under UZT), left out of the
+        # flow packages' mass: the advanced package's own exchange with the cells is booked instead (``uzt``)
+        iatp = self._get("FMI", "IATP").astype(int) if self.copies else np.zeros(0, int)
+        self.advanced = {pkg for pkg, a in zip(self.copies, iatp) if a != 0}
+        self.uzt: str | None = None  # [recharge.uzf]'s UZT package, its mass into the cells booked as ``uzt``
         self.last: dict[str, tuple[np.ndarray, np.ndarray]] = {}  # each package's entries' flow and mass, last day
         self.mean = None  # running sums for the steady state (``track``)
         from .modflow6 import LENUNI
@@ -401,7 +407,7 @@ class Transport:
                     raise ValueError(f"{self.model.lower()}: {pkg}'s ET concentration file isn't all zeros")
             self._et_checked = True
         x = self.concentration()
-        flows = {pkg: self._entries(pkg, x) for pkg in self.copies}
+        flows = {pkg: self._entries(pkg, x) for pkg in self.copies if pkg not in self.advanced}
         self.last = dict(flows)
         coupled: dict[str, np.ndarray] = {}
         for pkg, (q, m) in flows.items():
@@ -448,6 +454,9 @@ class Transport:
             m = self._get(pkg, "SIMVALS")[: int(self._get(pkg, "NBOUND")[0])].astype(float)
             net += float(m.sum())
             b.gross += float(np.abs(m).sum())
+            if self.uzt is not None and pkg == self.uzt:
+                b.uzt = float(m.sum())
+                continue
             rest = ~own_coupled[pkg] if pkg in own_coupled else np.ones(len(m), bool)
             if rest.any():
                 b.boundary[pkg.lower()] = b.boundary.get(pkg.lower(), 0.0) + float(m[rest].sum())
