@@ -1,6 +1,17 @@
-# Nightly: the full suite, slow tests included, against the newest releases of the packages Basin Ledger depends on
-# (swatplus-bmi, waterledger-models, flopy, modflowapi, MODFLOW 6), resolved fresh instead of from uv.lock, so a break
-# upstream shows up here first. A failure is reported by GitHub's own workflow failure email.
+# Each night, what a push can't show: whether the world has changed under Basin Ledger. A failure is reported by
+# GitHub's own workflow failure email.
+#
+# locked: test.yml again, every job of it (Linux, macOS, Windows), on uv.lock's packages with no push, so a change in
+#   GitHub's runners or compilers shows up.
+# latest: the newest releases of the packages Basin Ledger depends on (swatplus-bmi, waterledger-models, flopy,
+#   modflowapi, MODFLOW 6), resolved fresh instead of from uv.lock, so a break upstream shows up here first.
+# canary: the unreleased main of Basin Ledger's own upstream packages (swatplus-bmi, epaswmm-bmi, pypsa-bmi,
+#   waterledger-models), as an early warning of what their next release brings. Not a release; a failure here
+#   doesn't fail the run.
+#
+# latest and canary skip the lock check (test_references_on_the_locked_packages): it compares the references with
+# the committed uv.lock, which both replace on purpose, so it failed each time a dependency released before the
+# references were recorded again (Dec 3, 4 and 6, 2026). test.yml runs it on every push and in locked.
 
 name: nightly
 
@@ -9,7 +20,13 @@ on:
     - cron: "7 7 * * *"          # 07:07 UTC
   workflow_dispatch:
 
+env:
+  NOT_THE_LOCK: --deselect tests/test_golden.py::test_references_on_the_locked_packages
+
 jobs:
+  locked:
+    uses: ./.github/workflows/test.yml
+
   latest:
     strategy:
       fail-fast: false
@@ -30,12 +47,74 @@ jobs:
       - name: The newest releases of every dependency
         run: |
           uv sync --upgrade --group gis
-          uv pip list | grep -i -E "swatplus|waterledger|flopy|modflowapi|xmipy|netcdf4|numpy"
+          uv pip list | grep -i -E "swatplus|waterledger|epaswmm|pypsa|flopy|modflowapi|xmipy|netcdf4|numpy"
       - name: SWAT+ (swatplus-bmi build) and the newest MODFLOW 6 (get-modflow)
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: uv run python examples/synthetic/fetch.py --get
-      # Every test but the lock check: it compares the references with the committed uv.lock, which the upgrade above
-      # replaces on purpose, so it failed each time a dependency released before the references were recorded again
-      # (epaswmm-bmi 0.2.1 on Dec 3, swatplus-bmi 0.20.0 on Dec 4 and 0.22.0 on Dec 6). test.yml runs it on every push.
-      - run: uv run pytest -q --deselect tests/test_golden.py::test_references_on_the_locked_packages
+      - run: uv run pytest -q $NOT_THE_LOCK
+
+  # Windows: SWAT+ built with MSYS2's gfortran, as in test.yml's windows job, on the newest releases
+  latest-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Check out with the files' own line endings
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          install: >-
+            git
+            patch
+            mingw-w64-ucrt-x86_64-gcc-fortran
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+      - name: The newest releases of every dependency
+        run: |
+          uv sync --upgrade --group gis
+          uv pip list | grep -i -E "swatplus|waterledger|epaswmm|pypsa|flopy|modflowapi|xmipy|netcdf4|numpy"
+      - name: SWAT+ (swatplus-bmi build) and the newest MODFLOW 6 (get-modflow)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run python examples/synthetic/fetch.py --get
+      - run: uv run pytest -q $NOT_THE_LOCK
+
+  canary:
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fortran compiler (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y gfortran
+      - name: Fortran compiler (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew list gcc >/dev/null 2>&1 || brew install gcc
+          echo "FC=$(ls "$(brew --prefix)"/bin/gfortran-* | sort -V | tail -1)" >> "$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@v5
+      - name: uv.lock's packages, then the main of Basin Ledger's own upstream packages over them
+        run: |
+          uv sync --locked --group gis
+          uv pip install \
+            "swatplus-bmi @ git+https://github.com/northlinehydrology/swatplus-bmi@main" \
+            "epaswmm-bmi @ git+https://github.com/northlinehydrology/epaswmm-bmi@main" \
+            "pypsa-bmi @ git+https://github.com/northlinehydrology/pypsa-bmi@main" \
+            "waterledger-models @ git+https://github.com/northlinehydrology/waterledger@main#subdirectory=packages/waterledger-models"
+          uv pip list | grep -i -E "swatplus|waterledger|epaswmm|pypsa"
+      - name: SWAT+ from swatplus-bmi's main, and MODFLOW 6 (get-modflow)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --no-sync python examples/synthetic/fetch.py --get
+      - run: uv run --no-sync pytest -q $NOT_THE_LOCK
