@@ -271,6 +271,14 @@ that takes none, a constant input giving it too, a run day missing from the file
 temperature, solar radiation, humidity or wind (the file's ET wouldn't follow the scenario's weather; a change to
 precipitation alone is accepted). SWAT+'s own PET isn't passed: SWAT+ computes it in its day, after the users'.
 
+**A daily component's weather** (design 0028, B0; Dec 6, 2026: a town's supply system steps a day). A component whose
+time step is a day takes each weather input as the day's mean (24 hours, each at its start) instead of the value at
+its step's start, 00:00, which on a SWAT+ station's hourly cosine is near the day's minimum. The mean temperature is
+then the station's mean of its maximum and minimum; where the component takes them, it also gets the day's maximum
+and minimum, `atmosphere_bottom_air__max_of_temperature` and `__min_of_temperature` (degC: a station's own; an hourly
+place's or catchment's extremes). Humidity, precipitation, solar radiation and wind are the day's means; reference
+ET, when set, is the file's day. An hourly component is as before.
+
 Units are converted on reading (`units.py`): m3 d-1, L s-1, kW and kg d-1 are accepted, and anything else is
 refused. Names follow the [CSDMS Standard Names](https://csdms.colorado.edu/wiki/CSDMS_Standard_Names) pattern.
 

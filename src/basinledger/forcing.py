@@ -25,6 +25,11 @@ grass reference), or any daily reference ET the study states. It goes with any s
 catchment, a ``[forcing]`` place), or alone. Set, it wins over the component's own estimate from the other variables.
 SWAT+'s own PET isn't passed: SWAT+ computes it in its day, after the users' (left open).
 
+A component whose step is a day (a town's supply system) takes each of these as the day's mean, not the value at
+its step's start (00:00, near the day's minimum temperature), and, where it takes them, the day's maximum and minimum
+temperature, ``atmosphere_bottom_air__max_of_temperature`` and ``__min_of_temperature`` (degC; a SWAT+ station's
+own, the hourly series' extremes otherwise): ``daily``.
+
 Surface pressure isn't passed (the components' default is sea level's): CoolingWaterBmi takes it, and a pressure
 from the station's elevation would change every existing data center's run.
 
@@ -71,6 +76,33 @@ PRECIPITATION = "atmosphere_water__liquid_equivalent_precipitation_rate"  # mm s
 SHORTWAVE = "land_surface_radiation~incoming~shortwave__energy_flux"     # W m-2
 WIND = "atmosphere_bottom_air_flow__speed"                                # m s-1
 REFERENCE_ET = "atmosphere_bottom_air__reference_evapotranspiration_volume_flux"  # m s-1 [A: name], design 0028
+TEMPERATURE_MAX = "atmosphere_bottom_air__max_of_temperature"             # degC, a daily component's (design 0028)
+TEMPERATURE_MIN = "atmosphere_bottom_air__min_of_temperature"             # degC
+
+
+class DayMean:
+    """A daily component's input: the mean of the hourly series over the day its step starts in (24 hours, each
+    read at its start), so a daily step sees the day, not its first hour."""
+
+    def __init__(self, hourly, how=np.mean):
+        self.hourly, self.how = hourly, how
+
+    def __call__(self, t_run_s: float) -> float:
+        start = np.floor(t_run_s / 86400.0 + 1e-9) * 86400.0
+        return float(self.how([self.hourly(start + 3600.0 * h) for h in range(24)]))
+
+
+def daily(series: dict, takes: set) -> dict:
+    """The hourly inputs as a daily component takes them: each the day's mean (the temperature's the station's mean
+    of its maximum and minimum, which the cosine keeps), and, where it takes them, the day's maximum and minimum
+    temperature from the same hours (a SWAT+ station's own, which the cosine reaches at 15:00 and 03:00)."""
+    out = {k: DayMean(f) for k, f in series.items()}
+    if TEMPERATURE in series:
+        if TEMPERATURE_MAX in takes:
+            out[TEMPERATURE_MAX] = DayMean(series[TEMPERATURE], np.max)
+        if TEMPERATURE_MIN in takes:
+            out[TEMPERATURE_MIN] = DayMean(series[TEMPERATURE], np.min)
+    return out
 
 
 def relative_humidity(q: np.ndarray, p_pa: np.ndarray, t_c: np.ndarray) -> np.ndarray:

@@ -2336,6 +2336,9 @@ class Basin:
                 raise NotImplementedError(f"user {u.name}: forcing from {src!r} with "
                                           f"{f'a {self.cfg.surface}' if self.cfg.surface else 'no'} surface model "
                                           "(nextgen with NextGen, swatplus with SWAT+, a [forcing] place with neither)")
+            if self._daily_step(comp):  # the day's means, and its maximum and minimum temperature (forcing.daily)
+                from .forcing import daily
+                series = daily(series, takes)
             out.update({k: v for k, v in series.items() if k in takes})
         if u.forcing and "reference_et" in u.forcing:  # a daily series the study states: its pack's gridMET ETo
             out[REFERENCE_ET] = self._reference_et(u, takes)
@@ -2344,6 +2347,12 @@ class Basin:
                 raise KeyError(f"user {u.name}: {k!r} is not an input of {u.component}")
             out[k] = (lambda value: (lambda t: value))(float(v))
         return out
+
+    @staticmethod
+    def _daily_step(comp) -> bool:
+        """A component whose time step is a day or more: it takes the day's weather, not its first hour's."""
+        from .units import time_factor
+        return comp.get_time_step() * time_factor(comp.get_time_units()) >= DAY - 1e-6
 
     def _reference_et(self, u: C.UserConfig, takes: set):
         """A user's reference ET (forcing.reference_et), refused where its component doesn't take it, where a constant

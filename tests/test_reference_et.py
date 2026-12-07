@@ -161,3 +161,69 @@ def test_beside_a_swatplus_station(swatplus, tmp_path):
     cfg.weather = {"change": {"temperature": 2.0, "precipitation": 1.1}}
     with pytest.raises(ValueError, match=r"\['temperature'\]"):
         Basin(cfg, run="reference-et-swat", days=1).finalize()
+
+
+# ---------- a daily component's weather (design 0028: SupplySystemBmi steps a day) ----------
+
+def test_a_daily_component_takes_the_days_weather(swatplus):
+    """The day's mean temperature (the station's mean of its maximum and minimum), its maximum and minimum, and the
+    rest as the day's means, at any time in the day; not the hourly curve's 00:00 near the minimum."""
+    from basinledger import weather as W
+    from basinledger.forcing import (HUMIDITY, PRECIPITATION, TEMPERATURE, TEMPERATURE_MAX, TEMPERATURE_MIN, daily,
+                                     swatplus_inputs)
+    proj = swatplus / "Osu_1hru"
+    hourly = swatplus_inputs(proj, "s35610n127290e", START)
+    takes = {TEMPERATURE, TEMPERATURE_MAX, TEMPERATURE_MIN, HUMIDITY, PRECIPITATION}
+    f = daily(hourly, takes)
+    first = START.date()
+    tmax = W.gage_records(proj, "Imsiltmp.tmp", 0).between(first, first + dt.timedelta(4)).values[:, 0]
+    tmin = W.gage_records(proj, "Imsiltmp.tmp", 1).between(first, first + dt.timedelta(4)).values[:, 0]
+    pcp = W.gage_records(proj, "Imsilpcp.pcp").between(first, first + dt.timedelta(4)).values[:, 0]
+    for d in range(5):
+        for t in (86400.0 * d, 86400.0 * d + 50_000.0):
+            assert f[TEMPERATURE](t) == pytest.approx(0.5 * (tmax[d] + tmin[d]), abs=1e-12)
+            assert f[TEMPERATURE_MAX](t) == pytest.approx(tmax[d], abs=1e-12)
+            assert f[TEMPERATURE_MIN](t) == pytest.approx(tmin[d], abs=1e-12)
+            assert f[PRECIPITATION](t) == pytest.approx(pcp[d] / 86400.0)
+    assert hourly[TEMPERATURE](0.0) < f[TEMPERATURE](0.0)   # the hourly curve's midnight is below the day's mean
+
+
+class DailyWeatherUser:
+    """The synthetic user stepping a day, taking temperature and its daily maximum and minimum."""
+
+    def __new__(cls):
+        from basinledger.forcing import TEMPERATURE, TEMPERATURE_MAX, TEMPERATURE_MIN
+        from basinledger.testing import SyntheticUser
+
+        class _User(SyntheticUser):
+            seen: list = []
+
+            def __init__(self):
+                super().__init__()
+                for v in (TEMPERATURE, TEMPERATURE_MAX, TEMPERATURE_MIN):
+                    self._inputs[v] = "degC"
+                    self._v[v] = np.zeros(1)
+
+            def initialize(self, config_file=None):
+                super().initialize(config_file)
+                self._dt = 86400.0
+
+            def update(self):
+                _User.seen.append(tuple(float(self._v[v][0]) for v in (TEMPERATURE, TEMPERATURE_MAX, TEMPERATURE_MIN)))
+                super().update()
+
+        DailyWeatherUser.cls = _User
+        return _User()
+
+
+def test_a_daily_component_in_a_run_takes_a_places_day():
+    from basinledger.forcing import Hourly
+    cfg = C.load(EX / "users_alone.toml")
+    cfg.run_folder = RUNS
+    cfg.forcing = {"campus": EX / "weather" / "campus.csv"}
+    cfg.users[0].component = "test_reference_et:DailyWeatherUser"
+    cfg.users[0].forcing = {"source": "forcing", "place": "campus"}
+    run(cfg, "daily-weather")
+    seen = np.array(DailyWeatherUser.cls.seen)
+    h = Hourly(EX / "weather" / "campus.csv").hours("temperature", START.date(), 30)
+    np.testing.assert_allclose(seen[:30], np.column_stack([h.mean(1), h.max(1), h.min(1)]), rtol=1e-12)
