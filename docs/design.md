@@ -315,6 +315,14 @@ A component with a daily or other step works the same way. The driver only asks 
   62.0.1's wallo_withdraw.f90 gives a place of use on any point of diversion but the first another's demand or none,
   which 0.14.0 patches, and an older swatplus-bmi is refused them at start-up (Nov 25, 2026).
 
+  **Over several channels** (design 0028, B14; Dec 6, 2026): `{name, channels = [{channel, weight}, ...]}` is an
+  intake on each channel, `<name>_1`, `<name>_2`, ... in the order given (each served as any other on its channel),
+  and the route `swat:place_of_use:<name>` a group of them, as a well over several cells: its request split by the
+  weights (normalized), and its `requested`, `delivered` and `shortfall` the intakes' added up (`requested =
+  delivered + shortfall`). So a small user (livestock, small irrigation) draws on the streams it lies along, not all
+  on one outlet. Not built [A]: such a place with transport or salt (its water's mixed concentration), a transfer
+  taking from one, and one in a scenario.
+
   A user drawing from one only learns what it got after SWAT+'s day, but its return enters SWAT+ before that day. So
   its day scales by the share delivered: consumption, gain, storage, and the return with its loads and heat, as a
   withdrawal limit scales a day. Its return is then held overnight and leaves the next day (Andrew, Nov 25, 2026).
@@ -2447,6 +2455,12 @@ HUC-12 estimates, takes the same path.
   Nothing in the engine is irrigation-specific: the route is a place water goes, as `ground:` is. A system's
   outdoor class can later send its water there too (`outdoor_to = "land:<town>"`), which would put outdoor use's
   water and mass on the land, now dropped (part 2).
+
+  A land route's HRUs from an area and land uses (design 0028, B14): `placement.land_hrus(project, crosswalk, area,
+  land_uses, out)` picks the HRUs a crosswalk (`hru, area`: the study's, such as each HRU's HUC-12 from its centroid
+  in the Watershed Boundary Dataset) puts in the area, with one of the land uses (`hru-data.hru`'s `lu_mgt`), weights
+  them by their areas (`hru.con`) and writes `hru, weight` for `[[land]] hrus`. An HRU the crosswalk names twice or
+  the project lacks, and an area with none of the land uses, are refused.
 - **Applied the day after it is withdrawn, as a return is held.** The water a place of use delivers is known only
   after SWAT+'s day, and a well's water's concentration only after MODFLOW 6's, but SWAT+ applies irrigation inside
   its HRUs' day, before either is known. So day d's delivered water, and its mass, go on the HRUs on day d+1, split

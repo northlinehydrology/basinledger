@@ -87,6 +87,12 @@
   class's in delivered water (`component:unmet_delivered:<class>`), its total in production
   (`component:unmet_production`). Transport and replays with one are refused.
   `basinledger.testing:SyntheticTown` stands in for SupplySystemBmi. Tests `tests/test_town_component.py`.
+- Small users spread over the channels they draw on (design 0028, B14; docs/design.md, Routes; asked for the
+  Rappahannock study's farm users): a place of use `{name, channels = [{channel, weight}, ...]}` is an intake
+  `<name>_<i>` on each channel and its route a group, its request split by weight and its `requested`, `delivered`
+  and `shortfall` the intakes' added up (`ExampleConfig.place_groups`). Refused for now: with transport or salt, as a
+  transfer's source. `placement.land_hrus`: a `land:` route's HRUs from an area's crosswalk (a HUC-12) and land uses,
+  weighted by area, written as `hru, weight`. Tests `tests/test_spread_intakes.py`.
 - Water users' parameters in calibration (design 0028, B8; docs/design.md, Calibration): model `user`, target
   `<user>:<setting>` or `utility:<system>:<setting>`, a multiplier on a number (or each number of a list) in the
   user's or system's component config, or in a system's own `[[utilities]]` table (a customer class by its name,

@@ -96,7 +96,11 @@ class Router:
             if route not in self.used:
                 self.used.add(route)
                 r = f"route:{route}:"
-                if kind(route)[0] == "well" and not self.stepped and self._reduces(route):
+                if kind(route)[0] == "swat:place_of_use":  # over several channels (B14): each intake its own route
+                    for sub, _ in self.groups[route]:
+                        self.check(sub)
+                    self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"], rtol=FLOAT32)
+                elif kind(route)[0] == "well" and not self.stepped and self._reduces(route):
                     self.reducible.add(route)
                     self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"])
                 else:
@@ -222,6 +226,12 @@ class Router:
                     L.enter(f"route:{r}:delivered", got[i])
                     L.enter(f"route:{r}:shortfall", max(want - got[i], 0.0))
                     L.enter(f"route:{r}:overdraw", max(got[i] - want * (1 + FLOAT32) - 1e-6, 0.0))
+            for route, subs in self.groups.items():  # a place over several channels (B14): its intakes added up
+                if route in self.used and route.startswith("swat:place_of_use:"):
+                    r = f"route:{route}:"
+                    L.enter(r + "requested", self.req.get(route, 0.0))
+                    for x in ("delivered", "shortfall"):
+                        L.enter(r + x, sum(L.today(f"route:{s}:{x}") for s, _ in subs))
         if self.points:
             got = self.swat.get(S.POINT) * DAY
             for i, n in enumerate(self.points):
@@ -298,7 +308,7 @@ class Router:
             if not self._maw(i):
                 got[f"well:{name}"] = -simvals(pkg)[i]
         for route, subs in self.groups.items():
-            if route in self.used:
+            if route in self.used and kind(route)[0] in ("well", "ground"):  # (a place's are read_swat's, B14)
                 q, v = self.req.get(route, 0.0), float(sum(got[s] for s, _ in subs))
                 self.ledger.enter(f"route:{route}:requested", q)
                 self.ledger.enter(f"route:{route}:delivered", v)

@@ -523,6 +523,8 @@ class Basin:
         self._land_held = dict((saved or {}).get("land_held") or {})  # user -> species -> kg held overnight
         if cfg.land:
             self._part("[[land]]", lambda: lands.update(self._lands(cfg, swat_dir)))
+        for name, subs in cfg.place_groups.items():  # a place over several channels (B14): its intakes by weight
+            groups[f"swat:place_of_use:{name}"] = [(f"swat:place_of_use:{s}", w) for s, w in subs]
         self.router = Router(self.sw, self.mf6, wells, L, grounds, lands)
         self.router.groups = groups
         if getattr(self, "mf6_steps", None):
@@ -1600,6 +1602,9 @@ class Basin:
 
     def _add_transfer(self, x: dict, held: float, L):
         from .operations import Transfer
+        if x["from"] in self.router.groups:
+            raise NotImplementedError(f"transfer {x['name']}: from {x['from']}, a place over several channels (B14); "
+                                      "a transfer takes from one intake")
         for route in (x["from"], x["to"]):
             self.router.check(route)
         t = Transfer(x["name"], x["from"], x["to"], x["capacity"], held, x.get("concentration"))
@@ -1890,6 +1895,9 @@ class Basin:
             return set(species)
         if k != "swat:place_of_use":
             return set()
+        if name in self.cfg.place_groups:
+            raise NotImplementedError(f"{route}: a place over several channels (B14) with transport or salt isn't "
+                                      "built (its water's concentration, mixed from its channels')")
         typ, _ = S.place_source(dict(self.cfg.places_of_use).get(name, ""))
         out = set()
         for sp in species:
@@ -1909,6 +1917,9 @@ class Basin:
         k, name = kind(route)
         if k == "well":
             return self._well_concentration(sp, name, self.transport[sp].concentration())
+        if name in self.cfg.place_groups:
+            raise NotImplementedError(f"{route}: a place over several channels (B14) with transport or salt isn't "
+                                      "built")
         if sp in self.salt:
             return self.salt[sp].place_concentration(name)
         if sp in self.surface:

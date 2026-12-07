@@ -18,7 +18,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     project = "{swatplus_refdata}/Osu_1hru"
     places_of_use = [{name = "intake", channel = "cha01"}]    # added to the run's copy, set daily; or
                                         #   {name, reservoir = "res01"}; sharing a channel or reservoir, served in
-                                        #   this order (the first is senior)
+                                        #   this order (the first is senior); or over several channels by weight,
+                                        #   {name, channels = [{channel, weight}, ...]} (design 0028, B14): an
+                                        #   intake <name>_<i> on each, the route's request split by the weights
     point_sources = [{name = "wwtp", channel = "cha01"}]   # or {name, reservoir = "res01"}: into a reservoir
     # routing_fix = "muskingum_daily"   # optional, swatplus-bmi 0.18.0: SWAT+ 62.0.1's daily Muskingum routing
                                         #   (rte_cha 1) fixed; "none" or unset routes as stock. Given to swatplus-bmi
@@ -825,6 +827,9 @@ class ExampleConfig:
     calibration_zones: Path | None = None
     calibration_pilot_points: dict | None = None  # {file, range, nugget}: MODFLOW 6 parameters by pilot point
     places_of_use: list[tuple[str, str]] = field(default_factory=list)
+    # a place of use over several channels (B14): its name -> ((each channel's intake, weight), ...), the weights
+    # summing to 1; each intake is one of places_of_use
+    place_groups: dict = field(default_factory=dict)
     point_sources: list[tuple[str, str]] = field(default_factory=list)  # (name, channel or "res:<reservoir>")
     transfers: list[dict] = field(default_factory=list)  # name, from, to, capacity (operations.py)
     exchange: dict | None = None
@@ -910,6 +915,34 @@ def _place_of_use(path: Path, x: dict) -> tuple[str, str]:
         raise ValueError(f"{path}: [swatplus] places_of_use: each needs a name and one of channel or reservoir; got "
                          f"{x}")
     return (x["name"], x["channel"]) if "channel" in x else (x["name"], "res:" + x["reservoir"])
+
+
+def _places_of_use(path: Path, xs: list) -> dict:
+    """``[swatplus] places_of_use``: each a place of its own, or one over several channels by weight (design 0028,
+    B14: a small user drawing on the streams it lies along, not all on one outlet), an intake ``<name>_<i>`` on each
+    channel, in the order given, and the place's route a group of them (``place_groups``)."""
+    places, groups = [], {}
+    for x in xs:
+        if not isinstance(x, dict) or "channels" not in x:
+            places.append(_place_of_use(path, x))
+            continue
+        where = f"{path}: [swatplus] places_of_use {x.get('name')!r}"
+        chans = x["channels"]
+        if set(x) - {"name", "channels"} or "name" not in x or not isinstance(chans, list) or not chans or any(
+                not isinstance(c, dict) or set(c) != {"channel", "weight"} or isinstance(c["weight"], bool)
+                or not isinstance(c["weight"], (int, float)) or c["weight"] <= 0 for c in chans):
+            raise ValueError(f"{where}: over several channels it is {{name, channels = [{{channel, weight}}, ...]}}, "
+                             "the weights above 0")
+        total = sum(float(c["weight"]) for c in chans)
+        subs = tuple((f"{x['name']}_{i}", float(c["weight"]) / total) for i, c in enumerate(chans, 1))
+        places += [(s, str(c["channel"])) for (s, _), c in zip(subs, chans)]
+        groups[x["name"]] = subs
+    names = [n for n, _ in places] + list(groups)
+    dup = sorted({n for n in names if names.count(n) > 1})
+    if dup:
+        raise ValueError(f"{path}: [swatplus] places_of_use: {dup} named twice (a place over several channels "
+                         "names its intakes <name>_1, <name>_2, ...)")
+    return {"places_of_use": places, "place_groups": groups}
 
 
 def _point_source(path: Path, x: dict) -> tuple[str, str]:
@@ -1311,7 +1344,7 @@ def load(path: str | Path) -> ExampleConfig:
                                 if c.get("calibration", {}).get("parameters") else None),
         calibration_zones=_path(base, c["calibration"]["zones"]) if c.get("calibration", {}).get("zones") else None,
         calibration_pilot_points=_pilot_points(path, base, c.get("calibration", {}).get("pilot_points")),
-        places_of_use=[_place_of_use(path, x) for x in sw.get("places_of_use", [])],
+        **_places_of_use(path, sw.get("places_of_use", [])),
         point_sources=[_point_source(path, x) for x in sw.get("point_sources", [])],
         transfers=[_transfer(path, x) for x in c.get("transfers", [])],
         exchange=c.get("exchange"),

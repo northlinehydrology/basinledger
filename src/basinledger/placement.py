@@ -239,6 +239,46 @@ def hru_stations(project: str | Path) -> dict[str, str]:
     return out
 
 
+def land_hrus(project: str | Path, crosswalk: str | Path, area: str, land_uses: list[str] | str,
+              out: str | Path | None = None) -> list[tuple[str, float]]:
+    """A ``land:`` route's HRUs (design 0028, B14): the HRUs of an area (a HUC-12, or any area a crosswalk names) with
+    one of the land uses (``hru-data.hru``'s ``lu_mgt``), each weighted by its area (``hru.con``), so a small user's
+    water goes on the fields it lies among, not on one HRU. ``crosswalk``: a CSV of ``hru, area`` (each HRU's area:
+    the study's, e.g. from its HRUs' centroids in the Watershed Boundary Dataset's HUC-12s). ``out``: a CSV of
+    ``hru, weight`` to write, for ``[[land]] hrus``. Refused: an HRU the crosswalk names twice or the project lacks,
+    and an area with none of the land uses."""
+    from .coupling.swatplus import hru_areas
+    from .salt import _hru_data
+    uses = {land_uses} if isinstance(land_uses, str) else set(land_uses)
+    with open(crosswalk, newline="") as f:
+        rows = list(csv.DictReader(f))
+    if not rows or not {"hru", "area"} <= set(rows[0]):
+        raise ValueError(f"{crosswalk}: a crosswalk of hru, area")
+    by = {}
+    for r in rows:
+        if r["hru"] in by:
+            raise ValueError(f"{crosswalk}: HRU {r['hru']!r} is in it twice")
+        by[r["hru"]] = r["area"].strip()
+    m2 = hru_areas(project)
+    missing = sorted(set(by) - set(m2))
+    if missing:
+        raise ValueError(f"{crosswalk}: HRUs {missing[:5]} aren't in the SWAT+ project")
+    hrus = [h for h in m2 if by.get(h) == str(area)]
+    lu = dict(zip(hrus, _hru_data(Path(project), hrus)["landuse"]))
+    picked = [h for h in hrus if lu[h] in uses]
+    if not picked:
+        raise ValueError(f"area {area!r}: none of its {len(hrus)} HRUs is in {sorted(uses)} (its land uses: "
+                         f"{sorted(set(lu.values()))[:10]})")
+    total = sum(m2[h] for h in picked)
+    weights = [(h, m2[h] / total) for h in picked]
+    if out is not None:
+        with open(out, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["hru", "weight"])
+            w.writerows((h, repr(x)) for h, x in weights)
+    return weights
+
+
 # ---------- the record ----------
 
 @dataclass
