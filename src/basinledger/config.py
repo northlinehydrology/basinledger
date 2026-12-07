@@ -65,16 +65,19 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   the day (coupling/recharge.py). tau_days for every cell; or a table of
     # zones = "maps/delay_zones.csv"    #   zone = days with zones (cells as the recharge map gives them, and zone);
     # map = "maps/delay_tau.csv"        #   or map (cells and tau_days), without tau_days. Calibration multiplies it
-                                        #   (model recharge, target delay.tau:all or delay.tau:zone=<id>). Water only:
-                                        #   refused with [transport] or [salt]
+                                        #   (model recharge, target delay.tau:all or delay.tau:zone=<id>). With
+                                        #   [transport], each species' mass through a store of its own beside the
+                                        #   water's, well mixed [A]; refused with [salt] and [replay]
 
     [recharge.uzf]                      # optional, off unless given: the percolation on cells with a UZF land entry
     package = "uzf"                     #   goes to MODFLOW 6's UZF as infiltration (FINF), the rest to [recharge]
     # cells = "maps/uzf_cells.csv"      #   (and its delay). cells: the study's choice, held equal to the model's land
     # sy_tolerance = 1e-6               #   cells. Every UZF cell needs convertible storage and SY = thts - thtr
     # closure_rtol = 1e-6               #   (within sy_tolerance); UZF's ET, seepage and mover off. UZF's own budget
-                                        #   held to closure_rtol a day; rejected water reported (coupling/uzf.py).
-                                        #   Water only (UZT next): refused with [transport] or [salt]
+    # uzt = "uzt"                       #   held to closure_rtol a day; rejected water reported (coupling/uzf.py).
+                                        #   With [transport], each species' transport model has a UZT package on UZF
+                                        #   (uzt names it) that carries the percolation's mass (coupling/uzt.py);
+                                        #   refused with [salt]
 
     [weather]                      # optional, SWAT+ only: series written into its gage records (weather.py)
     precipitation = "weather/pcp.csv"   # a date column, then one column per gage file, mm/day (temperature_max,
@@ -437,11 +440,12 @@ def _recharge_delay(path, base, d, c) -> dict | None:
     if d is None:
         return None
     where = f"{path}: [recharge.delay]"
-    carried = [f"[{s}]" for s in ("transport", "salt") if c.get(s)]
-    if carried:
-        raise ValueError(f"{where} delays the water only; with {', '.join(carried)} the recharge's mass would arrive "
-                         "with water it didn't leave the soil with. A solute's travel time through the unsaturated "
-                         "zone (years, not the water's weeks) is its own design, not built")
+    if c.get("salt"):
+        raise ValueError(f"{where} with [salt] isn't built: salt's land and stream terms would need the store's "
+                         "routing too ([transport] species go through a store of their own)")
+    if c.get("transport") and "replay" in c:
+        raise ValueError(f"{where} with [transport] and [replay] isn't built: a replay would need the store's mass "
+                         "recorded")
     if not isinstance(d, dict) or set(d) - {"tau_days", "zones", "map"}:
         raise ValueError(f"{where} takes tau_days (with zones, for a value per zone) or map; got {sorted(d)}")
     if "map" in d:
@@ -468,19 +472,21 @@ def _recharge_uzf(path, base, u, c) -> dict | None:
     recharge on the rest (coupling/uzf.py). ``package`` (the UZF package, required); ``cells`` (a CSV of the cells
     given UZF, checked against the model's land cells); ``sy_tolerance`` (how far SY may differ from thts - thtr,
     1e-6); ``closure_rtol`` (UZF's own budget, held to this share of the larger of its day's gross flow and its
-    water, 1e-6). Off when absent."""
+    water, 1e-6); ``uzt`` (with [transport], the UZT package's name in each species' transport model, ``uzt``). Off
+    when absent."""
     if u is None:
         return None
     where = f"{path}: [recharge.uzf]"
-    if not isinstance(u, dict) or set(u) - {"package", "cells", "sy_tolerance", "closure_rtol"}:
-        raise ValueError(f"{where} takes package, cells, sy_tolerance and closure_rtol; got "
+    if not isinstance(u, dict) or set(u) - {"package", "cells", "sy_tolerance", "closure_rtol", "uzt"}:
+        raise ValueError(f"{where} takes package, cells, sy_tolerance, closure_rtol and uzt; got "
                          f"{sorted(u) if isinstance(u, dict) else u!r}")
     if not isinstance(u.get("package"), str) or not u["package"]:
         raise ValueError(f"{where}: package names the model's UZF package")
-    carried = [f"[{s}]" for s in ("transport", "salt") if c.get(s)]
-    if carried:
-        raise ValueError(f"{where} carries the water only; with {', '.join(carried)} the percolation's mass would need "
-                         "UZT, unsaturated-zone transport, which is the next step and isn't built")
+    if c.get("salt"):
+        raise ValueError(f"{where} with [salt] isn't built: salt's land and stream terms would need UZT's routing too "
+                         "([transport] species go through UZT)")
+    if "uzt" in u and (not isinstance(u["uzt"], str) or not u["uzt"]):
+        raise ValueError(f"{where}: uzt names the UZT package in each species' transport model")
     if "replay" in c:
         raise ValueError(f"{where} with [replay] isn't built: a replay's recorded recharge would need its UZF cells' "
                          "share and UZF's waves recorded too")
@@ -488,7 +494,8 @@ def _recharge_uzf(path, base, u, c) -> dict | None:
         raise ValueError(f"{where} takes SWAT+'s percolation; this run has no [swatplus]")
     if c.get("modflow6", {}).get("steps", "daily") != "daily":
         raise ValueError(f"{where} at MODFLOW 6's own steps isn't built; UZF steps daily with the run")
-    out = {"package": u["package"], "cells": _path(base, u["cells"]) if u.get("cells") else None}
+    out = {"package": u["package"], "cells": _path(base, u["cells"]) if u.get("cells") else None,
+           "uzt": u.get("uzt", "uzt")}
     for k, default in (("sy_tolerance", 1e-6), ("closure_rtol", 1e-6)):
         v = u.get(k, default)
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
@@ -712,7 +719,7 @@ class ExampleConfig:
     recharge_source: str = "aquifer"   # or "hru"
     recharge_add: bool = False          # a recharge package Basin Ledger adds, for a model without one
     recharge_delay: dict | None = None  # [recharge.delay]: tau_days (one, or per zone with zones), or map; off if None
-    recharge_uzf: dict | None = None  # [recharge.uzf]: package, cells, sy_tolerance, closure_rtol; off if None
+    recharge_uzf: dict | None = None  # [recharge.uzf]: package, cells, sy_tolerance, closure_rtol, uzt; off if None
     weather: dict | None = None        # kind -> CSV path, and change (weather.py)
     groundwater_to_soil: dict | None = None  # rule, cap, package (coupling/gwsoil.py)
     routing_fix: str | None = None     # [swatplus] routing_fix: swatplus-bmi's, into its start file; None unset
