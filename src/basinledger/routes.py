@@ -82,6 +82,9 @@ class Router:
         self.used: set[str] = set()
         # MODFLOW 6 at its own steps (round D): wells' requests held over a step, then pumped at the step's mean rate
         self.stepped = False
+        # well routes that may pump less than asked (B4): a WEL package with AUTO_FLOW_REDUCE, or a multi-aquifer
+        # well (a shut-off, or its rate scaling); their requests pair with what was delivered and the shortfall
+        self.reducible: set[str] = set()
         self.held: dict[str, float] = defaultdict(float)
         # SWMM sites by name, once the driver has them; each node route's rate yesterday, m3 s-1
         self.sites: dict | None = None
@@ -92,7 +95,12 @@ class Router:
         if route in self.groups:  # booked as one route: requested, and delivered over its cells
             if route not in self.used:
                 self.used.add(route)
-                self.ledger.pair(f"route:{route}:requested", f"route:{route}:delivered")
+                r = f"route:{route}:"
+                if kind(route)[0] == "well" and not self.stepped and self._reduces(route):
+                    self.reducible.add(route)
+                    self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"])
+                else:
+                    self.ledger.pair(r + "requested", r + "delivered")
             return
         k, name = kind(route)
         if (k.startswith("swat:") or k == "land") and self.swat is None:
@@ -118,6 +126,9 @@ class Router:
                 self.ledger.pair(r + "requested", r + "delivered", rtol=FLOAT32)
             elif k == "well" and self.stepped:  # what was asked today is pumped now or held for the period's end
                 self.ledger.pair(r + "requested", [r + "delivered", r + "held_change"])
+            elif k == "well" and self._reduces(route):  # what it pumped, and what it couldn't (B4)
+                self.reducible.add(route)
+                self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"])
             elif k == "swmm" and route in self.swmm_out:  # what the storage unit gave, and what it couldn't
                 self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"])
                 self.ledger.zero(r + "ramp_excess")
@@ -219,6 +230,20 @@ class Router:
                     L.enter(f"route:{r}:requested", self.req.get(r, 0.0))
                     L.enter(f"route:{r}:delivered", got[i])
 
+    def _reduces(self, route: str) -> bool:
+        """A well route (or one over several cells) whose wells may pump less than asked: on a WEL package with
+        AUTO_FLOW_REDUCE, or a multi-aquifer well [A: a MAW well always may, by a shut-off or its rate scaling]."""
+        if self.mf6 is None:
+            return False
+        subs = [x for x, _ in self.groups.get(route, ())] or [route]
+        for x in subs:
+            w = self.wells.get(kind(x)[1])
+            if w is None:
+                continue
+            if self._maw(w[1]) or (hasattr(self.mf6, "flow_reduced") and self.mf6.flow_reduced(w[0])):
+                return True
+        return False
+
     def _maw(self, node):
         """A multi-aquifer well's (model view, 0-based number), or None for a WEL well's node."""
         if isinstance(node, tuple) and node[0] == "maw":
@@ -274,8 +299,11 @@ class Router:
                 got[f"well:{name}"] = -simvals(pkg)[i]
         for route, subs in self.groups.items():
             if route in self.used:
-                self.ledger.enter(f"route:{route}:requested", self.req.get(route, 0.0))
-                self.ledger.enter(f"route:{route}:delivered", float(sum(got[s] for s, _ in subs)))
+                q, v = self.req.get(route, 0.0), float(sum(got[s] for s, _ in subs))
+                self.ledger.enter(f"route:{route}:requested", q)
+                self.ledger.enter(f"route:{route}:delivered", v)
+                if route in self.reducible:
+                    self.ledger.enter(f"route:{route}:shortfall", q - v)
         for name, (pkg, i) in self._ground_entries.items():
             r = f"ground:{name}"
             if r in self.used:
@@ -288,11 +316,14 @@ class Router:
                 maw = self._maw(i)
                 if maw:  # what it pumped, and where that came from: the aquifer by its connections, and its wellbore
                     v, k = maw
-                    self.ledger.enter(f"route:{r}:delivered", -v.maw_pumped(pkg, k))
+                    got_r = -v.maw_pumped(pkg, k)
                     self.ledger.enter(f"route:{r}:from_aquifer", -float(v.simvals(pkg)[v.maw_connections(pkg, k)].sum()))
                     self.ledger.enter(f"route:{r}:from_wellbore", v.maw_wellbore(pkg, k))
                 else:
-                    self.ledger.enter(f"route:{r}:delivered", -simvals(pkg)[i])
+                    got_r = -simvals(pkg)[i]
+                self.ledger.enter(f"route:{r}:delivered", got_r)
+                if r in self.reducible:  # what it couldn't pump (B4): AUTO_FLOW_REDUCE, a shut-off
+                    self.ledger.enter(f"route:{r}:shortfall", self.req.get(r, 0.0) - got_r)
 
     def hold_wells(self):
         """Each day at MODFLOW 6's own steps: the wells' requests booked and added to the step's."""

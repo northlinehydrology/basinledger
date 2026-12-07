@@ -1132,6 +1132,7 @@ class ReplayBasin(Basin):
             self._systems_after_replay(L, date)
         if self._land_cfg and self.transport:
             self._land_hold(L)
+        self._delivered_back(L, self.rerun)  # (a user not rerun has the recorded run's, above)
         t3 = time.perf_counter()
 
         for k in self.series:

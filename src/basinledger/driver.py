@@ -950,6 +950,8 @@ class Basin:
             L.pair(k + "inflow", k + "inflow_taken")  # it takes in all the plant sends
         elif "inflow" in wu.var:  # water received from no plant would come from nowhere
             L.zero(k + "inflow_taken", atol=0.0)
+        if getattr(wu, "delivered_var", None) is not None:  # what its source delivered yesterday, given back (B4)
+            wu.inputs[wu.delivered_var] = self._yesterday(k + "delivered_back", 1.0 / DAY / wu.delivered_factor)
         parts = u.parts
         for dest, route in parts.items():  # returns by destination (B1): each part its component reports, its route
             if f"{dest}_return" not in wu.var:
@@ -3269,6 +3271,7 @@ class Basin:
             self._systems_after(L)
         if self._land_cfg and self.transport:
             self._land_hold(L)
+        self._delivered_back(L)
 
         # 6. stream temperature, after MODFLOW 6: the day's reach heat balance from the values in memory
         if self.stream_temperature is not None:
@@ -3314,6 +3317,40 @@ class Basin:
             v = col[d] if 0 <= d < len(col) else 0.0
             return 0.0 if v != v else v * factor
         return value
+
+    def _yesterday(self, account: str, factor: float = 1.0):
+        """An input read from the ledger by day, a day late: the account's entry on the day before the one the time
+        falls in, times ``factor``; NaN on the run's first day and on a day without one (B4: what a user's source
+        delivered, given back). A restart's fast-forward reads the saved days, so the component reaches the same
+        state."""
+        L = self.ledger
+
+        def value(t: float) -> float:
+            d = int(math.floor(t / DAY + 1e-9)) - 1
+            col = L.rows.get(account, ())
+            return col[d] * factor if 0 <= d < len(col) else math.nan
+        return value
+
+    def _delivered_back(self, L, only: set[str] | None = None):
+        """At the day's end, each user taking back what its source delivered (``delivered_input``, B4): the water
+        delivered to it today, booked ``user:<name>:delivered_back`` and set on it tomorrow. A user whose day is
+        scaled by delivery (an intake, a system, a storage unit, the land): its delivered water. On a well: its
+        withdrawal at the share its route pumped (a WEL package with AUTO_FLOW_REDUCE, a multi-aquifer well's shut-off;
+        at MODFLOW 6's own steps, all of it [A]). Any other: its withdrawal, all of it."""
+        for u, wu in self.users:
+            if getattr(wu, "delivered_var", None) is None or (only is not None and u.name not in only):
+                continue
+            k = f"user:{u.name}:"
+            use = self._uses.get(u.name)
+            w = use.withdrawal if use is not None else 0.0
+            got = L.today(k + "delivered", math.nan)
+            if got != got:
+                got = w
+                if kind(u.withdrawal)[0] == "well" and not self.router.stepped and u.withdrawal in self.router.reducible:
+                    r = f"route:{u.withdrawal}:"
+                    asked, pumped = L.today(r + "requested"), L.today(r + "delivered")
+                    got = w * min(pumped / asked, 1.0) if asked > 0 else w
+            L.enter(k + "delivered_back", got)
 
     def _fed_before(self, L, u):
         """Before a user a plant's outfall feeds steps: the plant's effluent concentration of each species it takes

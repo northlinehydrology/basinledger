@@ -87,6 +87,14 @@
   class's in delivered water (`component:unmet_delivered:<class>`), its total in production
   (`component:unmet_production`). Transport and replays with one are refused.
   `basinledger.testing:SyntheticTown` stands in for SupplySystemBmi. Tests `tests/test_town_component.py`.
+- Delivered water back to the user (design 0028, B4; docs/design.md, Water users): a well route on a WEL package
+  with `AUTO_FLOW_REDUCE`, or a multi-aquifer well, books `route:well:<name>:shortfall` and pairs `requested =
+  delivered + shortfall` (any other well still pairs exactly); a component taking
+  `water_user_water__delivered_volume_flux` (or `variables.delivered_input`) gets yesterday's delivered water, the
+  day's mean (NaN on the first day), booked `user:<n>:delivered_back`: the delivered share for a user scaled by
+  delivery, the pumped share on a reducing well, else its withdrawal. `Modflow6.flow_reduced`; the synthetic small
+  aquifer's builder takes `auto_flow_reduce`; `SyntheticUser` takes `delivered_input = true`. Tests
+  `tests/test_delivered_back.py`.
 - Modes in a run's identity (design 0028, B11; docs/design.md, Scenarios of water users): each user's mode (replay,
   constrained or free, as its component's `get_mode` gives it; `utility:<name>` for a system's component) is kept in
   summary.json (`modes`). A case compared with a baseline that runs a user they share in another mode is refused, so

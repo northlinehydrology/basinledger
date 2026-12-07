@@ -64,6 +64,11 @@ class SyntheticUser(Bmi):
         self._dt = float(cfg.pop("time_step", 3600.0))
         self._intake = list(cfg.pop("intake_species", []))
         self._mode = str(cfg.pop("mode", "free"))  # design 0028's modes, only reported (B11)
+        # what its source delivered yesterday, given back (B4): taken as an input and kept by day, nothing else
+        self.delivered_seen: dict[int, float] = {}
+        if cfg.pop("delivered_input", False):
+            self._inputs["water_user_water__delivered_volume_flux"] = "m3 s-1"
+            self._v["water_user_water__delivered_volume_flux"] = np.full(1, np.nan)
         # returns by destination (design 0028, B1): parts = {ground = 0.2, ...}, each a share of the return, with
         # that share of each constituent in it (well mixed)
         self._parts = {d: float(x) for d, x in cfg.pop("parts", {}).items()}
@@ -84,6 +89,8 @@ class SyntheticUser(Bmi):
         self._t = 0.0
 
     def update(self):
+        if "water_user_water__delivered_volume_flux" in self._inputs:
+            self.delivered_seen[int(self._t // 86400.0)] = float(self._v["water_user_water__delivered_volume_flux"][0])
         mid = self._t + self._dt / 2  # the step's midpoint sets its rates
         self._t += self._dt
         hour = (mid / 3600.0) % 24

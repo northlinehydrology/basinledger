@@ -73,7 +73,8 @@ def build_small(workspace: str | Path, days: int, start: dt.date, drain_elevatio
                 transport: dict | None = None, top: float = 100.0, soil: str | None = None,
                 soil_conductance: float = 10.0, lake_stage: float | None = None,
                 weathering: dict | None = None, stream_sources: bool = False, upper: float | None = None,
-                newton: bool = False, strt: float = RIVER_STAGE, evt: dict | None = None) -> Path:
+                newton: bool = False, strt: float = RIVER_STAGE, evt: dict | None = None,
+                auto_flow_reduce: float | None = None) -> Path:
     """A 10 ha aquifer under Osu_1hru for the two-way exchange: 10 x 10 cells, the river along the west edge.
     Thinner and less permeable than the large grid so the river can lose water when the well pumps hard.
     ``drain_elevation``: seepage cells (a drain) along the second column at that elevation, for the coupled drains'
@@ -91,7 +92,9 @@ def build_small(workspace: str | Path, days: int, start: dt.date, drain_elevatio
     formulation, which keeps dry cells active with no water (as the Virginia study's model has them), for weathering's
     tests in dry cells. ``strt``: the starting head (m), the river's stage unless given. ``evt``: the model's own
     groundwater ET, an EVT package named "evt" on every cell, ``{surface = m, rate = m d-1, depth = m}`` [A], for
-    the tests of ET leaving solutes in the aquifer."""
+    the tests of ET leaving solutes in the aquifer. ``auto_flow_reduce``: the well package's AUTO_FLOW_REDUCE (a
+    fraction of the cell's thickness), so its well pumps less as the head nears the top layer's bottom (with
+    ``upper``), for delivered water given back (design 0028, B4)."""
     ws = Path(workspace)
     sim = flopy.mf6.MFSimulation(sim_name="synthetic_small", sim_ws=ws, exe_name="mf6")
     flopy.mf6.ModflowTdis(sim, time_units="days", start_date_time=start.isoformat(),
@@ -106,7 +109,8 @@ def build_small(workspace: str | Path, days: int, start: dt.date, drain_elevatio
     flopy.mf6.ModflowGwfsto(gwf, iconvert=1, sy=0.15, ss=1e-5, transient={0: True})
     flopy.mf6.ModflowGwfic(gwf, strt=strt)
     flopy.mf6.ModflowGwfrcha(gwf, recharge=0.0, pname="rch")
-    flopy.mf6.ModflowGwfwel(gwf, stress_period_data={0: [(SMALL_WELL, 0.0)]}, pname="wel")
+    flopy.mf6.ModflowGwfwel(gwf, stress_period_data={0: [(SMALL_WELL, 0.0)]}, pname="wel",
+                            **({"auto_flow_reduce": auto_flow_reduce} if auto_flow_reduce is not None else {}))
     river = 0 if upper is None else 1  # below a top layer that's dry at the river's stage
     flopy.mf6.ModflowGwfriv(gwf, stress_period_data={0: [((river, r, 0), RIVER_STAGE, 20.0, RIVER_STAGE - 2.0)
                                                          for r in range(10)]}, pname="riv")

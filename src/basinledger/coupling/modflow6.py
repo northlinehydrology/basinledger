@@ -513,6 +513,14 @@ class Modflow6:
             raise RuntimeError(f"MODFLOW 6 solution {sol} didn't converge on day {self.day}")
         self.api.finalize_solve(sol)
 
+    def flow_reduced(self, package: str) -> bool:
+        """Whether a WEL package reduces its wells' rates as the head nears a cell's bottom (``AUTO_FLOW_REDUCE``,
+        IFLOWRED), so a well may pump less than its rate."""
+        try:
+            return bool(np.asarray(self.api.get_value(self.address("IFLOWRED", self.model, package.upper()))).ravel()[0])
+        except Exception:
+            return False
+
     def simvals(self, package: str) -> np.ndarray:
         """Each entry's simulated flow for the last day, m3 d-1, positive into the aquifer; at its own steps, for the
         last step, m3 over the step (``step_days``)."""
@@ -739,6 +747,9 @@ class Models:
 
     def simvals(self, package: str) -> np.ndarray:
         return np.concatenate([v.simvals(package) for v, _ in self._parts(package)])
+
+    def flow_reduced(self, package: str) -> bool:
+        return any(v.flow_reduced(package) for v, _ in self._parts(package))
 
     def head(self) -> np.ndarray:
         return np.concatenate([v.head() for v in self.views])

@@ -260,6 +260,7 @@ knows what kind of user it is.
 | inflow | `water_user_water__inflow_volume_flux` | m3 s-1 | for a user a water system's outfall feeds: what it received from the plant, apart from any withdrawal (a lagoon withdraws nothing) |
 | inflow (input) | `water_user_inflow_water__volume_flux` | m3 s-1 | the plant's outflow, set by Basin Ledger (`variables.inflow_input` maps another name) |
 | inflow concentration (input) | `water_user_inflow_water_<name>__mass_concentration` | kg m-3 | with transport: the plant's effluent's |
+| delivered (input) | `water_user_water__delivered_volume_flux` | m3 s-1 | no: what its source delivered yesterday, the day's mean; NaN on the run's first day (B4; `variables.delivered_input` maps another name) |
 
 **Reference ET for a user** (design 0028, B0; Dec 6, 2026). Lawns, turf and herds work from reference ET. A user's
 `forcing` may name a daily CSV of it, `reference_et = "weather/eto.csv"` (a `date` column, then a column per station,
@@ -375,6 +376,18 @@ user's `inflow` and, with transport, its `intake:<sp>:kg`; the fed user's intake
 water carried that day (none on a day it sent nothing [A]), and a sender reporting no carried species is refused. A
 replay of a user fed by another user with transport is refused. Asked for a food plant's wastewater into its own
 lagoon.
+
+**Delivered water back to the user** (design 0028, B4). A well pumps less than asked where its package lets it: a
+WEL package with `AUTO_FLOW_REDUCE` as the head nears a cell's bottom, a multi-aquifer well by a shut-off or its rate
+scaling. Such a well route books what it couldn't pump, `route:well:<name>:shortfall`, and pairs `requested =
+delivered + shortfall`; any other well route still pairs `requested = delivered` exactly. A component that takes
+`water_user_water__delivered_volume_flux` gets what its source delivered yesterday, the day's mean rate (NaN on the
+run's first day, for all of it), so a user that keeps state (a tank, a deficit) carries what it actually got. The day's
+value is booked `user:<n>:delivered_back`: a user scaled by delivery (an intake, a system, a storage unit, the land)
+gets its delivered water; a user on a reducing well its withdrawal at the share its route pumped; any other its
+withdrawal [A]. The user's own day isn't scaled: what it returned that day stands, and the route's shortfall says how
+much of it the aquifer never gave. At MODFLOW 6's own steps a well's water is held to the period's end, so the user
+gets its withdrawal [A]. A user with wells as arrays gets the scalar at its route's share, not each well's [A].
 
 **Wells as arrays** (design 0028, B7). A user whose component holds its wells as arrays, one value a well on a grid
 of points (waterledger-models' `HomeWellsBmi`, a group of homes each on its own well), reports each well's

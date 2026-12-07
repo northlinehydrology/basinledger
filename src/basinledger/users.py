@@ -30,6 +30,13 @@ from what it withdrew, and Basin Ledger sets what the plant sends:
                                                                                       day's mean, all of it taken in
     (input)       water_user_inflow_water_<name>__mass_concentration         kg m-3   the plant's effluent's, by species
 
+What its source delivered, given back (design 0028, B4; optional, for a user that keeps state, a tank or a
+deficit, by what it got):
+
+    delivered_input water_user_water__delivered_volume_flux                m3 s-1   input: yesterday's water delivered
+                                                                                      to it, the day's mean; NaN on
+                                                                                      the run's first day (all of it)
+
 Inputs a feedback rule sets (optional; a rule asking for one the component lacks is refused):
 
     limit         water_user_water__withdrawal_volume_flux_limit             m3 s-1   a cap on withdrawal; inf = none
@@ -76,6 +83,7 @@ CONTROLS = {
 }
 INFLOW = "water_user_inflow_water__volume_flux"  # the input a plant's outflow sets (role "inflow_input")
 INFLOW_CONCENTRATION = "water_user_inflow_water_{}__mass_concentration"
+DELIVERED = "water_user_water__delivered_volume_flux"  # the input yesterday's delivered water sets (B4)
 VOLUME_ROLES = ("withdrawal", "gain", "consumption", "return")
 CONSTITUENT = "water_user_return_water_{}__mass_flux"
 # a user that holds its wells as arrays (design 0028, B7; waterledger-models' HomeWellsBmi): one value a well, on a grid
@@ -201,6 +209,13 @@ class WaterUser:
         self.inflow_var = v if v in ins else None
         if variables and "inflow_input" in variables and self.inflow_var is None:
             raise KeyError(f"{name}: {v!r} (role inflow_input) is not an input of {self.bmi.get_component_name()}")
+        # what its source delivered yesterday, given back (B4; None: the component takes none), and its units' m3 s-1
+        v = (variables or {}).get("delivered_input", DELIVERED)
+        self.delivered_var = v if v in ins else None
+        if variables and "delivered_input" in variables and self.delivered_var is None:
+            raise KeyError(f"{name}: {v!r} (role delivered_input) is not an input of {self.bmi.get_component_name()}")
+        self.delivered_factor = (U.factor(U.VOLUME_FLUX, self.bmi.get_var_units(v), v)
+                                 if self.delivered_var is not None else 1.0)
         self.report: dict[str, tuple[str, str]] = {}
         for name, spec in (report or {}).items():
             v, how = (spec, None) if isinstance(spec, str) else (spec["variable"], spec.get("how"))
