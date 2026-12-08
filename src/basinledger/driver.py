@@ -3940,15 +3940,18 @@ class Basin:
         """The stream exchange's link over the run so far, m3: what MODFLOW 6 exchanged with the coupled channels
         (``to_stream``, positive to the streams), what SWAT+ applied, what is in transit (tomorrow's due: today's
         exchange, less what the channels owe), the residual of to_stream = applied + in transit (zero to rounding
-        when the link conserves), the losses MODFLOW 6 took from the channels, and what the channels owe the aquifer
-        now (the loss SWAT+ couldn't supply on the last day, due the next), as a share of those losses. None without
-        an exchange."""
+        when the link conserves), the water exchanged either way (each channel's day, gains and losses alike), the
+        losses MODFLOW 6 took from the channels, and what the channels owe the aquifer now (the loss SWAT+ couldn't
+        supply on the last day, due the next), as a share of the water exchanged and of the losses. None without an
+        exchange."""
         if getattr(self, "exchange", None) is None or not getattr(self, "due", None):
             return None
         t = self.ledger.table()
         x = np.array([np.nansum(t.get(f"exchange:{c}:to_stream", 0.0)) for c in self.due])
         losses = float(sum(np.nansum(np.clip(-t[f"exchange:{c}:to_stream"], 0.0, None))
                            for c in self.due if f"exchange:{c}:to_stream" in t))
+        exchanged = float(sum(np.nansum(np.abs(t[f"exchange:{c}:to_stream"]))
+                              for c in self.due if f"exchange:{c}:to_stream" in t))
         applied = float(sum(np.nansum(t.get(f"exchange:{c}:applied", 0.0)) for c in self.due))
         owed_now = {c: float(t[f"exchange:{c}:owed"][-1]) for c in self.due
                     if f"exchange:{c}:owed" in t and len(t[f"exchange:{c}:owed"])}
@@ -3959,7 +3962,9 @@ class Basin:
         return {
             "to_stream_m3": float(x.sum()), "applied_m3": applied, "in_transit_m3": in_transit,
             "residual_m3": float(x.sum()) - applied - in_transit,
-            "losses_m3": losses, "owed_m3": owed, "owed_share": owed / losses if losses > 0 else 0.0,
+            "exchanged_m3": exchanged, "losses_m3": losses, "owed_m3": owed,
+            "owed_share": owed / exchanged if exchanged > 0 else 0.0,
+            "owed_share_of_losses": owed / losses if losses > 0 else 0.0,
             "owed_max_m3": float(np.max(owed_series)) if np.ndim(owed_series) and len(owed_series) else 0.0,
             "owed_tolerance": tol,
             "owing": dict(sorted(((c, v) for c, v in owed_now.items() if v > 0), key=lambda kv: -kv[1])[:10]),
@@ -3968,22 +3973,24 @@ class Basin:
     def check_link(self):
         """The stream exchange conserves water over the run: every m3 MODFLOW 6 took from a channel was supplied by
         SWAT+ or is still owed, and what is owed at the end is no more than ``[exchange] owed_tolerance`` (a share of
-        the run's losses from the channels, default 1%). Raises ``LinkNotClosed`` with the figures otherwise."""
+        the water the link exchanged over the run, gains and losses, default 1%). Raises ``LinkNotClosed`` with the
+        figures otherwise. What is owed at the end is water in transit, as the last day's exchange is; the tolerance
+        catches a debt that piles up (a reach whose limit is off, say), not a short run that ends on a dry day."""
         r = self.link_report()
         if r is None:
             return
-        gross = abs(r["to_stream_m3"]) + 2 * r["losses_m3"] + abs(r["in_transit_m3"])
+        gross = r["exchanged_m3"] + abs(r["in_transit_m3"])
         bad = []
         if abs(r["residual_m3"]) > 1.0 + FLOAT32 * gross:
             bad.append(f"MODFLOW 6 exchanged {r['to_stream_m3']:.6g} m3 with the coupled channels, SWAT+ applied "
                        f"{r['applied_m3']:.6g} and {r['in_transit_m3']:.6g} is in transit: {r['residual_m3']:.6g} m3 "
                        "no model accounts for")
-        if r["owed_m3"] > 1.0 + r["owed_tolerance"] * r["losses_m3"]:
+        if r["owed_m3"] > 1.0 + r["owed_tolerance"] * r["exchanged_m3"]:
             top = ", ".join(f"{c} {v:.4g}" for c, v in list(r["owing"].items())[:5])
             bad.append(f"the channels owe the aquifer {r['owed_m3']:.6g} m3 at the run's end, "
-                       f"{100 * r['owed_share']:.3g}% of the {r['losses_m3']:.6g} m3 they lost to MODFLOW 6, above "
-                       f"[exchange] owed_tolerance ({r['owed_tolerance']:g}): water the aquifer kept that no channel "
-                       f"gave (most: {top})")
+                       f"{100 * r['owed_share']:.3g}% of the {r['exchanged_m3']:.6g} m3 the link exchanged "
+                       f"({r['losses_m3']:.6g} m3 of it losses), above [exchange] owed_tolerance "
+                       f"({r['owed_tolerance']:g}): water the aquifer kept that no channel gave (most: {top})")
         if bad:
             raise LinkNotClosed("the stream exchange's link doesn't close over the run: " + "; ".join(bad))
 

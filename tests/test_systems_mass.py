@@ -199,6 +199,9 @@ def test_a_restart_carries_the_systems_mass(swatplus):
     def run(name, save_at=None, restart=None):
         cfg = _config("salt.toml", {"chloride": EFFLUENT_CL, "weathering": "sewer"},
                       {"chloride": 0.08, "weathering": "tap"})
+        # the channel flows on single days and loses all it has: thirty days end dry, owing the last flow day's loss
+        # (about a quarter of the run's), which the next flow would pay; water in transit, not piling up
+        cfg.exchange = dict(cfg.exchange, owed_tolerance=0.3)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             b = Basin(cfg, run=name, days=n, restart=restart)
