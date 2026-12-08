@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **The run's clock** (Andrew, Dec 7, 2026: time matters only to get the physical world right; a coupled run's days
+  are the calibration observations' days; docs/components-and-links.md, "The run's clock"). `[run] utc_offset` states
+  the run's days in hours from UTC (-5 for a Michigan gage's local standard time); required with `[nextgen]` and for a
+  user on SWAT+'s weather. **NextGen**: t-route's and CFE's hours, which are UTC, were added up into UTC days (in
+  Michigan, from about 6 pm to 6 pm by the sun); they are now cut at the run's midnights, the hours before the first
+  and a short last day left out. Users on NextGen's forcing took each UTC stamp as the run's hour and a value at the
+  stamp as its hour's; they now take the stamps on the run's clock and each hour's mean of its two stamps. **SWAT+'s
+  days to hours**: the temperature was a cosine with its minimum at 03:00 and maximum at 15:00 on the run's clock, and
+  the relative humidity the day's all day, so the dew point rose and fell with the temperature (an afternoon wet bulb
+  about 3-4 C high at 30/18 C and 65%); now the minimum is at sunrise and the maximum at 14:00 solar time at the
+  station [A], on half cosines to the neighbouring days (Goudriaan and van Laar 1994), and the vapor pressure is held
+  through the day. A user's hourly water on SWAT+'s weather changes: lower afternoon wet bulbs and fewer evaporating
+  hours for hybrid and assist designs. **Components with a calendar**: a user whose time units name a start other than
+  the run's first midnight is refused. The Plaster Creek examples state `utc_offset = -5`.
+
 - The unsaturated zone through MODFLOW 6's UZF (docs/design.md, "The unsaturated zone through MODFLOW 6's UZF"; asked
   Dec 6, 2026, for the Dowagiac study; `coupling/uzf.py`): `[recharge.uzf]` names the model's UZF package, and on the
   cells with a UZF land entry SWAT+'s daily percolation, through the HRU-to-cell map, is set as UZF's infiltration

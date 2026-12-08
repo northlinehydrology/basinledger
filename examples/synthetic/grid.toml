@@ -5,6 +5,7 @@ waterledger-models' ThermalPlantBmi) at its Frankfurt Gas generator, taking its 
 returning its blowdown, warmer, to it. For the engine's tests only: the places and numbers mean nothing."""
 
 [run]
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
 folder = "../../runs/synthetic-grid"
 
 [swatplus]

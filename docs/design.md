@@ -907,7 +907,8 @@ as it always does. Basin Ledger's side:
   the first day it can (`run_case(..., change=...)` editing `cfg.weather`). A case with the warm-up's weather matches
   the unbroken run bit for bit.
 - **Water users** on a SWAT+ station's weather (`forcing = {source = "swatplus"}`) read the series where it replaced
-  the files, so the campus and SWAT+ see the same days.
+  the files, so the campus and SWAT+ see the same days, made hourly on the sun's clock at the station
+  (components-and-links.md, "The run's clock").
 - **Gridded data to gages** (`from_grid`): each gage takes its nearest cell, or the area-weighted mean of the cells
   nearest the HRUs whose station reads it (`hru_points`, from `hru.con` and `weather-sta.cli`). Fetching ERA5, AORC
   or a climate model's output belongs in a study; Basin Ledger takes the daily grid.

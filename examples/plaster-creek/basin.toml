@@ -6,6 +6,7 @@ its wastewater treated outside the basin, is accounted beside it with CoolingWat
 
 [run]
 folder = "../../runs/plaster-creek"
+utc_offset = -5                     # the gage's day (USGS daily values: local standard time); NextGen's hours are UTC
 
 [nextgen]
 # the calibrated baseline from nextgen-michigan (its README, steps 3 to 6): stage-2 parameters, no users

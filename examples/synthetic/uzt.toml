@@ -5,6 +5,7 @@ by the river, and back to the channel with the river's gains ([recharge.uzf] uzt
 unsaturated zone"). For the engine's tests only: the rates and starting concentrations are round numbers, not data."""
 
 [run]
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
 folder = "../../runs/synthetic-uzt"
 
 [swatplus]

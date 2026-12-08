@@ -111,13 +111,40 @@ def test_relative_humidity():
     assert relative_humidity(np.array([0.0]), np.array([1e5]), np.array([10.0]))[0] == 0.0
 
 
+def temp_at(k, cat2=True):
+    """The synthetic forcing's temperature at stamp k (hours after START, UTC), degC."""
+    return 20 + 10 * np.sin(2 * np.pi * (k - 9) / 24) - (5 if cat2 else 0)
+
+
 def test_forcing_for_a_catchment(run):
-    f = nextgen_inputs(run, "cat-2", START)
-    assert f[TEMPERATURE](0.0) == pytest.approx(20 + 10 * np.sin(2 * np.pi * -9 / 24) - 5, abs=1e-4)
-    assert f[TEMPERATURE](3600 * 5 + 1800) == pytest.approx(20 + 10 * np.sin(2 * np.pi * -4 / 24) - 5, abs=1e-4)
+    f = nextgen_inputs(run, "cat-2", START, 0)
+    # values at their stamps: the hour from t to t + 1 h has the mean of the two
+    assert f[TEMPERATURE](0.0) == pytest.approx(0.5 * (temp_at(0) + temp_at(1)), abs=1e-4)
+    assert f[TEMPERATURE](3600 * 5 + 1800) == pytest.approx(0.5 * (temp_at(5) + temp_at(6)), abs=1e-4)
     assert 0 < f[HUMIDITY](0.0) <= 100
     with pytest.raises(KeyError):
-        nextgen_inputs(run, "cat-9", START)
+        nextgen_inputs(run, "cat-9", START, 0)
+
+
+def test_forcing_on_the_runs_clock(run):
+    """A run on UTC-5 starts at 05:00 UTC: its first hour is the forcing's sixth."""
+    f = nextgen_inputs(run, "cat-2", START, -5)
+    assert f[TEMPERATURE](0.0) == pytest.approx(0.5 * (temp_at(5) + temp_at(6)), abs=1e-4)
+    assert f[TEMPERATURE](3600 * 10) == pytest.approx(0.5 * (temp_at(15) + temp_at(16)), abs=1e-4)
+
+
+def test_replay_days_on_the_runs_clock(run):
+    """t-route starts at 00:00 UTC, 19:00 the day before on UTC-5: the first 5 hours are left out, and the last day,
+    short of them, too."""
+    m = NgenReplay()
+    m.initialize(str(run), -5)
+    assert m.get_time_units() == "days since 2010-01-01 00:00:00" and m.get_end_time() == DAYS - 1
+    q = np.empty(3)
+    for d in range(DAYS - 1):
+        m.update()
+        m.get_value(QOUT, q)
+        hours = np.arange(5 + d * 24 + 1, 5 + d * 24 + 25)  # hours ending within local day d
+        np.testing.assert_allclose(q, [np.float32(flow(i, hours)).astype(float).mean() for i in range(3)], rtol=1e-6)
 
 
 def config(run, tmp_path, extra=""):
@@ -125,6 +152,7 @@ def config(run, tmp_path, extra=""):
 name = "ngen-test"
 [run]
 folder = "{(RUNS / 'ngen-test').as_posix()}"
+utc_offset = 0
 [nextgen]
 run = "{Path(run).as_posix()}"
 [[utilities]]
@@ -302,3 +330,19 @@ bed_thickness = 1.0
     depth = 0.1 * s["flow:wb-1"]  # the synthetic run's depth is a tenth of its flow
     np.testing.assert_allclose(np.array(stages)[:, 0], rbot[0] + 1.0 + depth, rtol=1e-6)
     assert np.isfinite(s["baseflow:wb-1"]).all() and len(s["baseflow:wb-1"]) == DAYS
+
+
+def test_a_nextgen_run_states_its_clock(run, tmp_path):
+    (tmp_path / "basin.toml").write_text(f'''
+name = "ngen-test"
+[run]
+folder = "{(RUNS / 'ngen-test').as_posix()}"
+[nextgen]
+run = "{Path(run).as_posix()}"
+''')
+    with pytest.raises(ValueError, match="utc_offset is needed with"):
+        C.load(tmp_path / "basin.toml")
+    for bad in ("-5.5", "15", "true"):
+        (tmp_path / "bad.toml").write_text((tmp_path / "basin.toml").read_text().replace("[nextgen]", f"utc_offset = {bad}\n[nextgen]"))
+        with pytest.raises(ValueError, match="whole hours from UTC"):
+            C.load(tmp_path / "bad.toml")

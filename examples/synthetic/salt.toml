@@ -8,6 +8,7 @@ day, and a user on a well returning its water, and its chloride, through a sewer
 conductance from both species. For the engine's tests only: every rate is a round number, not data."""
 
 [run]
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
 folder = "../../runs/synthetic-salt"
 
 [swatplus]
