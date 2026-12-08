@@ -97,7 +97,8 @@ def test_the_config_checks_weather(tmp_path):
     (tmp_path / "b.toml").write_text('name = "b"\n' + base + '[weather.change]\nwind = 1.1\nsnow = 2\n')
     with pytest.raises(ValueError, match="snow"):
         C.load(tmp_path / "b.toml")
-    (tmp_path / "c.toml").write_text('name = "c"\n[nextgen]\nrun = "r"\n[weather.change]\nprecipitation = 1.1\n')
+    (tmp_path / "c.toml").write_text('name = "c"\n[run]\nutc_offset = -5\n[nextgen]\nrun = "r"\n[weather.change]\n'
+                                     'precipitation = 1.1\n')
     with pytest.raises(ValueError, match="NextGen"):
         C.load(tmp_path / "c.toml")
     (tmp_path / "d.toml").write_text('name = "d"\n' + base + '[weather]\nprecipitation = "w/pcp.csv"\n'
@@ -222,10 +223,10 @@ def test_a_user_reads_the_series(swatplus, tmp_path):
                "temperature_min": {"series": W.changed("temperature_min", tmin, {"temperature": 3.0}).between(
                    start + dt.timedelta(1), start + dt.timedelta(9))}}
     t0 = dt.datetime(2010, 1, 1)
-    base = swatplus_inputs(proj, "s35610n127290e", t0)[TEMPERATURE]
-    warm = swatplus_inputs(proj, "s35610n127290e", t0, weather)[TEMPERATURE]
-    assert warm(3600.0 * 15) == base(3600.0 * 15)                     # the first day is the file's
-    for hour in range(24, 240, 7):
+    base = swatplus_inputs(proj, "s35610n127290e", t0, 9)[TEMPERATURE]       # Korea: UTC+9
+    warm = swatplus_inputs(proj, "s35610n127290e", t0, 9, weather)[TEMPERATURE]
+    assert warm(3600.0 * 10) == base(3600.0 * 10)                     # the first day is the file's
+    for hour in range(48, 24 * 9, 7):                                 # days whose neighbours are warmed too
         assert warm(3600.0 * hour) == pytest.approx(base(3600.0 * hour) + 3.0)
 
 
@@ -285,7 +286,7 @@ def test_a_user_reads_the_stations_rain_sun_and_wind(swatplus):
     SWAT+ value as its mean rate all day, the [weather] series' where one replaces the file's."""
     from basinledger.forcing import PRECIPITATION, SHORTWAVE, WIND, swatplus_inputs
     proj, start = swatplus / "Osu_1hru", dt.date(2010, 1, 1)
-    f = swatplus_inputs(proj, "s35610n127290e", dt.datetime(2010, 1, 1))
+    f = swatplus_inputs(proj, "s35610n127290e", dt.datetime(2010, 1, 1), 9)   # Korea: UTC+9
     pcp = W.gage_records(proj, PCP_FILE).between(start, start + dt.timedelta(9)).values[:, 0]
     slr = W.gage_records(proj, "Imsilsol.slr").between(start, start + dt.timedelta(9)).values[:, 0]
     wnd = W.gage_records(proj, "Imsilwind.wnd").between(start, start + dt.timedelta(9)).values[:, 0]
@@ -297,5 +298,5 @@ def test_a_user_reads_the_stations_rain_sun_and_wind(swatplus):
             assert f[WIND](t) == pytest.approx(wnd[d])
     wet = W.changed("precipitation", W.gage_records(proj, PCP_FILE).between(start, start + dt.timedelta(9)),
                     {"precipitation": 2.0})
-    g = swatplus_inputs(proj, "s35610n127290e", dt.datetime(2010, 1, 1), {"precipitation": {"series": wet}})
+    g = swatplus_inputs(proj, "s35610n127290e", dt.datetime(2010, 1, 1), 9, {"precipitation": {"series": wet}})
     assert g[PRECIPITATION](86400.0 * 3) == pytest.approx(2.0 * pcp[3] / 86400.0)

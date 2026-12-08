@@ -34,14 +34,21 @@ Surface pressure isn't passed (the components' default is sea level's): CoolingW
 from the station's elevation would change every existing data center's run.
 
 Sources:
-- ``nextgen``: an NGIAB run's ``forcings/forcings.nc`` (NWM retrospective or AORC, per catchment, hourly), the
-  catchment named in the user's config.
-- ``swatplus``: a SWAT+ weather station's daily files (``<station>.tmp``, ``.hmd``, ``.pcp``, ``.slr``, ``.wnd``)
-  in the run's project, made hourly [A]: air temperature on a cosine between the day's minimum at 03:00 and maximum
-  at 15:00 (so the day's mean is SWAT+'s), relative humidity the day's value all day (SWAT+ keeps it as a fraction;
-  here in percent). Precipitation, solar radiation and wind are the day's mean rate all day, so a component's day
-  gets SWAT+'s day's total at any time step [A] (no diurnal shape: a sub-daily component sees sun at night and rain
-  spread over the day). A variable SWAT+ generates (``sim``) has no series and is left out.
+- ``nextgen``: an NGIAB run's ``forcings/forcings.nc`` (NWM retrospective or AORC, per catchment, hourly, stamped in
+  UTC), the catchment named in the user's config. Its stamps are moved to the run's clock ([run] utc_offset), and
+  temperature and humidity, values at the stamp [A], are averaged over each hour: the hour from t to t + 1 h has the
+  mean of the values at t and t + 1 h.
+- ``swatplus``: a SWAT+ weather station's daily files (``<station>.tmp``, ``.hmd``) in the run's project, made
+  hourly on the sun's clock at the station (its longitude, from the file's header, and [run] utc_offset): air
+  temperature rises on a half cosine from the day's minimum at sunrise to its maximum at 14:00 solar time [A], and
+  falls on a half cosine to the next day's minimum at the next sunrise (Goudriaan and van Laar 1994), with sunrise
+  from the station's latitude and the day of the year. The air's vapor pressure is held through the day, at the day's
+  relative humidity over saturation at the day's mean temperature (e = hmd es((tmax + tmin) / 2), as the studies make
+  hmd), and each hour's relative humidity is e over saturation at the hour's temperature (capped at 100%): the dew
+  point stays put while the air warms and cools, as it does, rather than swinging with the temperature.
+  Precipitation, solar radiation and wind are the day's mean rate all day, so a component's day gets SWAT+'s day's
+  total at any time step [A] (no diurnal shape: a sub-daily component sees sun at night and rain spread over the
+  day). A variable SWAT+ generates (``sim``) has no series and is left out.
 
 - ``forcing``: a place in the run's ``[forcing]`` table, an hourly CSV (``Hourly``), for a run without a surface
   model: the run's one forcing, which its SWMM sites' rain comes from too.
@@ -112,14 +119,20 @@ def relative_humidity(q: np.ndarray, p_pa: np.ndarray, t_c: np.ndarray) -> np.nd
 
 
 class HourlySeries:
-    """Values at hourly times (seconds since the Unix epoch, UTC); value(t) is the hour containing t."""
+    """Values at hourly times (seconds since the Unix epoch, UTC); value(t) is the hour containing t. ``run_start`` is on
+    the run's clock, ``utc_offset`` hours from UTC. ``instant``: the values are at their stamps (a temperature), so the
+    hour from t to t + 1 h takes the mean of the values at t and t + 1 h; otherwise each value is its hour's (from its
+    stamp)."""
 
-    def __init__(self, epoch_s: np.ndarray, values: np.ndarray, run_start: dt.datetime):
+    def __init__(self, epoch_s: np.ndarray, values: np.ndarray, run_start: dt.datetime, utc_offset: int = 0,
+                 instant: bool = False):
         self.t0 = float(epoch_s[0])
         if np.any(np.diff(epoch_s) != 3600):
             raise ValueError("forcing must be hourly")
-        self.v = values
-        self.offset = run_start.replace(tzinfo=dt.timezone.utc).timestamp() - self.t0
+        v = np.asarray(values, dtype=float)
+        self.v = 0.5 * (v[:-1] + v[1:]) if instant else v
+        start_utc = (run_start - dt.timedelta(hours=utc_offset)).replace(tzinfo=dt.timezone.utc)
+        self.offset = start_utc.timestamp() - self.t0
 
     def __call__(self, t_run_s: float) -> float:
         i = int((t_run_s + self.offset) // 3600)
@@ -128,8 +141,10 @@ class HourlySeries:
         return float(self.v[i])
 
 
-def nextgen_inputs(run_folder: Path, catchment: str, run_start: dt.datetime) -> dict[str, HourlySeries]:
-    """Hourly temperature and humidity for one catchment of an NGIAB run, as user inputs."""
+def nextgen_inputs(run_folder: Path, catchment: str, run_start: dt.datetime,
+                   utc_offset: int) -> dict[str, HourlySeries]:
+    """Hourly temperature and humidity for one catchment of an NGIAB run, as user inputs. ``run_start`` is on the run's
+    clock, ``utc_offset`` hours from UTC; the forcing's stamps are UTC."""
     import netCDF4
 
     with netCDF4.Dataset(Path(run_folder) / "forcings" / "forcings.nc") as d:
@@ -142,30 +157,67 @@ def nextgen_inputs(run_folder: Path, catchment: str, run_start: dt.datetime) -> 
         q = np.asarray(d["SPFH_2maboveground"][k, :], dtype=float)
         p = np.asarray(d["PRES_surface"][k, :], dtype=float)
     tc = tk - 273.15
-    return {TEMPERATURE: HourlySeries(t, tc, run_start),
-            HUMIDITY: HourlySeries(t, relative_humidity(q, p, tc), run_start)}
+    return {TEMPERATURE: HourlySeries(t, tc, run_start, utc_offset, instant=True),
+            HUMIDITY: HourlySeries(t, relative_humidity(q, p, tc), run_start, utc_offset, instant=True)}
+
+
+def saturation_vapor_pressure(t_c):
+    """Pa over water (Bolton 1980), as relative_humidity uses."""
+    return 611.2 * np.exp(17.67 * np.asarray(t_c, dtype=float) / (np.asarray(t_c, dtype=float) + 243.5))
+
+
+T_MAX_SOLAR_H = 14.0   # the day's maximum temperature, hours of solar time [A] (Goudriaan and van Laar 1994)
+
+
+def sunrise_solar_h(lat_deg: float, day: dt.date) -> float:
+    """Sunrise in hours of local solar time at a latitude on a day: the sun's declination (Cooper 1969) and the hour
+    angle where its centre crosses the horizon, held to 0-12 h where the sun doesn't set or rise."""
+    doy = day.timetuple().tm_yday
+    decl = np.radians(23.45) * np.sin(2 * np.pi * (284 + doy) / 365.0)
+    x = -np.tan(np.radians(lat_deg)) * np.tan(decl)
+    return 12.0 - np.degrees(np.arccos(np.clip(x, -1.0, 1.0))) / 15.0
+
+
+def diurnal_temperature(hour_solar: float, tmin: float, tmax: float, tmax_before: float, tmin_after: float,
+                        sunrise: float, sunrise_after: float) -> float:
+    """The air temperature at a solar hour of a day (-12 to 36): from the day before's maximum down to the day's minimum
+    at sunrise, up to its maximum at T_MAX_SOLAR_H, and down to the next day's minimum at the next sunrise, each on a
+    half cosine (Goudriaan and van Laar 1994)."""
+    h, peak = hour_solar, T_MAX_SOLAR_H
+    if h < sunrise:      # falling from the day before's maximum
+        return tmin + (tmax_before - tmin) * 0.5 * (1 + np.cos(np.pi * (h + 24 - peak) / (24 + sunrise - peak)))
+    if h <= peak:        # rising to the day's maximum
+        return tmin + (tmax - tmin) * 0.5 * (1 - np.cos(np.pi * (h - sunrise) / (peak - sunrise)))
+    return tmin_after + (tmax - tmin_after) * 0.5 * (1 + np.cos(np.pi * (h - peak) / (24 + sunrise_after - peak)))
 
 
 class DailyToHourly:
-    """An hourly function of seconds since the run start from daily values keyed by date."""
+    """An hourly function of seconds since the run start from daily values keyed by date (the run's days). ``hourly``
+    is given the day, its neighbours' records (the day's own where the station has none) and the hour on the run's
+    clock at the middle of the hour asked for."""
 
     def __init__(self, days: dict, run_start: dt.datetime, hourly):
         self.days, self.start, self.hourly = days, run_start, hourly
 
     def __call__(self, t_run_s: float) -> float:
         when = self.start + dt.timedelta(seconds=t_run_s)
-        rec = self.days.get(when.date())
+        day = when.date()
+        rec = self.days.get(day)
         if rec is None:
-            raise IndexError(f"the station has no day for {when.date()}")
-        return float(self.hourly(rec, when.hour + when.minute / 60.0))
+            raise IndexError(f"the station has no day for {day}")
+        one = dt.timedelta(days=1)
+        hour = (when - dt.datetime.combine(day, dt.time())).total_seconds() / 3600.0
+        return float(self.hourly(day, self.days.get(day - one, rec), rec, self.days.get(day + one, rec),
+                                 int(hour) + 0.5))
 
 
-def swatplus_inputs(project: Path, station: str, run_start: dt.datetime,
+def swatplus_inputs(project: Path, station: str, run_start: dt.datetime, utc_offset: int,
                     weather: dict | None = None) -> dict[str, DailyToHourly]:
     """Hourly weather for a user from a SWAT+ station's daily files, as ``weather-sta.cli`` names them, with the
     days a ``[weather]`` series replaced (``weather``: what ``weather.apply`` returned), so the user has SWAT+'s
     weather (the module docstring). Where SWAT+ generates a variable (``sim``), there is no series: it is then left
-    out, and the user needs it as a constant input or runs on its component's default."""
+    out, and the user needs it as a constant input or runs on its component's default. The files' days are the run's,
+    ``utc_offset`` hours from UTC; temperature and humidity are placed on the sun's clock at the station."""
     project = Path(project)
     lines = (project / "weather-sta.cli").read_text().splitlines()
     head = lines[1].split()
@@ -195,20 +247,30 @@ def swatplus_inputs(project: Path, station: str, run_start: dt.datetime,
     tmp, hmd = read("tmp"), read("hmd")
     if tmp is None:
         raise ValueError(f"station {station!r}: SWAT+ generates its temperature; a user needs a measured series")
+    lat, lon = (float(x) for x in (project / files["tmp"]).read_text().splitlines()[2].split()[2:4])
+    to_solar = lon / 15.0 - utc_offset            # hours from the run's clock to the sun's at the station
 
-    def temperature(r, hour):
-        mean, amp = 0.5 * (r[0] + r[1]), 0.5 * (r[0] - r[1])
-        return mean + amp * np.cos(2 * np.pi * (hour - 15.0) / 24.0)
+    def temperature(day, before, rec, after, hour):
+        one = dt.timedelta(days=1)
+        return diurnal_temperature(hour + to_solar, rec[1], rec[0], before[0], after[1],
+                                   sunrise_solar_h(lat, day), sunrise_solar_h(lat, day + one))
 
     out = {TEMPERATURE: DailyToHourly(tmp, run_start, temperature)}
     if hmd is not None:
-        out[HUMIDITY] = DailyToHourly(hmd, run_start, lambda r, hour: min(100.0 * r[0], 100.0))
+        def humidity(day, before, rec, after, hour):
+            if day not in hmd:
+                raise IndexError(f"the station has no humidity for {day}")
+            e = hmd[day][0] * saturation_vapor_pressure(0.5 * (rec[0] + rec[1]))
+            return min(100.0 * e / saturation_vapor_pressure(temperature(day, before, rec, after, hour)), 100.0)
+
+        out[HUMIDITY] = DailyToHourly(tmp, run_start, humidity)
     for kind, name, factor in (("pcp", PRECIPITATION, 1.0 / 86400.0),   # mm a day -> mm s-1
                                ("slr", SHORTWAVE, 1e6 / 86400.0),       # MJ m-2 a day -> W m-2
                                ("wnd", WIND, 1.0)):                     # m s-1
         days = read(kind)
         if days is not None:
-            out[name] = DailyToHourly(days, run_start, lambda r, hour, f=factor: max(r[0], 0.0) * f)
+            out[name] = DailyToHourly(days, run_start,
+                                      lambda day, before, rec, after, hour, f=factor: max(rec[0], 0.0) * f)
     return out
 
 
@@ -238,7 +300,8 @@ def reference_et(path: Path, column: str, run_start: dt.datetime, days: int) -> 
     if missing:
         raise ValueError(f"{path}: column {column!r} has no reference ET for {missing[0]}"
                          + (f" and {len(missing) - 1} more of the run's days" if len(missing) > 1 else ""))
-    return DailyToHourly(days_, run_start, lambda r, hour: r[0] / 86_400_000.0)  # mm a day -> m s-1
+    return DailyToHourly(days_, run_start,
+                         lambda day, before, rec, after, hour: rec[0] / 86_400_000.0)  # mm a day -> m s-1
 
 
 class Hourly:

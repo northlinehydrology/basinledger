@@ -140,6 +140,40 @@
   summary.json (`modes`). A case compared with a baseline that runs a user they share in another mode is refused, so
   a difference is never a change of mode; a user with no mode given, and a run from before modes were kept, are
   taken as they are. Tests `tests/test_modes.py`.
+- **A losing reach's loss SWAT+ couldn't supply is owed, not left with the aquifer** (asked Dec 8, 2026, from the
+  Dowagiac study's structure gates; docs/design.md, rule 4). MODFLOW 6 takes a channel's loss today, limited to
+  today's flow, and SWAT+ supplies it tomorrow from tomorrow's flow; when that was smaller, the rest was booked as
+  `exchange:<c>:shortfall` and MODFLOW 6 kept water no channel gave: on the Dowagiac study's uncalibrated
+  calibration run (WY2014-2025) 548 million m3, 9.7% of what was due, on 1,282 channels; the Rappahannock study's
+  "link shortfall in dry months". Now the unsupplied loss is owed (`exchange:<c>:owed`): carried into the channel's
+  next due, and taken off the channel's water for the next day's supply limit (or SFR's inflow). The channel pays it
+  from its flow, or gets that much less of a gain. On the run's last day `Basin.check_link` holds the link over the
+  run: MODFLOW 6's exchange = SWAT+'s applied + in transit, and no debt piling up: what is owed at the end beyond
+  each channel's largest day's loss (the lag's own transit: a reach that lost on its last day of flow) no more than
+  `[exchange] owed_tolerance` (default 0.01) of the water the link exchanged. A run that fails raises
+  `LinkNotClosed` (the command line writes the outputs first), and `summary.json` reports `exchange_link`. In the synthetic two-way
+  example (three years, the limit on) the link missed by 76 m3 of 322 m3 of losses; it now closes to 1e-4 m3, and
+  nothing is owed at the end. **Results change** wherever a reach was short: less loss to the aquifer the day after
+  a short day, and less gain in SWAT+ until the debt is paid. The sum of `exchange:<c>:shortfall` over a run is no
+  longer water lost (a debt carried is booked again each day it is short); the owed at the end is. A restart from a
+  state saved before this change carries its earlier shortfalls into the check's residual. The ten references with
+  a stream exchange are recorded again.
+
+- **The run's clock** (Andrew, Dec 7, 2026: time matters only to get the physical world right; a coupled run's days
+  are the calibration observations' days; docs/components-and-links.md, "The run's clock"). `[run] utc_offset` states
+  the run's days in hours from UTC (-5 for a Michigan gage's local standard time); required with `[nextgen]` and for a
+  user on SWAT+'s weather. **NextGen**: t-route's and CFE's hours, which are UTC, were added up into UTC days (in
+  Michigan, from about 6 pm to 6 pm by the sun); they are now cut at the run's midnights, the hours before the first
+  and a short last day left out. Users on NextGen's forcing took each UTC stamp as the run's hour and a value at the
+  stamp as its hour's; they now take the stamps on the run's clock and each hour's mean of its two stamps. **SWAT+'s
+  days to hours**: the temperature was a cosine with its minimum at 03:00 and maximum at 15:00 on the run's clock, and
+  the relative humidity the day's all day, so the dew point rose and fell with the temperature (an afternoon wet bulb
+  about 3-4 C high at 30/18 C and 65%); now the minimum is at sunrise and the maximum at 14:00 solar time at the
+  station [A], on half cosines to the neighbouring days (Goudriaan and van Laar 1994), and the vapor pressure is held
+  through the day. A user's hourly water on SWAT+'s weather changes: lower afternoon wet bulbs and fewer evaporating
+  hours for hybrid and assist designs. **Components with a calendar**: a user whose time units name a start other than
+  the run's first midnight is refused. The Plaster Creek examples state `utc_offset = -5`.
+
 - The unsaturated zone through MODFLOW 6's UZF (docs/design.md, "The unsaturated zone through MODFLOW 6's UZF"; asked
   Dec 6, 2026, for the Dowagiac study; `coupling/uzf.py`): `[recharge.uzf]` names the model's UZF package, and on the
   cells with a UZF land entry SWAT+'s daily percolation, through the HRU-to-cell map, is set as UZF's infiltration

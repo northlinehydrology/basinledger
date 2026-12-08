@@ -172,7 +172,7 @@ def test_a_daily_component_takes_the_days_weather(swatplus):
     from basinledger.forcing import (HUMIDITY, PRECIPITATION, TEMPERATURE, TEMPERATURE_MAX, TEMPERATURE_MIN, daily,
                                      swatplus_inputs)
     proj = swatplus / "Osu_1hru"
-    hourly = swatplus_inputs(proj, "s35610n127290e", START)
+    hourly = swatplus_inputs(proj, "s35610n127290e", START, 9)   # Korea: UTC+9
     takes = {TEMPERATURE, TEMPERATURE_MAX, TEMPERATURE_MIN, HUMIDITY, PRECIPITATION}
     f = daily(hourly, takes)
     first = START.date()

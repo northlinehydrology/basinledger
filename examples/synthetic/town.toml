@@ -4,6 +4,7 @@ whose homes return their wastewater outside the basin. The baseline of the scena
 (scenarios/data_centers.toml). For the engine's tests only."""
 
 [run]
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
 folder = "../../runs/synthetic-town"
 
 [swatplus]

@@ -4,6 +4,7 @@ transport model on the 10 ha grid, recharge and the river's losses at stated con
 in the aquifer's chloride each day. For the engine's tests only: the concentrations are round numbers, not data."""
 
 [run]
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
 folder = "../../runs/synthetic-transport"
 
 [swatplus]

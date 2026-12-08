@@ -18,6 +18,9 @@ What a replay can't do:
 - **No surface routes.** Withdrawals and returns can't be set in a finished run.
 
 Daily values are means of t-route's hourly values that end within the day (t-route reports the end of each hour).
+The run's day is the run's clock's ([run] utc_offset: the calibration observations' day, the gage's local standard time
+for USGS daily values); t-route's and CFE's hours are UTC, so the hours before the first midnight on the run's clock
+are left out, and so is a last day without all its hours.
 """
 
 from __future__ import annotations
@@ -53,9 +56,10 @@ def _troute(run: Path):
     return ids, t, start, flow, depth
 
 
-def catchment_recharge(run: Path, days: int) -> tuple[list[str], np.ndarray] | None:
+def catchment_recharge(run: Path, days: int, skip: int = 0) -> tuple[list[str], np.ndarray] | None:
     """Each catchment's daily recharge rate (m s-1) from CFE's SOIL_TO_GW_FLUX (m per hour), or None if the run
-    didn't write it. Hour i of the CSV starts at the run start plus i hours."""
+    didn't write it. Hour i of the CSV starts at the run start plus i hours; the first ``skip`` hours are before the
+    run's first day."""
     files = sorted((run / "outputs" / "ngen").glob("cat-*.csv"))
     if not files:
         return None
@@ -67,10 +71,10 @@ def catchment_recharge(run: Path, days: int) -> tuple[list[str], np.ndarray] | N
                 return None
             k = header.index("SOIL_TO_GW_FLUX")
             v = np.array([float(l.split(",")[k]) for l in fh if l.strip()])
-        if len(v) < days * 24:
-            raise ValueError(f"{f.name}: {len(v)} hours, the run has {days * 24}")
+        if len(v) < skip + days * 24:
+            raise ValueError(f"{f.name}: {len(v)} hours, the run needs {skip + days * 24}")
         ids.append(f.stem)
-        rows.append(v[: days * 24].reshape(days, 24).sum(axis=1) / 86400.0)
+        rows.append(v[skip: skip + days * 24].reshape(days, 24).sum(axis=1) / 86400.0)
     return ids, np.array(rows)
 
 
@@ -97,23 +101,32 @@ class NgenReplay:
 
     _name = "NextGen (NGIAB run, replayed)"
 
-    def initialize(self, run_folder: str):
+    def initialize(self, run_folder: str, utc_offset: int = 0):
+        """``utc_offset``: the run's clock in hours from UTC ([run] utc_offset); its days are cut at its midnights."""
         self.run = Path(run_folder)
         ids, t, start, flow, depth = _troute(self.run)
         if np.any(np.diff(t) != 3600):
             raise ValueError("t-route output must be hourly")
-        hours = len(t)
-        if hours % 24:
-            raise ValueError(f"t-route output has {hours} hours, not whole days")
-        days = hours // 24
+        if t[0] != 3600:
+            raise ValueError(f"t-route's first hour ends {t[0]:g} s after its start, not 3600")
+        utc = dt.datetime.fromisoformat(start)
+        if utc.minute or utc.second:
+            raise ValueError(f"t-route starts at {start}, not on the hour")
+        local = utc + dt.timedelta(hours=utc_offset)          # the start on the run's clock
+        skip = (24 - local.hour) % 24                          # hours before its first midnight
+        days = (len(t) - skip) // 24
+        if days < 1:
+            raise ValueError(f"t-route output has {len(t)} hours: no whole day on the run's clock (UTC{utc_offset:+d})")
         self.ids = ids
-        self.start = dt.datetime.fromisoformat(start)
-        self._daily = {QOUT: flow.reshape(len(ids), days, 24).mean(axis=2),
-                       DEPTH: depth.reshape(len(ids), days, 24).mean(axis=2)}
+        self.utc_offset = utc_offset
+        self.start = local + dt.timedelta(hours=skip)
+        keep = slice(skip, skip + days * 24)
+        self._daily = {QOUT: flow[:, keep].reshape(len(ids), days, 24).mean(axis=2),
+                       DEPTH: depth[:, keep].reshape(len(ids), days, 24).mean(axis=2)}
         self.days = days
         self.day = 0
         self.nexus = flowpath_nexus(self.run)
-        rch = catchment_recharge(self.run, days)
+        rch = catchment_recharge(self.run, days, skip)
         self.catchments: list[str] = []
         if rch is not None:
             self.catchments, self._daily[RECHARGE] = rch

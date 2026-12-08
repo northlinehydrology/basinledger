@@ -6,6 +6,7 @@ creek's entries that SWAT+'s channel reaches and one city well; the rest stays t
 only: the second way in (docs/design.md, Extending an existing MODFLOW 6 model)."""
 
 [run]
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
 folder = "../../runs/synthetic-existing"
 
 [swatplus]

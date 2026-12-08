@@ -1068,7 +1068,8 @@ as it always does. Basin Ledger's side:
   the first day it can (`run_case(..., change=...)` editing `cfg.weather`). A case with the warm-up's weather matches
   the unbroken run bit for bit.
 - **Water users** on a SWAT+ station's weather (`forcing = {source = "swatplus"}`) read the series where it replaced
-  the files, so the campus and SWAT+ see the same days. Beside temperature and humidity, a user whose component takes
+  the files, so the campus and SWAT+ see the same days, made hourly on the sun's clock at the station
+  (components-and-links.md, "The run's clock"). Beside temperature and humidity, a user whose component takes
   them gets the station's precipitation (mm s-1), solar radiation (W m-2) and wind (m s-1), each the day's mean rate
   all day (Dec 5, 2026, for the lagoon towns and the ponds, whose water and energy balances lean on rain, sun and
   wind) [A]. SWAT+'s wind is at its own measurement height, so a pond's `wind_height_m` should say so. A `[forcing]`
@@ -1514,6 +1515,7 @@ every pair and still had four leaks, each of which the pairs hid:
 | Losing reaches taking water the channel didn't have (headwater channels left nearly dry once SWAT+'s aquifers pass recharge through) | 84 million m3, 30% of recharge | booked as a shortfall, while MODFLOW 6 kept the water |
 | A starting state not consistent with the coupling (a steady state solved with every reach able to lose) | 49 million m3 of storage drained | storage is inside MODFLOW 6's budget, not a link |
 | River cells outside the coupled channels at a fixed stage | an unlimited source or sink | not mapped, so not in the ledger |
+| The one-day lag on losing reaches, after the limit (a loss set against today's flow, taken from tomorrow's, smaller) | Dowagiac study, WY2014-2025: 548 million m3, 9.7% of what was due, about 6% of the recharge MODFLOW 6 took | booked as a shortfall each day (due = applied + shortfall), while MODFLOW 6 kept the water |
 
 Rules, each to be built and tested:
 
@@ -1535,6 +1537,25 @@ Rules, each to be built and tested:
    channel carries that day. The day's river stage is lowered, smoothly, until the predicted loss at the day's
    starting heads fits the channel's flow. What still can't be supplied after the solve stays a shortfall, and should
    be small (see The MODFLOW 6 coupling).
+   **A shortfall is owed, and the link is checked over the run (built Dec 8, 2026).** MODFLOW 6 already has the
+   water of a loss SWAT+ couldn't supply, so the channel owes it (`exchange:<c>:owed`): it is carried into the
+   channel's next due, and the channel's water for the next day's limit (or SFR's inflow) is that much less. The
+   channel pays it from its flow, or gets that much less of a gain. Settling it within the day was weighed and set
+   aside: SWAT+ supplies today's loss from tomorrow's flow, so a same-day settlement means running a day of one model
+   twice (SWAT+'s next day from a saved state, or MODFLOW 6's day again once SWAT+ has said what it could supply), at
+   about twice the cost of every day, and each model's state restored daily; the carry costs nothing and moves water
+   by a day, as the lag already does. On the run's last day `Basin.check_link` holds the link over the whole run:
+   MODFLOW 6's exchange with the coupled channels = what SWAT+ applied + what is in transit (to 1 m3 plus SWAT+'s
+   rounding), and no debt piles up: what the channels still owe at the end beyond each one's largest day's loss no
+   more than `[exchange] owed_tolerance` (default 1%) of the water the link exchanged. A channel that lost on its last
+   day of flow and has been dry since owes that day's loss, which the next flow pays: the lag's own transit, however
+   short the run (on the 15-day references it is up to 40% of the exchange). With the supply limit (or SFR) a
+   channel's next loss is cut by what it owes, so its debt can't pass that (the synthetic two-way example, three
+   years: never by more than 0.73 m3); without it, a reach that loses more than it carries piles one up (24.5 m3
+   beyond, on 33 days). A run that fails raises `LinkNotClosed`, naming the channels that owe most beyond a day; the
+   command line writes the outputs first. `summary.json` reports it as `exchange_link`. A daily shortfall is now booked again each day
+   its debt is carried, so the sum of `exchange:<c>:shortfall` over a run is no longer the water lost: the owed at
+   the end and the link's residual are.
 5. **Seepage reaches the streams (built Nov 6, 2026).** Drains (seepage at land surface) are coupled to channels
    like the rivers' gains (`[exchange] drains`): their discharge joins the channel's exchange the next day and is
    booked as `exchange:<channel>:seepage`. Without it a drain is a boundary flow, water leaving the basin. Lakes at

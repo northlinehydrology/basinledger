@@ -10,6 +10,11 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     folder = "../../runs/synthetic"     # each run copies the models here
     days = 0                            # 0: the SWAT+ project's whole period
     # start = 2010-01-01                # the run's first day; with a surface model, its start (and the default)
+    # utc_offset = -5                   # the run's clock, hours from UTC: its days are the calibration observations'
+                                        #   days (USGS daily values: the gage's local standard time, -5 in Michigan).
+                                        #   Required with [nextgen], whose hours are UTC; with SWAT+ the clock is the
+                                        #   study's weather files' (their days), and this says what it is, for any
+                                        #   UTC source in the run. Hours stay real instants; only days are cut here
 
     The surface model is optional (docs/components-and-links.md): a run of MODFLOW 6, SWMM sites or water users
     without one gives [run] start and days, and the links that need a surface model are refused.
@@ -190,6 +195,11 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   basin from 43 outer iterations a day to 11)
     limit_warm_start = true             # each day's limit starts from yesterday's lowered stages (default); the
                                         #   answer is the same, found in fewer outer iterations
+    owed_tolerance = 0.01               # a loss SWAT+ can't supply the next day is owed: carried into the channel's
+                                        #   next due, and the channel's water for the limit is that much less. What
+                                        #   the channels still owe at the run's end beyond each one's largest day's
+                                        #   loss (the lag's own transit) may be this share of the water the link
+                                        #   exchanged (default 1%); above it the run fails (LinkNotClosed)
     sfr = "route"                       # SFR: "route" (each channel's reaches route its water, A; a channel that
                                         #   doesn't line up is refused), "route_or_stage" (A where a channel lines up,
                                         #   a fixed stage from SWAT+'s depth where it doesn't, B) or "stage" (B for all)
@@ -925,6 +935,7 @@ class ExampleConfig:
     sites: list = field(default_factory=list)  # SiteConfig: a nested SWMM site (coupling/swmm.py)
     forcing: dict = field(default_factory=dict)  # place -> an hourly CSV (forcing.py)
     start: dt.date | None = None  # [run] start: the run's first day (the surface model's start if not given)
+    utc_offset: int | None = None  # [run] utc_offset: hours from UTC of the run's clock (its days), None if not stated
     mf6_steps: str = "daily"   # "daily": cut into one-day steps; "own": MODFLOW 6 at its own steps (round D)
     mf6_rules_on_step_heads: bool = False  # rules may read heads held from MODFLOW 6's last step (steps = "own")
     mf6_closure_rtol: float = 1e-6  # MODFLOW 6's daily (or step's) closure, as a share of its gross flow
@@ -1092,7 +1103,7 @@ def load(path: str | Path) -> ExampleConfig:
         raise ValueError(f"{path}: one surface model, [swatplus] or [nextgen], not both")
     run = c.get("run", {})
     # a misspelt setting would be ignored and the run go on without it (step = "own" running daily)
-    for section, keys, given in (("run", {"folder", "start", "days"}, run),
+    for section, keys, given in (("run", {"folder", "start", "days", "utc_offset"}, run),
                                  ("modflow6", {"builder", "builder_args", "workspace", "model", "models", "storage",
                                                "length_units", "time_units", "steps", "rules_on_step_heads",
                                                "closure_rtol"}, mf)):
@@ -1101,6 +1112,15 @@ def load(path: str | Path) -> ExampleConfig:
                              f"{', '.join(sorted(keys))})")
     if "days" in run and (isinstance(run["days"], bool) or not isinstance(run["days"], int) or run["days"] < 1):
         raise ValueError(f"{path}: [run] days is a whole number of days, 1 or more; got {run['days']!r}")
+    utc_offset = run.get("utc_offset")
+    if utc_offset is not None and (isinstance(utc_offset, bool) or not isinstance(utc_offset, int)
+                                   or not -12 <= utc_offset <= 14):
+        raise ValueError(f"{path}: [run] utc_offset is whole hours from UTC, -12 to 14 (-5: a Michigan gage's local "
+                         f"standard time); got {utc_offset!r}")
+    if "nextgen" in c and utc_offset is None:
+        raise ValueError(f"{path}: [run] utc_offset is needed with [nextgen]: its hours are UTC, and the run's days are "
+                         "the calibration observations' (USGS daily values: the gage's local standard time, -5 in "
+                         "Michigan, -6 in central Texas)")
     start = run.get("start")
     if start is not None:
         if isinstance(start, dt.datetime) or not isinstance(start, dt.date):
@@ -1391,6 +1411,7 @@ def load(path: str | Path) -> ExampleConfig:
         run_folder=_path(base, c.get("run", {}).get("folder", f"runs/{c['name']}")),
         days=int(c.get("run", {}).get("days", 0)),
         start=start,
+        utc_offset=utc_offset,
         mf6_steps=steps,
         mf6_rules_on_step_heads=_flag(path, "[modflow6] rules_on_step_heads", mf.get("rules_on_step_heads", False)),
         mf6_closure_rtol=_closure_rtol(path, mf.get("closure_rtol", 1e-6)),
