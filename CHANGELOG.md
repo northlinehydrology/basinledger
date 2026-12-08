@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **Soil held above freezing under snow** (`[soil_hold] temperature_c, snow_m`; docs/design.md, "Soil held above
+  freezing under snow"; asked Dec 8, 2026, for the Dowagiac study). SWAT+ 62.0.1 lets soil layers freeze hard under
+  snow (Dowagiac's layer 2 averaged -3 C in January-February), and a frozen layer neither percolates nor infiltrates.
+  With the section, each day before SWAT+'s, Basin Ledger reads each HRU's snow and, only on days some HRU has more
+  than `snow_m` of snow water (0.010 m [A]), the soil layers' temperatures; it sets the layers at or below
+  `temperature_c` (0.1 C [A]) in those HRUs to it, through swatplus-bmi's settable soil temperature, and no others.
+  A held layer stays held while the snow lasts: SWAT+ gives 0.1 back as 0.10000000149, and a rule on "colder than
+  0.1" (the Clam's, swatplus-bmi's README example) lets it freeze every other day. On the synthetic example,
+  2010-2023, the layer-days frozen under snow are 336 off, 121 with that rule and 3 with this one. It overrides
+  SWAT+'s empirical soil temperature, with no heat accounted for; SWAT+ stays stock. Reported as
+  `soil_hold:held_layers` and `soil_hold:snowy_hrus` in the ledger and `soil_hold` in `summary.json`. Off without
+  the section: nothing is read or set, and runs are unchanged. `tests/test_soil_hold.py`.
+
 ## 0.34.0 (2026-12-08)
 
 - **A losing reach's loss SWAT+ couldn't supply is owed, not left with the aquifer** (asked Dec 8, 2026, from the

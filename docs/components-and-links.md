@@ -335,7 +335,7 @@ pins to it, only when that makes sense against the Rappahannock study.
   channel or a cell is refused at start-up without the model it reads.
 - Sections that need a surface model (`[exchange]`, `[rivers]`, `[transport]`, `[weather]`,
   `[groundwater_to_soil]`, `[irrigation]`, `[[lakes]]`, and since the merge of 0.24.0 `[salt]`, `[transfers]`,
-  `[[land]]`, `[soil_cover]`, `[riparian_et]` and `[replay]`) are refused in the config. `[[ground]]` returns need
+  `[[land]]`, `[soil_cover]`, `[soil_hold]`, `[riparian_et]` and `[replay]`) are refused in the config. `[[ground]]` returns need
   only MODFLOW 6. `[recharge]` without one names
   only the package the sites' recharge goes to (`package`, `add`).
 - MODFLOW 6 with no surface model keeps its own recharge (and UZF), booked as water from outside, as a start-up note.
