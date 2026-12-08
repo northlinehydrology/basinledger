@@ -390,6 +390,28 @@ pins to it, only when that makes sense against the Rappahannock study.
   purpose, and a surface model over a real monthly model (Pleasant Lake has no SWAT+ project; building one is a
   study's work, not Basin Ledger's).
 
+## The run's clock (Dec 7, 2026)
+
+Time matters here only to get the physical world right (Andrew, Dec 7, 2026). Hours are real instants; a model's day
+is where its hours are added up; and every component of a run agrees on both.
+
+- **The run's days are the calibration observations' days.** `[run] utc_offset` states them in hours from UTC: USGS
+  daily values are kept on the gage's local standard time, so -5 in Michigan and Virginia, -6 in central Texas. With
+  SWAT+ the days are its weather files' (a study builds them on the observations' days), and `utc_offset` says what
+  they are. It is required with `[nextgen]`, whose hours are UTC, and for a user on SWAT+'s weather.
+- **NextGen** (`coupling/nextgen.py`): t-route's and CFE's UTC hours are cut at the run's midnights; the hours before
+  the first and a last short day are left out. Users on its forcing take its UTC stamps moved to the run's clock, and
+  temperature and humidity, values at the stamp [A], averaged over each hour.
+- **SWAT+'s days to hours** (`forcing.swatplus_inputs`): on the sun's clock at the station, from its longitude and
+  `utc_offset`. Temperature rises from the day's minimum at sunrise to its maximum at 14:00 solar time [A] and falls
+  to the next day's minimum at the next sunrise, each on a half cosine (Goudriaan and van Laar 1994); sunrise from
+  the latitude and the day. The vapor pressure is held through the day (hmd times saturation at the day's mean
+  temperature, as the studies make hmd), so the relative humidity falls as the air warms and the dew point stays put.
+- **Components with a calendar**: a user whose BMI time units name its time 0 ("s since 2010-01-01T00:00:00", from
+  its start_date) is refused unless that is the run's first midnight.
+- **Not yet**: a PyPSA network's snapshots are taken on the run's clock (`grid.py`); a network on UTC needs them moved.
+  SWMM's own temperature and evaporation, where an .inp keeps them, are on its clock, which is the run's.
+
 ## Round C as built: the run's one forcing (Dec 1, 2026, `universal-driver`)
 
 - `[forcing]`: the run's hourly weather by place, a CSV each (`time`, then any of `precipitation` mm in the hour,

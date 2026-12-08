@@ -5,6 +5,7 @@ water from outside the basin. Groundwater is screening: not yet calibrated."""
 
 [run]
 folder = "../../runs/plaster-creek-groundwater"
+utc_offset = -5                     # the gage's day (USGS daily values: local standard time); NextGen's hours are UTC
 
 [nextgen]
 # the calibrated baseline rerun with CFE's percolation in its outputs (groundwater/rerun_nextgen.py)

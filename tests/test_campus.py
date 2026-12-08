@@ -21,6 +21,7 @@ def campus_config(tmp_path):
     (tmp_path / "cooling.yaml").write_text("design: towers\nit_capacity_mw: 0.5\n")
     cfg = C.load(ROOT / "examples" / "synthetic" / "two_way.toml")
     cfg.run_folder = RUNS
+    cfg.utc_offset = 9   # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
     cfg.point_sources = [("blowdown", "cha01")]
     cfg.users = [C.UserConfig(
         name="campus", component="waterledger_models.datacenter.bmi:CoolingWaterBmi", config=tmp_path / "cooling.yaml",

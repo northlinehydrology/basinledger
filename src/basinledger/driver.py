@@ -294,7 +294,7 @@ class Basin:
             if ex or cfg.places_of_use or cfg.point_sources:
                 raise ValueError("a replayed NextGen run takes no surface routes or two-way exchange")
             self.swat = NgenReplay()
-            self.swat.initialize(str(cfg.nextgen_run))
+            self.swat.initialize(str(cfg.nextgen_run), cfg.utc_offset)
             channels = list(self.swat.ids)
             ex_channels = []
         else:  # no surface model: the run's clock is [run] start and days (config.py refuses the links needing one)
@@ -939,6 +939,23 @@ class Basin:
         return RC.RechargeDelay(tau, np.asarray(st["store"], float) if st else None, st["start"] if st else None,
                                 mass=st.get("mass") if st else None, mass_start=st.get("mass_start") if st else None)
 
+    def _check_user_start(self, name: str, comp):
+        """A component whose time units name its time 0 ("s since 2010-01-01T00:00:00", from its start_date) must start
+        at the run's first midnight: its dated records, shapes and seasons would otherwise sit days or months off the
+        run's. Units without a date are a component with no calendar of its own."""
+        units = comp.get_time_units()
+        if " since " not in units:
+            return
+        when = units.split(" since ", 1)[1].strip()
+        try:
+            t0 = dt.datetime.fromisoformat(when.replace(" ", "T")[:19])
+        except ValueError:
+            raise ValueError(f"user {name}: time units {units!r}: the date after 'since' isn't ISO") from None
+        run0 = dt.datetime.combine(self.start, dt.time())
+        if t0 != run0:
+            raise ValueError(f"user {name}: its component starts at {t0} ({units!r}) and the run at {run0}: set its "
+                             f"start_date to {self.start}")
+
     def _add_user(self, u, L):
         if u.phases:  # its size on a dated schedule: a component per phase's config, stepped together (phases.py)
             from .phases import PhasedUser
@@ -950,6 +967,8 @@ class Basin:
         wu = WaterUser(u.name, comp, str(u.config) if u.config else None,
                        variables=u.variables or None, constituents=u.constituents,
                        report=u.report or None)
+        if not u.phases:
+            self._check_user_start(u.name, comp)
         wu.inputs = self._forcing(u, comp)  # after initialize, when a component's inputs are known
         if u.return_temperature is not None and "temperature" in wu.var:
             raise ValueError(f"user {u.name}: return_temperature is stated, and its component reports the returned "
@@ -2316,10 +2335,15 @@ class Basin:
             src = u.forcing.get("source")
             if src == "nextgen" and self.cfg.surface == "nextgen":
                 from .forcing import nextgen_inputs
-                series = nextgen_inputs(self.cfg.nextgen_run, u.forcing["catchment"], start)
+                series = nextgen_inputs(self.cfg.nextgen_run, u.forcing["catchment"], start, self.cfg.utc_offset)
             elif src == "swatplus" and self.cfg.surface == "swatplus":
                 from .forcing import swatplus_inputs
-                series = swatplus_inputs(self.folder / "swatplus", u.forcing["station"], start, self.weather)
+                if self.cfg.utc_offset is None:
+                    raise ValueError(f"user {u.name}: hourly weather from SWAT+'s days needs [run] utc_offset, the hours "
+                                     "from UTC of the days its weather files keep (the calibration observations' days), "
+                                     "to place the hours on the sun's clock")
+                series = swatplus_inputs(self.folder / "swatplus", u.forcing["station"], start, self.cfg.utc_offset,
+                                         self.weather)
             elif src == "forcing" and self.cfg.surface is None:
                 from .forcing import HUMIDITY, TEMPERATURE, hourly_inputs
                 table = self._hourly(u.forcing["place"])

@@ -4,6 +4,7 @@ its wastewater sewered to a plant outside the basin: nextgen-michigan's gaines-w
 
 [run]
 folder = "../../runs/plaster-creek-groundwater"
+utc_offset = -5                     # the gage's day (USGS daily values: local standard time); NextGen's hours are UTC
 
 [nextgen]
 # the calibrated baseline rerun with CFE's percolation in its outputs (groundwater/rerun_nextgen.py)
