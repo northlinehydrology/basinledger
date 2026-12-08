@@ -6,6 +6,7 @@ sits on 3.25 of Osu_1hru's 10 ha: its footprint hands that land from SWAT+ to SW
 routing share and the aquifer's area lowered by it), so no land is counted twice."""
 
 [run]
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
 folder = "../../runs/synthetic-site"
 days = 60
 
