@@ -121,6 +121,10 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     rule = "leaves"                     #   and land uses named (coupling/soilcover.py). "leaves": a tree's leaves and
     land_uses = ["frst_lum"]            #   the residue, no wood; other plants SWAT+'s own. And/or hrus = ["hru0001"].
                                         #   Off without this section
+    [soil_hold]                         # optional, SWAT+ only: soil layers held above freezing under snow, each day
+    temperature_c = 0.1                 #   before SWAT+'s (coupling/soilhold.py): a layer at or below this [A], in an
+    snow_m = 0.010                      #   HRU with more snow water (m) than this [A], is set to it. Both default as
+                                        #   shown. Off without this section
 
     [budget]                            # optional: a groundwater budget for each area, every day, in the ledger
     areas = "areas.csv"                 #   (budget:<area>:<term>; budget.py): a CSV of areas as cells (area, layer,
@@ -926,6 +930,7 @@ class ExampleConfig:
     groundwater_to_soil: dict | None = None  # rule, cap, package (coupling/gwsoil.py)
     routing_fix: str | None = None     # [swatplus] routing_fix: swatplus-bmi's, into its start file; None unset
     soil_cover: object | None = None   # soilcover.Settings: the soil cover SWAT+'s soil evaporation sees
+    soil_hold: object | None = None    # soilhold.Settings: soil layers held above freezing under snow; off if None
     mf6_length_units: str | None = None  # the model's, where its DIS leaves them undefined (coupling/modflow6.py)
     mf6_time_units: str | None = None
     mf6_models: list[str] = field(default_factory=list)  # several groundwater models coupled together, the first first
@@ -1064,7 +1069,7 @@ def load(path: str | Path) -> ExampleConfig:
     known = {"name", "description", "run", "swatplus", "modflow6", "recharge", "wells", "users", "calibration",
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
              "groundwater_to_soil", "irrigation", "lakes", "salt", "replay", "ground", "transfers", "land",
-             "soil_cover", "budget", "riparian_et", "sites", "forcing", "kettles", "grid"}
+             "soil_cover", "soil_hold", "budget", "riparian_et", "sites", "forcing", "kettles", "grid"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
     mf = c.get("modflow6", {})
@@ -1130,7 +1135,7 @@ def load(path: str | Path) -> ExampleConfig:
         if start is None or not int(run.get("days", 0)) > 0:
             raise ValueError(f"{path}: a run without a surface model gives [run] start and days")
         needs = [s for s in ("exchange", "rivers", "transport", "weather", "groundwater_to_soil", "irrigation", "lakes",
-                             "salt", "transfers", "land", "soil_cover", "riparian_et", "replay") if s in c]
+                             "salt", "transfers", "land", "soil_cover", "soil_hold", "riparian_et", "replay") if s in c]
         if needs:
             raise ValueError(f"{path}: {', '.join(f'[{s}]' for s in needs)} need a surface model ([swatplus] or "
                              "[nextgen]); this run has none")
@@ -1238,6 +1243,12 @@ def load(path: str | Path) -> ExampleConfig:
         if "swatplus" not in c:
             raise ValueError(f"{path}: [soil_cover] sets SWAT+'s soil cover; a replayed NextGen run has none")
         soil_cover = settings(str(path), c["soil_cover"])
+    soil_hold = None
+    if "soil_hold" in c:
+        from .coupling.soilhold import settings as hold_settings
+        if "swatplus" not in c:
+            raise ValueError(f"{path}: [soil_hold] sets SWAT+'s soil temperature; a replayed NextGen run has none")
+        soil_hold = hold_settings(str(path), c["soil_hold"])
     transport = c.get("transport", {})
     salt = {}
     salt_conductance = None
@@ -1454,6 +1465,7 @@ def load(path: str | Path) -> ExampleConfig:
         groundwater_to_soil=dict(gs) if gs is not None else None,
         routing_fix=sw.get("routing_fix"),
         soil_cover=soil_cover,
+        soil_hold=soil_hold,
         irrigation=irrigation,
         lakes=lakes,
         ground=[_ground(path, g) for g in c.get("ground", [])],
