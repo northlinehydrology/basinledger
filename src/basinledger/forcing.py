@@ -99,16 +99,36 @@ class DayMean:
         return float(self.how([self.hourly(start + 3600.0 * h) for h in range(24)]))
 
 
+class StationDay:
+    """A daily component's input from a station's own day (``of`` its record), the day its step starts in."""
+
+    def __init__(self, series: "DailyToHourly", of):
+        self.series, self.of = series, of
+
+    def __call__(self, t_run_s: float) -> float:
+        start = np.floor(t_run_s / 86400.0 + 1e-9) * 86400.0
+        day = (self.series.start + dt.timedelta(seconds=start)).date()
+        rec = self.series.days.get(day)
+        if rec is None:
+            raise IndexError(f"the station has no day for {day}")
+        return float(self.of(rec))
+
+
 def daily(series: dict, takes: set) -> dict:
-    """The hourly inputs as a daily component takes them: each the day's mean (the temperature's the station's mean
-    of its maximum and minimum, which the cosine keeps), and, where it takes them, the day's maximum and minimum
-    temperature from the same hours (a SWAT+ station's own, which the cosine reaches at 15:00 and 03:00)."""
+    """The hourly inputs as a daily component takes them: each the day's mean, and, where it takes them, the day's
+    maximum and minimum temperature. A SWAT+ station's temperature is its own day: the mean of its maximum and
+    minimum, and those two (the hourly curve on the sun's clock blends in the neighbouring days, so its run day's
+    hours keep neither); an hourly place's or catchment's are its hours' mean and extremes."""
     out = {k: DayMean(f) for k, f in series.items()}
-    if TEMPERATURE in series:
+    t = series.get(TEMPERATURE)
+    if t is not None:
+        own = getattr(t, "day", None)
+        if own:
+            out[TEMPERATURE] = StationDay(t, own["mean"])
         if TEMPERATURE_MAX in takes:
-            out[TEMPERATURE_MAX] = DayMean(series[TEMPERATURE], np.max)
+            out[TEMPERATURE_MAX] = StationDay(t, own["max"]) if own else DayMean(t, np.max)
         if TEMPERATURE_MIN in takes:
-            out[TEMPERATURE_MIN] = DayMean(series[TEMPERATURE], np.min)
+            out[TEMPERATURE_MIN] = StationDay(t, own["min"]) if own else DayMean(t, np.min)
     return out
 
 
@@ -194,10 +214,11 @@ def diurnal_temperature(hour_solar: float, tmin: float, tmax: float, tmax_before
 class DailyToHourly:
     """An hourly function of seconds since the run start from daily values keyed by date (the run's days). ``hourly``
     is given the day, its neighbours' records (the day's own where the station has none) and the hour on the run's
-    clock at the middle of the hour asked for."""
+    clock at the middle of the hour asked for. ``day``, where given, is the station's own day for a daily component
+    (``{"mean"|"max"|"min": record -> value}``, read by ``daily``)."""
 
-    def __init__(self, days: dict, run_start: dt.datetime, hourly):
-        self.days, self.start, self.hourly = days, run_start, hourly
+    def __init__(self, days: dict, run_start: dt.datetime, hourly, day: dict | None = None):
+        self.days, self.start, self.hourly, self.day = days, run_start, hourly, day
 
     def __call__(self, t_run_s: float) -> float:
         when = self.start + dt.timedelta(seconds=t_run_s)
@@ -255,7 +276,9 @@ def swatplus_inputs(project: Path, station: str, run_start: dt.datetime, utc_off
         return diurnal_temperature(hour + to_solar, rec[1], rec[0], before[0], after[1],
                                    sunrise_solar_h(lat, day), sunrise_solar_h(lat, day + one))
 
-    out = {TEMPERATURE: DailyToHourly(tmp, run_start, temperature)}
+    out = {TEMPERATURE: DailyToHourly(tmp, run_start, temperature,
+                                      day={"mean": lambda r: 0.5 * (r[0] + r[1]), "max": lambda r: r[0],
+                                           "min": lambda r: r[1]})}
     if hmd is not None:
         def humidity(day, before, rec, after, hour):
             if day not in hmd:

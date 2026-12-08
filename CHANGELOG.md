@@ -44,7 +44,7 @@
   `plant:<route>:reuse`, summing to the system's. Point sources' loads and the salt read each plant's own. Scenarios
   may change a system's outfall to outfalls and back. Tests `tests/test_sewer_split.py`.
 - A daily component's weather (design 0028, B0): a user whose component steps a day takes each weather input as the
-  day's mean, not the 00:00 value (on a SWAT+ station's cosine, near the minimum), and, where it takes them, the day's
+  day's mean, not the 00:00 value (on a SWAT+ station's hourly curve, near the minimum), and, where it takes them, the day's
   maximum and minimum temperature (`atmosphere_bottom_air__max_of_temperature`, `__min_of_temperature`). Hourly
   components are unchanged. Tests in `tests/test_reference_et.py`.
 - Inflow and infiltration by month or date (design 0028, B18; docs/design.md, Water systems with customers): a
