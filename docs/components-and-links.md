@@ -408,7 +408,10 @@ is where its hours are added up; and every component of a run agrees on both.
   the latitude and the day. The vapor pressure is held through the day (hmd times saturation at the day's mean
   temperature, as the studies make hmd), so the relative humidity falls as the air warms and the dew point stays put.
 - **Components with a calendar**: a user whose BMI time units name its time 0 ("s since 2010-01-01T00:00:00", from
-  its start_date) is refused unless that is the run's first midnight.
+  its start_date) is refused unless that is the run's first midnight (`driver.user_start_problem`). A time 0 stated
+  against UTC ("...+00:00": the grid component's start, or a cooling component's own weather file, waterledger-models
+  3.31) is moved to the run's clock first, so a weather file on local solar time (UTC-6 in Michigan) is refused on a
+  run kept on the gage's UTC-5: its days would be an hour off.
 - **Not yet**: a PyPSA network's snapshots are taken on the run's clock (`grid.py`); a network on UTC needs them moved.
   SWMM's own temperature and evaporation, where an .inp keeps them, are on its clock, which is the run's.
 

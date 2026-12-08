@@ -124,6 +124,30 @@ def add_et_leaves_mass(cfg: C.ExampleConfig, ws: Path) -> list[str]:
     return notes
 
 
+def user_start_problem(units: str, start: dt.date, utc_offset: int | None) -> str | None:
+    """Why a component's time 0 isn't the run's first midnight, or None. Its time units name time 0 where it has a calendar
+    ("s since 2010-01-01T00:00:00", from its start_date: its dated records, shapes and seasons would otherwise sit days or
+    months off the run's); with an offset from UTC ("...+00:00", a grid's UTC start, or a weather file's clock) it is moved
+    to the run's clock first, which needs [run] utc_offset. Units without a date are a component with no calendar."""
+    if " since " not in units:
+        return None
+    when = units.split(" since ", 1)[1].strip().replace(" ", "T")
+    try:
+        t0 = dt.datetime.fromisoformat(when)
+    except ValueError:
+        return f"time units {units!r}: the time after 'since' isn't ISO"
+    if t0.tzinfo is not None:
+        if utc_offset is None:
+            return (f"its time 0 is stated against UTC ({units!r}); give [run] utc_offset so it can be held to the run's "
+                    "clock")
+        t0 = t0.astimezone(dt.timezone(dt.timedelta(hours=utc_offset))).replace(tzinfo=None)
+    run0 = dt.datetime.combine(start, dt.time())
+    if t0 != run0:
+        return (f"its component starts at {t0} on the run's clock ({units!r}) and the run at {run0}: start it at the "
+                "run's first midnight (its start_date, or its weather file's first hour)")
+    return None
+
+
 class Basin:
     areas = area_budget = None  # [budget] areas (budget.py): none without the section, and in a replay (no flow solved)
     grid = None  # [grid]: the grid slot (grid.GridSlot)
@@ -940,21 +964,10 @@ class Basin:
                                 mass=st.get("mass") if st else None, mass_start=st.get("mass_start") if st else None)
 
     def _check_user_start(self, name: str, comp):
-        """A component whose time units name its time 0 ("s since 2010-01-01T00:00:00", from its start_date) must start
-        at the run's first midnight: its dated records, shapes and seasons would otherwise sit days or months off the
-        run's. Units without a date are a component with no calendar of its own."""
-        units = comp.get_time_units()
-        if " since " not in units:
-            return
-        when = units.split(" since ", 1)[1].strip()
-        try:
-            t0 = dt.datetime.fromisoformat(when.replace(" ", "T")[:19])
-        except ValueError:
-            raise ValueError(f"user {name}: time units {units!r}: the date after 'since' isn't ISO") from None
-        run0 = dt.datetime.combine(self.start, dt.time())
-        if t0 != run0:
-            raise ValueError(f"user {name}: its component starts at {t0} ({units!r}) and the run at {run0}: set its "
-                             f"start_date to {self.start}")
+        """A component with a calendar must start at the run's first midnight (user_start_problem)."""
+        problem = user_start_problem(comp.get_time_units(), self.start, self.cfg.utc_offset)
+        if problem:
+            raise ValueError(f"user {name}: {problem}")
 
     def _add_user(self, u, L):
         if u.phases:  # its size on a dated schedule: a component per phase's config, stepped together (phases.py)
