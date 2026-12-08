@@ -190,10 +190,12 @@ def test_no_reach_loses_more_than_its_channel_put_in(sfr):
 def test_the_exchange_arrives_the_next_day(sfr):
     t = sfr["table"]
     k = "exchange:cha01:"
-    np.testing.assert_allclose(t[k + "due"][1:], t[k + "to_stream"][:-1], rtol=0)
+    np.testing.assert_allclose(t[k + "due"][1:], t[k + "to_stream"][:-1] - t[k + "owed"][:-1], rtol=0)
     np.testing.assert_allclose(t[k + "due"], t[k + "applied"] + t[k + "shortfall"], rtol=1e-6, atol=1e-6)
-    # what remains short is the lag: today's loss is set against today's flow and taken from tomorrow's
+    # what remains short is the lag: today's loss is set against today's flow and taken from tomorrow's; it is
+    # small, and owed: carried into the next due, so the link closes over the run
     assert -t[k + "shortfall"].sum() < 1e-3 * np.abs(t[k + "to_stream"]).sum()
+    assert t[k + "applied"].sum() + sfr["due"]["cha01"] == pytest.approx(t[k + "to_stream"].sum(), rel=1e-6)
 
 
 @pytest.mark.slow

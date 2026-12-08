@@ -35,6 +35,7 @@ import sys
 
 from . import config as C
 from .driver import Basin
+from .ledger import LinkNotClosed
 
 
 def main(argv=None) -> int:
@@ -190,7 +191,11 @@ def main(argv=None) -> int:
             b.run(a.save_at - b.day)
             b.save(a.save)
         else:
-            b.run()
+            try:
+                b.run()
+            except LinkNotClosed:  # the outputs still written, to look into it
+                print(f"outputs: {b.write_outputs(a.out)}", file=sys.stderr)
+                raise
         out = b.write_outputs(a.out)
     finally:
         b.finalize()

@@ -29,7 +29,9 @@ def two_way(swatplus):
     for _ in range(DAYS):
         b.step()
         storage.append(float(b.sw.get("aquifer_water__volume").sum()))
-    out = dict(table=b.ledger.table(), due=dict(b.due), ws=b.mf6.ws, storage=np.array(storage))
+    out = dict(table=b.ledger.table(), due=dict(b.due), ws=b.mf6.ws, storage=np.array(storage),
+               link=b.link_report())
+    b.check_link()
     b.finalize()
     return out
 
@@ -49,14 +51,48 @@ def test_swat_aquifer_keeps_exactly_its_recharge(two_way):
 
 
 def test_exchange_arrives_the_next_day(two_way):
+    """Yesterday's exchange is due today, less what the channel still owed from yesterday's day in SWAT+."""
     t = two_way["table"]
     k = "exchange:cha01:"
-    np.testing.assert_allclose(t[k + "due"][1:], t[k + "to_stream"][:-1], rtol=0)
+    np.testing.assert_allclose(t[k + "due"][1:], t[k + "to_stream"][:-1] - t[k + "owed"][:-1], rtol=0)
     assert t[k + "due"][0] == 0
     np.testing.assert_allclose(t[k + "due"], t[k + "applied"] + t[k + "shortfall"], rtol=1e-6, atol=1e-6)
+    np.testing.assert_array_equal(t[k + "owed"], -t[k + "shortfall"])
+
+
+def test_the_link_conserves_over_the_run(two_way):
+    """Every m3 MODFLOW 6 exchanged with the channel was applied in SWAT+ or is in transit at the end, though SWAT+
+    couldn't supply the loss on some days: a loss it couldn't supply was carried into the next day's due, not left
+    with the aquifer (before Dec 8, 2026 it was booked as a shortfall and the aquifer kept it: 76 m3 of 322 m3 of
+    losses in this example, and 9.7% of what was due on the Dowagiac study's calibration run)."""
+    t = two_way["table"]
+    k = "exchange:cha01:"
+    assert (t[k + "owed"] > 1e-3).sum() > 10  # SWAT+ couldn't supply the whole loss on some days
     total = t[k + "to_stream"].sum()
-    accounted = (t[k + "applied"] + t[k + "shortfall"]).sum() + two_way["due"]["cha01"]
-    assert accounted == pytest.approx(total, rel=1e-6)
+    accounted = t[k + "applied"].sum() + two_way["due"]["cha01"]
+    assert accounted == pytest.approx(total, rel=1e-6, abs=1e-3)
+    r = two_way["link"]
+    assert abs(r["residual_m3"]) < 1e-3
+    assert r["owed_m3"] <= r["owed_tolerance"] * r["losses_m3"]
+    assert r["losses_m3"] > 100.0 and r["owed_max_m3"] > 1.0
+
+
+def test_owed_water_is_repaid(two_way):
+    """What a channel owes is paid back by its next days in SWAT+: from its flow, or out of a gain it would have had;
+    it doesn't pile up."""
+    t = two_way["table"]
+    owed = t["exchange:cha01:owed"]
+    days = np.flatnonzero(owed > 1e-3)
+    assert len(days)
+    # no owing spell lasts long (the longest run of days in a row with something owed)
+    spells = np.split(days, np.flatnonzero(np.diff(days) > 1) + 1)
+    assert max(len(sp) for sp in spells) < 30
+    # each spell ends paid: the day after it SWAT+ applied the whole due, the debt in it too
+    applied, due = t["exchange:cha01:applied"], t["exchange:cha01:due"]
+    ends = [sp[-1] + 1 for sp in spells if sp[-1] + 1 < len(owed)]
+    assert ends
+    for e in ends:
+        assert applied[e] == pytest.approx(due[e], rel=1e-6, abs=1e-3)
 
 
 def test_the_river_gains_and_loses(two_way):
@@ -75,6 +111,55 @@ def test_shortfalls_are_reported_not_hidden(two_way):
     loss = due < 0
     assert (applied[loss] >= due[loss] * (1 + 1e-6) - 1e-6).all()
     np.testing.assert_allclose(due, applied + short, rtol=1e-6, atol=1e-6)
+
+
+def test_a_debt_piling_up_fails_the_run(two_way, tmp_path):
+    """Without the supply limit a losing reach takes more than its channel carries day after day, and its debt piles
+    up beyond its largest day's loss: a run that ends so raises LinkNotClosed on its last day, and its outputs can
+    still be written, the figures in summary.json. With the limit, a run that ends owing passes: what it owes is the
+    lag's own transit."""
+    import json
+
+    from basinledger.ledger import LinkNotClosed
+
+    def run(name, days, **ex):
+        cfg = C.load(ROOT / "examples" / "synthetic" / "two_way.toml")
+        cfg.run_folder = RUNS
+        cfg.exchange = dict(cfg.exchange, owed_tolerance=0.0, **ex)
+        return Basin(cfg, run=name, days=days)
+
+    owed = two_way["table"]["exchange:cha01:owed"]
+    d = int(np.flatnonzero(owed > 2.0)[0])  # with the limit, a day owing more than the check's 1 m3 floor
+    b = run("two-way-owed-transit", d + 1)
+    try:
+        b.run()
+        r = b.link_report()
+    finally:
+        b.finalize()
+    assert r["owed_m3"] == pytest.approx(owed[d], rel=1e-9) and r["owed_beyond_a_day_m3"] <= 1.0
+
+    b = run("two-way-owed-piled", 18, limit=False)  # its debt beyond a day first passes 1 m3 on day 17
+    try:
+        b.run(17)  # not yet the last day: no check
+        with pytest.raises(LinkNotClosed, match="beyond each one's largest day's loss"):
+            b.run()
+        t = b.ledger.table()
+        x, o = t["exchange:cha01:to_stream"], t["exchange:cha01:owed"]
+        assert o[-1] - np.clip(-x, 0, None).max() > 1.0
+        summary = json.loads((b.write_outputs(tmp_path) / "summary.json").read_text())
+    finally:
+        b.finalize()
+    r = summary["exchange_link"]
+    assert r["owed_beyond_a_day_m3"] > 1.0 and abs(r["residual_m3"]) < 1e-3 and "cha01" in r["owing"]
+
+
+@pytest.mark.parametrize("tol", [-0.1, "1%", True])
+def test_owed_tolerance_is_a_share(swatplus, tol):
+    cfg = C.load(ROOT / "examples" / "synthetic" / "two_way.toml")
+    cfg.run_folder = RUNS
+    cfg.exchange = dict(cfg.exchange, owed_tolerance=tol)
+    with pytest.raises(ValueError, match="owed_tolerance"):
+        Basin(cfg, run="two-way-owed-tol", days=2)
 
 
 def test_modflow_budget_closes_and_matches_the_ledger(two_way):
@@ -218,7 +303,8 @@ def test_limit_to_supply_channels_together_as_one_by_one():
 
 
 def test_the_limit_removes_the_shortfall(swatplus):
-    """Lowering the stage where the channel can't supply the loss leaves a smaller shortfall than booking it."""
+    """Lowering the stage where the channel can't supply the loss leaves a smaller shortfall day by day than booking
+    it (each day's shortfall is owed, and carried to the next: tests above)."""
     out = {}
     for limit in (False, True):
         cfg = C.load(ROOT / "examples" / "synthetic" / "two_way.toml")
@@ -382,7 +468,8 @@ def test_drains_reach_the_stream(swatplus):
     assert (seep > 0).sum() > 50 and (seep >= -1e-9).all()
     assert np.abs(t["groundwater:boundary:drn"]).max() < 1e-9
     assert np.abs(t["groundwater:closure_share"]).max() < 1e-6
-    np.testing.assert_allclose(t["exchange:cha01:due"][1:], t["exchange:cha01:to_stream"][:-1], rtol=0)
+    np.testing.assert_allclose(t["exchange:cha01:due"][1:],
+                               t["exchange:cha01:to_stream"][:-1] - t["exchange:cha01:owed"][:-1], rtol=0)
 
 
 def test_spin_up_settles_storage(swatplus):

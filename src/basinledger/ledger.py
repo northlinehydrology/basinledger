@@ -19,6 +19,10 @@ import numpy as np
 FLOAT32 = 1e-6
 
 
+class LinkNotClosed(AssertionError):
+    """A link that balanced every day but not over the run: water one model took that the other never gave."""
+
+
 class Ledger:
     def __init__(self, rtol: float = 1e-9, atol: float = 1e-6):
         self.rtol, self.atol = rtol, atol

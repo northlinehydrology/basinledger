@@ -193,6 +193,11 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   basin from 43 outer iterations a day to 11)
     limit_warm_start = true             # each day's limit starts from yesterday's lowered stages (default); the
                                         #   answer is the same, found in fewer outer iterations
+    owed_tolerance = 0.01               # a loss SWAT+ can't supply the next day is owed: carried into the channel's
+                                        #   next due, and the channel's water for the limit is that much less. What
+                                        #   the channels still owe at the run's end beyond each one's largest day's
+                                        #   loss (the lag's own transit) may be this share of the water the link
+                                        #   exchanged (default 1%); above it the run fails (LinkNotClosed)
     sfr = "route"                       # SFR: "route" (each channel's reaches route its water, A; a channel that
                                         #   doesn't line up is refused), "route_or_stage" (A where a channel lines up,
                                         #   a fixed stage from SWAT+'s depth where it doesn't, B) or "stage" (B for all)

@@ -21,8 +21,16 @@ that day. The limit works inside MODFLOW 6's solve, on the heads as they are: af
 any coupled channel losing more than its flow that day has its stages lowered by one depth, no entry below its
 bottom, until the loss fits (``limit_to_supply``), and the solve goes on until heads and stages agree. Lowering the
 stage is the smooth form of the river drying: the reach loses less, and gains more where the head is above it.
-Today's loss is taken from tomorrow's flow (the one-day lag), so a small shortfall can remain; it stays in the
-ledger. The limit works from each day's own stages, and its search starts where yesterday's ended (``[exchange]
+Today's loss is taken from tomorrow's flow (the one-day lag), so SWAT+ can be short of it when tomorrow's flow is
+smaller (a falling limb, a reach drying). That loss is **owed**, not dropped (``exchange:<c>:owed``; Dec 8, 2026):
+MODFLOW 6 already has the water, so it is carried into the channel's next due, and the channel's water for the next
+day's limit is that much less. The channel pays it from its flow, or gets that much less of a gain, so over a run
+every m3 MODFLOW 6 takes from a channel is supplied by SWAT+ or still owed. The run checks this on its last day
+(``Basin.check_link``): MODFLOW 6's exchange = SWAT+'s applied + in transit, and what is owed at the end beyond each
+channel's largest day's loss (the lag's own transit) no more than ``[exchange] owed_tolerance`` (1%) of the water the
+link exchanged. Before, the shortfall was booked and left
+with the aquifer: on the Dowagiac study's calibration run, 548 million m3 over twelve years, 9.7% of what was due. The
+limit works from each day's own stages, and its search starts where yesterday's ended (``[exchange]
 limit_warm_start``, on by default): each channel's stages are first lowered by yesterday's depth, so a reach that was
 losing more than it carried yesterday doesn't have to be found again. The answer is the same either way, since the
 limit lowers from the day's own stages and puts them back up where the start was too low; on a study basin (1,157
@@ -73,7 +81,8 @@ otherwise, and puts it back after the day.
 Other limits of this version:
 - MODFLOW 6's river stage is fixed in its input unless the example's ``[rivers]`` section sets it from the surface
   model's channel depth (``stage = "surface_depth"``; SWAT+'s depth needs swatplus-bmi 0.2.0);
-- the lag moves water by a day but keeps its volume; the last day's exchange is reported as in transit.
+- the lag moves water by a day but keeps its volume; the last day's exchange, less what the channels owe, is reported
+  as in transit.
 """
 
 from __future__ import annotations
@@ -367,6 +376,9 @@ def stage_entries(mf6: Modflow6, package: str, cmap: ChannelMap, channel: str, c
     return share
 
 
+OWED_TOLERANCE = 0.01  # [exchange] owed_tolerance: what the channels may owe the aquifer at a run's end beyond each
+#                        one's largest day's loss, a share of the water the link exchanged (Basin.check_link)
+
 STAGE_TOLERANCE_M = 1e-3  # the supply limit's stages agree with the heads when no stage moves more than this
 
 
@@ -571,7 +583,8 @@ class StreamExchange:
         iteration it lowers, from the day's own stages, the stages of any channel whose net exchange (rivers, drains
         and lakes together, at the heads as they are then) takes more than ``available``, and says whether anything
         changed, so the solve goes on until heads and stages agree. ``available`` (m3 for the day) is the channel's
-        flow without today's exchange: the exchange is taken tomorrow, when today's won't be there. Counting it let
+        flow without today's exchange, less what it still owes the aquifer: the exchange is taken tomorrow, when
+        today's won't be there. Counting it let
         a channel lose on alternate days what it gained the day before (on a study basin). A channel's river and lake
         stages are lowered by the same depth. With an SFR exchange only the lakes' stages are limited here (SFR
         limits its own reaches), and SFR's losses from the same channel aren't counted. ``end_day`` puts the day's

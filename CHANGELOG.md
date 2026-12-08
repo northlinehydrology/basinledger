@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **A losing reach's loss SWAT+ couldn't supply is owed, not left with the aquifer** (asked Dec 8, 2026, from the
+  Dowagiac study's structure gates; docs/design.md, rule 4). MODFLOW 6 takes a channel's loss today, limited to
+  today's flow, and SWAT+ supplies it tomorrow from tomorrow's flow; when that was smaller, the rest was booked as
+  `exchange:<c>:shortfall` and MODFLOW 6 kept water no channel gave: on the Dowagiac study's uncalibrated
+  calibration run (WY2014-2025) 548 million m3, 9.7% of what was due, on 1,282 channels; the Rappahannock study's
+  "link shortfall in dry months". Now the unsupplied loss is owed (`exchange:<c>:owed`): carried into the channel's
+  next due, and taken off the channel's water for the next day's supply limit (or SFR's inflow). The channel pays it
+  from its flow, or gets that much less of a gain. On the run's last day `Basin.check_link` holds the link over the
+  run: MODFLOW 6's exchange = SWAT+'s applied + in transit, and no debt piling up: what is owed at the end beyond
+  each channel's largest day's loss (the lag's own transit: a reach that lost on its last day of flow) no more than
+  `[exchange] owed_tolerance` (default 0.01) of the water the link exchanged. A run that fails raises
+  `LinkNotClosed` (the command line writes the outputs first), and `summary.json` reports `exchange_link`. In the synthetic two-way
+  example (three years, the limit on) the link missed by 76 m3 of 322 m3 of losses; it now closes to 1e-4 m3, and
+  nothing is owed at the end. **Results change** wherever a reach was short: less loss to the aquifer the day after
+  a short day, and less gain in SWAT+ until the debt is paid. The sum of `exchange:<c>:shortfall` over a run is no
+  longer water lost (a debt carried is booked again each day it is short); the owed at the end is. A restart from a
+  state saved before this change carries its earlier shortfalls into the check's residual. The ten references with
+  a stream exchange are recorded again.
+
 - **The run's clock** (Andrew, Dec 7, 2026: time matters only to get the physical world right; a coupled run's days
   are the calibration observations' days; docs/components-and-links.md, "The run's clock"). `[run] utc_offset` states
   the run's days in hours from UTC (-5 for a Michigan gage's local standard time); required with `[nextgen]` and for a
