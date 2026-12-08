@@ -314,6 +314,12 @@ class Basin:
                     self._problem(e)
             if wrap_surface is not None:
                 self.swat = wrap_surface(self.swat)
+            if cfg.soil_hold is not None:  # soil layers held above freezing under snow (coupling/soilhold.py)
+                from .coupling.soilhold import SoilHold
+                try:
+                    self.soil_hold = SoilHold(self.swat, cfg.soil_hold)
+                except ValueError as e:
+                    self._problem(e)
         elif cfg.surface == "nextgen":
             from .coupling.nextgen import NgenReplay
             if ex or cfg.places_of_use or cfg.point_sources:
@@ -3306,6 +3312,10 @@ class Basin:
                 L.enter(f"transport:{sp}:stream:{c}:mass_set", m)
             if gw_soil is not None:
                 L.enter(f"transport:{sp}:gw_soil:due", soil)
+        hold = getattr(self, "soil_hold", None)
+        if hold is not None:  # soil layers held above freezing under snow, last before SWAT+'s day (soilhold.py)
+            L.enter("soil_hold:held_layers", float(hold.before_swat()))
+            L.enter("soil_hold:snowy_hrus", float(hold.snowy))
         self.swat.update()
         rt.read_swat()
         if self.kettles is not None:  # what SWAT+ took from the kettle channels, for MODFLOW 6's day
@@ -4175,6 +4185,14 @@ class Basin:
                                         "recharge_net": gross - up,
                                         "share": up / gross if gross else float("nan"),
                                         "returned_not_taken": back}
+        if getattr(self, "soil_hold", None) is not None:  # [soil_hold]: the layer-days held (coupling/soilhold.py)
+            t = self.ledger.table()
+            held = np.asarray(t.get("soil_hold:held_layers", []), float)
+            snowy = np.asarray(t.get("soil_hold:snowy_hrus", []), float)
+            summary["soil_hold"] = {"temperature_c": self.soil_hold.s.temperature_c,
+                                    "snow_m": self.soil_hold.s.snow_m,
+                                    "held_layer_days": float(np.nansum(held)),
+                                    "days_held": int(np.sum(held > 0)), "days_read": int(np.sum(snowy > 0))}
         if getattr(self, "riparian", None) is not None:  # riparian groundwater ET (docs/design.md)
             tot = self.ledger.totals()
             summary["riparian_et"] = {**self.riparian.summary(),
