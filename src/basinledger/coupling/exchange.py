@@ -26,8 +26,9 @@ smaller (a falling limb, a reach drying). That loss is **owed**, not dropped (``
 MODFLOW 6 already has the water, so it is carried into the channel's next due, and the channel's water for the next
 day's limit is that much less. The channel pays it from its flow, or gets that much less of a gain, so over a run
 every m3 MODFLOW 6 takes from a channel is supplied by SWAT+ or still owed. The run checks this on its last day
-(``Basin.check_link``): MODFLOW 6's exchange = SWAT+'s applied + in transit, and what is owed at the end no more than
-``[exchange] owed_tolerance`` (1%) of the run's losses from the channels. Before, the shortfall was booked and left
+(``Basin.check_link``): MODFLOW 6's exchange = SWAT+'s applied + in transit, and what is owed at the end beyond each
+channel's largest day's loss (the lag's own transit) no more than ``[exchange] owed_tolerance`` (1%) of the water the
+link exchanged. Before, the shortfall was booked and left
 with the aquifer: on the Dowagiac study's calibration run, 548 million m3 over twelve years, 9.7% of what was due. The
 limit works from each day's own stages, and its search starts where yesterday's ended (``[exchange]
 limit_warm_start``, on by default): each channel's stages are first lowered by yesterday's depth, so a reach that was
@@ -375,8 +376,8 @@ def stage_entries(mf6: Modflow6, package: str, cmap: ChannelMap, channel: str, c
     return share
 
 
-OWED_TOLERANCE = 0.01  # [exchange] owed_tolerance: what the channels may owe the aquifer at a run's end, a share of
-#                        the run's losses from them (Basin.check_link)
+OWED_TOLERANCE = 0.01  # [exchange] owed_tolerance: what the channels may owe the aquifer at a run's end beyond each
+#                        one's largest day's loss, a share of the water the link exchanged (Basin.check_link)
 
 STAGE_TOLERANCE_M = 1e-3  # the supply limit's stages agree with the heads when no stage moves more than this
 

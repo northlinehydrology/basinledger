@@ -1380,9 +1380,14 @@ Rules, each to be built and tested:
    about twice the cost of every day, and each model's state restored daily; the carry costs nothing and moves water
    by a day, as the lag already does. On the run's last day `Basin.check_link` holds the link over the whole run:
    MODFLOW 6's exchange with the coupled channels = what SWAT+ applied + what is in transit (to 1 m3 plus SWAT+'s
-   rounding), and what the channels still owe at the end no more than `[exchange] owed_tolerance` (default 1%) of
-   their losses. A run that fails raises `LinkNotClosed`, naming the channels that owe most; the command line writes
-   the outputs first. `summary.json` reports it as `exchange_link`. A daily shortfall is now booked again each day
+   rounding), and no debt piles up: what the channels still owe at the end beyond each one's largest day's loss no
+   more than `[exchange] owed_tolerance` (default 1%) of the water the link exchanged. A channel that lost on its last
+   day of flow and has been dry since owes that day's loss, which the next flow pays: the lag's own transit, however
+   short the run (on the 15-day references it is up to 40% of the exchange). With the supply limit (or SFR) a
+   channel's next loss is cut by what it owes, so its debt can't pass that (the synthetic two-way example, three
+   years: never by more than 0.73 m3); without it, a reach that loses more than it carries piles one up (24.5 m3
+   beyond, on 33 days). A run that fails raises `LinkNotClosed`, naming the channels that owe most beyond a day; the
+   command line writes the outputs first. `summary.json` reports it as `exchange_link`. A daily shortfall is now booked again each day
    its debt is carried, so the sum of `exchange:<c>:shortfall` over a run is no longer the water lost: the owed at
    the end and the link's residual are.
 5. **Seepage reaches the streams (built Nov 6, 2026).** Drains (seepage at land surface) are coupled to channels

@@ -45,7 +45,8 @@ not the basin.
 - accounts that must stay zero: SWAT+'s aquifer outflow in two-way mode;
 - over the run, on its last day (`Basin.check_link`, `tests/test_link_check.py`): the stream exchange's link, MODFLOW
   6's exchange with the coupled channels = what SWAT+ applied + what is in transit, and what the channels still owe
-  the aquifer no more than `[exchange] owed_tolerance` (1%) of their losses; a run that fails raises `LinkNotClosed`;
+  the aquifer beyond each one's largest day's loss no more than `[exchange] owed_tolerance` (1%) of the water the
+  link exchanged; a run that fails raises `LinkNotClosed`;
 - MODFLOW 6's closure against the day's gross flow, to 1e-6 (`groundwater:closure_share`);
 - with transport, each species' mass: recharge's as sent and received, each coupled channel's losses as sent and
   received, and the closure against the day's gross mass flow, to 1e-6 (`transport:<species>:closure_share`);
