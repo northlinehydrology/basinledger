@@ -39,9 +39,13 @@ not the basin.
 
 - every ledger pair (sent = received), each day, to its tolerance: recharge (and, HRU by HRU, the percolation sent
   against SWAT+'s own aquifer recharge); routes (requested = delivered +
-  shortfall); the exchange (due = applied + shortfall); each user's balance (withdrawal + gain = consumption +
+  shortfall); the exchange (due = applied + shortfall, the shortfall owed and carried into the next day's due);
+  each user's balance (withdrawal + gain = consumption +
   return + storage change); the utility chain;
 - accounts that must stay zero: SWAT+'s aquifer outflow in two-way mode;
+- over the run, on its last day (`Basin.check_link`, `tests/test_link_check.py`): the stream exchange's link, MODFLOW
+  6's exchange with the coupled channels = what SWAT+ applied + what is in transit, and what the channels still owe
+  the aquifer no more than `[exchange] owed_tolerance` (1%) of their losses; a run that fails raises `LinkNotClosed`;
 - MODFLOW 6's closure against the day's gross flow, to 1e-6 (`groundwater:closure_share`);
 - with transport, each species' mass: recharge's as sent and received, each coupled channel's losses as sent and
   received, and the closure against the day's gross mass flow, to 1e-6 (`transport:<species>:closure_share`);
