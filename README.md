@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.33.0).** Built and tested:
+**Status: early (0.34.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -43,9 +43,12 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 - feedback rules: curtailment, dry mode, drawdown limit, and dry mode or a cap above a reach temperature;
 - SWAT+ recharge into MODFLOW 6 (one-way), per aquifer or HRU by HRU (each HRU's percolation on the cells under its
   ground, from swatplus-bmi 0.6.0), optionally through a delay between the soil and the water table (a linear store
-  per cell, tau in days by cell or zone, calibratable; `[recharge.delay]`, off unless set), and the two-way stream-aquifer exchange through MODFLOW 6's river, drain or
+  per cell, tau in days by cell or zone, calibratable; `[recharge.delay]`, off unless set) or MODFLOW 6's unsaturated zone (UZF)
+  on the cells a study chooses, the delay on the rest, with the percolation's mass through UZT (`[recharge.uzf]`),
+  and the two-way stream-aquifer exchange through MODFLOW 6's river, drain or
   streamflow routing (SFR) packages, with SFR's reaches built from SWAT+'s channel lines, and lakes at a fixed stage
-  coupled through their outlet channels; a floor under a river stage set from SWAT+'s depth, cell by cell from a
+  coupled through their outlet channels; a loss SWAT+ couldn't supply the next day owed and carried to the
+  channel's next days, and the link held to close over the run (`Basin.check_link`); a floor under a river stage set from SWAT+'s depth, cell by cell from a
   column of the rivers' map (`[rivers] stage_floor`), for main stems whose bottom sits below the surveyed surface;
 - MODFLOW 6 on a structured grid (DIS) or a vertex grid (DISV, such as a quadtree refined around a site): maps, wells,
   head outputs and rules name cells as `layer, row, col` or `layer, icell2d`; every solve checked for non-finite
@@ -167,7 +170,8 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   network's energy balance, each plant's fuel and heat and each user's electricity close every day and tie to the
   water each plant takes, evaporates and returns; fuel and CO2 by carrier and by generator; restarts to the byte;
 - any of these models alone or with the others, the surface model optional (`[run] start` and `days` give the
-  run's clock without one): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone (their weather
+  run's clock without one; `[run] utc_offset` states its days against UTC, and NextGen's hours and SWAT+'s days made
+  hourly are put on it): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone (their weather
   from a `[forcing]` place). A study can be
   built piece by piece, each stage a run that works, and a one-way link leaves the model upstream of it unchanged
   ([docs/components-and-links.md](docs/components-and-links.md));
@@ -508,7 +512,7 @@ and returns that share the next day. See [docs/design.md](docs/design.md#water-u
 | Irrigation from streams | SWAT+'s own irrigation from its channel: what the channel gave = what the HRU took = what reached the field + the loss, every day; the whole-basin balance's channels close with it |
 | Utility chain | production = delivery + losses = the sum of its sources; sewer = plant outfall |
 | Rules | act on exactly the days after the trigger; a curtailed user takes nothing; dry mode uses less water and more electricity |
-| Two-way exchange | SWAT+'s aquifer returns nothing and stores exactly its recharge; each day's river exchange reaches SWAT+ the next day, whole |
+| Two-way exchange | SWAT+'s aquifer returns nothing and stores exactly its recharge; each day's river exchange reaches SWAT+ the next day, whole; a loss SWAT+ couldn't supply is owed, carried and paid, and the link closes over the run; a debt piling up fails the run |
 | SFR from channel lines | reaches in order downstream with the line's length kept, on structured and vertex grids; chained within each channel; the package the exchange takes; a streambed rising downstream, a flat one and other units refused |
 | Checked before a run | a good example has no problems; several mistakes are each listed, and what depends on them isn't; a run still stops at the first; a run's start-up hooks (prepare, parameters, wrapper, heads) are checked with it |
 | Lakes at a fixed stage | the lake gains and loses; MODFLOW 6's lake term is the ledger's every day and reaches SWAT+ the next day in its outlet channel's exchange; the whole basin closes; no more taken than the channel has, with RIV and with SFR; refusals at start-up; a lake that exchanges nothing leaves the plain run bit for bit; restarts bit for bit |

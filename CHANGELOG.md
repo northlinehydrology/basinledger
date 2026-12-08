@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.34.0 (2026-12-08)
 
 - **A losing reach's loss SWAT+ couldn't supply is owed, not left with the aquifer** (asked Dec 8, 2026, from the
   Dowagiac study's structure gates; docs/design.md, rule 4). MODFLOW 6 takes a channel's loss today, limited to

@@ -7,14 +7,18 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 5, 2026, release 0.33.0). Built and tested on synthetic examples:
+Status (Dec 8, 2026, release 0.34.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
 - feedback rules;
 - the one-way and two-way SWAT+–MODFLOW 6 couplings, conserving water across every link (Conservation across links):
   recharge on each aquifer's own area, water from outside as its own account, the exchange limited by what a channel
-  carries, drains' seepage to the streams, and the coupling's settings checked at start-up;
+  carries, a loss it couldn't supply owed and carried and the link checked over the run, drains' seepage to the
+  streams, and the coupling's settings checked at start-up;
+- recharge through MODFLOW 6's unsaturated zone (UZF) on the cells a study chooses, the delay's store on the rest,
+  and the percolation's mass through UZT and the delay's mass store (The unsaturated zone through MODFLOW 6's UZF;
+  Mass through the unsaturated zone);
 - recharge HRU by HRU, each HRU's percolation on the cells under its ground and held to SWAT+'s own aquifer recharge;
 - groundwater up into the soil where the water table rises into it, by a drain at the profile's bottom or SWAT+
   gwflow's rule (swatplus-bmi 0.7.0; the drain chosen), and its recirculation, gross and net recharge (Recirculation);
@@ -71,7 +75,8 @@ Status (Dec 5, 2026, release 0.33.0). Built and tested on synthetic examples:
 - placing water users from a table on whatever models the run has, a footprint's land as a SWMM site, and a capture
   map (Placing water users); a block of a finished run for the cutaway (A block of a run for the cutaway);
 - any model alone or with others: the surface model optional, a run giving its own clock, MODFLOW 6 at its own stress
-  periods under daily SWAT+, and the run's one hourly forcing by place (docs/components-and-links.md, rounds A, C, D).
+  periods under daily SWAT+, the run's one hourly forcing by place, and the run's clock stated against UTC
+  (docs/components-and-links.md, rounds A, C, D, The run's clock).
 
 The first real example is built too: Plaster Creek, Michigan, on a calibrated NextGen model replayed day by day. A
 study's coupled SWAT+ and MODFLOW 6 model, kept in its own repository, runs every function (testing.md, tier 5).
@@ -4268,7 +4273,7 @@ budget has the strip's ET as its own term (`riparian_et`), the ledger's, and clo
 Not tested here: a one-cell grid's `[budget] areas` fails (the grid has no connections). That was there before this
 build, and the area test runs on the 10 x 10 aquifer instead.
 
-## The unsaturated zone through MODFLOW 6's UZF (asked Dec 6, 2026, for the Dowagiac study; built Dec 6, not released)
+## The unsaturated zone through MODFLOW 6's UZF (asked Dec 6, 2026, for the Dowagiac study; built Dec 6, released in 0.34.0)
 
 ### Why
 
@@ -4416,7 +4421,7 @@ equal to its start plus its storage changes, and the water arriving months after
 
 Built next, in "Mass through the unsaturated zone: UZT, and the delay's store" below.
 
-## Mass through the unsaturated zone: UZT, and the delay's store (asked Dec 7, 2026, for the Dowagiac study; built Dec 7, not released)
+## Mass through the unsaturated zone: UZT, and the delay's store (asked Dec 7, 2026, for the Dowagiac study; built Dec 7, released in 0.34.0)
 
 ### Why
 
