@@ -113,28 +113,44 @@ def test_shortfalls_are_reported_not_hidden(two_way):
     np.testing.assert_allclose(due, applied + short, rtol=1e-6, atol=1e-6)
 
 
-def test_a_run_that_ends_owing_too_much_fails(two_way, tmp_path):
-    """A run whose channels owe the aquifer more at its end than [exchange] owed_tolerance of their losses raises
-    LinkNotClosed on its last day, and its outputs can still be written, the figures in summary.json."""
+def test_a_debt_piling_up_fails_the_run(two_way, tmp_path):
+    """Without the supply limit a losing reach takes more than its channel carries day after day, and its debt piles
+    up beyond its largest day's loss: a run that ends so raises LinkNotClosed on its last day, and its outputs can
+    still be written, the figures in summary.json. With the limit, a run that ends owing passes: what it owes is the
+    lag's own transit."""
     import json
 
     from basinledger.ledger import LinkNotClosed
+
+    def run(name, days, **ex):
+        cfg = C.load(ROOT / "examples" / "synthetic" / "two_way.toml")
+        cfg.run_folder = RUNS
+        cfg.exchange = dict(cfg.exchange, owed_tolerance=0.0, **ex)
+        return Basin(cfg, run=name, days=days)
+
     owed = two_way["table"]["exchange:cha01:owed"]
-    d = int(np.flatnonzero(owed > 2.0)[0])  # the first day the channel owes more than the check's 1 m3 floor
-    cfg = C.load(ROOT / "examples" / "synthetic" / "two_way.toml")
-    cfg.run_folder = RUNS
-    cfg.exchange = dict(cfg.exchange, owed_tolerance=0.0)
-    b = Basin(cfg, run="two-way-owed", days=d + 1)
+    d = int(np.flatnonzero(owed > 2.0)[0])  # with the limit, a day owing more than the check's 1 m3 floor
+    b = run("two-way-owed-transit", d + 1)
     try:
-        b.run(d)  # not yet the last day: no check
-        with pytest.raises(LinkNotClosed, match="owe the aquifer"):
+        b.run()
+        r = b.link_report()
+    finally:
+        b.finalize()
+    assert r["owed_m3"] == pytest.approx(owed[d], rel=1e-9) and r["owed_beyond_a_day_m3"] <= 1.0
+
+    b = run("two-way-owed-piled", 18, limit=False)  # its debt beyond a day first passes 1 m3 on day 17
+    try:
+        b.run(17)  # not yet the last day: no check
+        with pytest.raises(LinkNotClosed, match="beyond each one's largest day's loss"):
             b.run()
+        t = b.ledger.table()
+        x, o = t["exchange:cha01:to_stream"], t["exchange:cha01:owed"]
+        assert o[-1] - np.clip(-x, 0, None).max() > 1.0
         summary = json.loads((b.write_outputs(tmp_path) / "summary.json").read_text())
     finally:
         b.finalize()
     r = summary["exchange_link"]
-    assert r["owed_m3"] == pytest.approx(owed[d], rel=1e-9)
-    assert abs(r["residual_m3"]) < 1e-3 and r["owing"] == {"cha01": pytest.approx(owed[d], rel=1e-9)}
+    assert r["owed_beyond_a_day_m3"] > 1.0 and abs(r["residual_m3"]) < 1e-3 and "cha01" in r["owing"]
 
 
 @pytest.mark.parametrize("tol", [-0.1, "1%", True])

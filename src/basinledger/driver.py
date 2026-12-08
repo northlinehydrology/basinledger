@@ -3940,42 +3940,47 @@ class Basin:
         """The stream exchange's link over the run so far, m3: what MODFLOW 6 exchanged with the coupled channels
         (``to_stream``, positive to the streams), what SWAT+ applied, what is in transit (tomorrow's due: today's
         exchange, less what the channels owe), the residual of to_stream = applied + in transit (zero to rounding
-        when the link conserves), the water exchanged either way (each channel's day, gains and losses alike), the
+        when the link conserves), the water exchanged either way (each channel's days, gains and losses alike), the
         losses MODFLOW 6 took from the channels, and what the channels owe the aquifer now (the loss SWAT+ couldn't
-        supply on the last day, due the next), as a share of the water exchanged and of the losses. None without an
-        exchange."""
+        supply on the last day, due the next). Of what is owed, a channel's largest day's loss is the lag's own
+        transit (a reach that lost on its last day of flow and has been dry since); the rest, ``owed_beyond_a_day``,
+        is a debt piling up. ``owing``: the channels owing most beyond a day, then most. None without an exchange."""
         if getattr(self, "exchange", None) is None or not getattr(self, "due", None):
             return None
         t = self.ledger.table()
-        x = np.array([np.nansum(t.get(f"exchange:{c}:to_stream", 0.0)) for c in self.due])
-        losses = float(sum(np.nansum(np.clip(-t[f"exchange:{c}:to_stream"], 0.0, None))
-                           for c in self.due if f"exchange:{c}:to_stream" in t))
-        exchanged = float(sum(np.nansum(np.abs(t[f"exchange:{c}:to_stream"]))
-                              for c in self.due if f"exchange:{c}:to_stream" in t))
-        applied = float(sum(np.nansum(t.get(f"exchange:{c}:applied", 0.0)) for c in self.due))
-        owed_now = {c: float(t[f"exchange:{c}:owed"][-1]) for c in self.due
-                    if f"exchange:{c}:owed" in t and len(t[f"exchange:{c}:owed"])}
+        zero = np.zeros(1)
+        x = {c: np.nan_to_num(t.get(f"exchange:{c}:to_stream", zero)) for c in self.due}
+        owed_now = {c: float(np.nan_to_num(t[f"exchange:{c}:owed"][-1])) if len(t.get(f"exchange:{c}:owed", [])) else 0.0
+                    for c in self.due}
+        day_loss = {c: float(np.max(np.clip(-v, 0.0, None), initial=0.0)) for c, v in x.items()}
+        beyond = {c: max(owed_now[c] - day_loss[c], 0.0) for c in self.due}
         owed_series = sum(np.nan_to_num(t[f"exchange:{c}:owed"]) for c in self.due if f"exchange:{c}:owed" in t)
+        to_stream = float(sum(v.sum() for v in x.values()))
+        exchanged = float(sum(np.abs(v).sum() for v in x.values()))
+        losses = float(sum(np.clip(-v, 0.0, None).sum() for v in x.values()))
+        applied = float(sum(np.nansum(t.get(f"exchange:{c}:applied", zero)) for c in self.due))
         in_transit = float(sum(self.due.values()))
-        owed = float(sum(owed_now.values()))
+        owed, piled = float(sum(owed_now.values())), float(sum(beyond.values()))
         tol = float(self.cfg.exchange.get("owed_tolerance", OWED_TOLERANCE))
+        owing = sorted((c for c in self.due if owed_now[c] > 0), key=lambda c: (-beyond[c], -owed_now[c]))[:10]
         return {
-            "to_stream_m3": float(x.sum()), "applied_m3": applied, "in_transit_m3": in_transit,
-            "residual_m3": float(x.sum()) - applied - in_transit,
-            "exchanged_m3": exchanged, "losses_m3": losses, "owed_m3": owed,
-            "owed_share": owed / exchanged if exchanged > 0 else 0.0,
-            "owed_share_of_losses": owed / losses if losses > 0 else 0.0,
+            "to_stream_m3": to_stream, "applied_m3": applied, "in_transit_m3": in_transit,
+            "residual_m3": to_stream - applied - in_transit,
+            "exchanged_m3": exchanged, "losses_m3": losses,
+            "owed_m3": owed, "owed_beyond_a_day_m3": piled,
+            "owed_beyond_a_day_share": piled / exchanged if exchanged > 0 else 0.0,
             "owed_max_m3": float(np.max(owed_series)) if np.ndim(owed_series) and len(owed_series) else 0.0,
             "owed_tolerance": tol,
-            "owing": dict(sorted(((c, v) for c, v in owed_now.items() if v > 0), key=lambda kv: -kv[1])[:10]),
+            "owing": {c: {"owed_m3": owed_now[c], "largest_day_loss_m3": day_loss[c]} for c in owing},
         }
 
     def check_link(self):
         """The stream exchange conserves water over the run: every m3 MODFLOW 6 took from a channel was supplied by
-        SWAT+ or is still owed, and what is owed at the end is no more than ``[exchange] owed_tolerance`` (a share of
-        the water the link exchanged over the run, gains and losses, default 1%). Raises ``LinkNotClosed`` with the
-        figures otherwise. What is owed at the end is water in transit, as the last day's exchange is; the tolerance
-        catches a debt that piles up (a reach whose limit is off, say), not a short run that ends on a dry day."""
+        SWAT+ or is still owed (MODFLOW 6's exchange = SWAT+'s applied + in transit, to 1 m3 plus SWAT+'s rounding),
+        and no debt piles up: what the channels owe at the end beyond each one's largest day's loss (the lag's own
+        transit) is no more than ``[exchange] owed_tolerance`` (default 1%) of the water the link exchanged over the
+        run. With the supply limit (or SFR) a channel's next loss is cut by what it owes, so a debt can't pile up;
+        without it, a reach that loses more than it carries day after day does. Raises ``LinkNotClosed`` otherwise."""
         r = self.link_report()
         if r is None:
             return
@@ -3985,12 +3990,14 @@ class Basin:
             bad.append(f"MODFLOW 6 exchanged {r['to_stream_m3']:.6g} m3 with the coupled channels, SWAT+ applied "
                        f"{r['applied_m3']:.6g} and {r['in_transit_m3']:.6g} is in transit: {r['residual_m3']:.6g} m3 "
                        "no model accounts for")
-        if r["owed_m3"] > 1.0 + r["owed_tolerance"] * r["exchanged_m3"]:
-            top = ", ".join(f"{c} {v:.4g}" for c, v in list(r["owing"].items())[:5])
+        if r["owed_beyond_a_day_m3"] > 1.0 + r["owed_tolerance"] * r["exchanged_m3"]:
+            top = ", ".join(f"{c} {v['owed_m3']:.4g} (largest day's loss {v['largest_day_loss_m3']:.4g})"
+                            for c, v in list(r["owing"].items())[:5])
             bad.append(f"the channels owe the aquifer {r['owed_m3']:.6g} m3 at the run's end, "
-                       f"{100 * r['owed_share']:.3g}% of the {r['exchanged_m3']:.6g} m3 the link exchanged "
-                       f"({r['losses_m3']:.6g} m3 of it losses), above [exchange] owed_tolerance "
-                       f"({r['owed_tolerance']:g}): water the aquifer kept that no channel gave (most: {top})")
+                       f"{r['owed_beyond_a_day_m3']:.6g} m3 of it beyond each one's largest day's loss: "
+                       f"{100 * r['owed_beyond_a_day_share']:.3g}% of the {r['exchanged_m3']:.6g} m3 the link "
+                       f"exchanged, above [exchange] owed_tolerance ({r['owed_tolerance']:g}); water the aquifer "
+                       f"kept that no channel gave (most: {top})")
         if bad:
             raise LinkNotClosed("the stream exchange's link doesn't close over the run: " + "; ".join(bad))
 

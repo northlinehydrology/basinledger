@@ -78,18 +78,31 @@ def test_a_shortfall_kept_by_the_aquifer_fails():
         _Run(L, {"c": due}).check_link()
 
 
-def test_owing_too_much_at_the_end_fails():
-    """A run that ends owing more than owed_tolerance of its losses fails, naming the channels; a looser tolerance,
-    set in the study's TOML where everyone sees it, lets it pass."""
+def test_a_debt_piling_up_fails():
+    """A channel that loses more than it carries day after day (no supply limit) piles up a debt beyond its largest
+    day's loss; a run that ends so, beyond owed_tolerance of what the link exchanged, fails naming the channel. A
+    looser tolerance, set in the study's TOML where everyone sees it, lets it pass."""
     x = np.array([-50.0, -50.0, -50.0])
     flow = np.array([10.0, 10.0, 10.0])
     L, due = _carried(x, flow)
     r = _Run(L, {"c": due}).link_report()
     assert r["owed_m3"] == pytest.approx(80.0)  # day 2: 40 owed from day 1 plus 50 due, 10 of it supplied
-    assert r["owing"] == {"c": pytest.approx(80.0)}
-    with pytest.raises(LinkNotClosed, match=r"owe the aquifer 80 m3.*most: c 80"):
+    assert r["owed_beyond_a_day_m3"] == pytest.approx(30.0)  # beyond its largest day's loss, 50
+    assert r["owing"] == {"c": {"owed_m3": pytest.approx(80.0), "largest_day_loss_m3": 50.0}}
+    with pytest.raises(LinkNotClosed, match=r"owe the aquifer 80 m3.*30 m3 of it beyond.*most: c 80"):
         _Run(L, {"c": due}).check_link()
-    _Run(L, {"c": due}, owed_tolerance=0.6).check_link()
+    _Run(L, {"c": due}, owed_tolerance=0.2).check_link()
+
+
+def test_owing_the_last_days_loss_is_transit():
+    """A channel that lost on its last day of flow and has been dry since owes that day's loss at the run's end: the
+    lag's own transit, which the next flow pays, so the run passes however short it is."""
+    x = np.array([-0.1, -30.0, -0.1, -0.1])
+    flow = np.array([0.0, 40.0, 0.0, 0.0])
+    L, due = _carried(x, flow)
+    r = _Run(L, {"c": due}).link_report()
+    assert r["owed_m3"] == pytest.approx(30.1) and r["owed_beyond_a_day_m3"] == pytest.approx(0.1)
+    _Run(L, {"c": due}, owed_tolerance=0.0).check_link()
 
 
 def test_no_exchange_no_check():
