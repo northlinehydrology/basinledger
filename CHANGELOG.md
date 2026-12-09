@@ -20,6 +20,19 @@
   swatplus-bmi installed by hand) a run warns at start-up, naming them, and keeps no channel books. Found by the Rappahannock study: water its channels
   took in that no link sent, which is SWAT+'s rain on the channels, added after the inflow it reports.
 
+- **A site's own aquifers beside MODFLOW 6** (`[[sites]] aquifer_leakance`; docs/design.md, "A site's own aquifers";
+  asked Dec 9, 2026, for the Little River study). A SWMM site may keep its aquifers ([GROUNDWATER]) as the shallow
+  zone over MODFLOW 6, as SWAT+'s soil sits over it, instead of handing MODFLOW 6 all its infiltration. Each day each
+  subcatchment's aquifer is given MODFLOW 6's water table under it (on its recharge map's cells). SWMM computes the
+  exchange as leakance x (its water table - that head) at every runoff step, both ways, through epaswmm-bmi 0.4.0's
+  aquifer inputs. What it booked goes to the cells as the site's recharge, negative where water came up. The site's
+  balance takes the aquifers in (`aquifer_evaporation`, `deep_percolation`, `aquifer_storage_change`,
+  `between_aquifer_and_drainage`, `aquifer_residual`). RIV, DRN and GHB cells under a site's aquifers are refused, and
+  a restart replays the heads to the byte. Linux and macOS only, as epaswmm-bmi's aquifer hooks are: on Windows a site
+  with aquifers is refused at start-up, and the tests skip.
+- **An outfall onto MODFLOW 6's recharge** (`outfalls = {RX01 = "recharge"}`). Its water goes to the cells the site's
+  recharge map gives it, with the site's recharge: a creek bed's losses on a losing reach, as a rated outlet to its
+  own outfall.
 - **A warm start with new parameters** (`Basin(..., restart=folder, restart_parameters="own")`, `--restart-parameters
   own`; docs/design.md, A warm start with new parameters). A restart with SWAT+'s parameters this run's own, through
   swatplus-bmi's `load_state(path, parameters="own")` (its PR 22, in 0.20.0); everything else carried on as in a

@@ -124,7 +124,7 @@ gis = [
 [package.metadata]
 requires-dist = [
     { name = "bmipy", specifier = ">=2.0" },
-    { name = "epaswmm-bmi", marker = "extra == 'swmm'", specifier = ">=0.3" },
+    { name = "epaswmm-bmi", marker = "extra == 'swmm'", specifier = ">=0.4" },
     { name = "flopy", specifier = ">=3.9" },
     { name = "modflowapi", specifier = ">=0.2" },
     { name = "netcdf4", marker = "extra == 'nextgen'", specifier = ">=1.6,<1.7.5" },
@@ -141,7 +141,7 @@ provides-extras = ["users", "nextgen", "gis", "swmm", "grid"]
 [package.metadata.requires-dev]
 dev = [
     { name = "bmi-tester", specifier = ">=0.5.10" },
-    { name = "epaswmm-bmi", specifier = ">=0.3" },
+    { name = "epaswmm-bmi", specifier = ">=0.4" },
     { name = "netcdf4", specifier = ">=1.6,<1.7.5" },
     { name = "pyproj", specifier = ">=3.6" },
     { name = "pypsa-bmi", specifier = ">=0.1.2" },
@@ -740,7 +740,7 @@ wheels = [
 
 [[package]]
 name = "epaswmm-bmi"
-version = "0.3.0"
+version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bmipy" },
@@ -748,9 +748,9 @@ dependencies = [
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "swmm-toolkit" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b8/e6/d08b7984f8a2b90e274d82e770db7aede8170b1d7e86ec5c57bfd64e29a7/epaswmm_bmi-0.3.0.tar.gz", hash = "sha256:b05ed6c1f140cf65fdb2a052f4ff7faf733375dff43852ef744ab78485a766d8", size = 262427, upload-time = "2026-12-03T14:35:39.926Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3b/4d/98f9e6fae4219580171e3262ba008e075cb68a54141105c58a95b319a929/epaswmm_bmi-0.4.0.tar.gz", hash = "sha256:b8ad500c37b28875587043b75037882d6f8cb5856c0db6eec6abd8688274a68d", size = 271612, upload-time = "2026-12-09T15:01:41.705Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3a/05/b1997b2c58f9ec8934a2a21c087e39a72fc23821814583ab768c0f01e521/epaswmm_bmi-0.3.0-py3-none-any.whl", hash = "sha256:3290727b493bcf112c658c5e3466231ee456b7c322a206e80e50c3621ac8c6cb", size = 29734, upload-time = "2026-12-03T14:35:38.588Z" },
+    { url = "https://files.pythonhosted.org/packages/ae/e8/6c9b232a56a2eb75e857d51041fe607d66d2190af1db3498538147cc036e/epaswmm_bmi-0.4.0-py3-none-any.whl", hash = "sha256:88f1c0a6b448966d398be44ff164a3b508d30ea50ec6da2b49d78dfcb13dbeaa", size = 35692, upload-time = "2026-12-09T15:01:40.439Z" },
 ]
 
 [[package]]
