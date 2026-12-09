@@ -273,6 +273,10 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     bed_thickness = 1.0                 # m [A]: stage = RBOT + bed thickness + the day's depth
     # stage_floor = "surface"           # optional: a column of the map, each cell's floor under the day's stage (m;
                                         #   blank for none): stage = max(floor, RBOT + bed thickness + depth)
+    # exchange_in_stage = "yesterday"   # or "today" (SWAT+, the exchange's own RIV package): the depth in the stage
+                                        #   with today's exchange in it, not yesterday's (coupling/exchange.py,
+                                        #   depth_today), solved with the heads inside MODFLOW 6's day
+    # rating_exponent = 0.6             #   [A] with "today": depth ~ flow^b through SWAT+'s own depth and flow
 
     [[utilities]]                       # optional: a water system (see chain.py)
     name = "city"
