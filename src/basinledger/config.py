@@ -141,6 +141,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   unmet demand SWAT+'s HRUs left, max(0, PET - ET). Needs SWAT+, MODFLOW 6
                                         #   and [recharge] source = "hru"; with [groundwater_to_soil] too. One model;
                                         #   not with transport, salt or a replay record (yet)
+    # leaf_on = [0, 0, 0, 0.5, 1, 1, 1, 1, 1, 1, 0.5, 0]  # optional: twelve monthly factors, 0 to 1, January
+                                        #   first, on the day's rate (a dormant HRU's unmet demand isn't the trees');
+                                        #   unset, 1 every month
 
     [kettles]                           # optional: closed depressions whose inflow recharges MODFLOW 6 under them
     depressions = "kettles.csv"         #   (coupling/kettles.py): channel (the SWAT+ channel a depression's
@@ -955,7 +958,7 @@ class ExampleConfig:
     replay_mantissa_bits: int | None = None  # float32's mantissa rounded to these bits (replay.Precision)
     replay_specific_discharge: bool = True  # recorded, for dispersion
     budget_areas: list = field(default_factory=list)  # [budget] areas: files of areas, a budget for each (budget.py)
-    riparian_et: dict | None = None  # [riparian_et]: cells (a path), width_m, extinction_depth, package (riparian.py)
+    riparian_et: dict | None = None  # [riparian_et]: cells (a path), width_m, extinction_depth, package, leaf_on (riparian.py)
     kettles: dict | None = None  # [kettles]: depressions, map (paths), share by class (coupling/kettles.py)
     grid: dict | None = None  # [grid]: network, basin_buses, without_water (grid.py)
 

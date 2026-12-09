@@ -435,6 +435,7 @@ areas = "areas.csv"            #   area, channel (SWAT+'s channels and reservoir
 cells = "riparian.csv"         #   layer, row, col (or layer, icell2d), surface_m (the stream bed's top), length_m
 width_m = 30.0                 #   the strip a side: its share 2 x width_m x length_m / cell area, held to HRU ground
 extinction_depth = 3.0         #   m below the bed; the rate each day the share x max(0, PET - ET) of SWAT+'s HRUs
+# leaf_on = [0, 0, 0, 0.5, 1, 1, 1, 1, 1, 1, 0.5, 0]   # optional: twelve monthly factors, 0 to 1, on that rate
 
 [kettles]                      # optional: closed depressions whose inflow recharges MODFLOW 6 under them
 depressions = "kettles.csv"    #   channel (the SWAT+ channel the depression's catchment ends in), class, floor_m

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `[riparian_et] leaf_on` (docs/design.md, "Leaf on"; added Dec 7, 2026, for the Rappahannock study): twelve monthly
+  factors, 0 to 1, January first, on the strip's daily rate, since a dormant HRU's unmet demand (PET - ET) is largest
+  in winter, when riparian trees are bare (the Rappahannock's drain-cell test took 68% of its water November-April).
+  Unset, every factor is 1 and a run is unchanged. `summary.json`'s `riparian_et` block gives the factors.
+
 - **A warm start with new parameters** (`Basin(..., restart=folder, restart_parameters="own")`, `--restart-parameters
   own`; docs/design.md, A warm start with new parameters). A restart with SWAT+'s parameters this run's own, through
   swatplus-bmi's `load_state(path, parameters="own")` (its PR 22, in 0.20.0); everything else carried on as in a

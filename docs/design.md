@@ -4540,6 +4540,7 @@ cells = "riparian.csv"     # the stream cells: the cell (layer, row, col | layer
 width_m = 30.0             # the strip's width on each side of the stream, m [A]
 extinction_depth = 3.0     # m below the surface, where the strip's ET stops [A]
 # package = "riparian"     # the EVT package Basin Ledger adds to the run's copy (default "riparian")
+# leaf_on = [0, 0, 0, 0.5, 1, 1, 1, 1, 1, 1, 0.5, 0]   # twelve monthly factors on the day's rate, January first
 ```
 
 - `surface_m`: the stream bed's top in the cell, m. The study gives it, as its riparian test does (the RIV bottom
@@ -4644,7 +4645,25 @@ gaps in the interface:
 1. **The width is calibrated.** It is one number for the basin. A calibration parameter for it is the next step
    (a `riparian_et` parameter on `width_m`), not part of this build.
 2. **The demand is PET - ET as SWAT+ computes it** (above). Another demand, such as reference ET by month as in the
-   study's test, would be a setting to add.
+   study's test, would be a setting to add. `leaf_on` (below) shapes it by month.
+
+### Leaf on (added Dec 7, 2026, for the Rappahannock study)
+
+**Why.** A dormant HRU leaves most of PET unmet because its plants aren't growing, not because it is short of water,
+so `PET - ET` alone is largest in winter: the Rappahannock's drain-cell test took 68% of the strip's water November
+to April, when riparian trees are bare.
+
+**The setting.** `leaf_on`, optional: twelve numbers, January first, each 0 to 1. The day's rate is the strip's
+share times each cell's unmet demand times its month's factor. Without it every factor is 1, and the run is as
+before. Checked on read (twelve numbers, each 0 to 1) and again by the link.
+
+**What it changes.** Only the rate set on the package, so `riparian_et:demand` (the most EVT may take) is scaled with
+it and the take is still held to it; the ledger's terms and checks are the same. `summary.json`'s `riparian_et`
+block gives the factors (`null` without them). The month is the model day's, from the run's start and its day count,
+so a restart takes the right month.
+
+**Tests.** A stand-in link's rate at factor 0, 0.5 and 1 against its rate without `leaf_on`, and refused without the
+day's month; the link and the config refuse eleven factors, one above 1 and one below 0, and the config a string.
 
 ### As built (Nov 29, 2026)
 
@@ -4653,7 +4672,7 @@ gaps in the interface:
 The package's flow is in the ledger as planned. The surface and the extinction depth are set in memory each day with
 the rate, in the model's units, so a model not in metres takes them right too.
 
-### Tests (`tests/test_riparian.py`, 33 passing)
+### Tests (`tests/test_riparian.py`, 36 passing)
 
 Without models: the cells file in each grid form and what it refuses; the strip's share and its hold to the HRU
 ground; the demand from stand-in PET and ET (negative demand clipped, the ground weighting, the map's HRUs in another
