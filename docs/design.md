@@ -1037,6 +1037,83 @@ it; SWAT+ the same land before and less of it after, the water booked the HRU's 
 restarts saved six days before, on the day (the save's last day the one before) and four days after, every ledger
 column and series the unbroken run's to the byte.
 
+## A site's own aquifers (asked Dec 9, 2026, for the Little River study; built Dec 9)
+
+Andrew (Dec 9): "Aquifers should be from modflow ... so we can do two zones like swat+ and modflow." Little River's
+SWMM models of upper Brushy Creek sit on the Edwards outcrop. Their creeks gain from the Edwards in places and lose to
+it in others, and the Edwards' heads stand within a meter or two of the beds. So SWMM can't hand all its infiltration
+to MODFLOW 6 and lose its own groundwater flow to the creeks, as a site does (A nested site). It can't keep its own
+aquifers and ignore MODFLOW 6's heads either. Two zones, as SWAT+ and MODFLOW 6 already are: SWMM's aquifers are the
+shallow zone at the beds (soil, its ET and its lateral flow to the creek nodes), and MODFLOW 6 is the aquifer under
+them. They exchange through each SWMM aquifer's bottom, both ways.
+
+### The setting
+
+```toml
+[[sites]]
+name = "ih35"
+inp = "ih35.inp"                   # with [AQUIFERS] and [GROUNDWATER]
+recharge_map = "maps/ih35.csv"     # subcatchments (and storage units) -> cells
+aquifer_leakance = 1e-7            # s-1 [A]: the vertical conductance between SWMM's aquifers and MODFLOW 6's, per
+                                   #   m of head
+```
+
+Without `aquifer_leakance`, a site's SWMM aquifers beside MODFLOW 6 are refused (one owner per process).
+
+### Each day
+
+1. **Heads in.** Before SWMM's day, each subcatchment with an aquifer is given MODFLOW 6's water table under it, from
+   the start of the day: on its recharge map's cells, overlap-weighted. A cell's water table is its head where it is
+   wet; otherwise the head of the first wet cell below it in its column; otherwise the column's bottom [A].
+   MODFLOW 6 gives a dry cell HDRY, or with Newton a head at or below its bottom.
+2. **SWMM exchanges.** Through epaswmm-bmi (0.4.0, docs/swmm-notes.md there, Aquifers), each SWMM aquifer's deep
+   percolation becomes leakance x (its water table - that head), computed by SWMM at every runoff step. Within the
+   day it follows SWMM's own water table, and MODFLOW 6's head is held. Downward flux is capped at what the lower zone
+   holds. Upward flux tapers to nothing 0.15 m below the surface [A], where SWMM's thin upper zone makes water.
+3. **Water out.** The deep percolation SWMM booked under each subcatchment goes to that subcatchment's cells as the
+   site's recharge, negative where water came up, so MODFLOW 6 gives it. Subcatchments without an aquifer still
+   send their infiltration. The site's `recharge:made` pairs with `recharge:sent` and the recharge package's
+   `received`, as before. An upward flux can only happen where MODFLOW 6's head stands above SWMM's water table, so
+   its cells are wet and can give the water.
+4. **Rivers and drains.** A site's aquifers drain their ground to the site's own nodes, so MODFLOW 6 can't drain the
+   same ground too. RIV, DRN and GHB cells under a site's aquifers are refused once the packages' entries are read
+   (on the first day). The study takes them out of its model where the creeks are SWMM's.
+
+### The site's balance
+
+The aquifers are inside the site. `groundwater_inflow` (aquifers to nodes) leaves the site's inflows, `infiltration`
+is what fell on subcatchments without an aquifer, and five terms join the outflows:
+
+- `aquifer_evaporation`: upper and lower zone ET;
+- `deep_percolation`: signed, to MODFLOW 6;
+- `aquifer_storage_change`;
+- `between_aquifer_and_drainage`: SWMM's aquifer outflow, the mean of each runoff step's old and new flow, less what
+  routing received on its own clock;
+- `aquifer_residual`: SWMM's groundwater integration error, plus any infiltration on the aquifer subcatchments the
+  aquifers didn't book.
+
+On the synthetic campus over 30 days the residual stayed within 3e-6 of the aquifer's water each day: 0.09 m3 a day
+draining down, 0.2 to 0.45 m3 a day filling from below.
+
+### Restarts
+
+Each day's heads are kept with the site's other inputs. A save writes them beside its rain (`site_<name>.npz`,
+`aquifer_head`), and a restart replays them, so the restarted run's ledger is the unbroken run's, to the byte.
+
+### Not built
+
+The exchange is explicit at a day: SWMM takes MODFLOW 6's head from the day's start. With leakances that fill or
+drain SWMM's thin aquifers within a day, the exchange can overshoot. Leakance is one value per site; per-subcatchment
+values are not built yet.
+
+### Tests (`tests/test_site_aquifers.py`, 8)
+
+- config and refusals;
+- the exchange against the heads set, down and up;
+- coupled to MODFLOW 6 both ways, closing to round-off with MODFLOW 6's received recharge;
+- rivers under the aquifers refused;
+- a restart to the byte.
+
 ## Forcing: AORC
 
 All models use one weather source. Built now: a user can take its hourly weather from a NextGen run's own forcing

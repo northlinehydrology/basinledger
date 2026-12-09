@@ -1,0 +1,194 @@
+"""A site keeping its own SWMM aquifers beside MODFLOW 6 (coupling/swmm.py; docs/design.md, A site's own aquifers).
+
+The synthetic campus over the synthetic aquifer, no surface model (examples/synthetic/site_groundwater.toml), with an
+aquifer under its lawn. Each day the lawn's aquifer exchanges water with MODFLOW 6 as leakance x (its water table - the
+head under it), computed by SWMM; what SWMM booked goes to (or comes from) the lawn's cells through the site's recharge.
+The ledger stops any day a pair differs; the tests check the exchange from both models' sides, both ways, and that
+a restart replays the heads it was given.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import warnings
+
+import numpy as np
+import pytest
+
+pytest.importorskip("epaswmm_bmi")
+eb = pytest.importorskip("epaswmm_bmi")
+if not hasattr(eb, "INPUT_LEAKANCE"):
+    pytest.skip("epaswmm-bmi without SWMM's aquifers", allow_module_level=True)
+
+from basinledger import config as C  # noqa: E402
+from basinledger.coupling.swmm import AQUIFER_OUTFLOWS, SiteConfig, SwmmSite  # noqa: E402
+from conftest import ROOT, RUNS  # noqa: E402
+
+EX = ROOT / "examples" / "synthetic"
+ALONE = EX / "site_groundwater.toml"
+INP = EX / "site" / "campus.inp"
+MAP = EX / "maps" / "campus_recharge.csv"
+LEAKANCE = 1.0e-7     # s-1 [A]
+K = "site:campus:"
+
+
+def with_aquifer(folder, bottom=85.0, table=93.5, surface=100.0):
+    """The campus with an aquifer under its lawn (its bottom, starting water table and surface, m)."""
+    text = INP.read_text()
+    text = text.replace("[JUNCTIONS]", f"[AQUIFERS]\nAQ1 0.45 0.10 0.25 12.7 10 0 0.35 4.5 0 {bottom} {table} 0.30\n\n"
+                        f"[GROUNDWATER]\nLAWN AQ1 J2 {surface} 0.0004 1 0 0 0 0 *\n\n[JUNCTIONS]")
+    p = folder / "campus_aquifer.inp"
+    p.write_text(text)
+    return p
+
+
+def cfg_with(tmp_path, leakance=LEAKANCE, **aquifer):
+    cfg = C.load(ALONE)
+    cfg.run_folder = RUNS
+    cfg.sites = [dataclasses.replace(s, inp=with_aquifer(tmp_path, **aquifer), aquifer_leakance=leakance)
+                 for s in cfg.sites]
+    return cfg
+
+
+def basin(cfg, name, days, **kw):
+    from basinledger.driver import Basin
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return Basin(cfg, run=name, days=days, **kw)
+
+
+def run(cfg, name, days, **kw):
+    b = basin(cfg, name, days, **kw)
+    try:
+        b.run()
+    finally:
+        b.finalize()
+    return b
+
+
+def assert_closes(t, held):
+    """The site's balance with its aquifers inside it, and its recharge whole on MODFLOW 6's side."""
+    out = sum(t[K + x] for x in AQUIFER_OUTFLOWS)
+    np.testing.assert_allclose(t[K + "in"], out, rtol=1e-9, atol=1e-6)
+    np.testing.assert_allclose(t[K + "recharge:sent"], t[K + "recharge:made"], rtol=1e-9, atol=1e-9)
+    # the recharge is the lawn's deep percolation, the other subcatchments' infiltration and the pond's seepage
+    np.testing.assert_allclose(t[K + "recharge:made"],
+                               t[K + "deep_percolation"] + t[K + "infiltration"] + t[K + "exfiltration"],
+                               rtol=1e-9, atol=1e-6)
+    np.testing.assert_allclose(t["recharge:received"], t[K + "recharge:sent"], rtol=1e-9, atol=1e-6)
+    # SWMM's aquifers close on their own: what's left is SWMM's own integration error, small beside the water they hold
+    assert np.all(np.abs(t[K + "aquifer_residual"]) <= 1e-5 * held)
+    assert abs(t[K + "aquifer_residual"].sum()) <= 1e-4 * held
+
+
+def held_by(bottom=85.0, table=93.5, surface=100.0, area=1.5e4):
+    """The water the lawn's aquifer holds at the start, m3: saturated below the water table, at its starting moisture
+    above it (the [AQUIFERS] line's porosity 0.45 and upper moisture 0.30)."""
+    return (0.45 * (table - bottom) + 0.30 * (surface - table)) * area
+
+
+# ---------- the config ----------
+def test_aquifer_leakance_read_and_checked(tmp_path):
+    cfg = C.load(ALONE)
+    assert cfg.sites[0].aquifer_leakance is None
+    raw = ALONE.read_text().replace('recharge_map = "maps/campus_recharge.csv"',
+                                    'recharge_map = "maps/campus_recharge.csv"\naquifer_leakance = 2e-7')
+    (EX / "_aq.toml").write_text(raw)
+    try:
+        assert C.load(EX / "_aq.toml").sites[0].aquifer_leakance == 2e-7
+        (EX / "_aq.toml").write_text(raw.replace("2e-7", "-1.0"))
+        with pytest.raises(ValueError, match="aquifer_leakance is s-1, above 0"):
+            C.load(EX / "_aq.toml")
+    finally:
+        (EX / "_aq.toml").unlink()
+
+
+def site(tmp_path, inp, modflow=True, leakance=LEAKANCE):
+    cfg = SiteConfig("campus", inp, {"OUT1": "outfall:creek"}, "outfall:creek", MAP, aquifer_leakance=leakance)
+    return SwmmSite(cfg, dt_start(), 60, tmp_path, modflow=modflow)
+
+
+def dt_start():
+    return C.load(ALONE).start
+
+
+def test_aquifers_beside_modflow_need_a_leakance(tmp_path):
+    with pytest.raises(ValueError, match="aquifer_leakance"):
+        site(tmp_path, with_aquifer(tmp_path), leakance=None)
+
+
+def test_a_leakance_needs_modflow_and_aquifers(tmp_path):
+    with pytest.raises(ValueError, match="MODFLOW 6 isn't coupled"):
+        site(tmp_path, with_aquifer(tmp_path), modflow=False)
+    with pytest.raises(ValueError, match="no aquifers"):
+        site(tmp_path, INP)
+
+
+def test_heads_set_are_what_swmm_exchanges_against(tmp_path):
+    """Set alone (no MODFLOW 6 run): the lawn's deep percolation is leakance x (water table - head), down under a
+    low head and up under a high one, and the day books it as the lawn's recharge."""
+    for head, sign in ((80.0, 1.0), (99.0, -1.0)):
+        s = site(tmp_path / str(head), with_aquifer(tmp_path))
+        try:
+            lawn = s.subcatchments.index("LAWN")
+            assert s.has_aquifer.tolist() == [n == "LAWN" for n in s.subcatchments]
+            heads = np.where(s.has_aquifer, head, np.nan)
+            days = []
+            for d in range(3):
+                s.set_aquifer_heads(heads)
+                days.append(s.advance_day(d))
+        finally:
+            s.finalize()
+        for day in days:
+            assert np.sign(day.recharge[lawn]) == sign
+            assert day.recharge[lawn] == pytest.approx(day.terms["deep_percolation"], rel=1e-12)
+            area = 1.5e4
+            rate = day.recharge[lawn] / area / 86400.0
+            assert abs(rate) == pytest.approx(LEAKANCE * abs(93.5 - head), rel=0.5)
+
+
+# ---------- coupled ----------
+def test_the_lawns_aquifer_drains_into_modflow(libmf6, tmp_path):
+    """SWMM's water table (93.5 m) above MODFLOW 6's head (about 88.5 m): the lawn's aquifer drains down every day,
+    and MODFLOW 6 receives it."""
+    t = run(cfg_with(tmp_path), "site-aquifer-down", 30).ledger.table()
+    assert_closes(t, held_by())
+    assert np.all(t[K + "deep_percolation"] > 0)
+
+
+def test_modflow_feeds_the_lawns_aquifer(libmf6, tmp_path):
+    """SWMM's water table (84 m, its aquifer from 80 m) below MODFLOW 6's head: water comes up into the lawn's
+    aquifer, taken from MODFLOW 6's cells as negative recharge."""
+    t = run(cfg_with(tmp_path, bottom=80.0, table=84.0), "site-aquifer-up", 30).ledger.table()
+    assert_closes(t, held_by(bottom=80.0, table=84.0))
+    assert np.all(t[K + "deep_percolation"][:5] < 0)
+    assert t["recharge:received"][0] < 0
+
+
+def test_rivers_under_a_sites_aquifers_are_refused(libmf6, tmp_path):
+    rows = MAP.read_text().splitlines()
+    moved = [rows[0]] + [r if not r.startswith("LAWN,") else f"LAWN,0,{i},0,2500.0"
+                         for i, r in enumerate(rows[1:])]
+    (tmp_path / "map.csv").write_text("\n".join(moved) + "\n")
+    cfg = cfg_with(tmp_path)
+    cfg.sites = [dataclasses.replace(s, recharge_map=tmp_path / "map.csv") for s in cfg.sites]
+    with pytest.raises(ValueError, match="RIV package riv has 6 cells under its SWMM aquifers"):
+        run(cfg, "site-aquifer-river", 2)
+
+
+def test_a_restart_replays_the_heads(libmf6, tmp_path):
+    """Saved on day 10 and restarted: the ledger is the unbroken run's to the byte, SWMM's aquifers included."""
+    n = 20
+    a = run(cfg_with(tmp_path), "site-aquifer-unbroken", n)
+    w = basin(cfg_with(tmp_path), "site-aquifer-warm", n)
+    try:
+        w.run(10)
+        w.save(RUNS / "site-aquifer-state")
+    finally:
+        w.finalize()
+    b = run(cfg_with(tmp_path), "site-aquifer-restarted", n, restart=RUNS / "site-aquifer-state")
+    ta, tb = a.ledger.table(), b.ledger.table()
+    assert set(ta) == set(tb)
+    for key in ta:
+        assert np.array_equal(ta[key], tb[key], equal_nan=True), key
+

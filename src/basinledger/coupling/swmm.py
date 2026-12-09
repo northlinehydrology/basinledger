@@ -21,6 +21,7 @@ The config, one ``[[sites]]`` table per site::
     outfalls = {OUT1 = "swat:point_source:campus"}   # every SWMM outfall, each to a route
     flooding = "swat:point_source:campus"            # where flooded water goes (unless SWMM ponds it)
     recharge_map = "maps/campus_recharge.csv"        # subcatchments and storage units -> cells, with area_m2
+    # aquifer_leakance = 1e-7                        # s-1 [A]: keep SWMM's aquifers beside MODFLOW 6 (below)
     footprint = "maps/campus_footprint.csv"          # the site's land in SWAT+: HRU, area_m2 (or "outside")
     rain = {RG1 = "forcing:campus"}                  # each rain gage's rain: a [forcing] place, or "swatplus"
     # rain_atol = 0.01                               # mm a day: a place's rain against SWAT+'s on the land
@@ -98,8 +99,13 @@ on that constituent is refused, so no point source's load is set twice.
 ``from``, when the study's own scenario table (``hru_fr_update``) takes it out of the HRUs; the driver holds that drop
 to the footprint on the day, books the water SWAT+ held on the land, and starts SWMM, whose .inp starts that day.
 
-What isn't built yet (docs/design.md, "A nested site"): sites under a NextGen replay, SWMM's own aquifer under a
-coupled MODFLOW 6 (refused: one owner per process), and a modelled runoff temperature.
+**Its own aquifers** (``aquifer_leakance``; docs/design.md, A site's own aquifers). Beside MODFLOW 6 a site may keep
+SWMM's aquifers as the shallow zone over MODFLOW 6's: each day each is given MODFLOW 6's water table under it, SWMM
+exchanges leakance x (its water table - that head) both ways, and what it booked is the site's recharge on those cells
+(negative where water came up). Without ``aquifer_leakance`` they are refused beside MODFLOW 6 (one owner per process).
+
+What isn't built yet (docs/design.md, "A nested site"): sites under a NextGen replay, and a modelled runoff
+temperature.
 """
 
 from __future__ import annotations
@@ -116,6 +122,7 @@ from ..mapping import AreaMap
 from ..units import DAY
 
 DISCHARGE_ROUTES = ("swat:point_source:", "outfall:", "offsite:")
+AQUIFER_HEADS = "aquifer_head"   # a restart's saved heads under a site's aquifers (SwmmSite.saved_state)
 
 
 @dataclass
@@ -140,6 +147,9 @@ class SiteConfig:
     # ``from``: the day its land is handed from SWAT+ to SWMM and SWMM starts (docs/design.md, A dated handover of a
     # site's land); None: the run's first day
     start: dt.date | None = None
+    # its SWMM aquifers beside MODFLOW 6 (docs/design.md, A site's own aquifers): the leakance between each SWMM
+    # aquifer and the groundwater under it, s-1 [A]; None: SWMM aquifers are refused beside MODFLOW 6
+    aquifer_leakance: float | None = None
 
 
 # what swatplus-bmi sets on a point source (point_source_water_<x>__mass_flow_rate, kg s-1), besides its salt model's
@@ -159,7 +169,8 @@ RECALL_ONLY = ("temp",)
 def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     """A [[sites]] entry. ``resolve(base, p)`` turns a configured path into a full one (config._path)."""
     known = {"name", "inp", "outfalls", "flooding", "recharge_map", "area_rtol", "area_check", "footprint", "rain",
-             "rain_atol", "species", "recharge_concentration", "temperature", "withdrawals", "loads", "from"}
+             "rain_atol", "species", "recharge_concentration", "temperature", "withdrawals", "loads", "from",
+             "aquifer_leakance"}
     where = f"{path}: site {s.get('name')!r}"
     if set(s) - known:
         raise ValueError(f"{where}: unknown keys {sorted(set(s) - known)}")
@@ -209,11 +220,16 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
         except (TypeError, ValueError):
             raise ValueError(f"{where}: from is the day its land is handed to SWMM, a date (YYYY-MM-DD); got "
                              f"{start!r}") from None
+    leak = s.get("aquifer_leakance")
+    if leak is not None and not (_number(leak) and leak > 0):
+        raise ValueError(f"{where}: aquifer_leakance is s-1, above 0 (the vertical conductance between each SWMM "
+                         f"aquifer and the groundwater under it, per m of head); got {leak!r}")
     return SiteConfig(s["name"], resolve(base, s["inp"]), dict(s["outfalls"]), s.get("flooding"),
                       resolve(base, s["recharge_map"]) if s.get("recharge_map") else None, rtol,
                       fp if fp in (None, "outside") else resolve(base, fp), dict(rain), float(atol),
                       dict(species), {k: float(v) for k, v in conc.items()}, temperature,
-                      {k: float(v) for k, v in wd.items()}, _loads(where, s.get("loads", {})), start)
+                      {k: float(v) for k, v in wd.items()}, _loads(where, s.get("loads", {})), start,
+                      None if leak is None else float(leak))
 
 
 def _loads(where: str, loads) -> dict[str, tuple[str, float] | list[tuple[str, float]]]:
@@ -315,6 +331,12 @@ class SiteDay:
 INFLOWS = ("precipitation", "dry_weather_inflow", "groundwater_inflow", "rdii_inflow", "external_inflow")
 OUTFLOWS = ("evaporation", "infiltration", "exfiltration", "snow_removed", "outflow", "flooding", "withdrawal",
             "storage_change", "between_surface_and_drainage", "swmm_residual")
+# with its own aquifers beside MODFLOW 6 the aquifers are the site's, so the groundwater into its nodes is within it,
+# "infiltration" is what fell on subcatchments without one (to MODFLOW 6's recharge), and the aquifers' terms join
+AQUIFER_TERMS = ("aquifer_evaporation", "deep_percolation", "aquifer_storage_change", "between_aquifer_and_drainage",
+                 "aquifer_residual")
+AQUIFER_INFLOWS = tuple(t for t in INFLOWS if t != "groundwater_inflow")
+AQUIFER_OUTFLOWS = OUTFLOWS + AQUIFER_TERMS
 
 
 class SiteMaps:
@@ -397,10 +419,16 @@ class SwmmSite(SiteMaps):
             raise ValueError(f"site {cfg.name}: SWMM's report starts {' '.join(report)}, after its start "
                              f"{' '.join(str(x) for x in begin)}; SWMM keeps the statistics the ledger needs only from "
                              "the report's start, so set REPORT_START_DATE and REPORT_START_TIME to the start")
-        if modflow and sections.get("GROUNDWATER"):
+        self.aquifers = bool(modflow and sections.get("GROUNDWATER"))
+        if self.aquifers and cfg.aquifer_leakance is None:
             raise ValueError(f"site {cfg.name}: its subcatchments have SWMM aquifers ([GROUNDWATER]) and MODFLOW 6 is "
-                             "coupled; one model owns the groundwater (design.md, one owner per process): remove "
-                             "them, and the site's infiltration goes to MODFLOW 6")
+                             "coupled; one model owns each part of the groundwater (design.md, one owner per process): "
+                             "remove them, and the site's infiltration goes to MODFLOW 6, or keep them as the shallow "
+                             "zone over MODFLOW 6's with aquifer_leakance (design.md, A site's own aquifers)")
+        if cfg.aquifer_leakance is not None and not self.aquifers:
+            raise ValueError(f"site {cfg.name}: aquifer_leakance is the exchange between its SWMM aquifers and MODFLOW "
+                             "6's groundwater; " + ("MODFLOW 6 isn't coupled" if not modflow else
+                                                     "its .inp has no aquifers ([GROUNDWATER])"))
         # what each pond's seepage books, and sends MODFLOW 6, must be what left it (epaswmm-bmi docs/swmm-notes.md,
         # Storage losses): SWMM's own sum per unit adds each step's rate times that step, while the unit's volume
         # loses the mean of the last step's rate and this one's. With a fixed step they are the same, and with no
@@ -449,6 +477,7 @@ class SwmmSite(SiteMaps):
         self.storage0 = self._storage()   # its initial state's water (a dated handover books it: SWMM's start)
         self._prev = self._cumulative_residuals()
         self.inflows_set: list[dict[int, float]] = []   # each day's node inflow rates as set, for a restart's replay
+        self.heads_set: list[np.ndarray] = []           # each day's heads under its aquifers as set, the same
         self.withdrawals_set: list[dict[int, float]] = []  # each day's storage withdrawal rates as set, the same
 
     # ---------- restarts: the site replayed (docs/design.md, A nested site's mass and heat, part 4) ----------
@@ -468,6 +497,21 @@ class SwmmSite(SiteMaps):
                 self.bmi.set_value_at_indices(INPUT_WITHDRAWAL, np.array([k]), np.array([q]))
         self.withdrawals_set.append(dict(rates))
 
+    def set_aquifer_heads(self, heads: np.ndarray):
+        """The day's head under each subcatchment (m, NaN where it has no aquifer), MODFLOW 6's at the day's start:
+        each SWMM aquifer's deep percolation is then leakance x (its water table - that head), computed by SWMM at
+        each runoff step (epaswmm-bmi). Set before its day and kept."""
+        import epaswmm_bmi as eb
+        heads = np.asarray(heads, float)
+        i = np.flatnonzero(self.has_aquifer)
+        if not np.all(np.isfinite(heads[i])):
+            raise ValueError(f"site {self.name}: no head under subcatchments "
+                             f"{[self.subcatchments[j] for j in i if not np.isfinite(heads[j])]}")
+        self.bmi.set_value_at_indices(eb.INPUT_BOTTOM_HEAD, i, heads[i])
+        if not self.heads_set:
+            self.bmi.set_value_at_indices(eb.INPUT_LEAKANCE, i, np.full(len(i), self.cfg.aquifer_leakance))
+        self.heads_set.append(heads.copy())
+
     def inp_hash(self) -> str:
         return hashlib.sha256(self.cfg.inp.read_bytes()).hexdigest()
 
@@ -478,7 +522,10 @@ class SwmmSite(SiteMaps):
         meta = {"inp_sha256": self.inp_hash(), "days": days,
                 "inflows": [[[int(i), float(q)] for i, q in d.items()] for d in self.inflows_set],
                 "withdrawals": [[[int(k), float(q)] for k, q in d.items()] for d in self.withdrawals_set]}
-        return meta, {g: r[:days] for g, r in self.rain.items()}
+        arrays = {g: r[:days] for g, r in self.rain.items()}
+        if self.aquifers:
+            arrays[AQUIFER_HEADS] = np.array(self.heads_set).reshape(days, len(self.subcatchments))
+        return meta, arrays
 
     def replay(self, meta: dict):
         """Run SWMM through the saved days with their inputs, unbooked, so its state is the unbroken run's: the same
@@ -488,11 +535,24 @@ class SwmmSite(SiteMaps):
                              "restart replays the site's warm-up, which would be another site's")
         b = self.bmi
         withdrawals = meta.get("withdrawals") or [[] for _ in meta["inflows"]]
+        heads = meta.get(AQUIFER_HEADS)
+        if self.aquifers and (heads is None or len(heads) != len(meta["inflows"])):
+            raise ValueError(f"site {self.name}: the saved state has no heads under its aquifers for its days")
         for day, (rates, wd) in enumerate(zip(meta["inflows"], withdrawals)):
             self.set_inflows({int(i): float(q) for i, q in rates})
             self.set_withdrawals({int(k): float(q) for k, q in wd})
+            if self.aquifers:
+                self.set_aquifer_heads(heads[day])
             b.update_until(min((day + 1) * DAY, b.get_end_time()))
         self._prev = self._cumulative_residuals()
+        if self.aquifers:
+            self._aq_prev = self._aquifer_totals()
+
+    def _aquifer_totals(self) -> dict[str, float]:
+        """SWMM's aquifers since its start, m3 (epaswmm-bmi's continuity), and the water they hold now."""
+        a = self.bmi.continuity()["aquifers"]
+        return {k: a[k] for k in ("infiltration", "upper_evaporation", "lower_evaporation", "deep_percolation",
+                                  "lateral_outflow")} | {"stored": a["final_stored"]}
 
     def _check(self, start: dt.date, days: int):
         b, cfg = self.bmi, self.cfg
@@ -540,6 +600,18 @@ class SwmmSite(SiteMaps):
             raise ValueError(f"site {cfg.name}: rain gives gages {sorted(self.rain)}, not all of SWMM's "
                              f"{self.gages}: one forcing, so every gage or none")
         self._gage_area = self.gage_area()
+        self.has_aquifer = np.zeros(len(self.subcatchments), dtype=bool)
+        if self.aquifers:
+            import epaswmm_bmi as eb
+            if not hasattr(eb, "INPUT_LEAKANCE"):
+                raise ValueError(f"site {cfg.name}: its own aquifers beside MODFLOW 6 need epaswmm-bmi with SWMM's "
+                                 "aquifers (0.4.0)")
+            if eb.INPUT_LEAKANCE not in b.get_input_var_names():
+                from epaswmm_bmi import groundwater
+                raise ValueError(f"site {cfg.name}: epaswmm-bmi can't reach SWMM's aquifers here: "
+                                 f"{groundwater.WHY_NOT or 'its aquifer variables are not offered'}")
+            self.has_aquifer = np.isfinite(self._value("subcatchment_aquifer_water_table__elevation"))
+            self._aq_prev = self._aquifer_totals()
         if cfg.withdrawals:  # storage units users draw from (routes.py, a swmm: withdrawal)
             from epaswmm_bmi import bmi as eb
             if not hasattr(eb, "INPUT_WITHDRAWAL"):
@@ -627,8 +699,32 @@ class SwmmSite(SiteMaps):
             w = self._value("storage_water__withdrawal_volume" + m)
             withdrawn = {st: float(v) for st, v in zip(self.storages, w)}
         t["withdrawal"] = sum(withdrawn.values())
+        if self.aquifers:  # its aquifers are the site's own: MODFLOW 6 gets their deep percolation, up or down
+            infil = self._aquifer_day(t, infil)
         recharge = np.concatenate([infil, exfil])
         return SiteDay(out, loads, t, recharge, rain_set, withdrawn, self._depths())
+
+    def _aquifer_day(self, t: dict[str, float], infil: np.ndarray) -> np.ndarray:
+        """The day's aquifer terms into ``t`` (AQUIFER_TERMS), and the recharge per subcatchment: the deep percolation
+        SWMM booked under each with an aquifer (negative where water came up), the infiltration under the rest.
+        "infiltration" becomes the latter's; what SWMM's aquifers took of the former's beside it, the difference to
+        their own infiltration, is in "aquifer_residual" with their own error."""
+        now = self._aquifer_totals()
+        d = {k: now[k] - self._aq_prev[k] for k in now if k != "stored"}
+        stored_change = now["stored"] - self._aq_prev["stored"]
+        self._aq_prev = now
+        deep = self._value("subcatchment_aquifer_water__deep_percolation_volume_since_mark")
+        on = self.has_aquifer
+        t["infiltration"] = float(infil[~on].sum())
+        t["aquifer_evaporation"] = d["upper_evaporation"] + d["lower_evaporation"]
+        t["deep_percolation"] = float(deep.sum())
+        t["aquifer_storage_change"] = stored_change
+        t["between_aquifer_and_drainage"] = d["lateral_outflow"] - t["groundwater_inflow"]
+        own = (d["infiltration"] - t["aquifer_evaporation"] - d["deep_percolation"] - d["lateral_outflow"]
+               - stored_change)
+        t["aquifer_residual"] = own + (float(infil[on].sum()) - d["infiltration"]) + (d["deep_percolation"]
+                                                                                       - t["deep_percolation"])
+        return np.where(on, deep, infil)
 
     def _depths(self) -> dict[str, float]:
         """Each storage unit's depth now, m."""
@@ -644,7 +740,8 @@ class SwmmSite(SiteMaps):
                 "nodes": self.nodes, "inflow_index": self.inflow_index, "area": self._area(),
                 "_sub_gage": self._sub_gage, "routing_step": self.routing_step, "variable_step": self.variable_step,
                 "own_inflows": self.own_inflows, "ponding": self.ponding, "units_exact": self.units_exact,
-                "depth0": self.depth0, "rain_gages": sorted(self.rain), "storage0": self.storage0}
+                "depth0": self.depth0, "rain_gages": sorted(self.rain), "storage0": self.storage0,
+                "aquifers": self.aquifers, "has_aquifer": self.has_aquifer}
 
     def _storage(self) -> float:
         return sum(self._sum(v) for v in ("drainage_system_water__stored_volume", "land_surface_water__stored_volume",

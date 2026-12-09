@@ -1372,7 +1372,7 @@ class Basin:
 
     def _add_site(self, s, L):
         from .coupling.site_worker import SiteWorker
-        from .coupling.swmm import INFLOWS, OUTFLOWS
+        from .coupling.swmm import AQUIFER_INFLOWS, AQUIFER_OUTFLOWS, INFLOWS, OUTFLOWS
         rain, rain_bound = self._site_rain(s)
         offset = 0   # the run's day the site starts on: its from day (A dated handover of a site's land), else 0
         if s.start is not None:
@@ -1389,6 +1389,8 @@ class Basin:
                         raise ValueError(f"site {s.name}: gage {g} has no rain in the saved state")
                     rain[g] = rain[g].copy()
                     rain[g][: saved["days"]] = z[f"rain:{g}"]
+                if "aquifer_head" in z.files:   # the heads set under its aquifers, replayed with the rest
+                    saved = dict(saved, aquifer_head=z["aquifer_head"])
         site = SiteWorker(s, s.start or self.start, max(0, self.days - offset), self.folder,
                           modflow=self.mf6 is not None, rain=rain)
         site.offset = offset
@@ -1413,7 +1415,7 @@ class Basin:
         if self.swat is None and s.footprint not in (None, "outside"):
             raise ValueError(f"site {s.name}: a footprint names SWAT+ HRUs, and the run has no surface model")
         # the site's own balance, every day: in = where it went (SWMM's own error included, as its own account)
-        L.pair(k + "in", [k + t for t in OUTFLOWS])
+        L.pair(k + "in", [k + t for t in (AQUIFER_OUTFLOWS if site.aquifers else OUTFLOWS)])
         # all of SWMM's outflow leaves through the outfalls the config routes; none at a junction with no outlet
         L.pair(k + "outflow", [k + f"outfall:{o}" for o in site.outfalls] + [k + "outflow_elsewhere"])
         L.zero(k + "outflow_elsewhere", atol=1e-6)
@@ -1436,7 +1438,9 @@ class Basin:
         elif self.mf6 is not None:
             raise ValueError(f"site {s.name}: MODFLOW 6 is coupled, so the site's infiltration goes to it: give the "
                              "site a recharge_map")
-        site.declared = (INFLOWS, OUTFLOWS)
+        site.declared = (AQUIFER_INFLOWS, AQUIFER_OUTFLOWS) if site.aquifers else (INFLOWS, OUTFLOWS)
+        if site.aquifers:
+            self._site_rivers_checked = False
         site.rain_bound = None
         if rain:
             L.pair(k + "rain:set", k + "precipitation")
@@ -1628,6 +1632,8 @@ class Basin:
         live = [site for site in self.sites if self.day >= site.offset]
         for site in live:
             rt.apply_swmm(site)
+            if site.aquifers:   # MODFLOW 6's heads at the day's start under its SWMM aquifers
+                site.set_aquifer_heads(self._heads_under(site))
             site.begin_day(self.day - site.offset)
         for site in self.sites:
             if self.day >= site.offset:
@@ -1635,6 +1641,64 @@ class Basin:
             else:   # not yet the site's: its storage units' depths are none
                 for st in site.storages:
                     self.series.setdefault(f"site:{site.name}:depth:{st}", []).append(float("nan"))
+
+    def _heads_under(self, site) -> np.ndarray:
+        """The head under each of a site's subcatchments (m; NaN where it has no SWMM aquifer): MODFLOW 6's water
+        table on its recharge map's cells, overlap-weighted (docs/design.md, A site's own aquifers)."""
+        cells = np.full(len(self.mf6.cell_area), np.nan)
+        nodes = np.unique(site.map.node)
+        cells[nodes] = self._water_table(nodes)
+        sub = site.map.to_objects(cells)[: len(site.subcatchments)]
+        return np.where(site.has_aquifer, sub, np.nan)
+
+    def _water_table(self, nodes: np.ndarray) -> np.ndarray:
+        """The water table at each of ``nodes``, m: the cell's head if it is wet, else the head of the first wet cell
+        below it in its column, else the column's bottom [A]. MODFLOW 6 gives a dry cell HDRY (1e30 in size) or,
+        with Newton, a head at or below its bottom."""
+        mf6 = self.mf6
+        if not hasattr(self, "_wt_grid"):
+            bot = np.asarray(mf6.get("BOT", mf6.model, mf6.grid.upper()), float)
+            layer, col = mf6.columns()
+            below = {}   # each column's nodes, top layer first
+            for i in np.lexsort((layer, col)):
+                below.setdefault(int(col[i]), []).append(int(i))
+            self._wt_grid = (bot, layer, col, below)
+        bot, layer, col, below = self._wt_grid
+        h = np.asarray(mf6.head(), float)
+        out = np.empty(len(nodes))
+        for k, i in enumerate(nodes):
+            column = below[int(col[i])]
+            out[k] = bot[column[-1]]
+            for j in column[column.index(int(i)):]:
+                if np.isfinite(h[j]) and abs(h[j]) < 1e20 and h[j] > bot[j]:
+                    out[k] = h[j]
+                    break
+        return out
+
+    def _check_site_rivers(self):
+        """A site keeping its own aquifers drains to its own nodes through them, so MODFLOW 6 can't also drain the
+        same ground to a river, drain or general head: those packages' cells under its aquifers are refused (once,
+        when the packages' entries have been read)."""
+        if getattr(self, "_site_rivers_checked", True):
+            return
+        self._site_rivers_checked = True
+        mf6 = self.mf6
+        names = sorted({n.split("/")[1] for n in mf6.api.get_input_var_names()
+                        if n.startswith(mf6.model + "/") and n.count("/") >= 2})
+        drains = [p for p in names if mf6._ptype(mf6.model, p) in ("riv", "drn", "ghb")]
+        for site in self.sites:
+            if not getattr(site, "aquifers", False):
+                continue
+            n = len(site.subcatchments)
+            under = set(site.map.node[np.isin(site.map.obj, np.flatnonzero(site.has_aquifer[:n]))].tolist())
+            for p in drains:
+                hit = sorted(under & set(mf6.package_nodes(p).tolist()))
+                if hit:
+                    raise ValueError(f"site {site.name}: MODFLOW 6's {mf6._ptype(mf6.model, p).upper()} package "
+                                     f"{p.lower()} has {len(hit)} cells under its SWMM aquifers (nodes "
+                                     f"{[h + 1 for h in hit[:10]]}{' ...' if len(hit) > 10 else ''}): the site's "
+                                     "aquifers drain that ground to its own nodes, so MODFLOW 6 can't drain it too. "
+                                     "Take those entries out of the model where the site's creeks are SWMM's")
 
     def _site_day(self, site, d, L, rt):
         """Book a site's day: outfalls and flooding on their routes, the rest in the ledger."""
@@ -3976,6 +4040,7 @@ class Basin:
         done, totals, worst = 0.0, {}, {}
         while done < days - 1e-9:
             dt = self.mf6.prepare_step()
+            self._check_site_rivers()
             if not hasattr(self, "_gw_packages"):
                 self._start_takeover()
             if self.recharge is not None:
@@ -4157,6 +4222,7 @@ class Basin:
 
     def _modflow_day(self, L, rt):
         self.mf6.prepare_day()
+        self._check_site_rivers()
         if self.riparian is not None and self.riparian.mf6 is None:
             self._attach_riparian()
         if self.cfg.exchange and self.exchange is None:
@@ -4817,7 +4883,9 @@ class Basin:
             meta["swmm_rate"] = {r: q for r, q in self.router.swmm_rate.items() if r.startswith(prefix)}
             meta["state"] = self._site_state[site.name]
             sites[site.name] = meta
-            np.savez(folder / f"site_{site.name}.npz", **{f"rain:{g}": r for g, r in rain.items()})
+            from .coupling.swmm import AQUIFER_HEADS
+            np.savez(folder / f"site_{site.name}.npz",
+                     **{(g if g == AQUIFER_HEADS else f"rain:{g}"): r for g, r in rain.items()})
         (folder / "basin.json").write_text(json.dumps({
             "day": self.day, "ledger": self.ledger.state(), "series": self.series,
             "rule_memory": self.rule_memory,
