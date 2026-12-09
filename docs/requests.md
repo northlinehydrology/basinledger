@@ -150,6 +150,8 @@ what, why, and how Basin Ledger copes until then. Written Nov 4, 2026.
     day's diversion saved last in `SWXSTATE-14`. On `Osu_1hru` with the floodplain wet 55 days and a place of use,
     every day closes to 6e-8 of its gross with either routing; with nothing set the exchange build is stock to the
     byte. Basin Ledger's suite passes on it, the coupled books test included (every day closes).*
+    *Status (Dec 9): released in swatplus-bmi 0.23.0 (its PR 31, the same reads ported onto its saved-settings
+    record), Basin Ledger's floor since the channel books reached main.*
 
 A note for the swatplus-bmi docs: SWAT+ keeps one point of diversion per channel (`sd_ch%wallo_pod`), so several
 places of use on one channel must share one `point_of_diver.wro` row listing them all. Separate rows for the same

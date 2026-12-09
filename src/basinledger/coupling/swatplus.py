@@ -60,8 +60,8 @@ CHANNEL_SURFACES = ("swat", "land")  # swatplus-bmi's channel_surface (its patch
 def has_channel_surface() -> bool:
     """Whether the installed swatplus-bmi takes ``channel_surface`` in its start file: ``"land"`` puts no rain or
     evaporation on a channel, whose footprint SWAT+ 62.0.1 also counts as its HRUs' land (swatplus-bmi's patch 0006).
-    Released after 0.22.0; a checkout of its unreleased branch still says 0.22.0, so the start file's reader is
-    asked too."""
+    Released in 0.23.0, Basin Ledger's floor; a checkout of its branch from before the release still says 0.22.0,
+    so the start file's reader is asked too."""
     if _swatplus_bmi_version() >= (0, 23):
         return True
     try:

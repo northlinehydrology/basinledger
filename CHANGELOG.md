@@ -16,8 +16,8 @@
   `outputs/channel_water.csv`. Rain and evaporation come from SWAT+'s daily channel record (`channel_sd:precip`,
   `channel_sd:evap`), so with the books on `print.prt`'s `nyskip` is set to 0 in the run's copy (only what SWAT+
   prints changes). Needs three swatplus-bmi reads (SWAT+'s own transmission loss, floodplain storage, diversions:
-  docs/requests.md, swatplus-bmi request 10; built on its branch `channel-books-reads`, not yet released); without
-  them a run warns at start-up, naming them, and keeps no channel books. Found by the Rappahannock study: water its channels
+  docs/requests.md, swatplus-bmi request 10; released in swatplus-bmi 0.23.0, now the floor); without them (an older
+  swatplus-bmi installed by hand) a run warns at start-up, naming them, and keeps no channel books. Found by the Rappahannock study: water its channels
   took in that no link sent, which is SWAT+'s rain on the channels, added after the inflow it reports.
 
 - **A warm start with new parameters** (`Basin(..., restart=folder, restart_parameters="own")`, `--restart-parameters
