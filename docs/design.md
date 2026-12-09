@@ -25,6 +25,7 @@ Status (Dec 9, 2026, release 0.35.0). Built and tested on synthetic examples:
 - a floor under a river stage set from SWAT+'s depth, cell by cell (The MODFLOW 6 coupling, Stage floor);
 - SWAT+'s channels' own books, each channel's day closed (SWAT+'s channels' own books), and the channel surface
   passed through to swatplus-bmi;
+- the exchange into SWAT+'s channels on its own day, through a probe of SWAT+'s day (The exchange on its own day);
 - a start consistent with the coupling (`Basin.spin_up`), and warnings for a start that can drift;
 - the soil cover SWAT+'s soil evaporation sees, on the HRUs a study names: a tree's leaves and residue, not its wood
   (Soil cover for soil evaporation; swatplus-bmi's soil cover);
@@ -3564,7 +3565,7 @@ Every day closed in both runs. The link's residual was 2.4 m3 over test J's two 
   closes the link and sets the stage it reports;
 - the refusals.
 
-## The exchange on its own day (asked Dec 9, 2026, from the Dowagiac study's coupled test M; built, not released)
+## The exchange on its own day (asked Dec 9, 2026, from the Dowagiac study's coupled test M; built, released in 0.35.0)
 
 **Why.** MODFLOW 6 runs each day after SWAT+ and takes its stage from SWAT+'s day. So the stream-aquifer exchange it
 computes for day *t* reaches SWAT+'s channels on day *t+1*. On a storm day the stage is high and the streams lose to
