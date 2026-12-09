@@ -88,7 +88,9 @@ day, after each converged outer iteration as the supply limit is: each channel's
 its depth on SWAT+'s rating through that day's own depth and flow (a power law, ``rating_exponent``, 0.6 [A]). The
 channels are solved from the headwaters down, each by bisection (``depth_today``, ``network``). Where today's
 exchange is yesterday's, the stage is the same as before. The water handed across doesn't change: what MODFLOW 6
-exchanges still goes to SWAT+ the next day.
+exchanges still goes to SWAT+ the next day, unless ``[exchange] timing = "same_day"`` (coupling/sameday.py): then
+SWAT+'s day is run twice, a probe first, from which MODFLOW 6 takes its day, and the run's own after MODFLOW 6, with
+MODFLOW 6's exchange for that day.
 
 Other limits of this version:
 - MODFLOW 6's river stage is fixed in its input unless the example's ``[rivers]`` section sets it from the surface

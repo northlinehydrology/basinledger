@@ -51,7 +51,9 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   channel's next days, and the link held to close over the run (`Basin.check_link`); a floor under a river stage set from SWAT+'s depth, cell by cell from a
   column of the rivers' map (`[rivers] stage_floor`), for main stems whose bottom sits below the surveyed surface;
   that stage with today's exchange in it rather than yesterday's (`[rivers] exchange_in_stage = "today"`), so a
-  well-connected river doesn't swing between gaining and losing day to day;
+  well-connected river doesn't swing between gaining and losing day to day; and the exchange into SWAT+'s channels
+  on its own day rather than the next (`[exchange] timing = "same_day"`: SWAT+'s day run twice, a probe for MODFLOW
+  6 first), so a storm's loss to bank storage comes off the storm and not the day after;
 - MODFLOW 6 on a structured grid (DIS) or a vertex grid (DISV, such as a quadtree refined around a site): maps, wells,
   head outputs and rules name cells as `layer, row, col` or `layer, icell2d`; every solve checked for non-finite
   heads, a run stopping at the first with the day, the iteration and the solver settings that usually fix it;
