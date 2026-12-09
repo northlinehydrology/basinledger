@@ -1446,6 +1446,8 @@ through a river (RIV) or a streamflow routing (SFR) package, and that exchange r
   the bed thickness plus SWAT+'s channel depth for day *d* (`channel_water__depth`, on SWAT+'s rating curve,
   swatplus-bmi 0.2.0). Otherwise it is fixed in the input. Under a NextGen replay the same setting uses t-route's
   depth.
+  That depth carries yesterday's exchange; `exchange_in_stage = "today"` puts today's in it instead (see "The stage
+  with today's exchange").
 - **Stage floor** (built Nov 27, 2026, for the Virginia study; opt-in, off by default). A river whose bottom was
   set below a surveyed water surface sits that far below it when SWAT+'s channel is shallow. In the Rappahannock
   build the main stems' bottom is the DEM's water surface less 2 m (1 m of channel, 1 m of bed), and SWAT+'s
@@ -3312,6 +3314,91 @@ settings, `held_layer_days`, `days_held` and `days_read`.
   - on: the temperatures are read on the snowy days only; each day's set is the layers at or below the hold
     temperature, all at 0.1; they end the day at 0.1; a held layer stays held while the snow lasts; on the first held
     day the other layers end at SWAT+'s own; and every account matches off's before that day.
+
+## The stage with today's exchange (asked Dec 8, 2026, from the Dowagiac study's coupled test J; built, not released)
+
+**Why.** With `[rivers] stage = "surface_depth"`, day *d*'s stage is the river bottom, plus the bed, plus SWAT+'s
+depth for day *d*. That depth is on SWAT+'s rating at the day's outflow, and the outflow includes the exchange applied
+that day, which is yesterday's. A reach that gained yesterday is deeper today, so it loses. Tomorrow it is shallower,
+so it gains. Where the bed conducts well and a little flow moves the depth a lot, each day overshoots the last. A
+channel downstream also carries its upstream channels' lagged exchange. In the Dowagiac study's test J (WY2014-15):
+- the domain's exchange changed direction on 658 of 728 days;
+- after the Oct 2, 2014 storm it ran -72.9, +62, -3.3, +40 m3/s on consecutive days;
+- Sumnerville's flow zig-zagged;
+- the zig-zag grew with the riverbed conductance.
+
+**The rule** (`coupling/exchange.py`, `depth_today` and `network`):
+
+    [rivers]
+    stage = "surface_depth"
+    exchange_in_stage = "today"   # default "yesterday": the stage as before
+    rating_exponent = 0.6         # [A] depth ~ flow^0.6
+
+Inside MODFLOW 6's day, after each converged outer iteration (the supply limit's callback), each coupled channel's
+depth is solved from
+
+    d = d_S (q / Q_S)^b,   q = Q_S - A + X(d) + U
+
+- `d_S`, `Q_S`: SWAT+'s depth and flow for the day.
+- `A`: the exchange applied today (yesterday's).
+- `X(d)`: the channel's exchange at the current heads, with its river stage at bottom + bed + `d`. Its lakes and
+  seepage count at their own stages.
+- `U`: the change carried down the same day from upstream channels. Each one sends its `X - A`, split by SWAT+'s
+  routing shares. Shares pass through channels and stop at reservoirs [A].
+- `b`: `rating_exponent`, 0.6 [A], a wide channel under Manning.
+
+The solve is bisection, channel by channel, level by level from the headwaters. A channel with no flow or depth on the
+day keeps SWAT+'s depth. The supply limit then lowers from these stages, as before.
+
+**Why this one.** It sets the stage the channel would have with today's exchange in it, which is what a river does. It
+uses the shape of SWAT+'s own rating near the day's point and costs only MODFLOW 6 iterations. The others:
+- Iterating SWAT+ and MODFLOW 6 within the day would be exact. But SWAT+ can't rerun a day through the BMI, and each
+  iteration would cost a SWAT+ day.
+- Relaxing the stage (a weighted mean of yesterday's and today's) damps the swing. But it adds a lag no river has, and
+  its weight is a tuning knob.
+- The supply limit, already on in test J, only lowers stages where a channel can't supply its loss. Most of the
+  zig-zag is elsewhere.
+
+**Water.** The water handed across is unchanged: today's exchange is due in SWAT+ tomorrow, and the link closes as
+before. Only the stage moves. Where today's exchange equals yesterday's, the stage is SWAT+'s.
+
+**What remains.**
+- The exchange is still a day late. A storm day's loss is taken the next day, from less flow, so one kick after a
+  storm remains (Sumnerville, Oct 3, 2014, below).
+- The rating is a local power law through SWAT+'s point, not SWAT+'s own table.
+- MODFLOW 6 iterates until stages and heads agree: about twice the outer iterations in test J.
+
+**Test J** (the first 730 days of a WY2014-2025 run with `exchange_in_stage = "today"`, against test J as run; one
+core, beside the Rappahannock runs). Observed flows weren't at hand, so NSE isn't given here.
+
+| | yesterday | today |
+|---|---|---|
+| domain exchange, days it changes direction (of 728) | 658 | 250 |
+| domain exchange, Oct 2-7, 2014 (m3/s, to the streams) | -72.9, +62.0, -3.3, +40.0, 4.5, 32.1 | -42.6, +25.2, 18.6, 20.6, 20.1, 20.6 |
+| channels' exchange, days it changes direction (median) | 189 | 95 |
+| Sumnerville (cha1222) flow, days it changes direction | 642 | 463 |
+| Sumnerville flow, mean of the second difference over the mean | 0.264 | 0.140 |
+| Sumnerville flow, Oct 2-7, 2014 (m3/s) | 20.28, 2.93, 12.10, 4.56, 8.52, 5.85 | 20.17, 4.29, 9.81, 7.08, 7.12, 6.96 |
+| mean exchange to the streams (m3/s) | 24.29 | 24.56 |
+| MODFLOW 6 outer iterations a day (mean) | 13.2 | 25.6 |
+
+Every day closed in both runs. The link's residual was 2.4 m3 over test J's two years, and 8.3 m3 over the twelve with
+"today".
+
+**Reports.** `exchange:<c>:stage_depth_m`, each channel's depth solved, in `ledger.csv`.
+
+**Limits (yet).** SWAT+ only. One RIV exchange package, the same as `[rivers]`'s. One groundwater model. No
+`stage_floor`. Each is refused at the start.
+
+**Tested** (`tests/test_stage_today.py`):
+- the depth solved: SWAT+'s own where the exchange is yesterday's; the rating's root otherwise; a channel that would
+  dry gets no depth; a channel without a rating keeps SWAT+'s; an upstream change goes down the same day;
+- the routing within the day: shares through channels, none through a reservoir, levels from the headwaters;
+- a toy of the coupling, a chain of three channels over an aquifer with a storm: with yesterday's exchange the stage
+  turns on 30 days, with today's on 2; the water closes both ways; with a weak link the two agree;
+- on SWAT+, the synthetic two-way example: "yesterday" said is the run without the key, number for number; "today"
+  closes the link and sets the stage it reports;
+- the refusals.
 
 ## A water-table link between MODFLOW 6 and SWAT+'s soils (proposed Nov 27, 2026; all eight decisions taken, Nov 27; built, released in 0.20.0)
 

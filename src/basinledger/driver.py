@@ -68,6 +68,7 @@ from .coupling.exchange import (
     package_type,
     part_map,
 )
+from .coupling import exchange as XC
 from .coupling.exchange import requests as exchange_requests
 from .coupling import gwsoil as G
 from .coupling.gwsoil import GroundwaterToSoil
@@ -503,6 +504,12 @@ class Basin:
         if cfg.rivers and "stage_floor" in cfg.rivers:
             try:
                 self._check_stage_floor(cfg.rivers)
+            except ValueError as e:
+                self._problem(e)
+        self.stage_today = False  # [rivers] exchange_in_stage = "today" (exchange.depth_today)
+        if cfg.rivers and ("exchange_in_stage" in cfg.rivers or "rating_exponent" in cfg.rivers):
+            try:
+                self.stage_today = self._check_stage_today(cfg)
             except ValueError as e:
                 self._problem(e)
 
@@ -2554,6 +2561,47 @@ class Basin:
                 self.ledger.enter("rivers:stage_floor:cells", float(held))      # entries at their floor today
                 self.ledger.enter("rivers:stage_floor:raise_m", raised)         # m, summed over them
 
+    def _check_stage_today(self, cfg) -> bool:
+        """``[rivers] exchange_in_stage`` ("yesterday", the default, or "today") and ``rating_exponent`` (0 to 1,
+        default 0.6 [A]): whether the day's stage carries today's exchange (exchange.depth_today)."""
+        rv = cfg.rivers
+        which = rv.get("exchange_in_stage", "yesterday")
+        if which not in XC.EXCHANGE_IN_STAGE:
+            raise ValueError(f"[rivers] exchange_in_stage is one of {XC.EXCHANGE_IN_STAGE}; got {which!r}")
+        b = rv.get("rating_exponent", XC.RATING_EXPONENT)
+        if isinstance(b, bool) or not isinstance(b, (int, float)) or not 0 < b <= 1:
+            raise ValueError(f"[rivers] rating_exponent is a power above 0 and at most 1 (depth ~ flow^b); got {b!r}")
+        if which == "yesterday":
+            if "rating_exponent" in rv:
+                raise ValueError("[rivers] rating_exponent is for exchange_in_stage = \"today\"")
+            return False
+        if rv.get("stage") != "surface_depth" or cfg.surface != "swatplus":
+            raise ValueError("[rivers] exchange_in_stage = \"today\" needs the stage from SWAT+'s depth "
+                             "(stage = \"surface_depth\")")
+        ex = cfg.exchange or {}
+        if not ex or ex.get("package", "riv").lower() != rv.get("package", "riv").lower():
+            raise ValueError("[rivers] exchange_in_stage = \"today\": the stage is the exchange's, so [exchange] "
+                             "package is [rivers] package")
+        if "stage_floor" in rv:
+            raise ValueError("[rivers] exchange_in_stage = \"today\" doesn't take a stage_floor (yet)")
+        return True
+
+    def _check_maps_agree(self):
+        """With exchange_in_stage = "today" the exchange's river entries take their stage from their channel's depth:
+        the [rivers] map must give each of them the same channel, and no others."""
+        _, _, rmap, _, _ = self.rivers[0]
+        xmap = self.exchange.map
+        n = min(len(rmap.entry_channel), len(xmap.entry_channel))
+        r, x = rmap.entry_channel[:n], xmap.entry_channel[:n]
+        rn = np.array([rmap.channels[i] if i >= 0 else "" for i in r])
+        xn = np.array([xmap.channels[i] if i >= 0 else "" for i in x])
+        bad = np.flatnonzero(rn != xn)
+        if len(bad):
+            k = int(bad[0])
+            raise ValueError(f"[rivers] exchange_in_stage = \"today\": the [rivers] map and the [exchange] map differ "
+                             f"at {len(bad)} river entries (entry {k + 1}: {rn[k] or 'none'!r} and "
+                             f"{xn[k] or 'none'!r}); the stage is the exchange's channel's")
+
     def _check_stage_floor(self, rv):
         """``[rivers] stage_floor``: a column of the rivers' map, each row's floor under the day's stage (m, the
         model's datum; blank: none). Only for a stage set each day from the surface model's depth."""
@@ -4155,7 +4203,8 @@ class Basin:
             self._rivers_day()
         limit = None
         sfr = self.exchange is not None and self.exchange.kind == "sfr"
-        if self.exchange is not None and (sfr or self.cfg.exchange.get("limit", True)):
+        on = self.exchange is not None and self.cfg.exchange.get("limit", True)
+        if self.exchange is not None and (sfr or on or self.stage_today):
             # what each channel has without today's exchange, which won't be there tomorrow when this one is taken:
             # SFR's inflow, or RIV's limit (a losing reach takes no more than its channel carries, exchange.limit)
             # less what the channel still owes: the loss SWAT+ couldn't supply today, due again tomorrow
@@ -4173,7 +4222,22 @@ class Basin:
                 for c, v in available.items():
                     L.enter(f"exchange:{c}:sfr_inflow", v)
             if not sfr or self.exchange.lakes is not None:  # SFR's lakes have a limit of their own
-                limit = self.exchange.limit(available)
+                today = None
+                if self.stage_today:  # the day's stage with today's exchange in it (exchange.depth_today)
+                    depth = dict(zip(self.sw.names(S.DEPTH), self.sw.get(S.DEPTH)))
+                    chans = self.exchange.map.channels
+                    if self.exchange.network is None:  # SWAT+'s routing, read once (temperature._links)
+                        self._check_maps_agree()
+                        from .temperature import _links
+                        lk = _links(self.folder / "swatplus")
+                        self.exchange.network = XC.network(chans, lk.down, lk.order, self.exchange.map.entry_channel,
+                                                           set(lk.down) - set(lk.channels))
+                    today = XC.StageToday(
+                        base=self.exchange._rbot + float(self.cfg.rivers.get("bed_thickness", 1.0)),
+                        flow=np.array([flow[c] for c in chans]), depth=np.array([float(depth[c]) for c in chans]),
+                        applied=np.array([side[c][0] for c in chans]),
+                        exponent=float(self.cfg.rivers.get("rating_exponent", XC.RATING_EXPONENT)))
+                limit = self.exchange.limit(available if on else dict.fromkeys(available, np.inf), today)
         if self.gw_soil is not None:
             if self.gw_soil.mf6 is None:
                 self.gw_soil.attach(self.mf6)
@@ -4184,6 +4248,9 @@ class Basin:
             L.enter("riparian_et:demand", self.riparian.before_solve())
         self.mf6.solve_day(limit)
         if limit is not None:
+            if self.stage_today and self.exchange.depth_today is not None:  # m, each channel's depth in its stage
+                for c, d in self.exchange.depth_today.items():
+                    L.enter(f"exchange:{c}:stage_depth_m", d)
             if not sfr:
                 for c, d in self.exchange.lowered.items():
                     L.enter(f"exchange:{c}:stage_lowered_m", d)
@@ -4261,6 +4328,9 @@ class Basin:
                                        warm_start=ex.get("limit_warm_start", True))
         if any(m == "stage" for m, _ in self.exchange.modes.values()) and not self.sw.has(S.DEPTH):
             raise ValueError("SFR channels at a fixed stage take SWAT+'s channel depth (swatplus-bmi 0.2.0)")
+        if self.stage_today and self.exchange.kind != "riv":
+            raise ValueError("[rivers] exchange_in_stage = \"today\" sets a river (RIV) exchange's stages; "
+                             f"{ex.get('package', 'riv')!r} is {self.exchange.kind.upper()}")
         if self.exchange.kind == "sfr" and ex.get("limit") is False:
             raise ValueError("[exchange] limit = false: SFR limits a reach's loss to what it carries itself; the "
                              "limit is for a river (RIV) package")
@@ -4331,6 +4401,8 @@ class Basin:
         if ex.get("lakes") and all(p.lakes is None for p in parts):
             raise ValueError(f"[exchange] lakes: no coupled model has a package {ex['lakes']['package']!r}")
         self.exchange = StreamExchanges(parts)
+        if self.stage_today:
+            raise ValueError("[rivers] exchange_in_stage = \"today\" takes one groundwater model's exchange (yet)")
         if any(m == "stage" for m, _ in self.exchange.modes.values()) and not self.sw.has(S.DEPTH):
             raise ValueError("SFR channels at a fixed stage take SWAT+'s channel depth (swatplus-bmi 0.2.0)")
 

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **The stage with today's exchange** (`[rivers] exchange_in_stage = "today"`, `rating_exponent`; docs/design.md, "The
+  stage with today's exchange"; asked Dec 8, 2026, from the Dowagiac study's coupled test J). With the stage set from
+  SWAT+'s depth, that depth carries yesterday's exchange, so a reach that lost yesterday gains today and loses again
+  tomorrow: in test J (WY2014-15) the domain's exchange turned on 658 of 728 days, and after the Oct 2, 2014 storm it
+  ran -72.9, +62, -3.3, +40 m3/s on consecutive days. With "today", each channel's depth is found inside MODFLOW 6's
+  day, after each converged outer iteration: its flow with the exchange it carried, its own and its upstream
+  channels' by SWAT+'s routing within the day (none through a reservoir [A]), swapped for today's at the heads then,
+  on SWAT+'s rating through the day's own depth and flow (depth ~ flow^0.6 [A]). Then the supply limit lowers from
+  those stages, as before. Where today's exchange is yesterday's the stage is the same; the water handed across is
+  unchanged (still a day late, and closing). The default, "yesterday", is the old stage. Each channel's depth is
+  `exchange:<c>:stage_depth_m` in the ledger. One RIV exchange package, the [rivers] package, one groundwater model,
+  and no `stage_floor` (yet). In test J with "today": the exchange turned on 250 of 728 days; after the storm it ran
+  -42.6, +25.2, 18.6, 20.6 m3/s; Sumnerville's flow is half as rough; every day closed. MODFLOW 6 took about twice
+  the outer iterations. `tests/test_stage_today.py`.
+
 - A water system's plant outfall into a water user (docs/design.md, "A plant's outfall into a water user"; asked Dec
   5, 2026, for the Dowagiac study's lagoon towns): `outfall = "user:<name>"` hands the day's plant outflow (yesterday's
   sewer) to that user's component (`water_user_inflow_water__volume_flux`), in place of a stream. The user states no
