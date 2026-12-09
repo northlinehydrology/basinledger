@@ -4377,7 +4377,7 @@ land_surface = "build/maps/hru_land.csv" # each map row's land surface (object, 
 **Why.** A restart puts SWAT+'s whole saved state back, its parameters with it: SWAT+ keeps both in the same arrays.
 A calibration therefore can't restart its realizations from a shared state, and each one starts SWAT+ fresh and runs
 warm-up years nobody scores (the Rappahannock's joint calibration: water years 2011-2013 of 2011-2023). swatplus-bmi's
-`load_state(path, parameters="own")` (its PR 22, docs/warm-start.md there; not released) keeps a saved state's
+`load_state(path, parameters="own")` (its PR 22, docs/warm-start.md there; in 0.20.0) keeps a saved state's
 storages and this run's parameters, by a three-way merge against the two runs' own start-ups.
 
 **The setting.** `Basin(cfg, ..., restart=folder, restart_parameters="own")` (`--restart-parameters own` on the
