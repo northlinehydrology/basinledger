@@ -51,7 +51,9 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   channel's next days, and the link held to close over the run (`Basin.check_link`); a floor under a river stage set from SWAT+'s depth, cell by cell from a
   column of the rivers' map (`[rivers] stage_floor`), for main stems whose bottom sits below the surveyed surface;
   that stage with today's exchange in it rather than yesterday's (`[rivers] exchange_in_stage = "today"`), so a
-  well-connected river doesn't swing between gaining and losing day to day;
+  well-connected river doesn't swing between gaining and losing day to day; and the exchange into SWAT+'s channels
+  on its own day rather than the next (`[exchange] timing = "same_day"`: SWAT+'s day run twice, a probe for MODFLOW
+  6 first), so a storm's loss to bank storage comes off the storm and not the day after;
 - SWAT+'s channels' own books (`[checks] channel_water`, on by default, swatplus-bmi 0.23.0): each channel's day
   closed from what swatplus-bmi reports of it, rain, evaporation, transmission loss, diversions and floodplain storage
   included, to SWAT+'s float32 rounding, a day that doesn't close stopping the run; and SWAT+'s rain and evaporation
