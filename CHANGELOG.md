@@ -11,6 +11,9 @@
   balance takes the aquifers in (`aquifer_evaporation`, `deep_percolation`, `aquifer_storage_change`,
   `between_aquifer_and_drainage`, `aquifer_residual`). RIV, DRN and GHB cells under a site's aquifers are refused, and
   a restart replays the heads to the byte.
+- **An outfall onto MODFLOW 6's recharge** (`outfalls = {RX01 = "recharge"}`). Its water goes to the cells the site's
+  recharge map gives it, with the site's recharge: a creek bed's losses on a losing reach, as a rated outlet to its
+  own outfall.
 
 - **The stage with today's exchange** (`[rivers] exchange_in_stage = "today"`, `rating_exponent`; docs/design.md, "The
   stage with today's exchange"; asked Dec 8, 2026, from the Dowagiac study's coupled test J). With the stage set from

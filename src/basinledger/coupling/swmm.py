@@ -103,6 +103,7 @@ to the footprint on the day, books the water SWAT+ held on the land, and starts 
 SWMM's aquifers as the shallow zone over MODFLOW 6's: each day each is given MODFLOW 6's water table under it, SWMM
 exchanges leakance x (its water table - that head) both ways, and what it booked is the site's recharge on those cells
 (negative where water came up). Without ``aquifer_leakance`` they are refused beside MODFLOW 6 (one owner per process).
+An outfall whose route is ``"recharge"`` sends its water onto its mapped cells too (a creek bed's losses).
 
 What isn't built yet (docs/design.md, "A nested site"): sites under a NextGen replay, and a modelled runoff
 temperature.
@@ -122,6 +123,7 @@ from ..mapping import AreaMap
 from ..units import DAY
 
 DISCHARGE_ROUTES = ("swat:point_source:", "outfall:", "offsite:")
+RECHARGE_ROUTE = "recharge"     # an outfall's water onto MODFLOW 6's cells the recharge map gives it
 AQUIFER_HEADS = "aquifer_head"   # a restart's saved heads under a site's aquifers (SwmmSite.saved_state)
 
 
@@ -180,9 +182,14 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     if not isinstance(s["outfalls"], dict) or not s["outfalls"]:
         raise ValueError(f"{where}: outfalls is a table of SWMM outfall = route")
     for o, route in list(s["outfalls"].items()) + ([("flooding", s["flooding"])] if "flooding" in s else []):
+        if o != "flooding" and route == RECHARGE_ROUTE:
+            if not s.get("recharge_map"):
+                raise ValueError(f"{where}: outfall {o} goes to MODFLOW 6's recharge, on the cells the site's "
+                                 "recharge_map gives it: the site needs a recharge_map")
+            continue
         if not isinstance(route, str) or not route.startswith(DISCHARGE_ROUTES):
             raise ValueError(f"{where}: {o} goes to {route!r}; a site's water goes to "
-                             f"{', '.join(r + '<name>' for r in DISCHARGE_ROUTES)}")
+                             f"{', '.join(r + '<name>' for r in DISCHARGE_ROUTES)}, or an outfall's to \"recharge\"")
     rtol = None if s.get("area_check", True) is False else float(s.get("area_rtol", 1e-6))
     fp = s.get("footprint")
     if fp is not None and not isinstance(fp, str):
@@ -346,14 +353,20 @@ class SiteMaps:
 
     map: AreaMap | None = None
 
+    @property
+    def recharge_outfalls(self) -> list[str]:
+        """Its outfalls whose water goes to MODFLOW 6's recharge on their mapped cells (``"recharge"``), in SWMM's
+        order: after its subcatchments and storage units in the map and in each day's recharge."""
+        return [o for o in self.outfalls if self.cfg.outfalls.get(o) == RECHARGE_ROUTE]
+
     def map_cells(self, node_of, cell_area: np.ndarray):
         """The recharge map: subcatchments (infiltration) and storage units (seepage) onto MODFLOW 6's cells.
         Each subcatchment's mapped area is held to SWMM's (``area_rtol``); a storage unit's cells share its seepage
         by their areas. The map is scaled to place each object's own volume, never more or less."""
-        objects = self.subcatchments + self.storages
+        objects = self.subcatchments + self.storages + self.recharge_outfalls
         if len(set(objects)) != len(objects):
-            raise ValueError(f"site {self.name}: a subcatchment and a storage unit share a name; the map can't tell "
-                             "them apart")
+            raise ValueError(f"site {self.name}: a subcatchment, storage unit or outfall onto the recharge share a "
+                             "name; the map can't tell them apart")
         amap = AreaMap.from_csv(self.cfg.recharge_map, objects, node_of)
         mapped = amap.mapped_area()
         area = self._area()
@@ -419,6 +432,8 @@ class SwmmSite(SiteMaps):
             raise ValueError(f"site {cfg.name}: SWMM's report starts {' '.join(report)}, after its start "
                              f"{' '.join(str(x) for x in begin)}; SWMM keeps the statistics the ledger needs only from "
                              "the report's start, so set REPORT_START_DATE and REPORT_START_TIME to the start")
+        if not modflow and RECHARGE_ROUTE in cfg.outfalls.values():
+            raise ValueError(f"site {cfg.name}: outfalls go to MODFLOW 6's recharge, and MODFLOW 6 isn't coupled")
         self.aquifers = bool(modflow and sections.get("GROUNDWATER"))
         if self.aquifers and cfg.aquifer_leakance is None:
             raise ValueError(f"site {cfg.name}: its subcatchments have SWMM aquifers ([GROUNDWATER]) and MODFLOW 6 is "
@@ -701,7 +716,7 @@ class SwmmSite(SiteMaps):
         t["withdrawal"] = sum(withdrawn.values())
         if self.aquifers:  # its aquifers are the site's own: MODFLOW 6 gets their deep percolation, up or down
             infil = self._aquifer_day(t, infil)
-        recharge = np.concatenate([infil, exfil])
+        recharge = np.concatenate([infil, exfil, [out[o] for o in self.recharge_outfalls]])
         return SiteDay(out, loads, t, recharge, rain_set, withdrawn, self._depths())
 
     def _aquifer_day(self, t: dict[str, float], infil: np.ndarray) -> np.ndarray:

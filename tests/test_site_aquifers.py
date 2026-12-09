@@ -192,3 +192,30 @@ def test_a_restart_replays_the_heads(libmf6, tmp_path):
     for key in ta:
         assert np.array_equal(ta[key], tb[key], equal_nan=True), key
 
+
+# ---------- an outfall onto MODFLOW 6's recharge (a creek bed's losses as a rated outlet to an outfall) ----------
+def test_an_outfall_onto_the_recharge(libmf6, tmp_path):
+    """OUT1's water goes to MODFLOW 6 on its mapped cells, with the site's recharge, and on no route."""
+    (tmp_path / "map.csv").write_text(MAP.read_text().rstrip("\n") + "\nOUT1,0,14,30,2500.0\nOUT1,0,14,31,2500.0\n")
+    cfg = C.load(ALONE)
+    cfg.run_folder = RUNS
+    cfg.sites = [dataclasses.replace(s, outfalls={"OUT1": "recharge"}, recharge_map=tmp_path / "map.csv")
+                 for s in cfg.sites]
+    t = run(cfg, "site-outfall-recharge", 30).ledger.table()
+    np.testing.assert_allclose(t[K + "recharge:made"],
+                               t[K + "infiltration"] + t[K + "exfiltration"] + t[K + "outfall:OUT1"],
+                               rtol=1e-9, atol=1e-6)
+    np.testing.assert_allclose(t["recharge:received"], t[K + "recharge:sent"], rtol=1e-9, atol=1e-6)
+    assert t[K + "outfall:OUT1"].sum() > 100.0
+    # the creek's route has the flooded water only
+    np.testing.assert_allclose(t["route:outfall:creek:requested"], t[K + "flooding"], rtol=1e-12, atol=1e-12)
+
+
+def test_an_outfall_onto_the_recharge_needs_a_map_and_modflow(tmp_path):
+    from basinledger.coupling.swmm import site_config
+    with pytest.raises(ValueError, match="needs a recharge_map"):
+        site_config(ALONE, EX, {"name": "c", "inp": "site/campus.inp", "outfalls": {"OUT1": "recharge"},
+                                "flooding": "outfall:creek"}, lambda b, p: b / p)
+    cfg = SiteConfig("campus", INP, {"OUT1": "recharge"}, "outfall:creek", MAP)
+    with pytest.raises(ValueError, match="MODFLOW 6 isn't coupled"):
+        SwmmSite(cfg, dt_start(), 60, tmp_path, modflow=False)

@@ -1053,9 +1053,10 @@ them. They exchange through each SWMM aquifer's bottom, both ways.
 [[sites]]
 name = "ih35"
 inp = "ih35.inp"                   # with [AQUIFERS] and [GROUNDWATER]
-recharge_map = "maps/ih35.csv"     # subcatchments (and storage units) -> cells
+recharge_map = "maps/ih35.csv"     # subcatchments (and storage units, and outfalls onto the recharge) -> cells
 aquifer_leakance = 1e-7            # s-1 [A]: the vertical conductance between SWMM's aquifers and MODFLOW 6's, per
                                    #   m of head
+outfalls = {OUT = "swat:point_source:brushy", RX01 = "recharge"}   # a creek bed's losses onto its cells
 ```
 
 Without `aquifer_leakance`, a site's SWMM aquifers beside MODFLOW 6 are refused (one owner per process).
@@ -1095,6 +1096,13 @@ is what fell on subcatchments without an aquifer, and five terms join the outflo
 On the synthetic campus over 30 days the residual stayed within 3e-6 of the aquifer's water each day: 0.09 m3 a day
 draining down, 0.2 to 0.45 m3 a day filling from below.
 
+### An outfall onto the recharge
+
+`outfalls = {RX01 = "recharge"}`. The outfall's water goes to MODFLOW 6 on the cells the recharge map gives it, with
+the site's recharge, and onto no route. It is for a creek bed's losses on a losing reach: a rated outlet from the
+reach's upstream node to its own outfall (Little River's `bed_sink()`), whose water is the bed's seepage. With
+transport it carries `recharge_concentration`, as the rest of the site's recharge does.
+
 ### Restarts
 
 Each day's heads are kept with the site's other inputs. A save writes them beside its rain (`site_<name>.npz`,
@@ -1106,13 +1114,14 @@ The exchange is explicit at a day: SWMM takes MODFLOW 6's head from the day's st
 drain SWMM's thin aquifers within a day, the exchange can overshoot. Leakance is one value per site; per-subcatchment
 values are not built yet.
 
-### Tests (`tests/test_site_aquifers.py`, 8)
+### Tests (`tests/test_site_aquifers.py`, 10)
 
 - config and refusals;
 - the exchange against the heads set, down and up;
 - coupled to MODFLOW 6 both ways, closing to round-off with MODFLOW 6's received recharge;
 - rivers under the aquifers refused;
-- a restart to the byte.
+- a restart to the byte;
+- an outfall onto the recharge.
 
 ## Forcing: AORC
 

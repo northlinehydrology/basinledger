@@ -77,6 +77,7 @@ from .coupling import uzf as UZ
 from .coupling import uzt as UT
 from .coupling.modflow6 import Models, Modflow6, remaining_simulation
 from .coupling.recharge import RechargeLink
+from .coupling.swmm import RECHARGE_ROUTE
 from .coupling.timesteps import daily_steps, start_date
 from .ledger import FLOAT32, Ledger, LinkNotClosed
 from .mapping import AreaMap
@@ -85,6 +86,12 @@ from .units import DAY
 from .users import (INFLOW, INFLOW_CONCENTRATION, OUTDOOR_WITHDRAWAL, SOIL_FC, SOIL_INPUTS, SOIL_TEMPERATURE,
                     SOIL_WATER, WELL_COUNTS, WELL_GROUND, WELL_HEAD, WELL_Q, WaterUser, load_component)
 
+
+
+def _to_point_source(route: str) -> bool:
+    """Whether a site's outfall (or flooding) goes into a SWAT+ point source; an outfall onto MODFLOW 6's recharge
+    ("recharge") has no route kind."""
+    return route != RECHARGE_ROUTE and kind(route)[0] == "swat:point_source"
 
 def _example_function(cfg: C.ExampleConfig, spec: str, default: str):
     mod, _, fn = spec.partition(":")
@@ -1403,7 +1410,7 @@ class Basin:
             site.replay(saved)
             for r, q in saved["swmm_rate"].items():
                 self.router.swmm_rate[r] = q
-        for route in set(s.outfalls.values()) | ({s.flooding} if s.flooding else set()):
+        for route in (set(s.outfalls.values()) - {RECHARGE_ROUTE}) | ({s.flooding} if s.flooding else set()):
             self.router.check(route)
         k = f"site:{s.name}:"
         land = getattr(self, "site_land", {}).get(s.name)
@@ -1574,7 +1581,7 @@ class Basin:
             if not self.sw.has(f"point_source_water_{x}__mass_flow_rate"):
                 raise ValueError(f"site {s.name}: loads {p} = {x}: the installed swatplus-bmi offers no "
                                  f"point_source_water_{x}__mass_flow_rate (swatplus-bmi {LOADS_SINCE[x]} or later)")
-        points = {o: kind(r)[1] for o, r in s.outfalls.items() if kind(r)[0] == "swat:point_source"}
+        points = {o: kind(r)[1] for o, r in s.outfalls.items() if _to_point_source(r)}
         if not points:
             raise ValueError(f"site {s.name}: loads go into SWAT+'s point sources, and none of its outfalls drains to "
                              f"one ({s.outfalls})")
@@ -1715,7 +1722,8 @@ class Basin:
             L.enter(k + t, d.terms[t])
         for o, v in d.outfalls.items():
             L.enter(k + f"outfall:{o}", v)
-            rt.request(s.outfalls[o], v)
+            if s.outfalls[o] != RECHARGE_ROUTE:   # an outfall onto MODFLOW 6's cells goes with the site's recharge
+                rt.request(s.outfalls[o], v)
         L.enter(k + "outflow_elsewhere", d.terms["outflow"] - sum(d.outfalls.values()))
         if site.rain:
             L.enter(k + "rain:set", d.rain_set)
@@ -1728,7 +1736,7 @@ class Basin:
                 if p2 != p:
                     continue
                 route = s.outfalls[o]
-                on = kind(route)[0] == "swat:point_source"
+                on = _to_point_source(route)
                 passed = share * kg if on else 0.0
                 L.enter(k + f"outfall:{o}:{stem}passed:kg", passed)
                 L.enter(k + f"outfall:{o}:{stem}not_passed:kg", kg - passed)
@@ -1741,7 +1749,7 @@ class Basin:
             rt.request(s.flooding, d.terms["flooding"])
         # its mass and heat into SWAT+'s point sources (docs/design.md, A nested site's mass and heat): each outfall's
         # SWMM load with its water; flooded water carries none (the point source's stated concentration, or unstated)
-        into = [(o, r) for o, r in s.outfalls.items() if kind(r)[0] == "swat:point_source"]
+        into = [(o, r) for o, r in s.outfalls.items() if _to_point_source(r)]
         for sp in self._ps_species:
             pol = s.species.get(sp)
             for o, route in into if pol is not None else ():
@@ -2203,7 +2211,7 @@ class Basin:
                 if unknown:
                     bad.append(f"{where}: {key} names {unknown}, which aren't transported ([transport.<species>])")
             if self.cfg.outputs.get("temperature") and s.temperature is None and any(
-                    kind(r)[0] == "swat:point_source" for r in list(s.outfalls.values()) + [s.flooding or ""]):
+                    _to_point_source(r) for r in list(s.outfalls.values()) + [s.flooding or ""]):
                 # the reach heat balance takes a point source's heat over all its water: water with none would cool it
                 bad.append(f"{where}: stream temperature is an output and its water reaches SWAT+'s point sources; "
                            "SWMM has no water temperature, so state the outfalls' (temperature, C) [A]")
@@ -2218,7 +2226,7 @@ class Basin:
                                f"carries no pollutant; state recharge_concentration for {missing} (kg m-3) [A]")
             for sp in self._ps_species:
                 stated = self.cfg.transport[sp].get("point_sources", {})
-                silent = sorted({kind(r)[1] for r in s.outfalls.values() if kind(r)[0] == "swat:point_source"
+                silent = sorted({kind(r)[1] for r in s.outfalls.values() if _to_point_source(r)
                                  and sp not in s.species and kind(r)[1] not in stated})
                 if silent:
                     warnings.warn(f"{where}: point sources {silent} take its outfalls' water, which carries no {sp} "
