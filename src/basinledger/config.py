@@ -385,7 +385,11 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     inp = "site/campus.inp"             # starts on the run's first day at 00:00
     outfalls = {OUT1 = "swat:point_source:campus"}   # every SWMM outfall, each to a route
     flooding = "swat:point_source:campus"            # where flooded water goes, unless SWMM ponds it
-    recharge_map = "maps/campus.csv"    # subcatchments and storage units -> cells (area_m2), for MODFLOW 6
+    recharge_map = "maps/campus.csv"    # subcatchments and storage units -> cells (area_m2), for MODFLOW 6; and
+                                        #   outfalls whose route is "recharge" (a creek bed's losses onto its cells)
+    aquifer_leakance = 1e-7             # optional: keep SWMM's aquifers beside MODFLOW 6, exchanging leakance (s-1)
+                                        #   x (SWMM's water table - MODFLOW 6's) both ways [A] (design.md, A site's
+                                        #   own aquifers)
     rain = {RG1 = "forcing:campus"}     # each rain gage's rain: a [forcing] place, or "swatplus" (coupling/swmm.py)
     loads = {NO3 = "no3"}               # optional: SWMM pollutant -> SWAT+ point-source constituent (no3, solp), or
                                         #   {constituent = "solp", share = 0.4}, the share of its mass that is [A],
