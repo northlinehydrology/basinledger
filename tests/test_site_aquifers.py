@@ -10,6 +10,7 @@ a restart replays the heads it was given.
 from __future__ import annotations
 
 import dataclasses
+import sys
 import warnings
 
 import numpy as np
@@ -19,6 +20,8 @@ pytest.importorskip("epaswmm_bmi")
 eb = pytest.importorskip("epaswmm_bmi")
 if not hasattr(eb, "INPUT_LEAKANCE"):
     pytest.skip("epaswmm-bmi without SWMM's aquifers", allow_module_level=True)
+if sys.platform == "win32":
+    pytest.skip("epaswmm-bmi offers SWMM's aquifer hooks on Linux and macOS only", allow_module_level=True)
 
 from basinledger import config as C  # noqa: E402
 from basinledger.coupling.swmm import AQUIFER_OUTFLOWS, SiteConfig, SwmmSite  # noqa: E402
