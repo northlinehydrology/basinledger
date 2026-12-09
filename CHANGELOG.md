@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `examples/synthetic/lagoon_town.toml` states `[run] utc_offset = 9`, as the other Osu_1hru examples do: since 0.34.0
+  a user on SWAT+'s station's hourly weather needs it, so `test_waterledger_models_lagoon` stopped at start-up on a
+  waterledger-models with WastewaterLagoonBmi (not yet on PyPI, so CI skipped it).
+
 - **A warm start with new parameters** (`Basin(..., restart=folder, restart_parameters="own")`, `--restart-parameters
   own`; docs/design.md, A warm start with new parameters). A restart with SWAT+'s parameters this run's own, through
   swatplus-bmi's `load_state(path, parameters="own")` (its PR 22, in 0.20.0); everything else carried on as in a
