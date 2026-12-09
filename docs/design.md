@@ -65,7 +65,7 @@ Status (Dec 8, 2026, release 0.34.0). Built and tested on synthetic examples:
 - the ledger, the command line (with `basinledger check`, every problem the start-up finds), and calibration:
   records, statistics, the forward model, parameters written into SWAT+'s `calibration.cal` and MODFLOW 6's
   packages, and PEST++ IES files (Calibration);
-- nested EPA SWMM 5 sites through epaswmm-bmi 0.3, several in a run, each in a worker process of its own (Several
+- nested EPA SWMM 5 sites through epaswmm-bmi 0.4, several in a run, each in a worker process of its own (Several
   sites, each in a process of its own), its land handed from SWAT+, its outfalls on routes into channels,
   its infiltration and seepage to MODFLOW 6, and water into its nodes on routes (A nested site: EPA SWMM 5;
   docs/components-and-links.md, round B); its outfalls' loads into SWAT+'s point sources, its recharge's mass into
