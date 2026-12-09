@@ -154,6 +154,9 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 - the ledger and the command line, with `check`: every problem an example's start-up finds, without running a day
   (with a run's start-up hooks);
 - calibration records per model. An example is a screening run unless every model it runs is calibrated;
+- a SWMM site's own aquifers beside MODFLOW 6 (`[[sites]] aquifer_leakance`, epaswmm-bmi 0.4, Linux and macOS):
+  MODFLOW 6's water table under each subcatchment's aquifer, their exchange as the site's recharge, and an outfall
+  onto MODFLOW 6's recharge;
 - a nested SWMM site (`[[sites]]`, `basinledger[swmm]`): each outfall's water on a route into its channel the same day
   (its loads booked beside it), flooded water on a route, infiltration and pond seepage into MODFLOW 6's recharge on
   the cells under them, and SWMM's own balance booked term by term, its error as its own account. Every outfall must
@@ -219,7 +222,7 @@ Still to come ([docs/design.md](docs/design.md)):
 - USGS groundwater levels as observations;
 - a placed footprint's land converted on its online date (a `[[sites]]` entry can hand its land over on a date now;
   `basinledger place` still puts it in place from the run's first day);
-- for nested SWMM sites: sites under a NextGen replay, a site's outfall into another site's node, SWMM's own aquifer linked to MODFLOW 6, the outfalls' runoff temperature modelled rather than stated (designed: docs/design.md, A nested site's mass and heat), and pond seepage at SWMM's own pond concentration.
+- for nested SWMM sites: sites under a NextGen replay, a site's outfall into another site's node, the outfalls' runoff temperature modelled rather than stated (designed: docs/design.md, A nested site's mass and heat), and pond seepage at SWMM's own pond concentration.
 
 ## How it works
 

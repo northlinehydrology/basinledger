@@ -69,7 +69,8 @@ Status (Dec 9, 2026, release 0.35.0). Built and tested on synthetic examples:
   packages, and PEST++ IES files (Calibration);
 - nested EPA SWMM 5 sites through epaswmm-bmi 0.4, several in a run, each in a worker process of its own (Several
   sites, each in a process of its own), its land handed from SWAT+, its outfalls on routes into channels,
-  its infiltration and seepage to MODFLOW 6, and water into its nodes on routes (A nested site: EPA SWMM 5;
+  its infiltration and seepage to MODFLOW 6 or its own aquifers beside it (A site's own aquifers), and water into
+  its nodes on routes (A nested site: EPA SWMM 5;
   docs/components-and-links.md, round B); its outfalls' loads into SWAT+'s point sources, its recharge's mass into
   MODFLOW 6's transport, its outfalls' heat at a stated temperature, and restarts that replay it (A nested site's
   mass and heat), and its outfalls' nitrate and soluble phosphorus into SWAT+'s point sources without transport
@@ -1039,7 +1040,7 @@ it; SWAT+ the same land before and less of it after, the water booked the HRU's 
 restarts saved six days before, on the day (the save's last day the one before) and four days after, every ledger
 column and series the unbroken run's to the byte.
 
-## A site's own aquifers (asked Dec 9, 2026, for the Little River study; built Dec 9)
+## A site's own aquifers (asked Dec 9, 2026, for the Little River study; built Dec 9, released in 0.35.0)
 
 Andrew (Dec 9): "Aquifers should be from modflow ... so we can do two zones like swat+ and modflow." Little River's
 SWMM models of upper Brushy Creek sit on the Edwards outcrop. Their creeks gain from the Edwards in places and lose to
