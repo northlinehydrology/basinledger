@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.33.0).** Built and tested:
+**Status: early (0.34.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -43,10 +43,15 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 - feedback rules: curtailment, dry mode, drawdown limit, and dry mode or a cap above a reach temperature;
 - SWAT+ recharge into MODFLOW 6 (one-way), per aquifer or HRU by HRU (each HRU's percolation on the cells under its
   ground, from swatplus-bmi 0.6.0), optionally through a delay between the soil and the water table (a linear store
-  per cell, tau in days by cell or zone, calibratable; `[recharge.delay]`, off unless set), and the two-way stream-aquifer exchange through MODFLOW 6's river, drain or
+  per cell, tau in days by cell or zone, calibratable; `[recharge.delay]`, off unless set) or MODFLOW 6's unsaturated zone (UZF)
+  on the cells a study chooses, the delay on the rest, with the percolation's mass through UZT (`[recharge.uzf]`),
+  and the two-way stream-aquifer exchange through MODFLOW 6's river, drain or
   streamflow routing (SFR) packages, with SFR's reaches built from SWAT+'s channel lines, and lakes at a fixed stage
-  coupled through their outlet channels; a floor under a river stage set from SWAT+'s depth, cell by cell from a
+  coupled through their outlet channels; a loss SWAT+ couldn't supply the next day owed and carried to the
+  channel's next days, and the link held to close over the run (`Basin.check_link`); a floor under a river stage set from SWAT+'s depth, cell by cell from a
   column of the rivers' map (`[rivers] stage_floor`), for main stems whose bottom sits below the surveyed surface;
+  that stage with today's exchange in it rather than yesterday's (`[rivers] exchange_in_stage = "today"`), so a
+  well-connected river doesn't swing between gaining and losing day to day;
 - MODFLOW 6 on a structured grid (DIS) or a vertex grid (DISV, such as a quadtree refined around a site): maps, wells,
   head outputs and rules name cells as `layer, row, col` or `layer, icell2d`; every solve checked for non-finite
   heads, a run stopping at the first with the day, the iteration and the solver settings that usually fix it;
@@ -62,6 +67,8 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   water over the run split by land use or HRU (`[outputs] recirculation`, `balance.recirculation`);
 - the soil cover SWAT+'s soil evaporation sees, on the HRUs a study names by HRU or land use: a tree's leaves and
   residue, not its wood (`[soil_cover] rule = "leaves"`; swatplus-bmi 0.16.0);
+- soil layers held above freezing under lasting snow, which SWAT+ 62.0.1 lets freeze hard (`[soil_hold]`, through
+  swatplus-bmi's settable soil temperature; SWAT+ stays stock);
 - a water-table link (`rule = "water_table"`, built Nov 27, 2026, on swatplus-bmi 0.17.0's held soil layers): SWAT+'s
   layers below MODFLOW 6's water table held, filled from a drain at the profile's bottom (MODFLOW 6's top, checked per
   cell or per HRU), rain on a full profile spilling as saturation excess, and drain water the held layers can't take
@@ -167,7 +174,8 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   network's energy balance, each plant's fuel and heat and each user's electricity close every day and tie to the
   water each plant takes, evaporates and returns; fuel and CO2 by carrier and by generator; restarts to the byte;
 - any of these models alone or with the others, the surface model optional (`[run] start` and `days` give the
-  run's clock without one): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone (their weather
+  run's clock without one; `[run] utc_offset` states its days against UTC, and NextGen's hours and SWAT+'s days made
+  hourly are put on it): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone (their weather
   from a `[forcing]` place). A study can be
   built piece by piece, each stage a run that works, and a one-way link leaves the model upstream of it unchanged
   ([docs/components-and-links.md](docs/components-and-links.md));
@@ -312,8 +320,9 @@ Continuous testing:
 - **Before a release:** every reference compared on the machine it was recorded on, where a skip fails:
   `BASINLEDGER_REFERENCES=strict SWATPLUS_EXCHANGE=<the SWAT+ build> uv run pytest tests/test_golden.py`
   (tests/golden.py says which build).
-- **Every night:** a run checks against the newest releases of swatplus-bmi, waterledger-models, flopy and
-  MODFLOW 6 (`nightly.yml`).
+- **Every night** (`nightly.yml`): every push check again on uv.lock's packages; the suite on Ubuntu, macOS and
+  Windows against the newest releases of swatplus-bmi, waterledger-models, flopy and MODFLOW 6; and a canary on the
+  unreleased main of swatplus-bmi, epaswmm-bmi, pypsa-bmi and waterledger-models, which doesn't fail the run.
 
 ## Use
 
@@ -435,6 +444,10 @@ share = { outwash = 1.0, till = 0.5 }  # the share of each class's outflow taken
 [soil_cover]                   # optional: the soil cover SWAT+'s soil evaporation sees on the HRUs named
 rule = "leaves"                #   "leaves" (leaves + residue) or "swat" (SWAT+'s own, set back: a check)
 land_uses = ["frst_lum"]       #   and/or hrus = ["hru0001"]
+
+[soil_hold]                    # optional: soil layers held above freezing under snow, each day before SWAT+'s
+temperature_c = 0.1            #   a layer at or below this [A], in an HRU with more snow water than snow_m [A],
+snow_m = 0.010                 #   is set to it; temperatures read only on days with such snow. Defaults as shown
 ```
 
 A scenario changes the weather from a shared warm-up:
@@ -507,7 +520,7 @@ and returns that share the next day. See [docs/design.md](docs/design.md#water-u
 | Irrigation from streams | SWAT+'s own irrigation from its channel: what the channel gave = what the HRU took = what reached the field + the loss, every day; the whole-basin balance's channels close with it |
 | Utility chain | production = delivery + losses = the sum of its sources; sewer = plant outfall |
 | Rules | act on exactly the days after the trigger; a curtailed user takes nothing; dry mode uses less water and more electricity |
-| Two-way exchange | SWAT+'s aquifer returns nothing and stores exactly its recharge; each day's river exchange reaches SWAT+ the next day, whole |
+| Two-way exchange | SWAT+'s aquifer returns nothing and stores exactly its recharge; each day's river exchange reaches SWAT+ the next day, whole; a loss SWAT+ couldn't supply is owed, carried and paid, and the link closes over the run; a debt piling up fails the run |
 | SFR from channel lines | reaches in order downstream with the line's length kept, on structured and vertex grids; chained within each channel; the package the exchange takes; a streambed rising downstream, a flat one and other units refused |
 | Checked before a run | a good example has no problems; several mistakes are each listed, and what depends on them isn't; a run still stops at the first; a run's start-up hooks (prepare, parameters, wrapper, heads) are checked with it |
 | Lakes at a fixed stage | the lake gains and loses; MODFLOW 6's lake term is the ledger's every day and reaches SWAT+ the next day in its outlet channel's exchange; the whole basin closes; no more taken than the channel has, with RIV and with SFR; refusals at start-up; a lake that exchanges nothing leaves the plain run bit for bit; restarts bit for bit |

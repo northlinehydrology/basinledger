@@ -22,6 +22,8 @@ from __future__ import annotations
 import math
 import tomllib
 
+import datetime as _dt
+
 import numpy as np
 from bmipy import Bmi
 
@@ -61,9 +63,35 @@ class SyntheticUser(Bmi):
                 cfg = tomllib.load(f)
         self._dt = float(cfg.pop("time_step", 3600.0))
         self._intake = list(cfg.pop("intake_species", []))
+        self._mode = str(cfg.pop("mode", "free"))  # design 0028's modes, only reported (B11)
+        # a constrained user's model totals by period (B20): kept, not used
+        self.model_totals = cfg.pop("model_totals", None)
+        self.model_outdoor_totals = cfg.pop("model_outdoor_totals", None)
+        cfg.pop("record_granularity", None)
+        # what its source delivered yesterday, given back (B4): taken as an input and kept by day, nothing else
+        self.delivered_seen: dict[int, float] = {}
+        # its fields' soil (B6): taken as inputs and kept by day, nothing else
+        self.soil_seen: dict[int, tuple] = {}
+        if cfg.pop("soil_input", False):
+            for v, u in (("soil_water__depth", "m"), ("soil_water__field_capacity_depth", "m"),
+                         ("soil_top_layer__temperature", "degC")):
+                self._inputs[v] = u
+                self._v[v] = np.full(1, np.nan)
+        if cfg.pop("delivered_input", False):
+            self._inputs["water_user_water__delivered_volume_flux"] = "m3 s-1"
+            self._v["water_user_water__delivered_volume_flux"] = np.full(1, np.nan)
+        # returns by destination (design 0028, B1): parts = {ground = 0.2, ...}, each a share of the return, with
+        # that share of each constituent in it (well mixed)
+        self._parts = {d: float(x) for d, x in cfg.pop("parts", {}).items()}
+        if set(self._parts) - {"sewer", "stream", "ground", "land"} or sum(self._parts.values()) > 1.0 + 1e-12:
+            raise ValueError(f"parts: shares of the return to sewer, stream, ground or land; got {self._parts}")
         for c in self._intake:
             self._inputs[f"water_user_intake_water_{c}__mass_concentration"] = "kg m-3"
             self._outputs[f"water_user_return_water_{c}__mass_flux"] = "kg s-1"
+        for d in self._parts:
+            self._outputs[f"water_user_water__{d}_return_volume_flux"] = "m3 s-1"
+            for c in ["dissolved_solids", *self._intake]:
+                self._outputs[f"water_user_{d}_return_water_{c}__mass_flux"] = "kg s-1"
         self._v.update({k: np.zeros(1) for k in [*self._outputs, *self._inputs] if k not in self._v})
         unknown = set(cfg) - set(self.p)
         if unknown:
@@ -72,6 +100,11 @@ class SyntheticUser(Bmi):
         self._t = 0.0
 
     def update(self):
+        if "water_user_water__delivered_volume_flux" in self._inputs:
+            self.delivered_seen[int(self._t // 86400.0)] = float(self._v["water_user_water__delivered_volume_flux"][0])
+        if "soil_water__depth" in self._inputs:
+            self.soil_seen[int(self._t // 86400.0)] = tuple(float(self._v[v][0]) for v in (
+                "soil_water__depth", "soil_water__field_capacity_depth", "soil_top_layer__temperature"))
         mid = self._t + self._dt / 2  # the step's midpoint sets its rates
         self._t += self._dt
         hour = (mid / 3600.0) % 24
@@ -95,10 +128,20 @@ class SyntheticUser(Bmi):
         for c in self._intake:  # evaporation carries none: what is taken in is returned
             self._v[f"water_user_return_water_{c}__mass_flux"][0] = \
                 w * self._v[f"water_user_intake_water_{c}__mass_concentration"][0]
+        for d, x in getattr(self, "_parts", {}).items():
+            self._v[f"water_user_water__{d}_return_volume_flux"][0] = \
+                x * self._v["water_user_water__return_volume_flux"][0]
+            for c in ["dissolved_solids", *self._intake]:
+                self._v[f"water_user_{d}_return_water_{c}__mass_flux"][0] = \
+                    x * self._v[f"water_user_return_water_{c}__mass_flux"][0]
 
     def update_until(self, time):
         while self._t + self._dt <= time + 1e-9:
             self.update()
+
+    def get_mode(self):
+        """Its mode (replay, constrained or free), as waterledger-models' users give it; it runs the same in each."""
+        return getattr(self, "_mode", "free")
 
     def finalize(self):
         pass
@@ -320,3 +363,331 @@ class SyntheticPlant(SyntheticUser):
         v["water_user__latent_heat_to_water_power"][0] = latent
         v["water_user__heat_to_air_power"][0] = fuel - made - sensible - latent - stack
         v["water_user__stack_heat_power"][0] = stack
+
+
+class StubLagoon(SyntheticUser):
+    """A stand-in for a wastewater stabilization lagoon (waterledger-models' WastewaterLagoonBmi, until it lands, with
+    its variable names): it takes in all a town's plant sends (``water_user_inflow_water__volume_flux``, set by Basin
+    Ledger; reported as ``water_user_water__inflow_volume_flux``, its withdrawal 0), holds it, loses evaporation
+    and seepage over a fixed area, and discharges only in its permit's months, down to a floor. Well mixed: what
+    leaves in the discharge and the seepage leaves at the pond's concentration, and evaporation carries none. Its
+    numbers mean nothing physically; they only exercise the coupling.
+
+    Config (TOML, all optional):
+        area_m2 = 20000.0
+        initial_volume_m3 = 20000.0
+        min_volume_m3 = 5000.0          # the discharge draws it no lower
+        max_volume_m3 = 60000.0         # above it, the excess spills with the discharge
+        evaporation_mm_day = 3.0        # or 12 monthly values
+        seepage_mm_day = 1.0
+        discharge_months = [4, 5, 10, 11]
+        discharge_rate = 0.004          # m3 s-1 in the permit's months
+        species = []                    # e.g. ["nitrate"]: an inflow concentration input and the return's mass,
+                                        #   with the part of it in the seepage
+        start = "2010-01-01"            # the date at its time 0, for the months
+        time_step = 3600
+    """
+    _name = "Basin Ledger stub lagoon"
+
+    def __init__(self):
+        super().__init__()
+        self._outputs = {k: OUTPUTS[k] for k in ("water_user_water__withdrawal_volume_flux",
+                                                  "water_user_water__gain_volume_flux",
+                                                  "water_user_water__consumption_volume_flux",
+                                                  "water_user_water__return_volume_flux")}
+        self._outputs.update({"water_user_water__inflow_volume_flux": "m3 s-1",
+                              "water_user_water__stream_return_volume_flux": "m3 s-1",
+                              "water_user_water__ground_return_volume_flux": "m3 s-1",
+                              "water_user_water__volume": "m3"})
+        self._inputs = {"water_user_inflow_water__volume_flux": "m3 s-1"}
+        self.p = dict(area_m2=20000.0, initial_volume_m3=20000.0, min_volume_m3=5000.0, max_volume_m3=60000.0,
+                      evaporation_mm_day=3.0, seepage_mm_day=1.0, discharge_months=[4, 5, 10, 11],
+                      discharge_rate=0.004)
+        self._species: list[str] = []
+
+    def initialize(self, config_file=None):
+        cfg = {}
+        if config_file:
+            with open(config_file, "rb") as f:
+                cfg = tomllib.load(f)
+        self._dt = float(cfg.pop("time_step", 3600.0))
+        self._species = list(cfg.pop("species", []))
+        self._start = _dt.date.fromisoformat(str(cfg.pop("start", "2010-01-01")))
+        unknown = set(cfg) - set(self.p)
+        if unknown:
+            raise ValueError(f"unknown parameters: {sorted(unknown)}")
+        self.p.update(cfg)
+        for c in self._species:
+            self._inputs[f"water_user_inflow_water_{c}__mass_concentration"] = "kg m-3"
+            self._outputs[f"water_user_return_water_{c}__mass_flux"] = "kg s-1"
+            self._outputs[f"water_user_ground_return_water_{c}__mass_flux"] = "kg s-1"
+        self._v = {k: np.zeros(1) for k in [*self._outputs, *self._inputs]}
+        self._v["water_user_water__volume"][0] = float(self.p["initial_volume_m3"])
+        self._mass = {c: 0.0 for c in self._species}
+        self._t = 0.0
+
+    def update(self):
+        p, v, dt = self.p, self._v, self._dt
+        month = (self._start + _dt.timedelta(seconds=self._t + dt / 2)).month
+        evap_mm = p["evaporation_mm_day"]
+        evap_mm = evap_mm[month - 1] if isinstance(evap_mm, list) else evap_mm
+        q_in = float(v["water_user_inflow_water__volume_flux"][0])
+        v0 = float(v["water_user_water__volume"][0])
+        have = v0 + q_in * dt  # what can leave this step
+        evap = min(p["area_m2"] * evap_mm / 1000.0 / 86400.0, have / dt)
+        seep = min(p["area_m2"] * p["seepage_mm_day"] / 1000.0 / 86400.0, have / dt - evap)
+        rest = have - (evap + seep) * dt
+        out = min(p["discharge_rate"], max(rest - p["min_volume_m3"], 0.0) / dt) \
+            if month in p["discharge_months"] else 0.0
+        out += max(rest - out * dt - p["max_volume_m3"], 0.0) / dt  # a spill over the top
+        v1 = rest - out * dt
+        for c in self._species:  # well mixed, implicit: what leaves at the step's end concentration
+            m1 = (self._mass[c] + dt * q_in * float(v[f"water_user_inflow_water_{c}__mass_concentration"][0])) \
+                / (1.0 + dt * (out + seep) / max(v1, 1e-12))
+            c1 = m1 / max(v1, 1e-12)
+            v[f"water_user_return_water_{c}__mass_flux"][0] = (out + seep) * c1
+            v[f"water_user_ground_return_water_{c}__mass_flux"][0] = seep * c1
+            self._mass[c] = m1
+        v["water_user_water__inflow_volume_flux"][0] = q_in  # received, not withdrawn
+        v["water_user_water__consumption_volume_flux"][0] = evap
+        v["water_user_water__return_volume_flux"][0] = out + seep
+        v["water_user_water__stream_return_volume_flux"][0] = out
+        v["water_user_water__ground_return_volume_flux"][0] = seep
+        v["water_user_water__volume"][0] = v1
+        self._t += dt
+
+
+class SyntheticTown(SyntheticUser):
+    """A stand-in for a town's supply system (design 0028's SupplySystemBmi, until it lands, with its variable names;
+    B3): it steps a day; indoor use is flat, outdoor use rises with the day's air temperature above a base and is cut
+    by a restriction's outdoor share; distribution losses are a share of production. Indoor water goes to the sewer
+    and, for the share on septic, to the ground; half the losses leak to the ground and the rest are unaccounted;
+    outdoor water goes partly to the land (lawns) and the rest is consumed. With the in-record users' water set
+    (``water_user_customer_water__withdrawal_volume_flux``), its production is the record less theirs, its indoor
+    class giving up their part (``from_indoor``) as far as it can (the rest ``uncovered``). Its numbers mean nothing
+    physically; they only exercise the coupling.
+
+    Config (TOML, all optional):
+        indoor = 0.002                  # m3 s-1
+        outdoor_per_degree = 0.0001     # m3 s-1 per degC above base_temperature
+        base_temperature = 15.0
+        loss_share = 0.1                # of production
+        septic = 0.0                    # of indoor, to the ground
+        leaks = 0.0                     # of the losses, to the ground
+        to_land = 0.0                   # of outdoor, to the land
+        record = 0.0                    # m3 s-1, the town's record with its in-record customers (0: none)
+        short = 0.0                     # of each class's demand unmet: each class's unmet in delivered water, the
+                                        # total in production (the class sum / (1 - loss_share)), as SupplySystemBmi
+    """
+    _name = "Basin Ledger synthetic town"
+    CLASSES = ("indoor", "outdoor")
+
+    def __init__(self):
+        super().__init__()
+        w = "water_user_water__"
+        self._outputs = {f"{w}withdrawal_volume_flux": "m3 s-1", f"{w}gain_volume_flux": "m3 s-1",
+                         f"{w}consumption_volume_flux": "m3 s-1", f"{w}return_volume_flux": "m3 s-1",
+                         f"{w}sewer_return_volume_flux": "m3 s-1", f"{w}ground_return_volume_flux": "m3 s-1",
+                         f"{w}land_return_volume_flux": "m3 s-1", f"{w}unmet_demand_volume_flux": "m3 s-1",
+                         f"{w}day_over_mean_ratio": "1", "water_user_loss_water__volume_flux": "m3 s-1",
+                         "water_user_customer_water__from_indoor_volume_flux": "m3 s-1",
+                         "water_user_customer_water__uncovered_volume_flux": "m3 s-1"}
+        for c in self.CLASSES:
+            self._outputs[f"water_user_{c}_water__volume_flux"] = "m3 s-1"
+            self._outputs[f"water_user_{c}_water__unmet_demand_volume_flux"] = "m3 s-1"
+        self._inputs = {"atmosphere_bottom_air__temperature": "degC",
+                        "water_user_outdoor_water__restriction_fraction": "1",
+                        "water_user_customer_water__withdrawal_volume_flux": "m3 s-1",
+                        "water_user_customer_water__return_volume_flux": "m3 s-1",
+                        "water_user_water__withdrawal_volume_flux_limit": "m3 s-1"}
+        self.p = dict(indoor=0.002, outdoor_per_degree=0.0001, base_temperature=15.0, loss_share=0.1, septic=0.0,
+                      leaks=0.0, to_land=0.0, record=0.0, short=0.0)
+
+    def initialize(self, config_file=None):
+        cfg = {}
+        if config_file:
+            with open(config_file, "rb") as f:
+                cfg = tomllib.load(f)
+        self._mode = str(cfg.pop("mode", "free"))  # design 0028's modes and model totals (B11, B20): kept, not used
+        self.model_totals = cfg.pop("model_totals", None)
+        self.model_outdoor_totals = cfg.pop("model_outdoor_totals", None)
+        cfg.pop("record_granularity", None)
+        unknown = set(cfg) - set(self.p)
+        if unknown:
+            raise ValueError(f"unknown parameters: {sorted(unknown)}")
+        self.p.update({k: float(v) for k, v in cfg.items()})
+        self._dt = 86400.0
+        self._v = {k: np.zeros(1) for k in [*self._outputs, *self._inputs]}
+        self._v["atmosphere_bottom_air__temperature"][0] = self.p["base_temperature"]
+        self._v["water_user_water__withdrawal_volume_flux_limit"][0] = np.inf
+        self._t = 0.0
+
+    def update(self):
+        p, v = self.p, self._v
+        t = float(v["atmosphere_bottom_air__temperature"][0])
+        cut = float(v["water_user_outdoor_water__restriction_fraction"][0])
+        indoor = p["indoor"]
+        outdoor = p["outdoor_per_degree"] * max(t - p["base_temperature"], 0.0) * (1.0 - cut)
+        from_indoor = uncovered = 0.0
+        if p["record"] > 0:  # the record holds its customers too: the town's own is the rest, taken off indoor
+            cw = float(v["water_user_customer_water__withdrawal_volume_flux"][0])
+            own = max(p["record"] - cw, 0.0) * (1.0 - p["loss_share"])
+            gap = indoor + outdoor - own
+            if gap >= 0:  # the customers' water out of indoor use, then what indoor can't cover
+                from_indoor = min(gap, indoor)
+                uncovered = gap - from_indoor
+                indoor -= from_indoor
+                outdoor -= uncovered
+            else:  # the record holds more than the model's demand: the rest indoor
+                indoor -= gap
+        unmet = {"indoor": p["short"] * indoor, "outdoor": p["short"] * outdoor}
+        indoor -= unmet["indoor"]
+        outdoor -= unmet["outdoor"]
+        production = (indoor + outdoor) / (1.0 - p["loss_share"])
+        loss = production - indoor - outdoor
+        sewer = (1.0 - p["septic"]) * indoor
+        ground = p["septic"] * indoor + p["leaks"] * loss
+        land = p["to_land"] * outdoor
+        w = "water_user_water__"
+        v[f"{w}withdrawal_volume_flux"][0] = production
+        v[f"{w}consumption_volume_flux"][0] = (1.0 - p["to_land"]) * outdoor + (1.0 - p["leaks"]) * loss
+        v[f"{w}return_volume_flux"][0] = sewer + ground + land
+        v[f"{w}sewer_return_volume_flux"][0] = sewer
+        v[f"{w}ground_return_volume_flux"][0] = ground
+        v[f"{w}land_return_volume_flux"][0] = land
+        v[f"{w}day_over_mean_ratio"][0] = (indoor + outdoor) / p["indoor"]
+        v["water_user_loss_water__volume_flux"][0] = loss
+        for c, x in unmet.items():
+            v[f"water_user_{c}_water__unmet_demand_volume_flux"][0] = x
+        v[f"{w}unmet_demand_volume_flux"][0] = sum(unmet.values()) / (1.0 - p["loss_share"])
+        v["water_user_indoor_water__volume_flux"][0] = indoor
+        v["water_user_outdoor_water__volume_flux"][0] = outdoor
+        v["water_user_customer_water__from_indoor_volume_flux"][0] = from_indoor
+        v["water_user_customer_water__uncovered_volume_flux"][0] = uncovered
+        self._t += self._dt
+
+
+class SyntheticHomeWells(SyntheticUser):
+    """A stand-in for waterledger-models' HomeWellsBmi (design 0028, 4.3, B7): a group of homes, each on its own well,
+    the wells an array on grid 1 (one point a well). Each day it takes each well's head
+    (``water_user_well_water__head``) and, with species, its water's concentration
+    (``water_user_intake_water_<sp>__mass_concentration``), both arrays; a well whose head is below its pump is dry and
+    draws nothing, and its home's septic stops with it. Each well's withdrawal and septic return, and its water column
+    above the pump, are arrays out; the group's withdrawal, consumption and returns (septic to the ground, lawns to
+    the land) are the roles; and the counts of wells short, dry and over a standard. Its numbers mean nothing
+    physically; they only exercise the coupling.
+
+    Config (TOML, all optional but pumps):
+        pumps = [40.0, 41.0, ...]      # each well's pump elevation, m: the array's length is the number of wells
+        per_home = 0.00001             # m3 s-1 a home
+        septic = 0.8                   # of each home's water, back to the ground through its septic
+        to_land = 0.0                  # of each home's water, onto the land (the rest consumed)
+        margin = 1.0                   # m: a well with less water column above its pump is short
+        species = []                   # e.g. ["chloride"]: what each well's water carries back in the septic and land
+        standard = 0.25                # kg m-3: a well over it counts over the standard
+    """
+    _name = "Basin Ledger synthetic home wells"
+    ARRAYS = ("water_user_well_water__withdrawal_volume_flux", "water_user_well_water__ground_return_volume_flux",
+              "water_user_well_water__column_height", "water_user_well_water__head")
+
+    def __init__(self):
+        super().__init__()
+        w = "water_user_water__"
+        self._outputs = {f"{w}withdrawal_volume_flux": "m3 s-1", f"{w}gain_volume_flux": "m3 s-1",
+                         f"{w}consumption_volume_flux": "m3 s-1", f"{w}return_volume_flux": "m3 s-1",
+                         f"{w}ground_return_volume_flux": "m3 s-1", f"{w}land_return_volume_flux": "m3 s-1",
+                         "water_user_well_water__withdrawal_volume_flux": "m3 s-1",
+                         "water_user_well_water__ground_return_volume_flux": "m3 s-1",
+                         "water_user_well_water__column_height": "m",
+                         "water_user_wells__short_count": "1", "water_user_wells__dry_count": "1",
+                         "water_user_wells__over_standard_count": "1"}
+        self._inputs = {"water_user_well_water__head": "m"}
+        self.p = dict(per_home=0.00001, septic=0.8, to_land=0.0, margin=1.0, standard=0.25)
+        self._species: list[str] = []
+        self._n = 1
+
+    def initialize(self, config_file=None):
+        cfg = {}
+        if config_file:
+            with open(config_file, "rb") as f:
+                cfg = tomllib.load(f)
+        self._dt = 86400.0
+        self._pumps = np.asarray(cfg.pop("pumps"), dtype=np.float64)
+        self._n = len(self._pumps)
+        self._species = list(cfg.pop("species", []))
+        unknown = set(cfg) - set(self.p)
+        if unknown:
+            raise ValueError(f"unknown parameters: {sorted(unknown)}")
+        self.p.update({k: float(v) for k, v in cfg.items()})
+        for c in self._species:
+            self._inputs[f"water_user_intake_water_{c}__mass_concentration"] = "kg m-3"
+            self._outputs[f"water_user_return_water_{c}__mass_flux"] = "kg s-1"
+            self._outputs[f"water_user_ground_return_water_{c}__mass_flux"] = "kg s-1"
+            self._outputs[f"water_user_land_return_water_{c}__mass_flux"] = "kg s-1"
+        self._v = {k: np.zeros(self._n if self._array(k) else 1) for k in [*self._outputs, *self._inputs]}
+        self._v["water_user_well_water__head"][:] = np.nan
+        self._t = 0.0
+
+    def _array(self, name):
+        return name in self.ARRAYS or name.startswith("water_user_intake_water_")
+
+    def update(self):
+        p, v = self.p, self._v
+        head = v["water_user_well_water__head"]
+        column = head - self._pumps
+        dry = column <= 0  # (an unknown head, NaN, draws)
+        q = np.where(dry, 0.0, p["per_home"])
+        septic, land = p["septic"] * q, p["to_land"] * q
+        w = "water_user_water__"
+        v["water_user_well_water__withdrawal_volume_flux"][:] = q
+        v["water_user_well_water__ground_return_volume_flux"][:] = septic
+        v["water_user_well_water__column_height"][:] = column
+        v[f"{w}withdrawal_volume_flux"][0] = q.sum()
+        v[f"{w}consumption_volume_flux"][0] = (q - septic - land).sum()
+        v[f"{w}return_volume_flux"][0] = (septic + land).sum()
+        v[f"{w}ground_return_volume_flux"][0] = septic.sum()
+        v[f"{w}land_return_volume_flux"][0] = land.sum()
+        v["water_user_wells__short_count"][0] = float(((column < p["margin"]) & ~dry).sum())
+        v["water_user_wells__dry_count"][0] = float(dry.sum())
+        over = np.zeros(self._n, bool)
+        for c in self._species:  # what each home's water carries goes back with its septic and its lawn
+            x = v[f"water_user_intake_water_{c}__mass_concentration"]
+            v[f"water_user_ground_return_water_{c}__mass_flux"][0] = (septic * x).sum()
+            v[f"water_user_land_return_water_{c}__mass_flux"][0] = (land * x).sum()
+            v[f"water_user_return_water_{c}__mass_flux"][0] = ((septic + land) * x).sum()
+            over |= x > p["standard"]
+        v["water_user_wells__over_standard_count"][0] = float(over.sum())
+        self._t += self._dt
+
+    def get_var_grid(self, name):
+        self._units(name)
+        return 1 if self._array(name) else 0
+
+    def get_var_nbytes(self, name):
+        return 8 * self._v[name].size
+
+    def get_grid_size(self, grid):
+        return self._n if grid == 1 else 1
+
+    def get_grid_type(self, grid):
+        return "points" if grid == 1 else "scalar"
+
+    def get_grid_rank(self, grid):
+        return 1 if grid == 1 else 0
+
+    def well_ids(self) -> list[str]:
+        """Its wells' ids, in its arrays' order."""
+        return [f"w{i + 1}" for i in range(self._n)]
+
+    def get_state(self) -> str:
+        """Its whole state (the clock and every value, which set the next step), for a restart."""
+        import json
+        return json.dumps({"t": float(self._t).hex(),
+                           "v": {k: [float(x).hex() for x in a] for k, a in self._v.items()}})
+
+    def set_state(self, text: str):
+        import json
+        s = json.loads(text)
+        self._t = float.fromhex(s["t"])
+        for k, a in s["v"].items():
+            self._v[k][:] = [float.fromhex(x) for x in a]

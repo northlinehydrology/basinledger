@@ -36,6 +36,12 @@ rule sets it, and a reservoir's pool is its normal volume (``pool`` m3, or SWAT+
     kind = "restriction"      utility, stages = [{when = {channel, below} or {reservoir, below (share)}, cut =
                               {class = share}}, ...]
                               cut the system's customer classes by the last stage whose trigger held yesterday
+    kind = "lake_level"       transfer, lake (a [[lakes]] reservoir), on_below (m), off_above (m, default
+                              on_below), rate (m3 s-1, default the transfer's capacity), season = ["MM-DD", "MM-DD"]
+                              (optional), vetoes = [{channel, below}, ...] (optional)
+                              (design 0028, B6) hold a lake's level: run the transfer (a well into the lake, B9) once
+                              its stage falls below on_below, until it is back at off_above (a band, kept between
+                              days), in the season, and not the day after any veto's channel was below its flow
 
 A study can add its own: ``kind = "rules:my_rule"`` names a function in the example folder,
 ``my_rule(state, **settings) -> {user: {control: value}}``.
@@ -66,6 +72,12 @@ class State:
     #                                                         ":storage:<unit>" (depth, m, at the end of yesterday)
     temperatures: dict[str, float] | None = None  # channel -> outflow temperature, C, yesterday (temperature.Stepper);
     #                                               None when the run doesn't compute stream temperature
+    stages: dict[str, float] = field(default_factory=dict)  # a [[lakes]] reservoir -> its stage, m, at the end of
+    #                                                         yesterday (LAK's curve at SWAT+'s volume; B6)
+    soil_at: object = None  # (hru, what, layer) -> an HRU's soil at the end of yesterday (B6): what "water" (m above
+    #                         the wilting point, the profile), "field_capacity" (m, the same) or "temperature" (C,
+    #                         the layer's, from 1 at the top); None without SWAT+
+    date: object = None     # the coming day's date
 
     def flow(self, channel: str, rule: str) -> float:
         if channel not in self.flows:
@@ -89,6 +101,25 @@ class State:
         if key not in self.sites:
             raise KeyError(f"{rule}: no site state {key!r} (the sites have {sorted(self.sites)})")
         return self.sites[key]
+
+    def stage(self, lake: str, rule: str) -> float:
+        """A coupled lake's stage at the end of yesterday, m (B6)."""
+        if lake not in self.stages:
+            raise KeyError(f"{rule}: no lake {lake!r} ([[lakes]] reservoirs: {sorted(self.stages)})")
+        return self.stages[lake]
+
+    def soil_water(self, hru: str, rule: str) -> float:
+        """An HRU's soil water above the wilting point at the end of yesterday, m, the whole profile (B6)."""
+        return self._soil(hru, "water", 1, rule)
+
+    def soil_temperature(self, hru: str, rule: str, layer: int = 1) -> float:
+        """An HRU soil layer's temperature at the end of yesterday, C, layer 1 the top (B6)."""
+        return self._soil(hru, "temperature", layer, rule)
+
+    def _soil(self, hru, what, layer, rule):
+        if self.soil_at is None:
+            raise KeyError(f"{rule}: reads an HRU's soil, and the run has no SWAT+")
+        return self.soil_at(hru, what, layer)
 
     def volume(self, reservoir: str, rule: str) -> float:
         if reservoir not in self.volumes:
@@ -175,15 +206,57 @@ def restriction(state: State, *, utility: str, stages: list):
     return {f"utility:{utility}": {f"cut:{c}": float(v) for c, v in cut.items()}} if cut else {}
 
 
+def _in_season(date, season) -> bool:
+    """A date in a season ["MM-DD", "MM-DD"], both days in; a season may run over the new year."""
+    if season is None or date is None:
+        return True
+    md = f"{date.month:02d}-{date.day:02d}"
+    a, b = season
+    return a <= md <= b if a <= b else (md >= a or md <= b)
+
+
+def lake_level(state: State, *, transfer: str, lake: str, on_below: float, off_above: float | None = None,
+               rate: float | None = None, season: list | None = None, vetoes: list | None = None):
+    if state.day == 0:
+        return {}
+    key = f"lake_level:{transfer}:{lake}"
+    off = on_below if off_above is None else off_above
+    h = state.stage(lake, "lake_level")
+    on = state.memory.get(key, False)
+    on = h < off if on else h < on_below  # the band: on below on_below, off again at off_above
+    state.memory[key] = on
+    run = on and _in_season(state.date, season) and not any(
+        state.flow(v["channel"], "lake_level") < v["below"] for v in (vetoes or ()))
+    cap = state.capacities[transfer]
+    return {f"transfer:{transfer}": {"rate": min(cap, cap if rate is None else float(rate)) if run else 0.0}}
+
+
 BUILT_IN = {"curtailment": curtailment, "dry_mode": dry_mode, "drawdown_limit": drawdown_limit,
             "temperature_dry_mode": temperature_dry_mode, "temperature_curtailment": temperature_curtailment,
-            "pumped_storage": pumped_storage, "release": release, "restriction": restriction}
+            "pumped_storage": pumped_storage, "release": release, "restriction": restriction,
+            "lake_level": lake_level}
 READS_TEMPERATURE = {"temperature_dry_mode", "temperature_curtailment"}  # need the reach heat balance in the run
-TARGET = {"pumped_storage": "transfer", "release": "transfer", "restriction": "utility"}  # what else a rule acts on
+TARGET = {"pumped_storage": "transfer", "release": "transfer", "restriction": "utility",  # what else a rule acts on
+          "lake_level": "transfer"}
 
 
 def check(kind: str, settings: dict, where: str):
     """An operating rule's settings, at the start."""
+    if kind == "lake_level":
+        known = {"transfer", "lake", "on_below", "off_above", "rate", "season", "vetoes"}
+        if not {"transfer", "lake", "on_below"} <= set(settings) or set(settings) - known:
+            raise ValueError(f"{where}: lake_level takes transfer, lake and on_below, and may have off_above, rate, "
+                             f"season and vetoes; got {sorted(settings)}")
+        off = settings.get("off_above", settings["on_below"])
+        if not isinstance(off, (int, float)) or off < settings["on_below"]:
+            raise ValueError(f"{where}: off_above ({off}) is at or above on_below ({settings['on_below']})")
+        s = settings.get("season")
+        if s is not None and (not isinstance(s, list) or len(s) != 2 or not all(
+                isinstance(x, str) and len(x) == 5 and x[2] == "-" for x in s)):
+            raise ValueError(f"{where}: season is [\"MM-DD\", \"MM-DD\"]; got {s!r}")
+        for v in settings.get("vetoes", []):
+            if not isinstance(v, dict) or set(v) != {"channel", "below"}:
+                raise ValueError(f"{where}: a veto is {{channel, below}} (m3 s-1); got {v!r}")
     if kind == "restriction":
         stages = settings.get("stages")
         if not isinstance(stages, list) or not stages:

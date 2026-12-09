@@ -73,6 +73,15 @@ def has_channel_surface() -> bool:
         return False
 
 
+def has_warm_start() -> bool:
+    """Whether the installed swatplus-bmi's ``load_state`` takes ``parameters="own"``: a warm start that keeps a saved
+    state's storages and this run's parameters (swatplus-bmi PR 22, after 0.18.0). Read from the signature, not the
+    version, so an unreleased build that has it is found."""
+    import inspect
+    from swatplus_bmi import SwatPlusBmi
+    return "parameters" in inspect.signature(SwatPlusBmi.load_state).parameters
+
+
 def write_start_file(path: Path, project: Path, **options: str) -> Path:
     """swatplus-bmi's start file (0.17.0 and later), a TOML file given to ``initialize`` in place of the project
     folder: the project, then each option given, in order (``held_lateral``, ``routing_fix``,

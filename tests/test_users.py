@@ -188,3 +188,19 @@ def test_steps_across_the_hour_split_by_time(tmp_path):
     assert np.allclose(use.hourly["power"], 50.0)  # 90-minute steps at 50 MW: 50 MWh in every hour
     plain = WaterUser("u", SyntheticUser()).advance_day(0)
     assert plain.hourly == {} and plain.integrals == {} and plain.heat_above_intake is None
+
+
+def test_a_components_calendar_is_held_to_the_runs_clock():
+    import datetime as dt
+
+    from basinledger.driver import user_start_problem
+    start = dt.date(2010, 1, 1)
+    assert user_start_problem("s", start, None) is None                                    # no calendar
+    assert user_start_problem("s since 2010-01-01T00:00:00", start, None) is None
+    assert "2010-10-01" in user_start_problem("s since 2010-10-01T00:00:00", start, -5)    # a start_date off the run's
+    assert user_start_problem("s since 2010-01-01T05:00:00+00:00", start, -5) is None       # a grid's UTC start
+    assert "2009-12-31 19:00" in user_start_problem("s since 2010-01-01T00:00:00+00:00", start, -5)  # UTC midnight: 5 h early
+    assert "utc_offset" in user_start_problem("s since 2010-01-01T05:00:00+00:00", start, None)
+    # a weather file on local solar time, UTC-6, against a run on the gage's UTC-5: an hour off, refused
+    assert "01:00" in user_start_problem("s since 2010-01-01T00:00:00-06:00", start, -5)
+    assert "ISO" in user_start_problem("s since yesterday", start, -5)

@@ -12,10 +12,12 @@ Built:
 - the example's own parameter set, applied on every run (``[calibration] parameters``), with the forward model's
   values in place of any it names;
 - PEST++ IES files (``write_pest_files``): the control file, a template for the parameter table and an instruction
-  file for the simulated values; the forward model as the model command (``python -m basinledger forward``).
+  file for the simulated values; the forward model as the model command (``python -m basinledger forward``);
+- water users' parameters (design 0028, B8; ``user_parameters``, ``calibrated_config``, ``calibrated_system``): a
+  multiplier on a setting of a user's component config, a system's component config, or a system's own table,
+  written into the run's copy before the user or system starts.
 
 Not built yet (docs/design.md, Calibration):
-- water users' parameters (set from the applicant's data in each user's config, not calibrated);
 - fetching USGS groundwater levels, matched to MODFLOW 6 cells.
 
 Tables:
@@ -24,6 +26,11 @@ Tables:
                       model: swatplus | modflow6 | user | salt | transport | kettles | recharge;
                       transform: none | log;
                       target: what the value changes
+                      user: <user>:<setting> or utility:<system>:<setting>, a multiplier on that setting (design
+                        0028, B8): a key of the user's (or the system's) component config, dotted into its tables
+                        (classes.indoor.per_capita); a system without a component, a key of its own [[utilities]]
+                        table, a customer class by its name (customers.homes.demand, losses). A number, or each
+                        number of a list (12 monthly values), is multiplied; e.g. plant:withdrawal
                       kettles: <class>, the share of that class's kettle channels' outflow taken into the ground
                         ([kettles] share, coupling/kettles.py), 0 (filled) to 1 (closed); lower and upper within 0-1
                       recharge: delay.tau:all or delay.tau:zone=<id>, a multiplier on [recharge.delay]'s tau
@@ -159,7 +166,7 @@ def apply_parameters(model: str, folder: Path, params: list[Parameter], zones: P
                      gwf: str = "gwf", pilot_points: dict | None = None):
     """Write a parameter set into a run's copy of one model's inputs, before it starts (the driver's ``prepare``
     hook): ``swatplus`` into the run's ``calibration.cal``, ``modflow6`` into the packages of model ``gwf``.
-    Water users' parameters aren't built."""
+    Water users' parameters are the driver's, as each user starts (``user_parameters``)."""
     mine = [p for p in params if p.model == model]
     if not mine:
         return
@@ -169,8 +176,95 @@ def apply_parameters(model: str, folder: Path, params: list[Parameter], zones: P
     elif model == "modflow6":
         apply_modflow6(Path(folder), mine, zones, gwf, pilot_points)
     else:
-        raise NotImplementedError(f"{model} parameters: set them in the user's config (from the applicant's data); "
-                                  "calibrating them isn't built")
+        raise NotImplementedError(f"{model} parameters are set by the driver, not in a model's files")
+
+
+# ---------- water users' parameters (design 0028, B8) ----------
+
+def user_parameters(params: list[Parameter], users: list[str], systems: list[str]) -> dict[str, list]:
+    """Each ``user`` parameter by what it changes: ``"<user>"`` or ``"utility:<system>"`` -> [(setting path, multiplier,
+    parameter name)]. Refused: a name the run doesn't have, a target with no setting, a setting given twice."""
+    out: dict[str, list] = {}
+    seen: dict[tuple, str] = {}
+    for p in params:
+        if p.model != "user":
+            continue
+        if p.target.startswith("utility:"):
+            name, _, setting = p.target[len("utility:"):].partition(":")
+            who, known = f"utility:{name}", systems
+        else:
+            name, _, setting = p.target.partition(":")
+            who, known = name, users
+        if not name or not setting:
+            raise ValueError(f"parameter {p.name}: a user parameter's target is <user>:<setting> or "
+                             f"utility:<system>:<setting>, not {p.target!r}")
+        if name not in known:
+            raise ValueError(f"parameter {p.name}: no {'[[utilities]]' if who != name else '[[users]]'} {name!r} "
+                             f"(the run's: {sorted(known)[:5]})")
+        path = tuple(setting.split("."))
+        if (who, path) in seen:
+            raise ValueError(f"parameter {p.name}: {p.target} is also parameter {seen[(who, path)]}'s")
+        seen[(who, path)] = p.name
+        out.setdefault(who, []).append((path, p.value, p.name))
+    return out
+
+
+def _multiply(table: dict, path: tuple, m: float, where: str):
+    """The setting at ``path`` in a config table, times ``m``: a number, or each number of a list. A step into a list
+    of tables picks the one whose ``name`` is the step (a system's customer class)."""
+    node = table
+    for i, key in enumerate(path):
+        last = i == len(path) - 1
+        if isinstance(node, list):
+            hit = [x for x in node if isinstance(x, dict) and x.get("name") == key]
+            if len(hit) != 1:
+                raise ValueError(f"{where}: no table named {key!r} in {'.'.join(path[:i]) or 'the config'}")
+            if last:
+                raise ValueError(f"{where}: {'.'.join(path)} is a table, not a number")
+            node = hit[0]
+            continue
+        if not isinstance(node, dict) or key not in node:
+            raise ValueError(f"{where}: the config has no {'.'.join(path[:i + 1])}")
+        if last:
+            v = node[key]
+            if isinstance(v, bool) or not (isinstance(v, (int, float)) or (
+                    isinstance(v, list) and v and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                                                      for x in v))):
+                raise ValueError(f"{where}: {'.'.join(path)} is {v!r}; a multiplier changes a number or a list of "
+                                 "numbers")
+            node[key] = [x * m for x in v] if isinstance(v, list) else v * m
+        else:
+            node = node[key]
+
+
+def calibrated_config(changes: list, config: Path | None, folder: Path, who: str) -> Path | None:
+    """A component's config with the user parameters' multipliers put in, written to ``folder`` in its own format
+    (relative paths in it made absolute), or the config as it is with none."""
+    if not changes:
+        return config
+    if config is None:
+        raise ValueError(f"parameter {changes[0][2]}: {who} has no config file to set {'.'.join(changes[0][0])} in")
+    import copy
+
+    from .phases import _absolute, read_config, write_config
+    config = Path(config)
+    cfg = copy.deepcopy(read_config(config))
+    for path, m, name in changes:
+        _multiply(cfg, path, m, f"parameter {name} ({who})")
+    _absolute(cfg, config.parent)
+    folder.mkdir(parents=True, exist_ok=True)
+    return write_config(folder / "calibrated", cfg, config)
+
+
+def calibrated_system(changes: list, table: dict) -> dict:
+    """A system's own [[utilities]] table with the user parameters' multipliers put in (a copy)."""
+    if not changes:
+        return table
+    import copy
+    out = copy.deepcopy(table)
+    for path, m, name in changes:
+        _multiply(out, path, m, f"parameter {name} (utility {table.get('name')})")
+    return out
 
 
 def swatplus_change(p: Parameter):

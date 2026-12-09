@@ -5,6 +5,7 @@ well and discharges its treated wastewater to the channel; the plant runs dry th
 withdrawal is capped when the well's head is low. For the engine's tests only."""
 
 [run]
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
 folder = "../../runs/synthetic-surface"
 
 [swatplus]

@@ -39,9 +39,14 @@ not the basin.
 
 - every ledger pair (sent = received), each day, to its tolerance: recharge (and, HRU by HRU, the percolation sent
   against SWAT+'s own aquifer recharge); routes (requested = delivered +
-  shortfall); the exchange (due = applied + shortfall); each user's balance (withdrawal + gain = consumption +
+  shortfall); the exchange (due = applied + shortfall, the shortfall owed and carried into the next day's due);
+  each user's balance (withdrawal + gain = consumption +
   return + storage change); the utility chain;
 - accounts that must stay zero: SWAT+'s aquifer outflow in two-way mode;
+- over the run, on its last day (`Basin.check_link`, `tests/test_link_check.py`): the stream exchange's link, MODFLOW
+  6's exchange with the coupled channels = what SWAT+ applied + what is in transit, and what the channels still owe
+  the aquifer beyond each one's largest day's loss no more than `[exchange] owed_tolerance` (1%) of the water the
+  link exchanged; a run that fails raises `LinkNotClosed`;
 - MODFLOW 6's closure against the day's gross flow, to 1e-6 (`groundwater:closure_share`);
 - with transport, each species' mass: recharge's as sent and received, each coupled channel's losses as sent and
   received, and the closure against the day's gross mass flow, to 1e-6 (`transport:<species>:closure_share`);
@@ -59,6 +64,8 @@ not the basin.
 | recharge, one-way | yes | yes | yes | MODFLOW 6 budget | pass-through storage | study |
 | recharge HRU by HRU | yes (pixel overlay, conserving map) | yes (made = SWAT+'s aquifer recharge) | yes (Osu_1hru; Ames_sub1's 12 HRUs, placement) | MODFLOW 6 budget | SWAT+'s aquifer recharge | study |
 | recharge delay (`[recharge.delay]`) | yes (exact daily solution, closure, steady fill, annual swing and lag, tau by zone and cell, multipliers, refusals) | yes (sent = released + store change; received = released) | yes (Osu_1hru by aquifer and HRU by zone, restarts, monthly steps) | MODFLOW 6 budget, the store applied offline | yes (refused with transport or salt, and across a restart's change of setting) | |
+| unsaturated zone (`[recharge.uzf]`) | yes (every start-up refusal on a model built to fail it; the chain into layer 2; layer 2 confined gives nothing; restarts alone) | yes (sent = to UZF + to recharge; to UZF = applied; applied = to the water table + storage change + rejected within closure; received = recharge's + UZF's) | yes (Osu_1hru over a three-layer aquifer, two years; restarts bit for bit; the delay on the other cells; UZF in the basin beside a ring on the store, each cell's share checked on both sides of the seam every day, and the ring switched to UZF) | MODFLOW 6 budget (UZF's own to ~1e-7) | yes (steady periods, transport, a replay and own steps refused; a restart's change of setting) | |
+| unsaturated zone's mass (`[recharge.uzf]` UZT, `[recharge.delay]` with transport) | yes (the store well mixed: a store and inflow at one concentration stay at it; tau = 0 passes through) | yes (sent = to UZT + to recharge; to UZT = applied; UZT's applied = to the water table + storage change + rejected within closure; to recharge = the store's released + change; received = recharge's + UZT's) | yes (nitrate over Osu_1hru and the three-layer aquifer, two years; the nitrate arriving after the water; UZT beside the store, each cell's mass going one way; tau = 0 the same as no store; restarts bit for bit) | MODFLOW 6 budget (UZT's own to ~1e-15) | yes (no UZT, a wrong name, salt, a replay with the delay, the steady start) | |
 | two-way exchange, supply limit, drains | yes | yes | yes | MODFLOW 6 budget | settings | study |
 | groundwater up into the soil | yes (cell to HRU to layer split, drain elevation) | yes (sent, due, received) | yes (Osu_1hru, each rule and cap, restarts) | MODFLOW 6 budget, SWAT+'s gwsoilq | the config names a rule and a cap | |
 | calibration parameters and PEST++ files | yes (targets, multipliers by where, by pilot point (kriging weights; each point's value at its cell, the field as kriged), refusals, file agreement) | | yes (a zero change and a multiplier of one = the plain run; restarts) | | parameters for a model not run refused | |

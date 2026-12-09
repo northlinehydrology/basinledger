@@ -262,6 +262,10 @@ class LakeLink:
         self.start_volume = sw.get(VOLUME)[self.index].astype(float)  # the reservoirs at the first day's start
         self.day: dict[str, dict[str, float]] = {}
 
+    def stages(self) -> dict[str, float]:
+        """Each lake's stage at the end of yesterday (its reservoir's volume on the lake's curve), m (B6)."""
+        return {lk.reservoir: float(c.stage(v)) for lk, c, v in zip(self.lakes, self.curves, self.start_volume)}
+
     def before_swat(self):
         """Yesterday's leakage, on the reservoirs for today (SWAT+ takes a loss up to what a reservoir holds)."""
         names = list(self.sw.names(GW))

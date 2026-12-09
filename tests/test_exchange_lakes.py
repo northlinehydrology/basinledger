@@ -197,11 +197,11 @@ def test_budget_closes_and_its_lake_term_is_the_ledgers(lakes):
 def test_the_lakes_water_reaches_swat_the_next_day(lakes):
     t = lakes["table"]
     k = "exchange:cha01:"
-    np.testing.assert_allclose(t[k + "due"][1:], t[k + "to_stream"][:-1], rtol=0)
+    np.testing.assert_allclose(t[k + "due"][1:], t[k + "to_stream"][:-1] - t[k + "owed"][:-1], rtol=0)
     assert t[k + "due"][0] == 0
     np.testing.assert_allclose(t[k + "due"], t[k + "applied"] + t[k + "shortfall"], rtol=1e-6, atol=1e-6)
     total = t[k + "to_stream"].sum()
-    accounted = (t[k + "applied"] + t[k + "shortfall"]).sum() + lakes["due"]["cha01"]
+    accounted = t[k + "applied"].sum() + lakes["due"]["cha01"]  # what the channel couldn't supply is still due
     assert accounted == pytest.approx(total, rel=1e-6)
 
 
@@ -233,7 +233,7 @@ def test_a_lake_takes_no_more_than_its_channel_has(lakes):
     the lake alone takes no more than the water SFR's top reach is given; SFR's losses from the same channel aren't
     counted, so a combined excess is a booked shortfall."""
     t, k = lakes["table"], "exchange:cha01:"
-    available = np.maximum(np.array(lakes["series"]["flow:cha01"]) * DAY - t[k + "applied"], 0.0)
+    available = np.maximum(np.array(lakes["series"]["flow:cha01"]) * DAY - t[k + "applied"] - t[k + "owed"], 0.0)
     lowered = t[k + "lake_stage_lowered_m"]
     assert (lowered > 0).sum() > 50
     tol = 1e-3 * (10 * 20.0 + 4 * 10.0)  # m3: the stage tolerance (1 mm) on every river and lake entry
@@ -244,8 +244,10 @@ def test_a_lake_takes_no_more_than_its_channel_has(lakes):
         np.testing.assert_allclose(available, t[k + "sfr_inflow"], rtol=1e-12, atol=1e-9)
         assert (-t[k + "lakes"] <= t[k + "sfr_inflow"] + 1e-3 * 4 * 10.0).all()
         assert "exchange:cha01:stage_lowered_m" not in t
-    # what remains short is booked: today's loss is set against today's flow and taken from tomorrow's
-    assert -t[k + "shortfall"].sum() < 0.01 * np.abs(t[k + "to_stream"]).sum()
+    # what remains short (today's loss set against today's flow and taken from tomorrow's) is owed, and paid
+    assert (t[k + "owed"] > 1e-3).any()
+    assert t[k + "applied"].sum() + lakes["due"]["cha01"] == pytest.approx(t[k + "to_stream"].sum(), rel=1e-6)
+    assert t[k + "owed"][-1] <= 0.01 * np.clip(-t[k + "to_stream"], 0.0, None).sum()
 
 
 @pytest.mark.slow

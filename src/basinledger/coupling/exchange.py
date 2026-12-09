@@ -21,8 +21,16 @@ that day. The limit works inside MODFLOW 6's solve, on the heads as they are: af
 any coupled channel losing more than its flow that day has its stages lowered by one depth, no entry below its
 bottom, until the loss fits (``limit_to_supply``), and the solve goes on until heads and stages agree. Lowering the
 stage is the smooth form of the river drying: the reach loses less, and gains more where the head is above it.
-Today's loss is taken from tomorrow's flow (the one-day lag), so a small shortfall can remain; it stays in the
-ledger. The limit works from each day's own stages, and its search starts where yesterday's ended (``[exchange]
+Today's loss is taken from tomorrow's flow (the one-day lag), so SWAT+ can be short of it when tomorrow's flow is
+smaller (a falling limb, a reach drying). That loss is **owed**, not dropped (``exchange:<c>:owed``; Dec 8, 2026):
+MODFLOW 6 already has the water, so it is carried into the channel's next due, and the channel's water for the next
+day's limit is that much less. The channel pays it from its flow, or gets that much less of a gain, so over a run
+every m3 MODFLOW 6 takes from a channel is supplied by SWAT+ or still owed. The run checks this on its last day
+(``Basin.check_link``): MODFLOW 6's exchange = SWAT+'s applied + in transit, and what is owed at the end beyond each
+channel's largest day's loss (the lag's own transit) no more than ``[exchange] owed_tolerance`` (1%) of the water the
+link exchanged. Before, the shortfall was booked and left
+with the aquifer: on the Dowagiac study's calibration run, 548 million m3 over twelve years, 9.7% of what was due. The
+limit works from each day's own stages, and its search starts where yesterday's ended (``[exchange]
 limit_warm_start``, on by default): each channel's stages are first lowered by yesterday's depth, so a reach that was
 losing more than it carried yesterday doesn't have to be found again. The answer is the same either way, since the
 limit lowers from the day's own stages and puts them back up where the start was too low; on a study basin (1,157
@@ -70,10 +78,23 @@ stages by one depth together; with SFR the lakes have a limit of their own, whic
 from the same channel (a combined excess is a shortfall in the ledger). Basin Ledger never changes a lake's stage
 otherwise, and puts it back after the day.
 
+**The stage with today's exchange** (``[rivers] exchange_in_stage = "today"``; docs/design.md): with the stage from
+SWAT+'s depth, that depth is SWAT+'s for the day just run, so it carries yesterday's exchange, the lag's, in every
+channel it reached. A loss yesterday lowers today's stage, and the reach gains today; the gain raises tomorrow's,
+and it loses again. Where the bed conducts well the exchange swings from day to day (the Dowagiac study's coupled
+test J: the domain's exchange turned on 658 of 728 days). With "today" the depth is found again inside MODFLOW 6's
+day, after each converged outer iteration as the supply limit is: each channel's flow with the exchange it carried
+(its own and its upstream channels', by SWAT+'s routing within the day) swapped for today's at the heads then, and
+its depth on SWAT+'s rating through that day's own depth and flow (a power law, ``rating_exponent``, 0.6 [A]). The
+channels are solved from the headwaters down, each by bisection (``depth_today``, ``network``). Where today's
+exchange is yesterday's, the stage is the same as before. The water handed across doesn't change: what MODFLOW 6
+exchanges still goes to SWAT+ the next day.
+
 Other limits of this version:
 - MODFLOW 6's river stage is fixed in its input unless the example's ``[rivers]`` section sets it from the surface
   model's channel depth (``stage = "surface_depth"``; SWAT+'s depth needs swatplus-bmi 0.2.0);
-- the lag moves water by a day but keeps its volume; the last day's exchange is reported as in transit.
+- the lag moves water by a day but keeps its volume; the last day's exchange, less what the channels owe, is reported
+  as in transit.
 """
 
 from __future__ import annotations
@@ -367,6 +388,9 @@ def stage_entries(mf6: Modflow6, package: str, cmap: ChannelMap, channel: str, c
     return share
 
 
+OWED_TOLERANCE = 0.01  # [exchange] owed_tolerance: what the channels may owe the aquifer at a run's end beyond each
+#                        one's largest day's loss, a share of the water the link exchanged (Basin.check_link)
+
 STAGE_TOLERANCE_M = 1e-3  # the supply limit's stages agree with the heads when no stage moves more than this
 
 
@@ -409,6 +433,137 @@ def limit_to_supply(stage: np.ndarray, rbot: np.ndarray, cond: np.ndarray, head:
     stage[idx] = np.maximum(stage[idx] - hi[ch], rbot[idx])
     lowered[over] = hi[over]
     return stage, lowered
+
+
+EXCHANGE_IN_STAGE = ("yesterday", "today")  # [rivers] exchange_in_stage: whose exchange the stage carries
+RATING_EXPONENT = 0.6  # [rivers] rating_exponent [A]: depth ~ flow^0.6, Manning's for a wide channel
+
+
+@dataclass
+class StageToday:
+    """``[rivers] exchange_in_stage = "today"``: what the day's stage takes. Per entry of the exchange's river package,
+    ``base`` (m): its stage at no depth (RBOT + bed thickness). Per channel: ``flow`` (m3 for the day), SWAT+'s outflow
+    for the day just run; ``depth`` (m), SWAT+'s depth at that flow; ``applied`` (m3, positive into the channel), the
+    exchange SWAT+ took into it that day (yesterday's, the lag's). ``exponent``: the rating's."""
+    base: np.ndarray
+    flow: np.ndarray
+    depth: np.ndarray
+    applied: np.ndarray
+    exponent: float = RATING_EXPONENT
+
+
+@dataclass
+class Network:
+    """The coupled channels' routing within a day, for the stage with today's exchange: ``rows``, ``cols``, ``share``,
+    the share of channel ``cols``' water that reaches channel ``rows`` the same day (through channels, coupled or
+    not; not through a reservoir, which holds it [A]); ``levels``, the channels by level from the headwaters, each
+    level's channels (indices) and its river entries (indices into the package), a channel's upstream all in lower
+    levels."""
+    rows: np.ndarray
+    cols: np.ndarray
+    share: np.ndarray
+    levels: list[tuple[np.ndarray, np.ndarray]]
+
+
+def network(channels: list[str], down: dict[str, list[tuple[str, float]]], order: list[str],
+            entry_channel: np.ndarray, reservoirs: set[str] = frozenset()) -> Network:
+    """``channels``: the exchange's, in its order; ``down``: SWAT+'s routing, each channel's and reservoir's
+    downstream bodies and their shares (temperature._links); ``order``: SWAT+'s channels, upstream first. Water
+    passes through a channel within the day, all of it [A: no storage in the routing], and stops at a reservoir.
+    Without ``down`` (no project to read), each channel stands alone."""
+    index = {c: i for i, c in enumerate(channels)}
+    rows, cols, share = [], [], []
+    rank = {c: k for k, c in enumerate(order)}
+    for u in channels:
+        reach = {u: 1.0}
+        frontier = [u]
+        while frontier:  # upstream first, so a body's share is whole before it goes on
+            b = min(frontier, key=lambda x: rank.get(x, -1))
+            frontier.remove(b)
+            if b in reservoirs:
+                continue
+            for d, f in down.get(b, []):
+                if d in reservoirs or d not in rank and d not in index:
+                    continue
+                if d not in reach:
+                    frontier.append(d)
+                reach[d] = reach.get(d, 0.0) + reach[b] * f
+        for c, f in reach.items():
+            if c != u and c in index and f > 0:
+                rows.append(index[c])
+                cols.append(index[u])
+                share.append(f)
+    rows, cols, share = np.array(rows, int), np.array(cols, int), np.array(share, float)
+    level = np.zeros(len(channels), int)
+    for c in sorted(channels, key=lambda x: rank.get(x, -1)):
+        k = index[c]
+        up = cols[rows == k]
+        level[k] = 1 + level[up].max() if len(up) else 0
+    e = np.asarray(entry_channel)
+    levels = []
+    for lv in range(level.max() + 1 if len(level) else 0):
+        chans = np.flatnonzero(level == lv)
+        levels.append((chans, np.flatnonzero(np.isin(e, chans))))
+    return Network(rows, cols, share, levels)
+
+
+def depth_today(base: np.ndarray, rbot: np.ndarray, cond: np.ndarray, head: np.ndarray, entry_channel: np.ndarray,
+                other: np.ndarray, s: StageToday, net: Network | None = None,
+                iterations: int = 50) -> tuple[np.ndarray, np.ndarray]:
+    """Each channel's depth with today's exchange in it, at the given heads: the d with
+
+        d = depth * (q(d) / flow) ** exponent,    0 where q(d) <= 0,
+        q(d) = flow - applied + X(d) + the sum over channels u upstream of share(u) * (X(u) - applied(u)),
+
+    the flow SWAT+ gave for the day with the exchange it carried (yesterday's, its own and the upstream channels')
+    swapped for today's. X(d) (m3 for the day, positive to the stream) is the channel's river entries' exchange at
+    stage base + d (``cond * (head - stage)`` into it where the head is above, ``cond * (max(head, rbot) - stage)``
+    where the stage is above), plus ``other`` (its drains and lakes, which don't depend on its stage). The rating is
+    SWAT+'s own depth at its own flow for the day, carried to the new flow by a power law. X falls as d rises, so the
+    right side falls too: one root, by bisection on [0, the right side at d = 0]. The channels are solved from the
+    headwaters down (``net``'s levels; without one, each alone), so a channel's upstream X are today's when it is
+    solved. Channels with no flow or no depth from SWAT+ have no rating today: they keep SWAT+'s depth (``rated``
+    false), and their change of exchange still goes downstream. Returns each channel's depth (m) and ``rated``."""
+    n = len(s.flow)
+    flow, depth = np.asarray(s.flow, float), np.asarray(s.depth, float)
+    applied = np.asarray(s.applied, float)
+    rated = (flow > 0) & (depth > 0)
+    e = np.asarray(entry_channel)
+    if net is None:
+        net = Network(np.zeros(0, int), np.zeros(0, int), np.zeros(0), [(np.arange(n), np.flatnonzero(e >= 0))])
+    out = depth.copy()
+    change = np.zeros(n)  # each solved channel's X - applied
+    pos = np.full(n, -1)
+    for chans, idx in net.levels:
+        m = len(chans)
+        pos[chans] = np.arange(m)
+        ch = pos[e[idx]]
+        floor = np.maximum(head[idx], rbot[idx])
+        k = np.isin(net.rows, chans)
+        upstream = np.bincount(pos[net.rows[k]], weights=net.share[k] * change[net.cols[k]], minlength=m)
+        q0 = flow[chans] - applied[chans] + upstream + other[chans]
+        fl, dp, ok = flow[chans], depth[chans], rated[chans]
+
+        def x(d):  # the channels' river exchange at depths d, m3 for the day, positive to the stream
+            st = base[idx] + d[ch]
+            q = cond[idx] * (np.clip(head[idx] - st, 0.0, None) - np.clip(st - floor, 0.0, None))
+            return np.bincount(ch, weights=q, minlength=m)
+
+        def rating(q):
+            with np.errstate(divide="ignore", invalid="ignore"):
+                r = dp * (np.clip(q, 0.0, None) / fl) ** s.exponent
+            return np.where(ok & (q > 0), r, 0.0)
+
+        lo, hi = np.zeros(m), rating(q0 + x(np.zeros(m)))
+        for _ in range(iterations):
+            mid = 0.5 * (lo + hi)
+            below = mid < rating(q0 + x(mid))   # the root is above mid
+            lo, hi = np.where(below, mid, lo), np.where(below, hi, mid)
+        d = np.where(ok, 0.5 * (lo + hi), dp)
+        out[chans] = d
+        change[chans] = x(d) + other[chans] - applied[chans]
+        pos[chans] = -1
+    return out, rated
 
 
 def requests(due: dict[str, float]) -> dict[str, float]:
@@ -469,6 +624,8 @@ class StreamExchange:
         self.stage_tolerance = float(stage_tolerance)
         self.warm_start = bool(warm_start)
         self.last_lowered = None  # each channel's depth (m) at the end of the last day's limit, where tomorrow's starts
+        self.network = None       # [rivers] exchange_in_stage = "today": the channels' routing (``network``), set once
+        self.depth_today = None   # and each channel's depth in its stage at the day's end (``depth_today``)
         if drains is not None and drains[1].channels != cmap.channels:
             raise ValueError("the drains' channels must be the rivers' channels, in the same order")
         if lakes is not None:
@@ -566,16 +723,22 @@ class StreamExchange:
             self.mf6.set("IBOUNDPAK", P, status)
             self.mf6.set("SSTAGE", P, stage)
 
-    def limit(self, available: dict[str, float]):
+    def limit(self, available: dict[str, float], today: StageToday | None = None):
         """The supply limit for today's solve, as a callback for ``Modflow6.solve_day``: after each converged outer
         iteration it lowers, from the day's own stages, the stages of any channel whose net exchange (rivers, drains
         and lakes together, at the heads as they are then) takes more than ``available``, and says whether anything
         changed, so the solve goes on until heads and stages agree. ``available`` (m3 for the day) is the channel's
-        flow without today's exchange: the exchange is taken tomorrow, when today's won't be there. Counting it let
+        flow without today's exchange, less what it still owes the aquifer: the exchange is taken tomorrow, when
+        today's won't be there. Counting it let
         a channel lose on alternate days what it gained the day before (on a study basin). A channel's river and lake
         stages are lowered by the same depth. With an SFR exchange only the lakes' stages are limited here (SFR
         limits its own reaches), and SFR's losses from the same channel aren't counted. ``end_day`` puts the day's
-        stages back after the solve."""
+        stages back after the solve.
+
+        ``today`` (``[rivers] exchange_in_stage = "today"``, a RIV exchange): the day's own stages of the coupled river
+        entries are found again after each converged outer iteration, as base + each channel's depth with today's
+        exchange in it at the heads then (``depth_today``), and the limit lowers from those. A channel with no limit
+        (``[exchange] limit = false``) has ``available`` infinite."""
         have = np.array([available[c] for c in self.map.channels])
         parts = []  # (package, rbot, cond, map): the rivers' (RIV only), then the lakes'
         if self.kind == "riv":
@@ -618,15 +781,41 @@ class StreamExchange:
             drains = (self.mf6.package_nodes(dp), self.mf6.get("ELEV", self.mf6.model, D).astype(float)[:nd],
                       self.mf6.get("COND", self.mf6.model, D).astype(float)[:nd], dmap.entry_channel[:nd])
 
+        nr = day[0][1] if self.kind == "riv" else 0  # the river entries come first
+        self.depth_today = None
+        if today is not None:
+            if self.kind != "riv":
+                raise ValueError("[rivers] exchange_in_stage = \"today\" sets a river (RIV) exchange's stages")
+            if len(today.base) < nr:
+                raise ValueError("[rivers] exchange_in_stage: a stage base for each of the river package's entries")
+            lakes_at = nr + np.arange(len(stage0) - nr)  # the lakes' entries, at their own stages all day
+
         def callback() -> bool:
             stages = [self.mf6.get("STAGE", self.mf6.model, p.upper()).astype(float) for p, *_ in day]
             h = self.mf6.head()
             extra = have.copy()
+            seep = np.zeros(len(have))
             if drains is not None:  # the channel's seepage at these heads
                 dn, elev, dc, de = drains
                 q = dc * np.clip(h[dn] - elev, 0.0, None)
-                extra += np.bincount(de[de >= 0], weights=q[de >= 0], minlength=len(have))
-            new, d = limit_to_supply(stage0, rbot, cond, h[nodes], e, extra)
+                seep = np.bincount(de[de >= 0], weights=q[de >= 0], minlength=len(have))
+                extra += seep
+            start = stage0
+            if today is not None:  # the rivers' stages with today's exchange in them, at these heads
+                other = seep.copy()
+                ln = lakes_at[e[lakes_at] >= 0]
+                if len(ln):  # a channel's lakes, at their own stages: positive to the stream
+                    fl = np.maximum(h[nodes[ln]], rbot[ln])
+                    hl = h[nodes[ln]]
+                    ql = cond[ln] * (np.clip(hl - stage0[ln], 0.0, None) - np.clip(stage0[ln] - fl, 0.0, None))
+                    other += np.bincount(e[ln], weights=ql, minlength=len(have))
+                d_today, _ = depth_today(today.base[:nr], rbot[:nr], cond[:nr], h[nodes[:nr]], e[:nr], other, today,
+                                         self.network)
+                self.depth_today = dict(zip(self.map.channels, d_today.tolist()))
+                start = stage0.copy()
+                k = np.flatnonzero(e[:nr] >= 0)
+                start[k] = today.base[k] + d_today[e[k]]
+            new, d = limit_to_supply(start, rbot, cond, h[nodes], e, extra)
             self.last_lowered = d
             if self.kind == "riv":
                 self.lowered = dict(zip(self.map.channels, d.tolist()))

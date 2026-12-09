@@ -7,14 +7,18 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 5, 2026, release 0.33.0). Built and tested on synthetic examples:
+Status (Dec 8, 2026, release 0.34.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
 - feedback rules;
 - the one-way and two-way SWAT+–MODFLOW 6 couplings, conserving water across every link (Conservation across links):
   recharge on each aquifer's own area, water from outside as its own account, the exchange limited by what a channel
-  carries, drains' seepage to the streams, and the coupling's settings checked at start-up;
+  carries, a loss it couldn't supply owed and carried and the link checked over the run, drains' seepage to the
+  streams, and the coupling's settings checked at start-up;
+- recharge through MODFLOW 6's unsaturated zone (UZF) on the cells a study chooses, the delay's store on the rest,
+  and the percolation's mass through UZT and the delay's mass store (The unsaturated zone through MODFLOW 6's UZF;
+  Mass through the unsaturated zone);
 - recharge HRU by HRU, each HRU's percolation on the cells under its ground and held to SWAT+'s own aquifer recharge;
 - groundwater up into the soil where the water table rises into it, by a drain at the profile's bottom or SWAT+
   gwflow's rule (swatplus-bmi 0.7.0; the drain chosen), and its recirculation, gross and net recharge (Recirculation);
@@ -71,7 +75,8 @@ Status (Dec 5, 2026, release 0.33.0). Built and tested on synthetic examples:
 - placing water users from a table on whatever models the run has, a footprint's land as a SWMM site, and a capture
   map (Placing water users); a block of a finished run for the cutaway (A block of a run for the cutaway);
 - any model alone or with others: the surface model optional, a run giving its own clock, MODFLOW 6 at its own stress
-  periods under daily SWAT+, and the run's one hourly forcing by place (docs/components-and-links.md, rounds A, C, D).
+  periods under daily SWAT+, the run's one hourly forcing by place, and the run's clock stated against UTC
+  (docs/components-and-links.md, rounds A, C, D, The run's clock).
 
 The first real example is built too: Plaster Creek, Michigan, on a calibrated NextGen model replayed day by day. A
 study's coupled SWAT+ and MODFLOW 6 model, kept in its own repository, runs every function (testing.md, tier 5).
@@ -255,11 +260,36 @@ knows what kind of user it is.
 | constituents | `water_user_return_water_<name>__mass_flux` | kg s-1 | no: one per constituent, in the return |
 | power | `water_user__electric_power` | MW | no: facility electricity, for the power side of a trade-off |
 | limit (input) | `water_user_water__withdrawal_volume_flux_limit` | m3 s-1 | no: a cap a feedback rule sets; infinity means none |
+| returns by destination | `water_user_water__<dest>_return_volume_flux`, `<dest>` one of `sewer`, `stream`, `ground`, `land` | m3 s-1 | no: the part of the return going there (a pond's or lagoon's seepage to the ground, a food plant's sewer), sent to the user's `<dest>_return` route; each part, and their sum, between 0 and the return |
+| part constituents | `water_user_<dest>_return_water_<name>__mass_flux` | kg s-1 | with a routed part and constituents: the part of each in it |
+| inflow | `water_user_water__inflow_volume_flux` | m3 s-1 | for a user a water system's outfall feeds: what it received from the plant, apart from any withdrawal (a lagoon withdraws nothing) |
+| inflow (input) | `water_user_inflow_water__volume_flux` | m3 s-1 | the plant's outflow, set by Basin Ledger (`variables.inflow_input` maps another name) |
+| inflow concentration (input) | `water_user_inflow_water_<name>__mass_concentration` | kg m-3 | with transport: the plant's effluent's |
+| delivered (input) | `water_user_water__delivered_volume_flux` | m3 s-1 | no: what its source delivered yesterday, the day's mean; NaN on the run's first day (B4; `variables.delivered_input` maps another name) |
+
+**Reference ET for a user** (design 0028, B0; Dec 6, 2026). Lawns, turf and herds work from reference ET. A user's
+`forcing` may name a daily CSV of it, `reference_et = "weather/eto.csv"` (a `date` column, then a column per station,
+cell or place, mm a day: a study's pack's gridMET ETo, the ASCE grass reference), or `{file, column}`; the column is
+the user's station, catchment or place by default. It goes with any weather source, or alone. Basin Ledger sets it on
+`atmosphere_bottom_air__reference_evapotranspiration_volume_flux` (m s-1, design 0028's name [A: name]) as the day's
+mean rate all day [A], and, set, it wins over a component's own estimate from the other weather. Refused: a component
+that takes none, a constant input giving it too, a run day missing from the file, and `[weather.change]` to
+temperature, solar radiation, humidity or wind (the file's ET wouldn't follow the scenario's weather; a change to
+precipitation alone is accepted). SWAT+'s own PET isn't passed: SWAT+ computes it in its day, after the users'.
+
+**A daily component's weather** (design 0028, B0; Dec 6, 2026: a town's supply system steps a day). A component whose
+time step is a day takes each weather input as the day's mean (24 hours, each at its start) instead of the value at
+its step's start, 00:00, which on a SWAT+ station's hourly curve is near the day's minimum. The mean temperature is
+then the station's mean of its maximum and minimum; where the component takes them, it also gets the day's maximum
+and minimum, `atmosphere_bottom_air__max_of_temperature` and `__min_of_temperature` (degC: a station's own; an hourly
+place's or catchment's extremes). Humidity, precipitation, solar radiation and wind are the day's means; reference
+ET, when set, is the file's day. An hourly component is as before.
 
 Units are converted on reading (`units.py`): m3 d-1, L s-1, kW and kg d-1 are accepted, and anything else is
 refused. Names follow the [CSDMS Standard Names](https://csdms.colorado.edu/wiki/CSDMS_Standard_Names) pattern.
 
-**The user's balance.** Every step, withdrawal + gain = consumption + return + change in storage. The interface checks
+**The user's balance.** Every step, withdrawal + inflow + gain = consumption + return + change in storage (inflow
+only for a user a plant's outfall feeds). The interface checks
 it on each step, to a relative 1e-9, and refuses a component that doesn't close. `CoolingWaterBmi` closes with its
 condensate mapped as a gain.
 
@@ -290,6 +320,14 @@ A component with a daily or other step works the same way. The driver only asks 
   62.0.1's wallo_withdraw.f90 gives a place of use on any point of diversion but the first another's demand or none,
   which 0.14.0 patches, and an older swatplus-bmi is refused them at start-up (Nov 25, 2026).
 
+  **Over several channels** (design 0028, B14; Dec 6, 2026): `{name, channels = [{channel, weight}, ...]}` is an
+  intake on each channel, `<name>_1`, `<name>_2`, ... in the order given (each served as any other on its channel),
+  and the route `swat:place_of_use:<name>` a group of them, as a well over several cells: its request split by the
+  weights (normalized), and its `requested`, `delivered` and `shortfall` the intakes' added up (`requested =
+  delivered + shortfall`). So a small user (livestock, small irrigation) draws on the streams it lies along, not all
+  on one outlet. Not built [A]: such a place with transport or salt (its water's mixed concentration), a transfer
+  taking from one, and one in a scenario.
+
   A user drawing from one only learns what it got after SWAT+'s day, but its return enters SWAT+ before that day. So
   its day scales by the share delivered: consumption, gain, storage, and the return with its loads and heat, as a
   withdrawal limit scales a day. Its return is then held overnight and leaves the next day (Andrew, Nov 25, 2026).
@@ -317,10 +355,82 @@ A component with a daily or other step works the same way. The driver only asks 
     route's request splits by weight into a WEL entry per cell, and its delivered is their sum. This serves a
     town's septic water and leaks across its service area, and domestic wells grouped by HUC-12. With transport
     (0.17.0) a well over several cells takes each cell's concentration by what it gave;
+  - Set at once (design 0028, B12; Dec 6, 2026): each day the router reads a WEL package's nodes once, writes its
+    `Q` once with every well's and ground return's rate, and reads its simulated flows once, so a day costs the
+    entries, not their square. Writing the whole array for each entry ran tens of thousands of home-well cells at
+    minutes a day. The rates are the same, and the runs unchanged to the bit;
 - `outfall:<name>`: a return entered in the ledger only;
+- no route (design 0028, B13): a user that returns nothing (livestock, a reported irrigator) leaves `return` out,
+  in place of a dummy `outfall:<name>_none`; it reads as `none:<name>`, and a return on any day is refused (it
+  needs a route). Placement's `return = "none"` writes such a user;
 - `utility:<name>`: the utility chain.
 
-Each route gets `requested` and `delivered` accounts in the ledger, paired every day.
+**Returns by destination** (design 0028, B1). A user may send the parts of its return its component reports by
+destination to their own routes: `sewer_return` (a `utility:` route), `stream_return` (a `swat:point_source:` or an
+`outfall:`), `ground_return` (a `ground:` route) and `land_return` (a `land:` route), each apart from `return` and
+from the others. The rest goes to `return`; a part its component reports with no route stays in the rest. A part its
+component doesn't report is refused, and so is a part without its share of each constituent the return reports (its
+mass couldn't be split). Each route gets `user:<n>:return_to:<route>` and `user:<n>:<sp>:kg_to:<route>`, and
+`return` (or, held, `return_sent`) = the sum of the `return_to`. Where the user's return is held overnight (a user on
+an intake, a water system or a site's storage, or putting water on the land), its parts are held with it at the share
+delivered and leave the next day together; a user on a system returning to its sewer is held whole once it has a
+part, since the parts leave before the system's share is known. Held water's heat goes to each part by its volume
+[A]. A land part is held as a return to the land is, and carries what its component reports in it, or its water at
+the `[[land]]` entry's or its source's concentration [A]; a user has one land route. `[salt]` reads a point source's
+part (`kg_to`), so a user returning there and to the ground is no longer refused. Each route gets `requested` and
+`delivered` accounts in the ledger, paired every day.
+
+**Ground and land returns that leave the area** (design 0028; Dec 6, 2026, asked for Little River's standalone chain
+check). A user's `ground_return` and `land_return`, and a system component's `ground_to` and `land_to`, may be
+`offsite:<name>` as well as a `ground:` or `land:` route, as `outfall` and sources already may. The water (and, with
+transport, its mass: `kg_to:<route>`, a system's `to_ground:<route>:kg`) is booked as leaving the area and needs no
+model, so a run with none (users and systems alone) takes a town's septic water, leaks and lawns' water. A `ground:` or
+`land:` route still needs its model. In a coupled run, water sent offsite never reaches the aquifer or the land: it is
+for a service area outside the models' domain, or a run with no models. A land part offsite isn't held as one onto
+the land is [A].
+
+**A `user:` route** (design 0028, B2). A user's `return` may be `user:<name>`: that user takes it in as its inflow,
+as a system's `outfall = "user:<name>"` feeds a lagoon (A plant's outfall into a water user). The fed user states no
+withdrawal; it reads `user:<sender>`, and steps after the users and the plants' release, on what its sender sent
+that day (its return, or held, what it sends today). One sender a user (a plant or a user), and a fed user returns to
+the models. The sender books `user:<s>:return_to:user:<n>` and `user:<s>:<sp>:kg_to:user:<n>`, paired with the fed
+user's `inflow` and, with transport, its `intake:<sp>:kg`; the fed user's intake concentration is what the sender's
+water carried that day (none on a day it sent nothing [A]), and a sender reporting no carried species is refused. A
+replay of a user fed by another user with transport is refused. Asked for a food plant's wastewater into its own
+lagoon.
+
+**Delivered water back to the user** (design 0028, B4). A well pumps less than asked where its package lets it: a
+WEL package with `AUTO_FLOW_REDUCE` as the head nears a cell's bottom, a multi-aquifer well by a shut-off or its rate
+scaling. Such a well route books what it couldn't pump, `route:well:<name>:shortfall`, and pairs `requested =
+delivered + shortfall`; any other well route still pairs `requested = delivered` exactly. A component that takes
+`water_user_water__delivered_volume_flux` gets what its source delivered yesterday, the day's mean rate (NaN on the
+run's first day, for all of it), so a user that keeps state (a tank, a deficit) carries what it actually got. The day's
+value is booked `user:<n>:delivered_back`: a user scaled by delivery (an intake, a system, a storage unit, the land)
+gets its delivered water; a user on a reducing well its withdrawal at the share its route pumped; any other its
+withdrawal [A]. The user's own day isn't scaled: what it returned that day stands, and the route's shortfall says how
+much of it the aquifer never gave. At MODFLOW 6's own steps a well's water is held to the period's end, so the user
+gets its withdrawal [A]. A user with wells as arrays gets the scalar at its route's share, not each well's [A].
+
+**Wells as arrays** (design 0028, B7). A user whose component holds its wells as arrays, one value a well on a grid
+of points (waterledger-models' `HomeWellsBmi`, a group of homes each on its own well), reports each well's
+withdrawal (`water_user_well_water__withdrawal_volume_flux`) and, for its homes' septic,
+`water_user_well_water__ground_return_volume_flux`. Its `points` CSV gives each well's cell, one of its withdrawal's
+`[[wells]]` cells, and its home's septic cell, one of its ground route's cells (its `return` or `ground_return`),
+in the component's order or by the component's `well_ids()` (an `id` column). Each day Basin Ledger:
+- sets `water_user_well_water__head` to each well's cell's head at the day's start (MODFLOW 6's latest), read once
+  a day for all of them, and, with transport, `water_user_intake_water_<sp>__mass_concentration` to each well's
+  cell's concentration, as arrays;
+- sums each well's withdrawal and each home's septic onto its own cell's WEL entry (`Router.request_split`), so the
+  package is set once a day (B12), not split by the route's weights; the arrays must sum to the user's withdrawal
+  and to its water on the ground route, or the day is refused;
+- books its intake's mass as each well's water at its own cell's concentration, and the counts it reports
+  (`water_user_wells__short_count`, `__dry_count`, `__over_standard_count`) as `user:<n>:wells:<count>`, the day's
+  mean.
+A septic route's water all takes the route's concentration, so the mass splits with the water. Where the user's
+return is held overnight (outdoor water onto the land), each home's septic is held at the share delivered and set
+on its cell the next day. A restart carries the component by its own state (`get_state`, `set_state`), since its
+wells' past heads aren't kept; a component without them is refused. A replay running one again is refused.
+Asked Dec 6 for the Rappahannock study's homes.
 
 **The utility chain** (`chain.py`, built in its first form) is accounting, not a model:
 
@@ -360,6 +470,55 @@ share, the rest consumed).
   priorities don't mix within a system. Production asked = demand / (1 - losses). A source can be any withdrawal
   route (`swat:place_of_use:`, `well:`, `offsite:`, an import), or `effluent:<system>`, another system's treated
   plant outflow, taken before it reaches its outfall (reuse: a data center supplied from a town's plant).
+- **A system's demand from a component** (design 0028, B3; Andrew's decision 3, Dec 6, 2026: split by job). With
+  `component = "package.module:Class"` (and `config`, `forcing`, `inputs` and `variables`, as a user's), the town's
+  own demand, losses and returns come from a BMI component stepped through each day before the systems plan; the
+  chain keeps its sources and their split, the users on its tap, sales, reuse, the overnight hold, the shortfall and
+  the routes. The chain never models demand, and the component never chooses a route. `customers`, `demand`,
+  `sewered`, `losses`, `leaks` and `septic_effluent` are the component's job, and refused beside it. The chain reads
+  the component's production (`withdrawal`), its classes (`water_user_<class>_water__volume_flux`, class indoor,
+  outdoor, pool or commercial), its losses (`water_user_loss_water__volume_flux`), its returns by destination
+  (`water_user_water__<dest>_return_volume_flux`: `sewer` to the plant, `ground` to `ground_to`, a `ground:` route for
+  septic water and leaks, `land` to `land_to`, a `land:` route for lawns; either may be `offsite:<name>`, leaving the
+  area, under Returns by destination), its consumption, and what it reports
+  beside (each class's unmet demand, in delivered water, as `component:unmet_delivered:<class>`, and its total unmet demand, in production, as `component:unmet_production`: booked as given and never added together; `water_user_water__day_over_mean_ratio`). Under
+  `utility:<name>:component:`: its `withdrawal` and `loss` asked, and at the day's share delivered its `delivered` =
+  `sewer` + `ground` + `land` + `consumed` + `storage_less_gain`; its classes are the system's `demand:<class>` and
+  `delivered:<class>`, and its losses delivered (`loss_met`) join the system's `losses` beside the users' share.
+  The users on its tap are asked at its loss share of the day [A]. Its ground and land returns leave the next day.
+  A return to a destination with no route, a return elsewhere, and classes and losses that aren't its production
+  are refused on the day. A restriction rule's `cut = {outdoor = ...}` reaches it as
+  `water_user_outdoor_water__restriction_fraction` (another class is refused). **A campus inside its city's record**:
+  `customers_in_record = true` (every user on its tap) or a list of users sets
+  `water_user_customer_water__withdrawal_volume_flux` and `__return_volume_flux` on the component each day, their
+  sums over those users, and books its `from_indoor` and `uncovered` (`water_user_customer_water__<>_volume_flux`
+  [A]); the component's production plus their withdrawal is then its record. A restart fast-forwards it with the
+  saved ledger's inputs. Not built: its mass with transport (refused), replays (refused), and a component's
+  constrained mode's totals from a run of its own (B20: until then the study writes them into its config).
+  `basinledger.testing:SyntheticTown` stands in for waterledger-models' SupplySystemBmi with its names.
+- **Wholesale** (design 0028, B16; asked Dec 6, 2026, for the Little River study). A source may be another
+  system's tap, `utility:<seller>`, by share or in priority like any other. The buyer's day asks the seller for its part of production; the sale joins the seller's demand beside its
+  classes and users (`utility:<seller>:sales`, `:sale:<buyer>`), so the seller produces it from its own sources with
+  its own losses [A] (a master meter at the seller's tap). What the seller delivered of it, at the seller's share, is
+  what the buyer's source delivered, and a short seller makes a short buyer. Booked at both ends and paired:
+  `utility:<seller>:sale:<buyer>` = `utility:<buyer>:source:utility:<seller>:requested`, and the same for delivered.
+  Buyers plan their day before their sellers and sellers settle before their buyers, whatever the config's order
+  (`chain.ordered`); a system buying from itself, or a cycle of sales, is refused. With transport the sale carries the
+  seller's mixed water of the day (`utility:<seller>:<sp>:sale:<buyer>:kg` = the buyer's source's kg). Before this, a
+  study took sales off the seller's record and bought from `offsite:`, which left the seller's wells under-pumping
+  by its sales.
+- **A sewer split across plants** (design 0028, B17; asked Dec 6, 2026, for the Little River study).
+  `outfalls = [{route, share, effluent, temperature}, ...]` in place of `outfall`: each share a constant or 12
+  monthly values summing to 1, or dated in `outfall_shares = "file.csv"` (date, a column per outfall's route, each row
+  summing to 1 and held to the next date). Yesterday's sewer leaves through each plant at the day's share, each at
+  its own effluent (its `effluent` over the system's, by species) and its own temperature (stated per outfall, only
+  for a SWAT+ point source). Reuse takes from every plant in proportion to its outflow, at its own concentration
+  [A], so the reusing system gets the plants' water mixed by their outflow. Booked under `utility:<name>:`:
+  `plant:<route>:outflow` = `outfall:<route>` + `plant:<route>:reuse` for each plant, and the system's
+  `plant_outflow`, `outfall` and `reuse` are their sums (with transport, `<sp>:outfall:<route>:kg` sums to
+  `<sp>:outfall:kg`). A point source's load and the salt take each plant's own. A user (`user:<name>`) can't be one
+  of several outfalls. Several systems into one plant already sum on the plant's route; before this a shared
+  sewershed went to its largest plant, the totals right and each plant's share wrong.
 - **Shortfall.** What the sources delivered is known only after the models' day. So the system's day scales by
   production delivered / asked:
   - each class and user gets that share, and the rest is unmet;
@@ -371,7 +530,12 @@ share, the rest consumed).
   water and leaks are held overnight. So yesterday's sewer is today's plant outflow, less what other systems take
   from it as reuse, which is known at the day's start. The plant's inflow beyond the customers' sewered water
   (inflow and infiltration) stays out by default, since the models already carry it. `infiltration` (m3 s-1) still
-  adds it as water from outside where a study wants it.
+  adds it as water from outside where a study wants it: a constant, 12 monthly values, or a dated CSV (`date,m3_s`,
+  each row held to the next date) (design 0028, B18; asked Dec 6, 2026, for the Little River study, whose plants run
+  lower in summer than their towns' water use explains). It is a series the study states with its source [A], not a
+  constant fitted beside a flat indoor class: the two are collinear, and the fit gives the constant what is the
+  class's. It carries no mass [A]. The process version, groundwater into sewers from MODFLOW 6 drains (B5) and
+  rain-derived inflow from a sewershed model, is for later.
 - **Ledger** (`utility:<name>:`), every day, closing:
   - production asked and delivered by source, and the share;
   - each class's demand, delivered, sewered, septic and consumed;
@@ -383,6 +547,8 @@ share, the rest consumed).
   carries what is held.
 - **Constituents** (0.17.0): the sources' concentrations mixed by what each delivered, each class's returns at a
   stated concentration or the mixed water's (Mass through the human-system routes).
+- **Into a water user** (Dec 5, 2026): `outfall = "user:<name>"` hands the plant's outflow to a water user's
+  component, a lagoon that holds it for months, in place of a stream (A plant's outfall into a water user).
 - **Not built:** a short source made up by the next in priority the same day; a plant's own consumption.
 
 **Feedback rules** (`rules.py`) run at the pause before each day, on yesterday's state:
@@ -907,7 +1073,13 @@ as it always does. Basin Ledger's side:
   the first day it can (`run_case(..., change=...)` editing `cfg.weather`). A case with the warm-up's weather matches
   the unbroken run bit for bit.
 - **Water users** on a SWAT+ station's weather (`forcing = {source = "swatplus"}`) read the series where it replaced
-  the files, so the campus and SWAT+ see the same days.
+  the files, so the campus and SWAT+ see the same days, made hourly on the sun's clock at the station
+  (components-and-links.md, "The run's clock"). Beside temperature and humidity, a user whose component takes
+  them gets the station's precipitation (mm s-1), solar radiation (W m-2) and wind (m s-1), each the day's mean rate
+  all day (Dec 5, 2026, for the lagoon towns and the ponds, whose water and energy balances lean on rain, sun and
+  wind) [A]. SWAT+'s wind is at its own measurement height, so a pond's `wind_height_m` should say so. A `[forcing]`
+  place gives a user its precipitation too. Surface pressure isn't passed: CoolingWaterBmi takes it, and a pressure
+  from a station's elevation would change every existing data center's run.
 - **Gridded data to gages** (`from_grid`): each gage takes its nearest cell, or the area-weighted mean of the cells
   nearest the HRUs whose station reads it (`hru_points`, from `hru.con` and `weather-sta.cli`). Fetching ERA5, AORC
   or a climate model's output belongs in a study; Basin Ledger takes the daily grid.
@@ -973,9 +1145,9 @@ profile, the day just done.
   A project whose HRUs send recharge elsewhere would fail that pair, and should say so. A project with no aquifers
   has nothing to hold it to.
 - **What it changes.** Where the water lands within a catchment, not how much.
-- **Not built:** an unsaturated zone between the soil profile and the water table (MODFLOW 6's UZF); SWAT+ 62.0.1
-  has none either, with its delay commented out. A one-parameter delay in the handoff is (below). Water back up from
-  the water table into the soil is below that.
+- **An unsaturated zone between the soil profile and the water table:** SWAT+ 62.0.1 has none, with its delay
+  commented out. A one-parameter delay in the handoff is below; MODFLOW 6's UZF on chosen cells is its own section
+  ("The unsaturated zone through MODFLOW 6's UZF"). Water back up from the water table into the soil is below that.
 
 **A delay between the soil and the water table (approved by Andrew Nov 30, 2026, for the Virginia study; released in 0.32.0;
 `[recharge.delay]`, `coupling/recharge.py`'s `RechargeDelay`).** Without it, water out of the bottom of SWAT+'s
@@ -1018,10 +1190,12 @@ unsaturated zone below the soil profile".
   started with), and a restart carries on bit for bit. A restart from a warm-up run without the delay, or the other
   way round, is refused: the water in transit would appear or vanish.
 - **Default off.** Without `[recharge.delay]` the link is as before, to the byte (every golden reference unchanged).
-- **Water only.** With `[transport]` or `[salt]` the delay is refused: the recharge's mass would reach MODFLOW 6 with
-  water it didn't leave the soil with. A solute's travel time through the unsaturated zone is not the water's: a
-  pressure signal crosses in weeks to months, dissolved nitrate moves with the water itself, about water content x
-  thickness / recharge (decades at 10 m and 100 mm a year). It is its own design, for the nitrogen stage.
+- **Mass in a store of its own** (since Dec 7, 2026; "Mass through the unsaturated zone" below). With
+  `[transport]`, each species' recharge mass goes through a store beside the water's, emptied at the same rate, so
+  the store is well mixed [A]. That is fair where the unsaturated zone is thin, as the Dowagiac uses it (under 3 m). A
+  solute's travel time through a thick one is not the water's: a pressure signal crosses in weeks to months,
+  dissolved nitrate moves with the water itself, about water content x thickness / recharge (decades at 10 m and 100
+  mm a year), which is what UZF with UZT is for. `[salt]` with the delay stays refused.
 - **Starting.** The store starts empty, so a cold start's first months take less recharge than SWAT+ sends; a warm-up
   of a few tau (or a year) fills it. A restart from a warm-up run with the delay carries the store over.
 
@@ -1272,6 +1446,8 @@ through a river (RIV) or a streamflow routing (SFR) package, and that exchange r
   the bed thickness plus SWAT+'s channel depth for day *d* (`channel_water__depth`, on SWAT+'s rating curve,
   swatplus-bmi 0.2.0). Otherwise it is fixed in the input. Under a NextGen replay the same setting uses t-route's
   depth.
+  That depth carries yesterday's exchange; `exchange_in_stage = "today"` puts today's in it instead (see "The stage
+  with today's exchange").
 - **Stage floor** (built Nov 27, 2026, for the Virginia study; opt-in, off by default). A river whose bottom was
   set below a surveyed water surface sits that far below it when SWAT+'s channel is shallow. In the Rappahannock
   build the main stems' bottom is the DEM's water surface less 2 m (1 m of channel, 1 m of bed), and SWAT+'s
@@ -1346,6 +1522,7 @@ every pair and still had four leaks, each of which the pairs hid:
 | Losing reaches taking water the channel didn't have (headwater channels left nearly dry once SWAT+'s aquifers pass recharge through) | 84 million m3, 30% of recharge | booked as a shortfall, while MODFLOW 6 kept the water |
 | A starting state not consistent with the coupling (a steady state solved with every reach able to lose) | 49 million m3 of storage drained | storage is inside MODFLOW 6's budget, not a link |
 | River cells outside the coupled channels at a fixed stage | an unlimited source or sink | not mapped, so not in the ledger |
+| The one-day lag on losing reaches, after the limit (a loss set against today's flow, taken from tomorrow's, smaller) | Dowagiac study, WY2014-2025: 548 million m3, 9.7% of what was due, about 6% of the recharge MODFLOW 6 took | booked as a shortfall each day (due = applied + shortfall), while MODFLOW 6 kept the water |
 
 Rules, each to be built and tested:
 
@@ -1367,6 +1544,25 @@ Rules, each to be built and tested:
    channel carries that day. The day's river stage is lowered, smoothly, until the predicted loss at the day's
    starting heads fits the channel's flow. What still can't be supplied after the solve stays a shortfall, and should
    be small (see The MODFLOW 6 coupling).
+   **A shortfall is owed, and the link is checked over the run (built Dec 8, 2026).** MODFLOW 6 already has the
+   water of a loss SWAT+ couldn't supply, so the channel owes it (`exchange:<c>:owed`): it is carried into the
+   channel's next due, and the channel's water for the next day's limit (or SFR's inflow) is that much less. The
+   channel pays it from its flow, or gets that much less of a gain. Settling it within the day was weighed and set
+   aside: SWAT+ supplies today's loss from tomorrow's flow, so a same-day settlement means running a day of one model
+   twice (SWAT+'s next day from a saved state, or MODFLOW 6's day again once SWAT+ has said what it could supply), at
+   about twice the cost of every day, and each model's state restored daily; the carry costs nothing and moves water
+   by a day, as the lag already does. On the run's last day `Basin.check_link` holds the link over the whole run:
+   MODFLOW 6's exchange with the coupled channels = what SWAT+ applied + what is in transit (to 1 m3 plus SWAT+'s
+   rounding), and no debt piles up: what the channels still owe at the end beyond each one's largest day's loss no
+   more than `[exchange] owed_tolerance` (default 1%) of the water the link exchanged. A channel that lost on its last
+   day of flow and has been dry since owes that day's loss, which the next flow pays: the lag's own transit, however
+   short the run (on the 15-day references it is up to 40% of the exchange). With the supply limit (or SFR) a
+   channel's next loss is cut by what it owes, so its debt can't pass that (the synthetic two-way example, three
+   years: never by more than 0.73 m3); without it, a reach that loses more than it carries piles one up (24.5 m3
+   beyond, on 33 days). A run that fails raises `LinkNotClosed`, naming the channels that owe most beyond a day; the
+   command line writes the outputs first. `summary.json` reports it as `exchange_link`. A daily shortfall is now booked again each day
+   its debt is carried, so the sum of `exchange:<c>:shortfall` over a run is no longer the water lost: the owed at
+   the end and the link's residual are.
 5. **Seepage reaches the streams (built Nov 6, 2026).** Drains (seepage at land surface) are coupled to channels
    like the rivers' gains (`[exchange] drains`): their discharge joins the channel's exchange the next day and is
    booked as `exchange:<channel>:seepage`. Without it a drain is a boundary flow, water leaving the basin. Lakes at
@@ -2374,6 +2570,12 @@ HUC-12 estimates, takes the same path.
   Nothing in the engine is irrigation-specific: the route is a place water goes, as `ground:` is. A system's
   outdoor class can later send its water there too (`outdoor_to = "land:<town>"`), which would put outdoor use's
   water and mass on the land, now dropped (part 2).
+
+  A land route's HRUs from an area and land uses (design 0028, B14): `placement.land_hrus(project, crosswalk, area,
+  land_uses, out)` picks the HRUs a crosswalk (`hru, area`: the study's, such as each HRU's HUC-12 from its centroid
+  in the Watershed Boundary Dataset) puts in the area, with one of the land uses (`hru-data.hru`'s `lu_mgt`), weights
+  them by their areas (`hru.con`) and writes `hru, weight` for `[[land]] hrus`. An HRU the crosswalk names twice or
+  the project lacks, and an area with none of the land uses, are refused.
 - **Applied the day after it is withdrawn, as a return is held.** The water a place of use delivers is known only
   after SWAT+'s day, and a well's water's concentration only after MODFLOW 6's, but SWAT+ applies irrigation inside
   its HRUs' day, before either is known. So day d's delivered water, and its mass, go on the HRUs on day d+1, split
@@ -2498,8 +2700,17 @@ it names.
   Ledger writes its own PEST++ files, where each point is an ordinary parameter row. Tested: the weights honour
   each point and add to 1, far from all points they give the points' declustered mean; on the small model each
   point's value lands at its cell and the field is the kriged one.
-- **Water users:** parameters in each component's config file, e.g. `CoolingWaterBmi`'s cycles of concentration.
-  These are set from the applicant's data, not calibrated; a user parameter in the list is refused.
+- **Water users** (design 0028, B8; Dec 6, 2026): a parameter of model `user` multiplies one setting. Its target is
+  `<user>:<setting>`, a key of the user's component config, or `utility:<system>:<setting>`, a key of a system's
+  component config (B3) or, for a system without one, of its own `[[utilities]]` table. A setting is dotted into the
+  config's tables (`classes.indoor.per_capita`); a step into a list of tables picks the one whose `name` it is
+  (`customers.homes.demand`). A number is multiplied, or each number of a list (12 monthly values) [A]; a string, a
+  flag or a key the config lacks is refused, as are a name the run doesn't have and a setting given twice. The
+  changed config is written to the run's `users/<name>/calibrated.<ext>` (`utilities/<system>/` for a system's), in
+  its own format with relative paths made absolute, and the component starts from it; a phased user's phases build
+  on it, and a phase setting the same key is refused. Indoor use, an outdoor application ratio, a pond's seepage and
+  a system's losses are the first targets. A user set from an applicant's data stays out of the list. A replay
+  rerunning a user starts it from the same copy, and the parameters are part of the run's identity.
 - A parameter for a model the example doesn't run is refused.
 - A restart writes the parameters into the new run's files again (MODFLOW 6's; SWAT+'s saved state already has
   them), and matches the unbroken run bit for bit (tested).
@@ -2580,8 +2791,9 @@ source). All of them start from one warm-up:
   option, which the exchange refuses) if used. SFR without storage holds no water from day to day.
   At the end of the warm-up the driver saves heads (`X`), and each lake's stage (LAK `XNEWPAK`) and multi-aquifer
   well's head and wellbore storage head (MAW `HEAD`, `XSTO`) beside them, set back before the first day (built Nov
-  15, 2026: a model's own pond and an idle farm well restart to the last digit, 1.47 m off without; UZF and CSUB
-  still start from their files, and the start-up says so). Each scenario starts a new MODFLOW 6 simulation covering
+  15, 2026: a model's own pond and an idle farm well restart to the last digit, 1.47 m off without; a coupled UZF's
+  waves, built Dec 6, below; CSUB and a UZF left as the model's still start from their files, and the start-up says
+  so). Each scenario starts a new MODFLOW 6 simulation covering
   only the days left: the example's builder is called for them, or a copied model is cut to them
   (`remaining_simulation`, `timesteps.remaining_days`, built Nov 14, 2026): its steps rewritten to days first, the
   periods already over left out, the one the restart falls in shortened, every input file's period blocks renumbered
@@ -2589,7 +2801,7 @@ source). All of them start from one warm-up:
   days run. The files are changed as text, so nothing else in them is rewritten or rounded. The saved heads are then
   put straight into memory after initialize, not into the IC file, which would round them. Restarted runs match the
   unbroken run bit for bit (built and tested, a copied model of monthly periods included). Advanced packages (MAW,
-  UZF, LAK, SFR with storage) will need their own state saved.
+  LAK, and UZF through `[recharge.uzf]`) have their own state saved; SFR with storage would need its own.
 - **Water users:** a component's state, if any, is saved through `get_state`/`set_state` where the component offers
   them (CSDMS bmi PR #112). `CoolingWaterBmi` keeps no state between hours.
 - **Weather:** SWAT+'s gage records are part of its state, so a case keeps the warm-up's weather up to its restart
@@ -2725,6 +2937,26 @@ active phase's hours. A withdrawal limit reaches the component divided by the mu
 the user takes. The user's balance holds step by step, since every term of it is multiplied together. A
 `scale` on a user with phases of its own multiplies the two schedules.
 
+**Modes.** Each user's mode (design 0028, decision 2: replay, constrained or free), as its component's `get_mode`
+gives it, is kept with the run in summary.json (`modes`; a system's component under `utility:<name>`). A case whose
+mode for a user it shares with the baseline differs from the baseline's is refused at the comparison (B11), so a
+difference is never a change of mode. A user with no mode given (a component without `get_mode`, or one the case
+replays from the base's record) and a run from before modes were kept are taken as they are [A].
+
+**A constrained user's standalone pass** (design 0028, B20; Dec 6, 2026). In `constrained` mode a component scales
+its model's day by the record's period total over the model's own, and the model's comes from a run of the component
+alone on the study's weather. So a user (or a system's component, B3) whose config says `mode = "constrained"` and
+gives no `model_totals` is first run on its own at start-up, in free mode, from the run's start for the run's days,
+with the weather and constant inputs Basin Ledger sets on it and nothing else (no limit, restriction, in-record
+customers or delivered water, as waterledger-models' `standalone_totals`). Its withdrawal is added up by its record's
+periods (`record_granularity`: day, month or year [A: month]), whole periods only [A], and the config is written again
+with `model_totals` (`users/<name>/constrained.<ext>`; the free copy beside it, `standalone.<ext>`) for the user to
+start from. A run needs nothing precomputed, and one forcing drives both passes. A component that reports its outdoor
+water (`water_user_outdoor_water__withdrawal_volume_flux`, m3 s-1 in production terms) has it added up by the same
+periods beside, `model_outdoor_totals`, for a constrained mode that puts a period's difference from the record on
+outdoor water first (Andrew, Dec 7, 2026); one that doesn't is written nothing more. Given `model_totals` are used as
+they are. A phased user without them is refused, and a replay doesn't run the pass: it needs the totals in the config [A].
+
 **What is compared.** Every case is the baseline with the changes, run from one warm-up through the same weather.
 Over the compared period, each case against the baseline:
 
@@ -2805,6 +3037,12 @@ A point source may now go into a reservoir (`{name, reservoir}`): SWAT+'s recall
 reservoir takes it with its other inflow. A transfer's withdrawal is known only after SWAT+'s day, and a point
 source is set before it. So the water delivered today goes into `to` tomorrow, as an intake user's return does. It
 is held overnight and carried by a restart. A transfer on a shared intake gets its part of what the intake delivered.
+A transfer may also take from a well (`from = "well:<name>"`, design 0028, B9; Dec 6, 2026): a lake augmentation
+well pumping groundwater into the lake's reservoir, at the rate a `lake_level` rule sets. What the well pumped is
+known after MODFLOW 6's day and goes into `to` the next day, held overnight the same way; a well on a package that
+pumps less than asked (B4) delivers less, and the transfer books the shortfall. So the loop through the lake and the
+aquifer (lake water drawn back round by the well) is the coupled models'. Not built [A]: a well transfer with
+transport or salt (its water's mass into the lake), and one with MODFLOW 6 at its own steps.
 The ledger books, under `transfer:<name>:`:
 
 - `requested` = `delivered` + `shortfall`;
@@ -2881,6 +3119,24 @@ replay can't change it.
   `unmet` stays what the sources didn't deliver. A user on the system isn't cut: its withdrawal is its component's,
   and curtailment and dry mode act on it. The stages have no hysteresis yet: a stage ends the day after its trigger
   stops.
+
+- **`lake_level`** (design 0028, B6; Dec 6, 2026) holds a coupled lake's level, as a lake augmentation well's permit
+  does (asked for the Dowagiac study's augmented lakes): it runs a transfer (a well into the lake, B9) once the
+  lake's stage falls below `on_below` (m), and keeps it on until the stage is back at `off_above` (m, default
+  `on_below`): a band, kept between days in the rules' memory. Optional: `rate` (m3 s-1, default the transfer's
+  capacity, never above it), a `season` (`["MM-DD", "MM-DD"]`, both days in; it may run over the new year) and
+  `vetoes` (`[{channel, below}]`: no pumping the day after any of those channels' flow was below its threshold).
+  The stage is the lake's at the end of yesterday, its reservoir's volume on LAK's curve (`[[lakes]]`); a reservoir
+  without a LAK lake has no stage, and is refused [A].
+
+What a rule reads (B6) adds, for a study's own rules: `state.stage(lake, rule)`, a `[[lakes]]` lake's stage;
+`state.soil_water(hru, rule)`, an HRU's soil water above the wilting point (m, the profile); and
+`state.soil_temperature(hru, rule, layer=1)` (C), all at the end of yesterday, read from SWAT+ once a day. A user's
+component may take its fields' soil as inputs: `soil = {hrus = [...]}` (weighted alike) or `{land = "<name>"}` (a
+`[[land]]` entry's HRUs and weights) sets `soil_water__depth` (m above the wilting point), its field capacity
+`soil_water__field_capacity_depth` (m, the same) and `soil_top_layer__temperature` (C) [A: names], each the
+weighted mean at the end of yesterday, for a land application window (no spraying on frozen or saturated ground). A
+user with soil inputs isn't rerun in a replay [A].
 
 When several rules set one transfer's rate, the smallest wins. When several cut one class, the largest cut wins. A
 scenario may add transfers (`[[scenario.transfers]]`) and rules. Their intakes and point sources go into every case,
@@ -3064,6 +3320,160 @@ growing from the start, its paddy and management schedule taken away):
   0.18.0's;
 - `"swat"`: the same run as off, to the bit, every day;
 - `"leaves"`: the forest's ET rises and the whole basin still closes.
+
+## Soil held above freezing under snow: a state set (asked Dec 8, 2026, for the Dowagiac study)
+
+**Why.** SWAT+ 62.0.1 lets soil layers freeze hard under snow. It halves the snow's insulation (`stmp_solt.f90`), so
+a layer follows the air. A layer at or below 0 C neither percolates (`tmp <= 0.` in `swr_percmicro.f90`) nor takes
+runoff as a thawed soil does (`sq_dailycn.f90`). In the Dowagiac study, layer 2 averaged -3 C in January and
+February. SWAT+ stays stock, so the hold is applied through swatplus-bmi's settable soil temperature (its README,
+"Setting a state"), as an option a study chooses.
+
+**The rule** (`[soil_hold]`, `coupling/soilhold.py`):
+
+    [soil_hold]
+    temperature_c = 0.1   # [A] above 0: SWAT+ counts a layer at 0 C as frozen
+    snow_m = 0.010        # [A] snow water (m) over which an HRU's layers are held: 10 mm
+
+Each day, last before SWAT+'s `update()`:
+- read each HRU's snow (`snowpack__liquid-equivalent_depth`, m of water);
+- only on days some HRU's snow is over `snow_m`, read the layers' temperatures (`soil_layer__temperature`, grid
+  objects `<hru>:<layer>`). The exchange sends each value read in its own write, so reading ~12,000 layers every day
+  would cost more than SWAT+'s day;
+- set the layers at or below `temperature_c`, in HRUs with snow over `snow_m`, to `temperature_c`, and only those
+  (`set_value_at_indices`). Setting the others to the values read would replace the temperatures SWAT+ computes today.
+
+Both values are assumptions [A]: 0.1 C as the smallest step above SWAT+'s frozen, and 10 mm of snow water as lasting
+snow (roughly 5-10 cm of snow). Both default as shown. Off without the section, so a run without it is unchanged:
+nothing is read or set.
+
+**At or below, not colder than.** The values read are the end of yesterday; the value set replaces the one SWAT+
+computes at the start of today. A layer held yesterday ends the day at the hold temperature. A rule that holds only
+layers colder than it lets that layer go the next day, and SWAT+ cools it below 0 for the whole day: held layers
+freeze every other day. The Clam study's `forward()` and swatplus-bmi's README example have that defect. SWAT+ keeps
+temperatures in 4-byte reals, so a layer set to 0.1 reads back as 0.10000000149, above 0.1. The rule compares with the
+hold temperature as SWAT+ stores it, so a held layer stays held while its HRU's snow lasts. No state is kept between
+days, so a restart holds the same layers.
+
+On the synthetic example (Osu_1hru, 2010-2023; snow over 10 mm on 69 days, 414 layer-days), the layer-days frozen at
+the day's end under snow:
+
+| rule | frozen layer-days | layer 2's mean under snow |
+|---|---|---|
+| off | 336 | -7.02 C |
+| colder than 0.1 (the Clam's, swatplus-bmi's README) | 121 | -0.34 C |
+| at or below 0.1, as stored (this rule) | 3 | +0.11 C |
+
+**What it changes, and what it doesn't.**
+- It overrides SWAT+'s empirical soil temperature, a lag toward the air and the soil's annual mean. No heat is
+  accounted for: it isn't an energy balance. A study that uses it states the rule and why.
+- SWAT+ itself stays stock. With nothing set, SWAT+ computes soil temperature as it always does.
+- A held layer that SWAT+ would have warmed above 0.1 today is set back to 0.1 that day: the cost of deciding from
+  yesterday's values.
+- The layers that newly freeze on a day are held from the next day.
+- Water users and rules on SWAT+'s soil temperature read the end of yesterday, at the start of the day, before the hold
+  sets anything. They see yesterday's held value; the hold doesn't change what they read.
+
+**Reports.** `soil_hold:held_layers` (the layers set each day) and `soil_hold:snowy_hrus` (the HRUs with snow over
+`snow_m`; on days with none the temperatures aren't read) in `ledger.csv`. `summary.json`'s `soil_hold`: the two
+settings, `held_layer_days`, `days_held` and `days_read`.
+
+**Tested** (`tests/test_soil_hold.py`):
+- the section, its defaults and its refusals (a hold temperature at or below 0, negative snow, a value not a number,
+  an unknown setting);
+- on a stand-in: only the cold layers under snow are set, a layer held yesterday (read back as a 4-byte real) is held
+  again, and on a day without snow over the threshold the temperatures aren't read;
+- on SWAT+, the synthetic example through its first snowy winter (snow over 10 mm from Dec 29, 2010):
+  - off: no hold, and no hold in the ledger or the summary;
+  - with a threshold no snow reaches: only the snow is read, nothing is set, and the ledger is off's to the bit;
+  - on: the temperatures are read on the snowy days only; each day's set is the layers at or below the hold
+    temperature, all at 0.1; they end the day at 0.1; a held layer stays held while the snow lasts; on the first held
+    day the other layers end at SWAT+'s own; and every account matches off's before that day.
+
+## The stage with today's exchange (asked Dec 8, 2026, from the Dowagiac study's coupled test J; built, not released)
+
+**Why.** With `[rivers] stage = "surface_depth"`, day *d*'s stage is the river bottom, plus the bed, plus SWAT+'s
+depth for day *d*. That depth is on SWAT+'s rating at the day's outflow, and the outflow includes the exchange applied
+that day, which is yesterday's. A reach that gained yesterday is deeper today, so it loses. Tomorrow it is shallower,
+so it gains. Where the bed conducts well and a little flow moves the depth a lot, each day overshoots the last. A
+channel downstream also carries its upstream channels' lagged exchange. In the Dowagiac study's test J (WY2014-15):
+- the domain's exchange changed direction on 658 of 728 days;
+- after the Oct 2, 2014 storm it ran -72.9, +62, -3.3, +40 m3/s on consecutive days;
+- Sumnerville's flow zig-zagged;
+- the zig-zag grew with the riverbed conductance.
+
+**The rule** (`coupling/exchange.py`, `depth_today` and `network`):
+
+    [rivers]
+    stage = "surface_depth"
+    exchange_in_stage = "today"   # default "yesterday": the stage as before
+    rating_exponent = 0.6         # [A] depth ~ flow^0.6
+
+Inside MODFLOW 6's day, after each converged outer iteration (the supply limit's callback), each coupled channel's
+depth is solved from
+
+    d = d_S (q / Q_S)^b,   q = Q_S - A + X(d) + U
+
+- `d_S`, `Q_S`: SWAT+'s depth and flow for the day.
+- `A`: the exchange applied today (yesterday's).
+- `X(d)`: the channel's exchange at the current heads, with its river stage at bottom + bed + `d`. Its lakes and
+  seepage count at their own stages.
+- `U`: the change carried down the same day from upstream channels. Each one sends its `X - A`, split by SWAT+'s
+  routing shares. Shares pass through channels and stop at reservoirs [A].
+- `b`: `rating_exponent`, 0.6 [A], a wide channel under Manning.
+
+The solve is bisection, channel by channel, level by level from the headwaters. A channel with no flow or depth on the
+day keeps SWAT+'s depth. The supply limit then lowers from these stages, as before.
+
+**Why this one.** It sets the stage the channel would have with today's exchange in it, which is what a river does. It
+uses the shape of SWAT+'s own rating near the day's point and costs only MODFLOW 6 iterations. The others:
+- Iterating SWAT+ and MODFLOW 6 within the day would be exact. But SWAT+ can't rerun a day through the BMI, and each
+  iteration would cost a SWAT+ day.
+- Relaxing the stage (a weighted mean of yesterday's and today's) damps the swing. But it adds a lag no river has, and
+  its weight is a tuning knob.
+- The supply limit, already on in test J, only lowers stages where a channel can't supply its loss. Most of the
+  zig-zag is elsewhere.
+
+**Water.** The water handed across is unchanged: today's exchange is due in SWAT+ tomorrow, and the link closes as
+before. Only the stage moves. Where today's exchange equals yesterday's, the stage is SWAT+'s.
+
+**What remains.**
+- The exchange is still a day late. A storm day's loss is taken the next day, from less flow, so one kick after a
+  storm remains (Sumnerville, Oct 3, 2014, below).
+- The rating is a local power law through SWAT+'s point, not SWAT+'s own table.
+- MODFLOW 6 iterates until stages and heads agree: about twice the outer iterations in test J.
+
+**Test J** (the first 730 days of a WY2014-2025 run with `exchange_in_stage = "today"`, against test J as run; one
+core, beside the Rappahannock runs). Observed flows weren't at hand, so NSE isn't given here.
+
+| | yesterday | today |
+|---|---|---|
+| domain exchange, days it changes direction (of 728) | 658 | 250 |
+| domain exchange, Oct 2-7, 2014 (m3/s, to the streams) | -72.9, +62.0, -3.3, +40.0, 4.5, 32.1 | -42.6, +25.2, 18.6, 20.6, 20.1, 20.6 |
+| channels' exchange, days it changes direction (median) | 189 | 95 |
+| Sumnerville (cha1222) flow, days it changes direction | 642 | 463 |
+| Sumnerville flow, mean of the second difference over the mean | 0.264 | 0.140 |
+| Sumnerville flow, Oct 2-7, 2014 (m3/s) | 20.28, 2.93, 12.10, 4.56, 8.52, 5.85 | 20.17, 4.29, 9.81, 7.08, 7.12, 6.96 |
+| mean exchange to the streams (m3/s) | 24.29 | 24.56 |
+| MODFLOW 6 outer iterations a day (mean) | 13.2 | 25.6 |
+
+Every day closed in both runs. The link's residual was 2.4 m3 over test J's two years, and 8.3 m3 over the twelve with
+"today".
+
+**Reports.** `exchange:<c>:stage_depth_m`, each channel's depth solved, in `ledger.csv`.
+
+**Limits (yet).** SWAT+ only. One RIV exchange package, the same as `[rivers]`'s. One groundwater model. No
+`stage_floor`. Each is refused at the start.
+
+**Tested** (`tests/test_stage_today.py`):
+- the depth solved: SWAT+'s own where the exchange is yesterday's; the rating's root otherwise; a channel that would
+  dry gets no depth; a channel without a rating keeps SWAT+'s; an upstream change goes down the same day;
+- the routing within the day: shares through channels, none through a reservoir, levels from the headwaters;
+- a toy of the coupling, a chain of three channels over an aquifer with a storm: with yesterday's exchange the stage
+  turns on 30 days, with today's on 2; the water closes both ways; with a weak link the two agree;
+- on SWAT+, the synthetic two-way example: "yesterday" said is the run without the key, number for number; "today"
+  closes the link and sets the stage it reports;
+- the refusals.
 
 ## A water-table link between MODFLOW 6 and SWAT+'s soils (proposed Nov 27, 2026; all eight decisions taken, Nov 27; built, released in 0.20.0)
 
@@ -4037,6 +4447,40 @@ land_surface = "build/maps/hru_land.csv" # each map row's land surface (object, 
   - the same under `water_table` with `modflow6_top = "land_surface"`;
   - a restart is bit for bit and carries the pieces' totals.
 
+## A warm start with new parameters (prototype for the Virginia study's calibration trial, Nov 29, 2026)
+
+**Why.** A restart puts SWAT+'s whole saved state back, its parameters with it: SWAT+ keeps both in the same arrays.
+A calibration therefore can't restart its realizations from a shared state, and each one starts SWAT+ fresh and runs
+warm-up years nobody scores (the Rappahannock's joint calibration: water years 2011-2013 of 2011-2023). swatplus-bmi's
+`load_state(path, parameters="own")` (its PR 22, docs/warm-start.md there; in 0.20.0) keeps a saved state's
+storages and this run's parameters, by a three-way merge against the two runs' own start-ups.
+
+**The setting.** `Basin(cfg, ..., restart=folder, restart_parameters="own")` (`--restart-parameters own` on the
+command line; `"saved"`, the default, is the restart as before). Everything is carried on as in a restart (the
+ledger, the series, the rules' memory, the exchange due, the users stepped forward, MODFLOW 6's heads and package
+state) except SWAT+'s parameters: SWAT+ starts on the run's own copy, with its `[[parameter]]` changes and `prepare`'s
+file edits, and swatplus-bmi merges the saved state into it.
+
+- MODFLOW 6 needs nothing new: a restart already builds (or cuts) the model for the days left with this run's
+  parameters written into its files, and sets only the saved heads. So MODFLOW 6's parameters are this run's in
+  either restart.
+- The run's copy of SWAT+ must start on the saved run's first day (`time.sim`): swatplus-bmi runs forward to the saved
+  day without computing it and refuses a state its `time.sim` reaches on another date.
+- What Basin Ledger saves of its own (the exchange due, the drain's due, what was held) is state, not parameters, and
+  is carried as in a restart. Values set into SWAT+ for the next day before the save are in the saved state, and
+  swatplus-bmi keeps them (they differ from the saving run's start-up).
+- Refused without `restart=`, with another value, or with a swatplus-bmi whose `load_state` takes no `parameters`
+  (`coupling/swatplus.has_warm_start`, read from the signature, so an unreleased build is found).
+
+What it changes about a run is swatplus-bmi's to state (its docs/warm-start.md, "What it changes about SWAT+'s
+behavior"): the storages come from one parameter set's history and the parameters from another's.
+
+**Tested** (`tests/test_warm_start.py`, on the synthetic two-way example, 400 days saved after 200): with the saving
+run's own parameters it is the unbroken run to the bit (ledger, series, heads); a plain restart with new SWAT+
+parameters carries on the saving run's exactly (why the warm start is needed); with new `cn2` and `esco` the flows
+after the load are the new set's, the days before the saved run's, and swatplus-bmi's merge report is in the run;
+the refusals.
+
 ## The routing fix passed through to swatplus-bmi (approved by Andrew Nov 27, 2026, for the Virginia study; built)
 
 **Why.** With `rte_cha` 1 on a daily step, SWAT+ 62.0.1's `ch_rtmusk.f90` resets the stability substeps that
@@ -4346,6 +4790,246 @@ budget has the strip's ET as its own term (`riparian_et`), the ledger's, and clo
 Not tested here: a one-cell grid's `[budget] areas` fails (the grid has no connections). That was there before this
 build, and the area test runs on the 10 x 10 aquifer instead.
 
+## The unsaturated zone through MODFLOW 6's UZF (asked Dec 6, 2026, for the Dowagiac study; built Dec 6, released in 0.34.0)
+
+### Why
+
+- **The Dowagiac's water table is deep.** By area 13% of its domain is within 3 m of the land and 59% within 12 m
+  (dowagiac-basin-study, MF6_BUILD.md, "The unsaturated zone"). Its check of SWAT+'s own daily percolation through
+  1-D UZF columns found the recharge delay (`[recharge.delay]`) good to about 3 m and wrong below 6 m: UZF moves the
+  spring percolation peak to the summer and autumn at 6 m and to any month at 12-22 m, which no fixed linear store
+  follows (the kinematic wave travels faster when it is wetter).
+- **Nitrate decides it.** Andrew chose UZF, with UZT for transport, on Dec 6: the water, and the nitrate in it, takes
+  about 5-18 years through 6-22 m of outwash and till; a store fitted to the pressure wave would bring nitrate years
+  early. UZT is the next step, built on this link.
+- **Basin Ledger refused UZF until now** (`coupling/existing.py`): a UZF package left as the model's takes
+  infiltration of its own, which is recharge again.
+
+### The setting
+
+```toml
+[recharge]
+source = "hru"
+package = "rch"                    # recharge on the cells without UZF, and the water that goes straight in
+map = "maps/hru_cells.csv"
+
+[recharge.uzf]
+package = "uzf"                    # the model's UZF package, in the run's copy
+cells = "maps/uzf_cells.csv"       # optional: the cells with UZF (layer,row,col | layer,icell2d | node)
+sy_tolerance = 1e-6                # optional: how far SY may differ from thts - thtr in a UZF cell
+closure_rtol = 1e-6                # optional: UZF's own budget, held to this share of its day's water
+```
+
+- **Which cells.** A cell whose node has a UZF land entry (LANDFLAG 1) takes its share of SWAT+'s percolation as
+  UZF's infiltration (FINF); every other mapped cell takes it as recharge, through `[recharge.delay]` if that is set.
+  So the choice is made per cell, where the study builds UZF (for the Dowagiac: where the water table is deeper than
+  about 3 m). `cells` writes the choice in the study's TOML, and the start-up holds the model's land cells equal to
+  it, naming the cells that differ either way. Without it, the model's land cells are the choice, and the start-up
+  says how many.
+- **The mix is the Dowagiac's plan** (Andrew, Dec 6): UZF on the cells whose water table is deeper than 3 m in the
+  basin and the South Branch Paw Paw's gage basin, the delay on every other cell, a ring of about 7,400 cells around
+  the basin among them (dowagiac-basin-study, MF6_BUILD.md, "The ring kept, on the store"). Each cell's recharge goes
+  whole one way or the other; the groundwater below joins them, and its lateral flow across the seam is MODFLOW 6's
+  own. **Switching cells** (the study's check with the ring on UZF) is the cells file and the model's UZF package,
+  written from one list (the example's `write_uzf_cells` and `build_uzf(cells=...)`); `[recharge.delay]` may give a
+  tau on every cell, UZF's too, where it is unused, so the delay's map stays as it is.
+- **The recharge package stays.** It must still have an entry on every mapped cell, UZF's too: the water that goes
+  straight to the water table (groundwater the soil didn't take, a site's infiltration, a closed depression's water)
+  goes in through it, as before. On a UZF cell the surface model's part is zero.
+
+### What it does each day
+
+- **Infiltration.** After SWAT+'s day, each cell's percolation (m d-1, through the HRU-to-cell map, as for recharge)
+  is set on its land entry's FINF in MODFLOW 6's input memory (`__INPUT__/<model>/<uzf>/FINF`), which UZF copies into
+  its cells when the solve starts. The rest of the cells go to the recharge package as before. Nothing else in UZF is
+  set: its cells' properties, chains and waves are the model's.
+- **Below layer 1.** A land cell may be chained (IVERTCON) to UZF cells below it, so the unsaturated zone continues
+  into layers 2 and 3 where the water table is there. MODFLOW 6 passes the water down the chain inside its solve and
+  puts it into the groundwater at the cell where the water table is.
+- **What UZF does with it.** Into storage in its waves, down to the water table (UZF's flow into the groundwater,
+  booked in MODFLOW 6's budget as UZF-GWRCH), or rejected where the cell can't take it (infiltration faster than
+  VKS, or the water table at the land).
+
+### The checks at start-up (refused, all listed at once)
+
+- **Storage where the water table can sit.** Every UZF cell's node has convertible storage (STO ICONVERT 1), and its
+  specific yield equals the cell's thts - thtr (within `sy_tolerance`). UZF places the water table by specific
+  yield, so over a layer with confined storage the chain goes wrong: in the Dowagiac's one-column test it emptied
+  its whole profile on the first day and gave nothing after (118 m3 on day 1 against 8.2 of infiltration;
+  `scripts/uzf_chain_column.py`); in the synthetic aquifer, layer 2 confined, it gives the groundwater nothing at
+  all and the infiltration piles up in UZF's storage (`tests/test_uzf.py`). The two are one parameter: a study calibrates them together. NPF's ICELLTYPE may
+  stay 0 (transmissivity fixed), as the Dowagiac keeps it.
+- **ET is SWAT+'s.** UZF's own ET (SIMULATE_ET, UNSAT_ETWC, UNSAT_ETAE, LINEAR_GWET, SQUARE_GWET) is off:
+  SWAT+'s plants take the soil's water, and riparian or groundwater ET has links of its own.
+- **No seepage through UZF** (SIMULATE_GWSEEP off). Groundwater at the land goes through the seepage drains to
+  SWAT+'s channels, or up into the soil (`[groundwater_to_soil]`); UZF's seepage would have nowhere stated to go.
+- **No mover, no area multiplier.** The rejected water stays in UZF's budget (below), and a land cell's area is its
+  cell's, so the infiltration set is the volume taken.
+- **One land entry per node, and every land entry on the recharge map.** Basin Ledger sets every land cell's
+  infiltration; a land cell SWAT+'s map doesn't reach would get none.
+- **Transient throughout.** UZF's waves start at the first transient period, and a steady period resets them.
+- **Not built yet, refused by name:** UZF with `[salt]`, with `[replay]`, at MODFLOW 6's own steps, and with several
+  groundwater models coupled. With `[transport]`, UZT carries the mass (since Dec 7, 2026; "Mass through the
+  unsaturated zone" below).
+
+### The ledger
+
+| Account | What |
+|---|---|
+| `recharge:to_uzf` | SWAT+'s percolation on UZF's cells, set as infiltration |
+| `recharge:to_rch` | the rest of it, to the recharge package (through the delay if set) |
+| `uzf:applied` | what UZF took as infiltration (its APPLIEDINF) |
+| `uzf:to_water_table` | what UZF put into the groundwater (its flow into MODFLOW 6's cells) |
+| `uzf:storage_change` | the change in UZF's water (its STORAGE term), positive a gain |
+| `uzf:rejected` | infiltration UZF couldn't take, out of the coupled models (below) |
+| `uzf:residual`, `uzf:closure_bound` | UZF's own budget: applied less the three above, and the tolerance it is held to |
+| `uzf:in_storage` | UZF's water at the day's end, a state (not summed) |
+
+Every day: `recharge:sent` = `recharge:to_uzf` + `recharge:to_rch`; `recharge:to_uzf` = `uzf:applied`; and
+`uzf:applied` = `uzf:to_water_table` + `uzf:storage_change` + `uzf:rejected`, within `closure_rtol` of the larger of
+UZF's gross flow that day and the water it holds, floored at 1 m3 (UZF's own budget closes to about 1e-7 of its infiltration, not to the bit: its storage is the water
+content averaged over the thickness, its recharge the waves' arrivals; on a dry day with nothing applied the
+residual is a few 1e-5 m3 of a profile's water, so gross flow alone is too small a scale). `recharge:received` is what MODFLOW 6's
+groundwater took as recharge, the recharge package's and UZF's flow into the cells together, so the groundwater's
+budget and the balance count it once; `uzf:to_water_table` is one of its senders. With `[recharge.delay]`, the delay
+takes `recharge:to_rch` in place of `recharge:sent`.
+
+**Rejected infiltration** is reported, not lost: `uzf:rejected` leaves the coupled models, the summary gives its
+total and its share of the infiltration, and the basin balance carries it on the link's side. Where the water table
+is deep enough for UZF it should be near zero; a study that sees more has UZF on cells it shouldn't, or VKS too low.
+Sending it to SWAT+'s channels as runoff would need a map from cells to channels, which isn't built.
+
+The summary's `recharge_uzf` gives the cells (land and chained), the run's infiltration, flow to the water table,
+rejected water and residual, UZF's water at the start and end, and the day with the largest closure share. The basin
+balance carries `uzf_storage_gain`, `uzf_rejected` and `uzf_residual`.
+
+### Restarts
+
+UZF's state is its waves: each cell's wave depths, water contents, fluxes and their count (UZDPST, UZTHST, UZFLST,
+UZSPST, NWAVST), its water table at the last step's end (WATAB, WATABOLD) and its water content (WCNEW, WCOLD).
+Saved in `uzf.npz` beside the heads, the wave arrays kept only as far as the most waves any cell holds (full they are
+cells x NWAVESETS x NTRAILWAVES: 1.6 GB on the Dowagiac's grid). MODFLOW 6 resets the waves at its first period, so
+a restart puts them back after the first day is prepared and before it is solved. Tested bit for bit against the
+unbroken run, MODFLOW 6 alone and coupled to SWAT+; started cold instead, the flow to the water table over the days
+after differs by more than 1%. A restart across a change of the setting is refused either way, and so is a saved
+state whose cells or shapes don't match the model.
+
+### Tests
+
+`tests/test_uzf.py`, on the synthetic three-layer aquifer (`examples/synthetic/model.py`'s `build_uzf`, the water
+table in layer 2 about 6 m down, UZF land cells in layer 1 chained into layers 2 and 3 on seven of ten columns;
+`examples/synthetic/uzf.toml` couples it to Osu_1hru): the setting read and its refusals (unknown keys, transport,
+own steps, cells listed twice); every start-up check refusing on a model built to fail it (ET, seepage and mover
+together; confined storage under a chained cell; SY against thts - thtr; the cells against the model's land cells and
+the recharge map; a package that isn't UZF; a steady period; a model with UZF and no link); the chain putting the
+water into layer 2, the run's infiltration = flow to the water table + storage kept + the residuals, to 1e-12;
+layer 2 confined giving the groundwater nothing; restarts bit for bit, alone and coupled, and refused on a changed
+setting or a mismatched state; `[recharge.delay]` on the other cells only; the mix as the Dowagiac plans it, UZF on
+48 basin cells and the store on a 44-cell ring and the basin's column nearest the river, a year, every cell's share each day
+read back from both sides (UZF's infiltration from MODFLOW 6's memory, the store's from the link) and going whole
+one way, the run's recharge = into the groundwater + both stores + UZF's residual, the store holding water on every
+store cell beside UZF's and none on UZF's; the ring switched to UZF from the cells file and the model's UZF package
+alone, the same tau map, the soil's water the same to 1e-12 and only its route below changed; and coupled for two
+years, every ledger pair closed every day, UZF's water at the end
+equal to its start plus its storage changes, and the water arriving months after it infiltrates. On the example over
+730 days: 49,514 m3 infiltrated, 33,317 to the water table, 16,197 kept, a residual of 0.0015 m3.
+
+### What comes next: UZT
+
+Built next, in "Mass through the unsaturated zone: UZT, and the delay's store" below.
+
+## Mass through the unsaturated zone: UZT, and the delay's store (asked Dec 7, 2026, for the Dowagiac study; built Dec 7, released in 0.34.0)
+
+### Why
+
+- **Nitrate is why the Dowagiac has UZF** (Andrew, Dec 6: "the transport is key here"). Its water, and the nitrate
+  in it, takes about 5-18 years through 6-22 m of outwash and till; UZF without transport times the water and drops
+  the mass. UZT, MODFLOW 6's transport through UZF, carries the mass down the same waves.
+- **The mix needs the other half too.** The Dowagiac puts UZF only where the water table is deeper than 3 m and
+  `[recharge.delay]`'s linear store on the rest, the ring included. The store refused transport until now, so a
+  nitrate run with the mix couldn't start. Under 3 m the water takes months, not years, and a well-mixed store is a
+  fair stand-in for its mass [A].
+
+### The setting
+
+Nothing new to write for the delay: `[recharge.delay]` with `[transport.<species>]` is no longer refused. For UZF,
+each species' transport model needs a UZT package on the UZF package, and `[recharge.uzf]` names it if it isn't
+`uzt`:
+
+```toml
+[recharge.uzf]
+package = "uzf"
+cells = "maps/uzf_cells.csv"
+uzt = "uzt"                        # optional: the UZT package's name in each species' transport model
+```
+
+A UZT package (MODFLOW 6's `UZT6`) in `gwt_<species>`, with FLOW_PACKAGE_NAME the UZF package, one feature per UZF
+cell, each feature's starting concentration the study's [A]. Its INFILTRATION concentrations are Basin Ledger's to
+set: zero in the file. No mover, and no UZET (UZF's ET is off).
+
+### What it does each day
+
+The day's recharge mass per cell is worked out as it was (SWAT+'s leached mass over its percolation, HRU by HRU, or
+the stated concentration), on SWAT+'s water before it is split. Then, cell by cell, the mass goes the way its water
+went:
+
+- **A UZF cell:** the cell's concentration is set as its land feature's infiltration concentration (UZT's
+  CONCINFL), so UZT takes SWAT+'s mass with the infiltration: into its storage, down the chain, and to the water table
+  with UZF's flow into the groundwater, at the concentration of the water arriving there. Rejected infiltration leaves
+  at the infiltration's concentration, as its water does.
+- **A cell on the delay's store:** the mass goes into a store of its own beside the water's, emptied at the same rate:
+  dM/dt = m - M / tau, solved exactly over the day as the water is. The water's store and its mass's are the same
+  linear equation, so the store is well mixed: what it lets go carries its concentration, M / S [A], and it holds
+  mass only where it holds water. tau = 0 passes the day's mass through, as it does the water.
+- **The recharge package's entries** take the concentration of all their water: what the store let go (or the
+  day's recharge, without the delay) and a site's recharge, with each one's mass. A UZF cell's entry carries only a
+  site's water and mass.
+
+Only `[transport]` species are built. `[salt]` with UZF or the delay stays refused, by name: its land and stream
+terms would need the same routing, not yet done. Soluble phosphorus through UZT is conservative: UZT has no sorption
+or decay, so its sorption starts at the water table [A]. A study states that.
+
+### The checks at start-up
+
+Refused, all listed at once: no UZT package of that name in a species' transport model; a UZT on another flow
+package; a UZT whose feature count isn't UZF's cells'; a UZT with a mover; a transport model not in meters; `[salt]`
+with UZF or the delay; and, as before, `[replay]` with either.
+
+### The ledger
+
+| Account | What |
+|---|---|
+| `transport:<sp>:recharge:to_uzt` | the mass sent with UZF's infiltration (its cells' concentration times their water) |
+| `transport:<sp>:recharge:to_rch` | the rest, to the recharge package (through the store if set) |
+| `transport:<sp>:uzt:applied` | the mass UZT took with UZF's infiltration (CONCINFL x APPLIEDINF) |
+| `transport:<sp>:uzt:to_water_table` | the mass UZT put into the aquifer's cells (its SIMVALS) |
+| `transport:<sp>:uzt:storage_change` | the change in UZT's mass (less its STORAGE term), positive a gain |
+| `transport:<sp>:uzt:rejected` | the mass with the rejected infiltration (CONCINFL x REJINF), out of the models |
+| `transport:<sp>:uzt:residual`, `:closure_bound` | UZT's own budget, and the tolerance it is held to |
+| `transport:<sp>:uzt:in_storage` | UZT's mass at the day's end: each feature's concentration x UZF's water above thtr there |
+| `transport:<sp>:recharge:delay:released` | what the store let go with its water |
+| `transport:<sp>:recharge:delay:store_change`, `:in_store` | its change, and its mass at the day's end |
+
+Every day: `recharge:sent` = `to_uzt` + `to_rch`; `to_uzt` = `uzt:applied`; `uzt:applied` = `uzt:to_water_table` +
+`uzt:storage_change` + `uzt:rejected` within the closure bound (the share UZF's has, of the larger of the day's gross
+mass and the mass held); `to_rch` = `delay:released` + `delay:store_change`. `recharge:received`, the transport
+model's mass in by recharge, is the recharge package's and UZT's together, so the aquifer's mass budget counts UZT's
+once; its senders are `delay:released` (or `to_rch`), `uzt:to_water_table` and each site's. UZT's mass in storage is
+its features' concentrations times UZF's water above residual content: its day-to-day change matches UZT's storage
+term to rounding (checked on the synthetic aquifer, Dec 7).
+
+### Restarts
+
+UZT's concentrations are rows of the transport model's solution (X, after the cells), so the saved concentrations
+carry them. The delay's mass stores are saved with its water's. Tested bit for bit.
+
+### Tests
+
+`tests/test_uzt.py`, on `build_uzf` with nitrate (SWAT+'s leached nitrate, Osu_1hru): every pair closed every day; UZT's
+mass in storage equal to its start plus its changes; the nitrate reaching the water table later than the water's
+pressure does; the seam, UZF beside the store, each cell's mass going whole one way; tau = 0 on the store the same as
+no store; restarts bit for bit; and each refusal.
+
 ## Closed depressions (kettles) (asked Dec 4, 2026, for the Dowagiac study; released in 0.31.0)
 
 ### Why
@@ -4461,6 +5145,122 @@ On the models, Osu_1hru's one channel cha01 as one kettle over two cells and hal
 swatplus-bmi's side has its own tests (`tests/test_outflow_taken.py` there): shares 0, 0.5 and 1 against a run with
 nothing set, 0 every day stock to the byte, the loss after the share, nutrients and salt with the share and apart from
 the exchange, one day only, saved and loaded, refusals, and the bounds-checked build.
+
+## A plant's outfall into a water user: lagoon towns (asked Dec 5, 2026, for the Dowagiac study; built, not released)
+
+### Why
+
+Three of the Dowagiac domain's towns (Decatur, Marcellus, Eau Claire) treat their sewage in wastewater stabilization
+lagoons: ponds that hold a town's sewer for months, lose some to evaporation and some through their beds, and
+discharge in their permit's windows, spring and fall. A `[[utilities]]` system's outfall put its plant's outflow in the
+stream the next day, so a lagoon town's wastewater reached the stream in summer, when the real lagoon holds it, and
+none of its seepage reached the water table. Andrew's rule holds: the lagoon's physics is a waterledger-models BMI
+component (session `lagoon-model`); Basin Ledger keeps the routes, the step order, the ledger and its checks.
+
+### The setting
+
+```toml
+[[utilities]]
+name = "decatur"
+sources = [{route = "well:decatur_pw1", share = 0.5}, {route = "well:decatur_pw2", share = 0.5}]
+losses = 0.12
+customers = [{name = "town", demand = "decatur_demand.csv", sewered = 0.85, consumed = 0.15}]
+outfall = "user:decatur_lagoon"          # the plant's outflow into the lagoon, not a stream
+
+[[users]]
+name = "decatur_lagoon"
+component = "waterledger_models.ponds:WastewaterLagoonBmi"
+config = "users/decatur_lagoon.yaml"
+return = "swat:point_source:decatur_lagoon"   # its discharge
+ground_return = "ground:decatur_lagoon"       # its seepage, to the water table under it
+                                              # no withdrawal: the plant's outfall feeds it
+```
+
+- **The user.** It states no `withdrawal`: the system whose `outfall` names it feeds it, and its withdrawal reads
+  `plant:<system>` (`config.fed_users`, checked at load and again at a run's start, after scenarios). One system per
+  user; a user that states a withdrawal, has phases, or returns to a sewer is refused, and so is a user with no
+  withdrawal that no outfall feeds.
+- **Its component** (waterledger-models' `WastewaterLagoonBmi`; names agreed with session `lagoon-model`, Dec 5)
+  takes `water_user_inflow_water__volume_flux` (or maps one, `variables.inflow_input`) and reports what it received,
+  `water_user_water__inflow_volume_flux` (role `inflow`), apart from its withdrawal (0: it draws on no source). As
+  any user it reports gain (rain on it), consumption (evaporation), return (discharge and seepage together) and
+  storage; and, for the second return, `water_user_water__ground_return_volume_flux` (the seepage), between 0 and
+  the return every step. Its balance: inflow + withdrawal + gain = consumption + return + change in storage.
+- **Two returns.** `ground_return` is a `ground:` route apart from `return`. The return route gets the return less the
+  ground return; the ground route the ground return. Any user can have one, a mill's tailings pond or a cooling pond
+  (waterledger-models' ponds already report both), and, with returns by destination (B1), a user whose return is
+  held overnight.
+
+### How it works
+
+1. At the day's start the system releases yesterday's sewer as today's plant outflow, less reuse (unchanged). To a
+   user, it is booked as the user's inflow (`user:<name>:inflow`) and not put on any model's route.
+2. The user is then stepped through the day with that inflow as its rate (the day's volume / 86,400 s, all day), after
+   every system's release and its mass, and before SWAT+'s day. Its discharge goes to its point source and its
+   seepage to its `ground:` entry the same day, as any user's return does.
+3. Its evaporation is its consumption; what it holds is its storage, carried by the component.
+
+So a lagoon town's sewer is held overnight at the plant (as every outfall's is) and then for as long as the lagoon
+holds it. In a run without users (a warm-up's, `users = False`) the systems still run and the plant's outflow is
+booked as the user's inflow only, leaving the basin as an `outfall:` does. Restarts: the inflow is read from the ledger by day, so a restart's fast-forward feeds the lagoon what the
+warm-up did and it reaches the same state (to the byte, `tests/test_lagoon.py`).
+
+### The ledger
+
+- `utility:<s>:outfall` = `user:<n>:inflow` (what the plant sent) = `user:<n>:inflow_taken` (what the component
+  reports it received), every day;
+- the user's own pair: withdrawal = consumption + return + `storage_less_gain_inflow` (storage change less gain less
+  inflow taken). A user no plant feeds whose component reports an inflow must report none
+  (`user:<n>:inflow_taken` held at zero);
+- with a ground return: `user:<n>:return` = `user:<n>:return_to:<return route>` + `user:<n>:return_to:<ground route>`,
+  and each route's requested = delivered;
+- the whole-basin balance takes the discharge in `returns_to_streams` and the seepage in `returns_to_ground` (the
+  routes' deliveries); the lagoon's evaporation and storage are the user's, outside the models' budgets.
+
+### Mass
+
+With transport, the plant's mass passes through. The user takes in the plant's effluent concentration
+(`water_user_inflow_water_<sp>__mass_concentration`, set from the plant's outflow each day and read by day on a
+restart), and `utility:<s>:<sp>:outfall:kg` = `user:<n>:intake:<sp>:kg` (its inflow taken times that
+concentration) every day. What its returns carry; what the lagoon transforms or stores stays the component's is what the
+component reports: the return's mass (`water_user_return_water_<sp>__mass_flux`), the ground return's part of it
+(`water_user_ground_return_water_<sp>__mass_flux`) to the aquifer, and the rest to SWAT+'s point source load. A
+component that takes no intake concentration or reports no return mass for a carried species is refused (the plant's
+mass would stop at it), and so is a ground return without its part of each reported constituent.
+
+### Not built (refused)
+
+- (built with B1: `[salt]` with a user returning to a point source and the ground, which reads the point source's
+  part; a replay of a run with a user a plant feeds, which with transport runs it again on the replay's effluent
+  after the plants release, its water checked against the record's, and with returns by destination, from their
+  lines. Still refused in a replay: a user run again, on the aquifer's or a system's water, with parts held
+  overnight)
+- one lagoon fed by several systems' plants; a stated plant `temperature` (the lagoon's discharge leaves at the
+  component's temperature, or the user's `return_temperature`);
+- the lagoon's longwave and surface pressure from the run. Its weather is the SWAT+ station's (`forcing = {source =
+  "swatplus", station = ...}`): temperature, humidity, precipitation, solar radiation and wind (Forcing: AORC). What
+  SWAT+ generates (`sim`) isn't passed, and WastewaterLagoonBmi then falls back: shortwave from FAO-56's
+  extraterrestrial radiation (its config needs the lagoon's `latitude`), wind 3 m/s, and no rain, which overstates
+  the lagoon's net loss by the rain on its cells (some 0.9 m a year in southwest Michigan). Longwave comes from
+  Brutsaert's clear sky with a cloud factor, pressure is sea level's [A].
+
+### Tests (`tests/test_lagoon.py`, 15)
+
+Without models: the example's lagoon read as fed by its plant, and `fed_users`' refusals; a ground return that isn't
+a `ground:` route apart from the return; the stub lagoon (`basinledger.testing:StubLagoon`, until waterledger-models'
+lagoon lands) through the user interface, its ground return within its return and its mass closing; a ground return
+above the return refused.
+
+On the models, the lagoon town (`examples/synthetic/lagoon_town.toml`, Osu_1hru over the small aquifer, 400 days):
+the plant's outflow is the lagoon's inflow and all of it is taken in; the discharge reaches the point source only in
+the permit's months and the seepage the aquifer every day, each as its model took it; the lagoon's balance; a restart
+in April matches the unbroken run to the byte. On the nitrate example with the same town: the plant's nitrate and
+phosphorus are the lagoon's intake, the discharge's and seepage's reported mass reach SWAT+'s point source and the
+aquifer, and the lagoon keeps the rest. The start-up's refusals: a component with no inflow, a ground return the
+component doesn't report, and a lagoon that can't carry the plant's mass. And with waterledger-models'
+WastewaterLagoonBmi in place of the stub (skipped until the installed package has it; run Dec 5 against its branch
+`wastewater-lagoon`, c1b5ea7): all the plant sends taken in, nothing withdrawn, the station's rain gained, and its
+discharge and seepage delivered.
 
 ## Extending an existing MODFLOW 6 model (decided Nov 14, 2026; first step built)
 
@@ -5052,8 +5852,9 @@ swatplus-bmi 0.14.0's own tests cover:
   well on a time series, restarted at day 40 from the unbroken run's heads, gives the unbroken run's heads and well
   rate every day to the last digit. Coupled to Osu_1hru, handed over as a folder and saved on February 10th, the
   restarted run's ledger and heads are the unbroken run's to the last digit (`tests/test_existing.py`).
-- **Still to save:** the state of packages that hold water from day to day (MAW, UZF, LAK, SFR with storage); a
-  model with them restarts with their files' starting state, and the restart says so for each such package.
+- **Still to save:** the state of packages that hold water from day to day beyond MAW, LAK and a coupled UZF (SFR
+  with storage, CSUB); a model with them restarts with their files' starting state, and the restart says so for each
+  such package.
 
 **Built (Nov 14, 2026): one model of a simulation with several.** A simulation can hold more than one groundwater
 model, joined by GWF-GWF exchanges and solved together (an LGR inset and its parent, or neighbors). Basin Ledger
@@ -5302,7 +6103,7 @@ Next:
 3. Two-way refinements: leaks and infiltration in the chain exchanged with MODFLOW 6; SFT for transport with an SFR
    exchange.
 4. Restarts for MODFLOW 6 models with several stress periods (built Nov 14, 2026), and the advanced packages' own
-   state, LAK's and MAW's (built Nov 15; UZF's and CSUB's still to save).
+   state, LAK's and MAW's (built Nov 15), a coupled UZF's waves (built Dec 6; CSUB's still to save).
 5. MODFLOW 6 parameters by pilot point (built Nov 15, 2026: ordinary kriging in numpy, Calibration); USGS groundwater
    levels as observations.
 6. AORC forcing for SWAT+ and the users; the SWAT+ project builder on the hydrofabric, with outputs at every nexus.

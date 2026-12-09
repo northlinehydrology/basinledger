@@ -5,6 +5,7 @@ head output and a drawdown rule name cells as layer, icell2d, and chloride is ca
 engine's tests only: the numbers are round, not data."""
 
 [run]
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
 folder = "../../runs/synthetic-disv"
 
 [swatplus]

@@ -14,9 +14,13 @@ A route is a string naming a source or sink:
                                   storage unit the site lists in ``withdrawals``, a user's withdrawal (water reused
                                   from a pond), taken while the unit is above its minimum depth
     outfall:<name>                recorded in the ledger only (discharge)
+    none:<user>                   no route: a user with no return (no ``return``; design 0028, B13), whose
+                                  return must be nothing every day
     offsite:<name>                water from or to outside the basin, recorded in the ledger only (either way)
 
-(``utility:<name>`` routes go to the utility chain, which then requests these.)
+(``utility:<name>`` routes go to the utility chain, which then requests these. A system's ``outfall = "user:<name>"``
+hands its plant's outflow to a water user, a lagoon say, whose withdrawal is then ``plant:<system>``: neither is a
+model's route.)
 
 Each day the driver adds requests (m3), applies them to the models (SWAT+ before its day, MODFLOW 6 after preparing
 its day), and reads back what each model did. For every route the ledger gets ``route:<r>:requested`` and
@@ -54,8 +58,10 @@ def kind(route: str) -> tuple[str, str]:
     for k in KINDS:
         if route.startswith(k + ":"):
             return k, route[len(k) + 1:]
-    if route.startswith("utility:"):
-        return "utility", route[len("utility:"):]
+    for k in ("utility", "plant", "user", "none"):  # a water system; its plant's outflow; a user a plant's outfall
+        # feeds; a user's missing return (B13)
+        if route.startswith(k + ":"):
+            return k, route[len(k) + 1:]
     raise ValueError(f"unknown route {route!r} (known: {', '.join(KINDS)}, utility)")
 
 
@@ -76,6 +82,9 @@ class Router:
         self.used: set[str] = set()
         # MODFLOW 6 at its own steps (round D): wells' requests held over a step, then pumped at the step's mean rate
         self.stepped = False
+        # well routes that may pump less than asked (B4): a WEL package with AUTO_FLOW_REDUCE, or a multi-aquifer
+        # well (a shut-off, or its rate scaling); their requests pair with what was delivered and the shortfall
+        self.reducible: set[str] = set()
         self.held: dict[str, float] = defaultdict(float)
         # SWMM sites by name, once the driver has them; each node route's rate yesterday, m3 s-1
         self.sites: dict | None = None
@@ -86,7 +95,16 @@ class Router:
         if route in self.groups:  # booked as one route: requested, and delivered over its cells
             if route not in self.used:
                 self.used.add(route)
-                self.ledger.pair(f"route:{route}:requested", f"route:{route}:delivered")
+                r = f"route:{route}:"
+                if kind(route)[0] == "swat:place_of_use":  # over several channels (B14): each intake its own route
+                    for sub, _ in self.groups[route]:
+                        self.check(sub)
+                    self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"], rtol=FLOAT32)
+                elif kind(route)[0] == "well" and not self.stepped and self._reduces(route):
+                    self.reducible.add(route)
+                    self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"])
+                else:
+                    self.ledger.pair(r + "requested", r + "delivered")
             return
         k, name = kind(route)
         if (k.startswith("swat:") or k == "land") and self.swat is None:
@@ -112,6 +130,9 @@ class Router:
                 self.ledger.pair(r + "requested", r + "delivered", rtol=FLOAT32)
             elif k == "well" and self.stepped:  # what was asked today is pumped now or held for the period's end
                 self.ledger.pair(r + "requested", [r + "delivered", r + "held_change"])
+            elif k == "well" and self._reduces(route):  # what it pumped, and what it couldn't (B4)
+                self.reducible.add(route)
+                self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"])
             elif k == "swmm" and route in self.swmm_out:  # what the storage unit gave, and what it couldn't
                 self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"])
                 self.ledger.zero(r + "ramp_excess")
@@ -129,6 +150,23 @@ class Router:
         self.req[route] += m3
         for sub, w in self.groups.get(route, ()):
             self.req[sub] += m3 * w
+
+    def request_split(self, route: str, per_entry):
+        """A route's day split among its entries by the user's own amounts (m3, one an entry of its group, in order;
+        design 0028, B7: each well's pumping and each home's septic), not by the route's weights."""
+        self.check(route)
+        per_entry = np.asarray(per_entry, np.float64)
+        subs = self.groups.get(route)
+        if subs is None:
+            if len(per_entry) != 1:
+                raise ValueError(f"route {route!r} is one entry; {len(per_entry)} amounts given")
+            self.req[route] += float(per_entry[0])
+            return
+        if len(per_entry) != len(subs):
+            raise ValueError(f"route {route!r} has {len(subs)} entries; {len(per_entry)} amounts given")
+        self.req[route] += float(per_entry.sum())
+        for (sub, _), v in zip(subs, per_entry):
+            self.req[sub] += float(v)
 
     def land_split(self) -> dict[str, np.ndarray]:
         """Each land route's water today on each of SWAT+'s HRUs (m3), by its weights."""
@@ -188,6 +226,12 @@ class Router:
                     L.enter(f"route:{r}:delivered", got[i])
                     L.enter(f"route:{r}:shortfall", max(want - got[i], 0.0))
                     L.enter(f"route:{r}:overdraw", max(got[i] - want * (1 + FLOAT32) - 1e-6, 0.0))
+            for route, subs in self.groups.items():  # a place over several channels (B14): its intakes added up
+                if route in self.used and route.startswith("swat:place_of_use:"):
+                    r = f"route:{route}:"
+                    L.enter(r + "requested", self.req.get(route, 0.0))
+                    for x in ("delivered", "shortfall"):
+                        L.enter(r + x, sum(L.today(f"route:{s}:{x}") for s, _ in subs))
         if self.points:
             got = self.swat.get(S.POINT) * DAY
             for i, n in enumerate(self.points):
@@ -195,6 +239,20 @@ class Router:
                 if r in self.used:
                     L.enter(f"route:{r}:requested", self.req.get(r, 0.0))
                     L.enter(f"route:{r}:delivered", got[i])
+
+    def _reduces(self, route: str) -> bool:
+        """A well route (or one over several cells) whose wells may pump less than asked: on a WEL package with
+        AUTO_FLOW_REDUCE, or a multi-aquifer well [A: a MAW well always may, by a shut-off or its rate scaling]."""
+        if self.mf6 is None:
+            return False
+        subs = [x for x, _ in self.groups.get(route, ())] or [route]
+        for x in subs:
+            w = self.wells.get(kind(x)[1])
+            if w is None:
+                continue
+            if self._maw(w[1]) or (hasattr(self.mf6, "flow_reduced") and self.mf6.flow_reduced(w[0])):
+                return True
+        return False
 
     def _maw(self, node):
         """A multi-aquifer well's (model view, 0-based number), or None for a WEL well's node."""
@@ -207,35 +265,60 @@ class Router:
         if self.mf6 is None:
             self._entries, self._ground_entries = {}, {}
             return
-        self._entries = {name: (pkg, node if self._maw(node) else self.mf6.entry(pkg, node))
-                         for name, (pkg, node) in self.wells.items()}
-        self._ground_entries = {name: (pkg, self.mf6.entry(pkg, node)) for name, (pkg, node) in self.grounds.items()}
+        wel = {name: v for name, v in self.wells.items() if not self._maw(v[1])}
+        self._entries = {**{name: v for name, v in self.wells.items() if self._maw(v[1])}, **self._entry_numbers(wel)}
+        self._entries = {name: self._entries[name] for name in self.wells}  # the config's order
+        self._ground_entries = self._entry_numbers(self.grounds)
+        rates: dict[str, dict[int, float]] = defaultdict(dict)  # package -> entry -> m3 d-1, set once per package
         for name, (pkg, i) in self._ground_entries.items():  # injected: positive into the aquifer
-            self.mf6.set_well(pkg, i, self.req.get(f"ground:{name}", 0.0))
+            rates[pkg][i] = self.req.get(f"ground:{name}", 0.0)
         for name, (pkg, i) in self._entries.items():
             q = -self.req.get(f"well:{name}", 0.0)
             maw = self._maw(i)
             if maw:
                 maw[0].set_maw_rate(pkg, maw[1], q)
             else:
-                self.mf6.set_well(pkg, i, q)
+                rates[pkg].pop(i, None)  # a well at a ground return's entry sets it last, as before
+                rates[pkg][i] = q
+        for pkg, by in rates.items():
+            self.mf6.set_wells(pkg, list(by), list(by.values()))
+
+    def _entry_numbers(self, wells: dict) -> dict:
+        """name -> (package, entry) for WEL wells (name -> (package, node)), one read of each package's nodes."""
+        out = {}
+        by_pkg: dict[str, list[str]] = defaultdict(list)
+        for name, (pkg, _) in wells.items():
+            by_pkg[pkg].append(name)
+        for pkg, names in by_pkg.items():
+            for name, i in zip(names, self.mf6.entries(pkg, [wells[n][1] for n in names])):
+                out[name] = (pkg, int(i))
+        return {name: out[name] for name in wells}
 
     def read_wells(self):
         got = {}
+        sim: dict[str, np.ndarray] = {}  # each package's simulated flows, read once
+
+        def simvals(pkg):
+            if pkg not in sim:
+                sim[pkg] = self.mf6.simvals(pkg)
+            return sim[pkg]
         for name, (pkg, i) in self._ground_entries.items():
-            got[f"ground:{name}"] = self.mf6.simvals(pkg)[i]
+            got[f"ground:{name}"] = simvals(pkg)[i]
         for name, (pkg, i) in self._entries.items():
             if not self._maw(i):
-                got[f"well:{name}"] = -self.mf6.simvals(pkg)[i]
+                got[f"well:{name}"] = -simvals(pkg)[i]
         for route, subs in self.groups.items():
-            if route in self.used:
-                self.ledger.enter(f"route:{route}:requested", self.req.get(route, 0.0))
-                self.ledger.enter(f"route:{route}:delivered", float(sum(got[s] for s, _ in subs)))
+            if route in self.used and kind(route)[0] in ("well", "ground"):  # (a place's are read_swat's, B14)
+                q, v = self.req.get(route, 0.0), float(sum(got[s] for s, _ in subs))
+                self.ledger.enter(f"route:{route}:requested", q)
+                self.ledger.enter(f"route:{route}:delivered", v)
+                if route in self.reducible:
+                    self.ledger.enter(f"route:{route}:shortfall", q - v)
         for name, (pkg, i) in self._ground_entries.items():
             r = f"ground:{name}"
             if r in self.used:
                 self.ledger.enter(f"route:{r}:requested", self.req.get(r, 0.0))
-                self.ledger.enter(f"route:{r}:delivered", self.mf6.simvals(pkg)[i])
+                self.ledger.enter(f"route:{r}:delivered", simvals(pkg)[i])
         for name, (pkg, i) in self._entries.items():
             r = f"well:{name}"
             if r in self.used:
@@ -243,11 +326,14 @@ class Router:
                 maw = self._maw(i)
                 if maw:  # what it pumped, and where that came from: the aquifer by its connections, and its wellbore
                     v, k = maw
-                    self.ledger.enter(f"route:{r}:delivered", -v.maw_pumped(pkg, k))
+                    got_r = -v.maw_pumped(pkg, k)
                     self.ledger.enter(f"route:{r}:from_aquifer", -float(v.simvals(pkg)[v.maw_connections(pkg, k)].sum()))
                     self.ledger.enter(f"route:{r}:from_wellbore", v.maw_wellbore(pkg, k))
                 else:
-                    self.ledger.enter(f"route:{r}:delivered", -self.mf6.simvals(pkg)[i])
+                    got_r = -simvals(pkg)[i]
+                self.ledger.enter(f"route:{r}:delivered", got_r)
+                if r in self.reducible:  # what it couldn't pump (B4): AUTO_FLOW_REDUCE, a shut-off
+                    self.ledger.enter(f"route:{r}:shortfall", self.req.get(r, 0.0) - got_r)
 
     def hold_wells(self):
         """Each day at MODFLOW 6's own steps: the wells' requests booked and added to the step's."""
@@ -262,16 +348,22 @@ class Router:
     def release_wells(self, days: int):
         """After each of MODFLOW 6's own steps is prepared: each well pumps its period's held volume at the period's
         mean rate (``days``, the period's length)."""
-        self._entries = {name: (pkg, self.mf6.entry(pkg, node)) for name, (pkg, node) in self.wells.items()}
+        self._entries = self._entry_numbers(self.wells)
+        rates: dict[str, dict[int, float]] = defaultdict(dict)
         for name, (pkg, i) in self._entries.items():
-            self.mf6.set_well(pkg, i, -self.held.get(f"well:{name}", 0.0) / days)
+            rates[pkg][i] = -self.held.get(f"well:{name}", 0.0) / days
+        for pkg, by in rates.items():
+            self.mf6.set_wells(pkg, list(by), list(by.values()))
 
     def read_step_wells(self):
         """After each of MODFLOW 6's own steps in the period: what each well pumped over it (added up for the day)."""
+        sim: dict[str, np.ndarray] = {}
         for name, (pkg, i) in self._entries.items():
             r = f"well:{name}"
             if r in self.used:
-                self.ledger.enter(f"route:{r}:delivered", -self.mf6.simvals(pkg)[i])
+                if pkg not in sim:
+                    sim[pkg] = self.mf6.simvals(pkg)
+                self.ledger.enter(f"route:{r}:delivered", -sim[pkg][i])
 
     def let_go_wells(self):
         """At the period's end, after its steps: each well's held volume let go."""

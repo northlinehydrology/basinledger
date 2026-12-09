@@ -4,6 +4,7 @@ MODFLOW 6, and MODFLOW 6's river exchange back into SWAT+'s channel the next day
 recharge through. A synthetic user pumps a well near the river. For the engine's tests only."""
 
 [run]
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
 folder = "../../runs/synthetic-two-way"
 
 [swatplus]

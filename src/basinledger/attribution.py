@@ -140,6 +140,23 @@ def read_case(folder: Path) -> dict:
             "summary": json.loads((out / "summary.json").read_text())}
 
 
+def modes_differ(cases: dict) -> None:
+    """A case and the baseline run each user they share in the same mode (design 0028, B11: a difference is never a
+    change of mode); refused otherwise. A run from before modes were kept (no ``modes``), or a user with no mode
+    given (None: a component without ``get_mode``, or one a case replays from the base's record) is taken as it is."""
+    base = cases[BASELINE]["summary"].get("modes")
+    bad = []
+    for c, r in cases.items():
+        modes = r["summary"].get("modes")
+        if c == BASELINE or base is None or modes is None:
+            continue
+        bad += [f"case {c}: user {u} runs {m!r}, the baseline {base[u]!r}" for u, m in modes.items()
+                if m is not None and base.get(u) is not None and base[u] != m]
+    if bad:
+        raise ValueError("a case and the baseline run a user in different modes, so its difference would be a change "
+                         "of mode (design 0028, B11):\n- " + "\n- ".join(bad))
+
+
 def _period(s, dates: list[dt.date]) -> slice:
     """The compared days: from the warm-up's end (or [compare] from) to the run's end (or [compare] to)."""
     done = s.folder / "warm_up" / "done.json"
@@ -202,6 +219,7 @@ def compare(s) -> dict:
     if BASELINE not in cases:
         raise FileNotFoundError(f"{s.folder}: the baseline hasn't finished; nothing to compare")
     base = cases[BASELINE]
+    modes_differ(cases)
     p = _period(s, base["dates"])
     dates = base["dates"][p]
     lf = s.compare.get("low_flow", {})

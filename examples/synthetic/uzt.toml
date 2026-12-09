@@ -1,0 +1,38 @@
+name = "synthetic-uzt"
+description = """The UZF example (uzf.toml) with nitrate carried through every link: SWAT+'s leached nitrate goes with
+its percolation, through UZT on the seven east columns (UZF's cells) and as the recharge's concentration on the three
+by the river, and back to the channel with the river's gains ([recharge.uzf] uzt; docs/design.md, "Mass through the
+unsaturated zone"). For the engine's tests only: the rates and starting concentrations are round numbers, not data."""
+
+[run]
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
+folder = "../../runs/synthetic-uzt"
+
+[swatplus]
+project = "{swatplus_refdata}/Osu_1hru"
+
+[modflow6]
+builder = "model:build_uzf"
+# porosity 0.25 [A], longitudinal dispersivity 5 m [A]; nitrate starting 2 mg/L as N in the aquifer and in UZT [A],
+# denitrification 0.001 d-1 in the aquifer [A] (UZT has none)
+builder_args = {transport = {nitrate = {porosity = 0.25, dispersivity = 5.0, strt = 0.002, decay = 0.001, stream_side = true}}}
+
+[recharge]
+source = "hru"
+package = "rch"           # the three river columns, and the water that goes straight in
+map = "all:hru0001"
+area_rtol = 1e-6          # the grid is exactly Osu_1hru's 10 ha
+
+[recharge.uzf]
+package = "uzf"
+cells = "maps/uzf_cells.csv"   # layer 1 of the seven east columns (model.write_uzf_cells)
+uzt = "uzt"
+
+[exchange]
+package = "riv"
+map = "all:cha01"
+
+[transport.nitrate]
+surface = "no3"
+recharge = "swatplus"
+stream = "swatplus"

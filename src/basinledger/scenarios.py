@@ -92,8 +92,9 @@ def run_case(cfg: C.ExampleConfig, state: Path, name: str, users: bool = True,
 SET_KEYS = {"name", "description", "example", "folder", "warm_up", "run", "compare", "scenario", "combination"}
 SCENARIO_KEYS = {"name", "description", "users", "wells", "ground", "places_of_use", "point_sources", "utilities",
                  "scale", "remove", "rules", "transfers", "sites", "recharge_map"}
-UTILITY_KEYS = {"name", "sources", "shares", "losses", "leaks", "customers", "outfall", "demand", "sewered",
-                "infiltration"}
+UTILITY_KEYS = {"name", "sources", "shares", "losses", "leaks", "customers", "outfall", "outfalls", "outfall_shares",
+                "demand", "sewered", "infiltration", "component", "config", "forcing", "inputs", "variables",
+                "ground_to", "land_to", "customers_in_record"}
 
 
 @dataclass
@@ -361,9 +362,16 @@ def case_config(s: ScenarioSet, case: str) -> tuple[C.ExampleConfig, dict]:
                 old = utilities[u["name"]]
                 if "sources" in u and "shares" not in u:
                     old.pop("shares", None)
+                if "outfalls" in u:  # the sewer split across plants in place of one outfall, or back
+                    old.pop("outfall", None)
+                    if "outfall_shares" not in u:
+                        old.pop("outfall_shares", None)
+                if "outfall" in u:
+                    old.pop("outfalls", None)
+                    old.pop("outfall_shares", None)
                 old.update(copy.deepcopy({k: v for k, v in u.items() if k != "name"}))
             else:
-                if "sources" not in u or "outfall" not in u:
+                if "sources" not in u or ("outfall" not in u and "outfalls" not in u):
                     raise ValueError(f"{where}: scenario {sc.name!r} adds system {u['name']!r}: it needs sources "
                                      "and an outfall")
                 new = copy.deepcopy(u)

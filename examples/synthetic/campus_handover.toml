@@ -8,6 +8,7 @@ point source on cha01, and the sediment's channel is booked from SWAT+'s day. Fo
 places and numbers mean nothing."""
 
 [run]
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
 folder = "../../runs/synthetic-campus-handover"
 days = 60
 

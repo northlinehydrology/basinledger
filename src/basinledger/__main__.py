@@ -35,6 +35,7 @@ import sys
 
 from . import config as C
 from .driver import Basin
+from .ledger import LinkNotClosed
 
 
 def main(argv=None) -> int:
@@ -49,6 +50,8 @@ def main(argv=None) -> int:
     r.add_argument("--save-at", type=int, default=None, help="stop after this many days and save the state")
     r.add_argument("--save", default=None, help="folder for the saved state")
     r.add_argument("--restart", default=None, help="carry on from a saved state")
+    r.add_argument("--restart-parameters", choices=("saved", "own"), default="saved",
+                   help="with --restart: SWAT+ with the saved run's parameters (default) or this run's own")
     r.add_argument("--replay", default=None, help="run only the salt, from this record of the flow (replay.py)")
     s = sub.add_parser("status", help="calibrated or screening run")
     s.add_argument("config")
@@ -184,13 +187,18 @@ def main(argv=None) -> int:
                   restart=a.restart, replay=a.replay)
     else:
         run = a.run or ("baseline" if a.baseline else "base")
-        b = Basin.from_config(a.config, run=run, users=not a.baseline, days=a.days, restart=a.restart)
+        b = Basin.from_config(a.config, run=run, users=not a.baseline, days=a.days, restart=a.restart,
+                              restart_parameters=a.restart_parameters)
     try:
         if a.save_at is not None:
             b.run(a.save_at - b.day)
             b.save(a.save)
         else:
-            b.run()
+            try:
+                b.run()
+            except LinkNotClosed:  # the outputs still written, to look into it
+                print(f"outputs: {b.write_outputs(a.out)}", file=sys.stderr)
+                raise
         out = b.write_outputs(a.out)
     finally:
         b.finalize()

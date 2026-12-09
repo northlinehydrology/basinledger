@@ -1,0 +1,11 @@
+# The lagoon town's stub lagoon (basinledger.testing:StubLagoon): sized to hold the town's sewer, about 40 m3 a day,
+# through the months between its permit's windows
+area_m2 = 4000.0
+initial_volume_m3 = 4000.0
+min_volume_m3 = 1000.0
+max_volume_m3 = 12000.0
+evaporation_mm_day = [0.3, 0.5, 1.2, 2.5, 3.8, 4.6, 5.0, 4.2, 3.0, 1.8, 0.8, 0.4]
+seepage_mm_day = 1.5
+discharge_months = [4, 5, 10, 11]
+discharge_rate = 0.0012
+start = "2010-01-01"                 # the run's first day (Osu_1hru's), for its months
