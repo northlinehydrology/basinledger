@@ -65,6 +65,19 @@ def kind(route: str) -> tuple[str, str]:
     raise ValueError(f"unknown route {route!r} (known: {', '.join(KINDS)}, utility)")
 
 
+class _Replacing:
+    """A ledger whose ``enter`` replaces today's entry (Router.read_swat(again=True))."""
+
+    def __init__(self, ledger):
+        self._l = ledger
+
+    def enter(self, account, value):
+        self._l.replace(account, value)
+
+    def today(self, account, default=0.0):
+        return self._l.today(account, default)
+
+
 class Router:
     def __init__(self, swat: S.Swat, mf6, wells: dict[str, tuple[str, int]], ledger,
                  grounds: dict[str, tuple[str, int]] | None = None, lands: dict | None = None):
@@ -198,9 +211,14 @@ class Router:
                 p[i] = self.req.get(f"swat:point_source:{n}", 0.0) / DAY
             self.swat.set(S.POINT, p)
 
-    def read_swat(self):
+    def read_swat(self, again: bool = False):
+        """What SWAT+ took and gave on the day just run, into the ledger. ``again``: only what it gave the places of
+        use, read again from a day run again (coupling/sameday.py: the run's SWAT+ after its probe), today's entries
+        replaced."""
         L = self.ledger
-        if self.lands:  # what went in, each HRU's shared among the routes on it by what each asked there
+        if again:
+            L = _Replacing(L)
+        if self.lands and not again:  # what went in, each HRU's shared among the routes on it by what each asked there
             soil, off = self.swat.get(LAND_SOIL) * DAY, self.swat.get(LAND_RUNOFF) * DAY
             split = self.land_split()
             asked_soil = sum((1.0 - self.lands[n][0].runoff) * v for n, v in split.items())
@@ -232,7 +250,7 @@ class Router:
                     L.enter(r + "requested", self.req.get(route, 0.0))
                     for x in ("delivered", "shortfall"):
                         L.enter(r + x, sum(L.today(f"route:{s}:{x}") for s, _ in subs))
-        if self.points:
+        if self.points and not again:
             got = self.swat.get(S.POINT) * DAY
             for i, n in enumerate(self.points):
                 r = f"swat:point_source:{n}"

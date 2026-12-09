@@ -6,6 +6,22 @@
   a user on SWAT+'s station's hourly weather needs it, so `test_waterledger_models_lagoon` stopped at start-up on a
   waterledger-models with WastewaterLagoonBmi (not yet on PyPI, so CI skipped it).
 
+- **The exchange on its own day** (`[exchange] timing = "same_day"`; docs/design.md, "The exchange on its own day";
+  asked Dec 9, 2026, from the Dowagiac study's coupled test M). MODFLOW 6's exchange for a day reached SWAT+'s
+  channels the next day, so a storm's loss to bank storage came off the day after the storm: in test M Sumnerville ran
+  21.2, 5.5, 9.3 m3/s on Oct 2-4, 2014 against the gage's 13.3, 18.5, 18.0. With "same_day" SWAT+'s day runs twice. A
+  probe (a fork of the run's SWAT+ made once at the start, given the exchange a day late) runs first, and MODFLOW 6
+  takes its day from it, with the stage holding the day's own exchange (`[rivers] exchange_in_stage = "today"`,
+  needed). Then the run's SWAT+ runs the day with MODFLOW 6's exchange for it, less what each channel owes. SWAT+'s
+  land is checked to be the same in both every day (`ProbeDiverged` otherwise), and a place of use's water from a
+  channel is booked from the run's day. The link closes every day: only a loss a channel couldn't supply is in
+  transit, given the next day. A restart saves the probe too, so it matches the unbroken run to the bit. A restart
+  across a change of timing is refused. Costs SWAT+'s day twice and its memory twice. Refused with `[kettles]`,
+  `[[lakes]]`, `[salt]`, `[transport]` and MODFLOW 6's own steps. The default, "next_day", is as before. In test M
+  (WY2014-15, one core) Sumnerville went from NSE 0.21 to 0.29 and log NSE 0.11 to 0.38, M-51 from 0.23 to 0.28 and
+  0.24 to 0.42; Oct 2-4, 2014 ran 17.6, 8.9, 9.4 m3/s; every day closed and the run took 52 minutes, as before.
+  `tests/test_same_day.py`.
+
 - **A site's own aquifers beside MODFLOW 6** (`[[sites]] aquifer_leakance`; docs/design.md, "A site's own aquifers";
   asked Dec 9, 2026, for the Little River study). A SWMM site may keep its aquifers ([GROUNDWATER]) as the shallow
   zone over MODFLOW 6, as SWAT+'s soil sits over it, instead of handing MODFLOW 6 all its infiltration. Each day each
