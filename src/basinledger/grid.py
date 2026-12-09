@@ -19,8 +19,11 @@ The ledger's families (MWh each day; thermal MWh for heat and fuel):
 - ``grid:``, the network's energy balance: ``grid:supply`` = generation + unserved + storage discharging = network
   load + users' load + losses + storage charging; generation in the basin (generators at ``basin_buses``) and
   outside; each plant's dispatch (``grid:plant:<p>:generation``) = its electricity made + what it couldn't make
-  (curtailed, derated, unserved); fuel by carrier = electricity + rejected heat, with CO2 where the carrier has an
-  emission factor.
+  (curtailed, derated, unserved); fuel by carrier = electricity + rejected heat, with what it emits by species
+  (``grid:<species>:<carrier>``, tonnes): CO2 at the carrier's factor, and every species at the rates of ``[grid]
+  emission_rates`` (``read_rates``: kg per MWh of fuel, by generator or carrier), or a plant user's own where it
+  reports them (design 0029: GasPlantBmi's ``water_user_<species>__emission_rate``). So a grid that a campus draws on
+  carries its own air, plant by plant, as on-site generation does.
 - ``heat:``, each user's: a plant's fuel = electricity + sensible and latent heat to water + heat to air + stack, or
   + ``unsplit`` where its component doesn't split its rejected heat (GasPlantBmi); a demand user's electricity =
   sensible + latent + heat to air (all of it leaves as heat [A]), or ``unsplit``. Latent heat ties to the water evaporated (``latent_of_evaporation``, within the
@@ -72,11 +75,61 @@ HEAT = {
     "air": "water_user__heat_to_air_power",
     "stack": "water_user__stack_heat_power",
 }
+# a plant user's own emissions (waterledger-models' GasPlantBmi, design 0029), each species it reports, kg s-1: booked as
+# its own, as its fuel is, in place of the network's rate for its generator
+EMISSION = ("water_user_", "__emission_rate")
+SPECIES = {"carbon~dioxide": "co2", "nitrogen~oxides": "nox", "sulfur~dioxide": "so2", "methane": "ch4",
+           "nitrous~oxide": "n2o", "carbon~monoxide": "co", "volatile~organic~compounds": "voc",
+           "particulate~matter": "pm", "formaldehyde": "formaldehyde"}
 EVAPORATION = "water_user_water__evaporation_volume_flux"
 INTAKE_TEMPERATURE = ("power_plant_intake_water__temperature", "water_user_intake_water__temperature")
 RHO, CP = 1000.0, 4186.0      # water, kg m-3 and J kg-1 K-1
 J_PER_MWH = 3.6e9
 MMBTU_PER_MWH = 3.412142      # 1 MWh = 3.412142 MMBtu
+
+
+def species_of(name: str) -> str | None:
+    """The species a ``water_user_<species>__emission_rate`` output reports (its short name), or None."""
+    pre, suf = EMISSION
+    if not (name.startswith(pre) and name.endswith(suf)) or name == pre + "water" + suf:
+        return None
+    long = name[len(pre):-len(suf)]
+    return SPECIES.get(long, long.replace("~", "_"))
+
+
+def read_rates(path, generators: list[str], carriers: list[str]) -> dict[str, np.ndarray]:
+    """``[grid] emission_rates``: a CSV of ``species,kg_per_mwh_fuel`` with a ``generator`` or a ``carrier`` on each
+    row (the other blank). A carrier's row applies to each of its generators, and a generator's row to it alone,
+    over its carrier's. Returns {species: t per MWh of fuel for each generator}, NaN where the table gives none.
+    A study builds it from its sources (eGRID's plants, AP-42); Basin Ledger only applies it, per MWh of the fuel
+    the network or the plant burns [A]."""
+    import csv
+    with open(path, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    parsed = []
+    for line, r in enumerate(rows, 2):
+        g, c, sp = ((r.get(k) or "").strip() for k in ("generator", "carrier", "species"))
+        if bool(g) == bool(c) or not sp:
+            raise ValueError(f"{path}, line {line}: each row names a species and one of generator or carrier")
+        try:
+            v = float(r["kg_per_mwh_fuel"])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"{path}, line {line}: kg_per_mwh_fuel is a number") from None
+        if not v >= 0:
+            raise ValueError(f"{path}, line {line}: a rate is 0 or more; got {v}")
+        if g and g not in generators:
+            raise ValueError(f"{path}, line {line}: {g!r} isn't a generator of the network")
+        if c and c not in carriers:
+            raise ValueError(f"{path}, line {line}: no generator of the network has carrier {c!r}")
+        parsed.append((g, c, sp, v / 1000.0))
+    out: dict[str, np.ndarray] = {}
+    for g, c, sp, v in sorted(parsed, key=lambda x: bool(x[0])):   # carriers' rows first, generators' over them
+        a = out.setdefault(sp, np.full(len(generators), np.nan))
+        if g:
+            a[generators.index(g)] = v
+        else:
+            a[np.array(carriers) == c] = v
+    return out
 
 
 def latent_heat(t_c: float) -> float:
@@ -103,6 +156,7 @@ class Mapped:
     heat: dict[str, str] = field(default_factory=dict)
     evaporation: str | None = None
     intake_temperature: str | None = None
+    emissions: dict[str, str] = field(default_factory=dict)   # species -> the plant's own emission rate output
 
 
 def pypsa_bmi():
@@ -149,6 +203,12 @@ class GridSlot:
         self.carrier = [str(x) for x in n.generators.loc[gens, "carrier"]]
         co2 = n.carriers["co2_emissions"] if "co2_emissions" in n.carriers else None
         self.co2 = [float(co2.get(c, 0.0)) if co2 is not None else 0.0 for c in self.carrier]  # t per MWh of fuel
+        # t per MWh of fuel by species for each generator: CO2 the carrier's, the rest (and any CO2 given) the table's
+        self.rates = {"co2": np.array(self.co2, float)}
+        if cfg.get("emission_rates"):
+            for sp, r in read_rates(cfg["emission_rates"], list(gens), self.carrier).items():
+                base = self.rates.get(sp, np.zeros(len(gens)))
+                self.rates[sp] = np.where(np.isnan(r), base, r)
         self.efficiency = n.get_switchable_as_dense("Generator", "efficiency")[gens].to_numpy(float)
         bad = [g for g, e in zip(gens, self.efficiency.min(axis=0) if len(self.efficiency) else []) if not e > 0]
         if bad:
@@ -184,12 +244,17 @@ class GridSlot:
         for g in sorted(self.without_water & set(mapped_gens)):
             problem(ValueError(f"[grid] without_water {g!r} is mapped to plant user {mapped_gens[g]}"))
         self.plant_of = {p.index: p for p in self.plants}
+        # what's booked by species and carrier: where a generator of the carrier has a rate, or a plant user on it
+        # reports the species; the same keys every day
+        own = {(sp, self.carrier[m.index]) for m in self.plants for sp in m.emissions}
+        self.air = sorted({(sp, c) for sp, r in self.rates.items() for c, x in zip(self.carrier, r) if x > 0} | own)
+        self.species = sorted({sp for sp, _ in self.air} | {"co2"})
 
         # the days' records: each plant's dispatch and availability by hour, per generator by day
         self.day = day
         self.dispatch: dict[str, list[np.ndarray]] = {p.name: [] for p in self.plants}
         self.available: dict[str, np.ndarray] = {}
-        self.by_generator = {k: [] for k in ("dispatched", "electricity", "fuel")}
+        self.by_generator = {k: [] for k in ("dispatched", "electricity", "fuel", *(f"t_{sp}" for sp in self.species))}
         self.unserved_days: list[int] = []
         if saved is not None:
             self.load(saved, restart)
@@ -246,6 +311,7 @@ class GridSlot:
             if m.roles[k] not in outs:
                 del m.roles[k]
         m.heat = {k: v for k, v in self._names(u, HEAT).items() if v in outs}
+        m.emissions = {sp: v for v in sorted(outs) if (sp := species_of(v)) is not None}
         if m.heat and len(m.heat) != len(HEAT):
             raise ValueError(f"user {u.name}: reports {sorted(m.heat)} of its rejected heat, not all of "
                              f"{sorted(HEAT)}; map the rest under variables, or none")
@@ -257,6 +323,8 @@ class GridSlot:
         mw = {k: m.roles[k] for k in ("output", "fuel", *SHORT) if k in m.roles} | m.heat
         wu.track(hourly={"available": (m.roles["available"], 1.0)} if "available" in m.roles else {},
                  integrals={**{k: (v, self._mw(wu, v) / 3600.0) for k, v in mw.items()},
+                            **{f"emission:{sp}": (v, U.factor(U.MASS_FLUX, wu.bmi.get_var_units(v), v))
+                               for sp, v in m.emissions.items()},
                             **({"evaporation": (m.evaporation, self._m3(wu, m.evaporation))} if m.evaporation
                                else {})},
                  intake_temperature=m.intake_temperature)
@@ -408,7 +476,7 @@ class GridSlot:
 
     def close_day(self, d: int, L):
         """The plants' day booked: their heat, what the grid asked against what they made, and every generator's
-        electricity, fuel and CO2 by carrier.
+        electricity, fuel and emissions by carrier (a plant user's own where it reports them, scaled with its water).
 
         A plant whose intake delivered only a share of its water is scaled by that share, its electricity, fuel and
         heat with its water, as any user's day is (the driver's ``_user_share``), through its own outputs: Basin
@@ -419,6 +487,7 @@ class GridSlot:
         electricity = dispatched.copy()
         fuel = (g / self._eff).sum(axis=1)       # [A] the network's efficiency, on its own heating-value basis
         not_made = 0.0
+        own: dict[int, dict] = {}
         missing = sorted(set(self.awaiting) & set(self._plant_uses) - set(self._share))
         if missing:
             raise RuntimeError(f"day {d}: plant users {missing} got no share of their water before the day's end")
@@ -446,20 +515,30 @@ class GridSlot:
             self._water_ties(m, use, L, f)
             electricity[m.index] = e["output"]   # a mapped plant's own electricity and fuel, not the network's
             fuel[m.index] = e["fuel"]
+            own[m.index] = {sp: e[f"emission:{sp}"] / 1000.0 for sp in m.emissions}   # kg to t
             if "available" in use.hourly:
                 self.available[m.name] = use.hourly["available"].copy()
         L.enter("grid:not_made", not_made)
+        emitted = {}
+        for sp in self.species:   # t: fuel x the generator's rate, or a plant user's own
+            x = fuel * self.rates.get(sp, np.zeros(len(fuel)))
+            for i, o in own.items():
+                if sp in o:
+                    x[i] = o[sp]
+            emitted[sp] = x
+        carriers = np.array(self.carrier)
         for c in sorted(set(self.carrier)):
-            sel = np.array([x == c for x in self.carrier], bool)
+            sel = carriers == c
             L.enter(f"grid:electricity:{c}", float(electricity[sel].sum()))
             L.enter(f"grid:fuel:{c}", float(fuel[sel].sum()))
             L.enter(f"grid:rejected:{c}", float(fuel[sel].sum() - electricity[sel].sum()))
-            co2 = np.array(self.co2)[sel]
-            if (co2 > 0).any():
-                L.enter(f"grid:co2:{c}", float((fuel[sel] * co2).sum()))
+        for sp, c in self.air:
+            L.enter(f"grid:{sp}:{c}", float(emitted[sp][carriers == c].sum()))
         self.by_generator["dispatched"].append(dispatched)
         self.by_generator["electricity"].append(electricity)
         self.by_generator["fuel"].append(fuel)
+        for sp in self.species:
+            self.by_generator[f"t_{sp}"].append(emitted[sp])
         self.day = d + 1
 
     def _water_ties(self, m: Mapped, use, L, f: float = 1.0):
@@ -496,19 +575,22 @@ class GridSlot:
                         "couldn't make of its dispatch is booked as grid:not_made, never smoothed"}
 
     def write_generators(self, path: Path, dates: list[str]):
-        """Each generator's day: its dispatch, the electricity made, fuel (thermal MWh and MMBtu) and CO2, for a
-        study to route fuel to pipelines and supply basins."""
+        """Each generator's day: its dispatch, the electricity made, fuel (thermal MWh and MMBtu) and what it emitted
+        (tonnes, CO2 first and then each other species booked), for a study to route fuel to pipelines and supply
+        basins and its air to a dispersion model."""
         gens = self.ids["generator"]
+        others = [sp for sp in self.species if sp != "co2"]
+        keys = ("dispatched", "electricity", "fuel", "t_co2", *(f"t_{sp}" for sp in others))
         with open(path, "w") as f:
             f.write("day,date,generator,carrier,bus,basin,plant_user,dispatched_MWh,electricity_MWh,fuel_MWh,"
-                    "fuel_mmbtu,co2_t\n")
-            for d, (di, el, fu) in enumerate(zip(*(self.by_generator[k] for k in ("dispatched", "electricity",
-                                                                                     "fuel")))):
+                    "fuel_mmbtu,co2_t" + "".join(f",{sp}_t" for sp in others) + "\n")
+            for d, (di, el, fu, *em) in enumerate(zip(*(self.by_generator[k] for k in keys))):
                 for i, g in enumerate(gens):
                     plant = self.plant_of[i].name if i in self.plant_of else ""
                     f.write(f"{d},{dates[d]},{_csv(g)},{_csv(self.carrier[i])},{_csv(self.gen_bus[i])},"
                             f"{int(self.gen_bus[i] in self.basin)},{_csv(plant)},{float(di[i])!r},{float(el[i])!r},"
-                            f"{float(fu[i])!r},{float(fu[i]) * MMBTU_PER_MWH!r},{float(fu[i]) * self.co2[i]!r}\n")
+                            f"{float(fu[i])!r},{float(fu[i]) * MMBTU_PER_MWH!r}"
+                            + "".join(f",{float(x[i])!r}" for x in em) + "\n")
 
     def state(self, folder: Path) -> dict:
         """The grid at the pause: the network's own state (pypsa-bmi's ``get_state``: the window count, storage state
@@ -544,6 +626,18 @@ class GridSlot:
                 elif kind == "by_generator":
                     self.by_generator[name] = list(z[f])
         self.unserved_days = list(saved.get("unserved_days", []))
+        # a pause saved before a species was booked (an earlier Basin Ledger, or no rates for it): its days are the saved
+        # fuel x the rate, exactly, unless a plant user reports the species itself, whose days weren't kept
+        fuel = self.by_generator["fuel"]
+        own = {sp for m in self.plants for sp in m.emissions}
+        for sp in self.species:
+            k = f"t_{sp}"
+            if len(self.by_generator[k]) != len(fuel):
+                if sp in own:
+                    raise ValueError(f"the saved grid in {restart} has no {sp} for its generators' days, and plant "
+                                     f"users report {sp} of their own: it was saved by an earlier Basin Ledger or "
+                                     "without them; warm up again")
+                self.by_generator[k] = [f * self.rates.get(sp, np.zeros(len(f))) for f in fuel]
         missing = sorted(name for name, days in self.dispatch.items() if len(days) * 24 != s)
         if missing:
             raise ValueError(f"plant users {missing} aren't in the saved state {restart}: a restart carries on the "

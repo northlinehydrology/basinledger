@@ -300,7 +300,18 @@ driver's step changed in two lines, so later changes to the day's order rebase c
   carrier's `co2_emissions` where it has one. A mapped plant's fuel is its own (booked once: the network's efficiency
   isn't used for it); any other generator's is its dispatch over the network's efficiency, plain accounting on the
   network's own heating-value basis [A]. `outputs/grid_generators.csv` gives each generator's day (dispatched,
-  electricity, fuel in MWh and MMBtu, CO2), for a study to route fuel to pipelines and supply basins.
+  electricity, fuel in MWh and MMBtu, CO2 and each other species booked, tonnes), for a study to route fuel to
+  pipelines and supply basins and its air to a dispersion model;
+- the air by carrier (design 0029 in waterledger, decision 2's study path; Dec 9, 2026): `grid:<species>:<c>`, tonnes,
+  each generator's fuel × its rate, summed by carrier. CO2's rate is the carrier's `co2_emissions`, as before. The
+  rest come from `[grid] emission_rates`, a CSV of `generator` or `carrier`, `species` and `kg_per_mwh_fuel`, a
+  generator's row over its carrier's (`grid.read_rates`). A study builds it from its sources: eGRID's plant emissions
+  over their heat input for the network's real plants, AP-42 by technology for the rest [A]. A plant user that reports
+  its own emissions (waterledger-models' `GasPlantBmi`: `water_user_<species>__emission_rate`, kg s-1) is booked from
+  them, scaled with its water as its fuel is, in place of its generator's rate. So an on-site plant and the grid plants
+  a campus would otherwise draw on each carry their own air in the same run. Without a table or a plant's own, only CO2
+  is booked, as before. A pause saved before a species was booked carries on with it (its days are the saved fuel ×
+  the rate), unless a plant user reports that species itself.
 
 The plant's water books on its routes as any user's: its withdrawal on its intake route, its return, with its heat,
 on its return route (held overnight and scaled by the share delivered on a SWAT+ intake).

@@ -365,6 +365,28 @@ class SyntheticPlant(SyntheticUser):
         v["water_user__stack_heat_power"][0] = stack
 
 
+class SyntheticPlantWithAir(SyntheticPlant):
+    """The synthetic plant reporting its own emissions, as waterledger-models' GasPlantBmi does (design 0029): NOx and
+    CO2 at fixed rates per MWh of its fuel (config ``nox_kg_per_mwh_fuel`` = 0.25, ``co2_kg_per_mwh_fuel`` = 181.0),
+    in kg s-1. Its numbers mean nothing; they exercise the grid slot's booking of a plant's own air."""
+
+    _name = "Basin Ledger synthetic thermal plant with air"
+    AIR = {"water_user_nitrogen~oxides__emission_rate": "nox_kg_per_mwh_fuel",
+           "water_user_carbon~dioxide__emission_rate": "co2_kg_per_mwh_fuel"}
+
+    def __init__(self):
+        super().__init__()
+        self._outputs.update({k: "kg s-1" for k in self.AIR})
+        self._v.update({k: np.zeros(1) for k in self.AIR})
+        self.p.update(nox_kg_per_mwh_fuel=0.25, co2_kg_per_mwh_fuel=181.0)
+
+    def update(self):
+        super().update()
+        fuel = float(self._v["water_user__fuel_power"][0])
+        for k, rate in self.AIR.items():
+            self._v[k][0] = fuel * self.p[rate] / 3600.0
+
+
 class StubLagoon(SyntheticUser):
     """A stand-in for a wastewater stabilization lagoon (waterledger-models' WastewaterLagoonBmi, until it lands, with
     its variable names): it takes in all a town's plant sends (``water_user_inflow_water__volume_flux``, set by Basin
