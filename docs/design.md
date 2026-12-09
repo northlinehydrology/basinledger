@@ -3019,6 +3019,75 @@ growing from the start, its paddy and management schedule taken away):
 - `"swat"`: the same run as off, to the bit, every day;
 - `"leaves"`: the forest's ET rises and the whole basin still closes.
 
+## Soil held above freezing under snow: a state set (asked Dec 8, 2026, for the Dowagiac study)
+
+**Why.** SWAT+ 62.0.1 lets soil layers freeze hard under snow. It halves the snow's insulation (`stmp_solt.f90`), so
+a layer follows the air. A layer at or below 0 C neither percolates (`tmp <= 0.` in `swr_percmicro.f90`) nor takes
+runoff as a thawed soil does (`sq_dailycn.f90`). In the Dowagiac study, layer 2 averaged -3 C in January and
+February. SWAT+ stays stock, so the hold is applied through swatplus-bmi's settable soil temperature (its README,
+"Setting a state"), as an option a study chooses.
+
+**The rule** (`[soil_hold]`, `coupling/soilhold.py`):
+
+    [soil_hold]
+    temperature_c = 0.1   # [A] above 0: SWAT+ counts a layer at 0 C as frozen
+    snow_m = 0.010        # [A] snow water (m) over which an HRU's layers are held: 10 mm
+
+Each day, last before SWAT+'s `update()`:
+- read each HRU's snow (`snowpack__liquid-equivalent_depth`, m of water);
+- only on days some HRU's snow is over `snow_m`, read the layers' temperatures (`soil_layer__temperature`, grid
+  objects `<hru>:<layer>`). The exchange sends each value read in its own write, so reading ~12,000 layers every day
+  would cost more than SWAT+'s day;
+- set the layers at or below `temperature_c`, in HRUs with snow over `snow_m`, to `temperature_c`, and only those
+  (`set_value_at_indices`). Setting the others to the values read would replace the temperatures SWAT+ computes today.
+
+Both values are assumptions [A]: 0.1 C as the smallest step above SWAT+'s frozen, and 10 mm of snow water as lasting
+snow (roughly 5-10 cm of snow). Both default as shown. Off without the section, so a run without it is unchanged:
+nothing is read or set.
+
+**At or below, not colder than.** The values read are the end of yesterday; the value set replaces the one SWAT+
+computes at the start of today. A layer held yesterday ends the day at the hold temperature. A rule that holds only
+layers colder than it lets that layer go the next day, and SWAT+ cools it below 0 for the whole day: held layers
+freeze every other day. The Clam study's `forward()` and swatplus-bmi's README example have that defect. SWAT+ keeps
+temperatures in 4-byte reals, so a layer set to 0.1 reads back as 0.10000000149, above 0.1. The rule compares with the
+hold temperature as SWAT+ stores it, so a held layer stays held while its HRU's snow lasts. No state is kept between
+days, so a restart holds the same layers.
+
+On the synthetic example (Osu_1hru, 2010-2023; snow over 10 mm on 69 days, 414 layer-days), the layer-days frozen at
+the day's end under snow:
+
+| rule | frozen layer-days | layer 2's mean under snow |
+|---|---|---|
+| off | 336 | -7.02 C |
+| colder than 0.1 (the Clam's, swatplus-bmi's README) | 121 | -0.34 C |
+| at or below 0.1, as stored (this rule) | 3 | +0.11 C |
+
+**What it changes, and what it doesn't.**
+- It overrides SWAT+'s empirical soil temperature, a lag toward the air and the soil's annual mean. No heat is
+  accounted for: it isn't an energy balance. A study that uses it states the rule and why.
+- SWAT+ itself stays stock. With nothing set, SWAT+ computes soil temperature as it always does.
+- A held layer that SWAT+ would have warmed above 0.1 today is set back to 0.1 that day: the cost of deciding from
+  yesterday's values.
+- The layers that newly freeze on a day are held from the next day.
+- Water users and rules on SWAT+'s soil temperature read the end of yesterday, at the start of the day, before the hold
+  sets anything. They see yesterday's held value; the hold doesn't change what they read.
+
+**Reports.** `soil_hold:held_layers` (the layers set each day) and `soil_hold:snowy_hrus` (the HRUs with snow over
+`snow_m`; on days with none the temperatures aren't read) in `ledger.csv`. `summary.json`'s `soil_hold`: the two
+settings, `held_layer_days`, `days_held` and `days_read`.
+
+**Tested** (`tests/test_soil_hold.py`):
+- the section, its defaults and its refusals (a hold temperature at or below 0, negative snow, a value not a number,
+  an unknown setting);
+- on a stand-in: only the cold layers under snow are set, a layer held yesterday (read back as a 4-byte real) is held
+  again, and on a day without snow over the threshold the temperatures aren't read;
+- on SWAT+, the synthetic example through its first snowy winter (snow over 10 mm from Dec 29, 2010):
+  - off: no hold, and no hold in the ledger or the summary;
+  - with a threshold no snow reaches: only the snow is read, nothing is set, and the ledger is off's to the bit;
+  - on: the temperatures are read on the snowy days only; each day's set is the layers at or below the hold
+    temperature, all at 0.1; they end the day at 0.1; a held layer stays held while the snow lasts; on the first held
+    day the other layers end at SWAT+'s own; and every account matches off's before that day.
+
 ## A water-table link between MODFLOW 6 and SWAT+'s soils (proposed Nov 27, 2026; all eight decisions taken, Nov 27; built, released in 0.20.0)
 
 Requested by Andrew on Nov 27, 2026, from the Rappahannock's joint calibration. This is a design note only: no code
