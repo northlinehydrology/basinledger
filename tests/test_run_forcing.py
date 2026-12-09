@@ -361,6 +361,16 @@ forcing = {{source = "forcing", place = "campus"}}
         C.load(p)
 
 
+def test_a_user_takes_a_places_rain():
+    """A place's precipitation, mm in the hour, as a user's rate, mm s-1."""
+    from basinledger.forcing import PRECIPITATION, hourly_inputs
+    h = Hourly(CAMPUS)
+    f = hourly_inputs(h, dt.datetime(2010, 1, 1))
+    rain = h.hours("precipitation", dt.date(2010, 1, 1), 2)
+    for k in range(48):
+        assert f[PRECIPITATION](3600.0 * k + 60.0) == pytest.approx(rain.reshape(-1)[k] / 3600.0)
+
+
 def test_hourly_weather_from_swatplus_days_follows_the_sun():
     """A day's hours from its daily maximum and minimum: the minimum at sunrise, the maximum at 14:00 solar time, each
     joined on a half cosine to its neighbours; the vapor pressure held, so the dew point doesn't swing."""

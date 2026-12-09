@@ -103,6 +103,21 @@ def find_library(path: str | None = None) -> Path:
                             f"--subset {MF6},{LIBNAME}`")
 
 
+def entries_at(package: str, package_nodes: np.ndarray, nodes) -> np.ndarray:
+    """Each node's entry in a package whose entries are at ``package_nodes``; a node with none or several is refused,
+    as ``Modflow6.entry``."""
+    nodes = np.asarray(nodes, dtype=int)
+    order = np.argsort(package_nodes, kind="stable")
+    sorted_nodes = package_nodes[order]
+    lo = np.searchsorted(sorted_nodes, nodes, side="left")
+    hi = np.searchsorted(sorted_nodes, nodes, side="right")
+    bad = np.flatnonzero(hi - lo != 1)
+    if len(bad):
+        k = int(bad[0])
+        raise ValueError(f"{package}: {int(hi[k] - lo[k])} entries at node {int(nodes[k])}")
+    return order[lo].astype(int)
+
+
 class Modflow6:
     def __init__(self, workspace: str | Path, model: str = "gwf", library: str | None = None,
                  length_units: str | None = None, time_units: str | None = None):
@@ -390,6 +405,10 @@ class Modflow6:
             raise ValueError(f"{package}: {len(idx)} entries at node {node}")
         return int(idx[0])
 
+    def entries(self, package: str, nodes) -> np.ndarray:
+        """Each node's entry in a package (as ``entry``, at once: one read of the package's nodes)."""
+        return entries_at(package, self.package_nodes(package), nodes)
+
     # ---------- the day ----------
     def prepare_day(self):
         # MODFLOW 6 takes its step length from TDIS (known only once the step is prepared), so it is checked after
@@ -412,8 +431,17 @@ class Modflow6:
 
     def set_well(self, package: str, entry: int, q: float):
         """A well's rate, m3 d-1 (negative pumps out)."""
+        self.set_wells(package, [entry], [q])
+
+    def set_wells(self, package: str, entries, q):
+        """Many wells' rates in one package, m3 d-1, in one read and one write of its Q (design 0028, B12: a write per
+        entry costs the square of the entries). Entries not given keep their rate; an entry given twice takes its
+        last rate."""
+        entries = np.asarray(entries, dtype=int)
+        if not len(entries):
+            return
         qq = self.get("Q", self.model, package.upper())
-        qq[entry] = q
+        qq[entries] = np.asarray(q, dtype=float)
         self.set("Q", package, qq)
 
     def set_stage(self, package: str, stage: np.ndarray):
@@ -488,6 +516,14 @@ class Modflow6:
         else:
             raise RuntimeError(f"MODFLOW 6 solution {sol} didn't converge on day {self.day}")
         self.api.finalize_solve(sol)
+
+    def flow_reduced(self, package: str) -> bool:
+        """Whether a WEL package reduces its wells' rates as the head nears a cell's bottom (``AUTO_FLOW_REDUCE``,
+        IFLOWRED), so a well may pump less than its rate."""
+        try:
+            return bool(np.asarray(self.api.get_value(self.address("IFLOWRED", self.model, package.upper()))).ravel()[0])
+        except Exception:
+            return False
 
     def simvals(self, package: str) -> np.ndarray:
         """Each entry's simulated flow for the last day, m3 d-1, positive into the aquifer; at its own steps, for the
@@ -698,8 +734,26 @@ class Models:
         v, i = self._entry_of(package, entry)
         v.set_well(package, i, q)
 
+    def set_wells(self, package: str, entries, q):
+        """Many wells' rates, each model's part of the package in one write (``Modflow6.set_wells``)."""
+        entries, q = np.asarray(entries, dtype=int), np.asarray(q, dtype=float)
+        start = 0
+        for v, _ in self._parts(package):
+            n = v.nbound(package)
+            here = (entries >= start) & (entries < start + n)
+            v.set_wells(package, entries[here] - start, q[here])
+            start += n
+        if len(entries) and (entries.min() < 0 or entries.max() >= start):
+            raise IndexError(f"{package}: entries outside its {start}")
+
+    def entries(self, package: str, nodes) -> np.ndarray:
+        return entries_at(package, self.package_nodes(package), nodes)
+
     def simvals(self, package: str) -> np.ndarray:
         return np.concatenate([v.simvals(package) for v, _ in self._parts(package)])
+
+    def flow_reduced(self, package: str) -> bool:
+        return any(v.flow_reduced(package) for v, _ in self._parts(package))
 
     def head(self) -> np.ndarray:
         return np.concatenate([v.head() for v in self.views])

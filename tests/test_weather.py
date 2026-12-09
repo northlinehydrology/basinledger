@@ -279,3 +279,24 @@ def test_a_series_that_ends_early_stops_the_run(swatplus, tmp_path):
         assert b.day == 20
     finally:
         b.finalize()
+
+
+def test_a_user_reads_the_stations_rain_sun_and_wind(swatplus):
+    """A pond's or lagoon's water and energy balance needs the run's rain, sun and wind (forcing.py): each the day's
+    SWAT+ value as its mean rate all day, the [weather] series' where one replaces the file's."""
+    from basinledger.forcing import PRECIPITATION, SHORTWAVE, WIND, swatplus_inputs
+    proj, start = swatplus / "Osu_1hru", dt.date(2010, 1, 1)
+    f = swatplus_inputs(proj, "s35610n127290e", dt.datetime(2010, 1, 1), 9)   # Korea: UTC+9
+    pcp = W.gage_records(proj, PCP_FILE).between(start, start + dt.timedelta(9)).values[:, 0]
+    slr = W.gage_records(proj, "Imsilsol.slr").between(start, start + dt.timedelta(9)).values[:, 0]
+    wnd = W.gage_records(proj, "Imsilwind.wnd").between(start, start + dt.timedelta(9)).values[:, 0]
+    for d in range(10):
+        for hour in (0, 5, 13, 23):
+            t = 86400.0 * d + 3600.0 * hour
+            assert f[PRECIPITATION](t) == pytest.approx(pcp[d] / 86400.0)   # mm s-1
+            assert f[SHORTWAVE](t) == pytest.approx(slr[d] * 1e6 / 86400.0)  # W m-2
+            assert f[WIND](t) == pytest.approx(wnd[d])
+    wet = W.changed("precipitation", W.gage_records(proj, PCP_FILE).between(start, start + dt.timedelta(9)),
+                    {"precipitation": 2.0})
+    g = swatplus_inputs(proj, "s35610n127290e", dt.datetime(2010, 1, 1), 9, {"precipitation": {"series": wet}})
+    assert g[PRECIPITATION](86400.0 * 3) == pytest.approx(2.0 * pcp[3] / 86400.0)

@@ -46,7 +46,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from . import config as C
-from .chain import UtilityChain
+from .chain import UtilityChain, ordered, plan_order
 from .ledger import FLOAT32
 
 FORMAT = 1
@@ -916,7 +916,17 @@ class ReplayBasin(Basin):
 
         # the water systems: their water again from the routes' recorded lines (chain.py is accounting), and their
         # mass from the replay's concentrations
-        self.utilities = {u["name"]: UtilityChain.from_config(u, cfg.path.parent) for u in cfg.utilities}
+        from .calibration import calibrated_system, user_parameters
+        self._user_params = user_parameters(self.parameters, [u.name for u in cfg.users],
+                                            [u["name"] for u in cfg.utilities])
+        self.utilities = ordered({
+            u["name"]: UtilityChain.from_config(
+                u if u.get("component") else calibrated_system(self._user_params.get(f"utility:{u['name']}"), u),
+                cfg.path.parent) for u in cfg.utilities})
+        with_component = sorted(n for n, c in self.utilities.items() if c.component is not None)
+        if with_component:
+            raise ReplayRefused(f"replay: utilities {with_component} take their demand from a component; replaying "
+                                "one isn't built")
         held = (saved or {}).get("utilities_held") or {}
         for chain in self.utilities.values():
             chain.declare(L, rtol=FLOAT32)
@@ -934,7 +944,7 @@ class ReplayBasin(Basin):
         # users: those taking in the aquifer's water, or a water system's, run again; the others' lines are the
         # record's
         recorded = {u["name"]: u for u in info["users"]}
-        self.users, self.rerun, self.intakes = [], set(), []
+        self.users, self.rerun, self.intakes, self._fed_species, self._points = [], set(), [], {}, {}
         for u in (cfg.users if users else []):
             r = recorded.get(u.name)
             if r is None:
@@ -942,6 +952,35 @@ class ReplayBasin(Basin):
             takes = [sp for sp in self.transport if f"water_user_intake_water_{sp}__mass_concentration" in r["intake"]]
             k, name = D.kind(u.withdrawal)
             from_well = k == "well" and (name in wells or f"well:{name}" in groups)
+            if k == "user" and self.transport:
+                raise ReplayRefused(f"replay: user {u.name} takes in user {name}'s return (a user: route) and the run "
+                                    "carries transport; replaying it isn't built")
+            if k == "plant" and self.transport:
+                # a user a plant's outfall feeds (B1): its water the record's, run again on the replay's effluent
+                # after the plants release (_routes_before), since the mass it takes in and returns follows it
+                if u.forcing:
+                    raise ReplayRefused(f"replay: user {u.name} takes in a plant's outflow and has forcing; running "
+                                        "it again from a record isn't built")
+                comp = load_component(u.component)
+                u = self._calibrated_user(u)
+                self._no_standalone_pass(u)
+                wu = WaterUser(u.name, comp, str(u.config) if u.config else None, variables=u.variables or None,
+                               constituents=u.constituents, report=u.report or None)
+                wu.inputs = {}
+                kk = f"user:{u.name}:"
+                if wu.inflow_var is None or "inflow" not in wu.var:
+                    raise ReplayRefused(f"replay: user {u.name} takes in a plant's outflow, and its component "
+                                        "takes or reports none")
+                wu.inputs[wu.inflow_var] = self._by_day(kk + "inflow", 1.0 / 86400.0)
+                self._delivered_input(kk, wu)
+                self.users.append((u, wu))
+                self.rerun.add(u.name)
+                L.pair(f"utility:{name}:outfall", kk + "inflow")
+                L.pair(kk + "inflow", kk + "inflow_taken")
+                L.pair(kk + "withdrawal", [kk + x for x in ("consumption", "return", "storage_less_gain_inflow")])
+                if u.parts:
+                    L.pair(kk + "return", [kk + f"return_to:{x}" for x in (u.returns, *u.parts.values())])
+                continue
             if takes and (from_well or k == "utility"):
                 if u.forcing:
                     raise ReplayRefused(f"replay: user {u.name} takes in the aquifer's water and has forcing; running it "
@@ -952,12 +991,28 @@ class ReplayBasin(Basin):
                 if k == "utility" and D.kind(u.returns)[0] != "utility":
                     raise ReplayRefused(f"replay: user {u.name} takes in its water system's water and returns it "
                                         "elsewhere, held overnight; running it again from a record isn't built")
+                if u.parts and self._scaled_by_delivery(u):
+                    raise ReplayRefused(f"replay: user {u.name} takes in the aquifer's or a system's water and has "
+                                        "returns by destination held overnight; running it again from a record "
+                                        "isn't built")
+                if u.soil is not None:
+                    raise ReplayRefused(f"replay: user {u.name} takes its fields' soil (B6), which a record of the "
+                                        "flow doesn't hold; running it again from a record isn't built")
                 comp = load_component(u.component)
+                u = self._calibrated_user(u)
+                self._no_standalone_pass(u)
                 wu = WaterUser(u.name, comp, str(u.config) if u.config else None, variables=u.variables or None,
                                constituents=u.constituents, report=u.report or None)
+                if "water_user_well_water__withdrawal_volume_flux" in wu.bmi.get_output_var_names():
+                    raise ReplayRefused(f"replay: user {u.name} holds its wells as arrays and takes in the aquifer's "
+                                        "water; running it again from a record isn't built")
                 wu.inputs = self._forcing(u, comp)
+                self._delivered_input(f"user:{u.name}:", wu)
                 self.users.append((u, wu))
                 self.rerun.add(u.name)
+                if u.parts:
+                    L.pair(f"user:{u.name}:return",
+                           [f"user:{u.name}:return_to:{x}" for x in (u.returns, *u.parts.values())])
                 L.pair(f"user:{u.name}:withdrawal", [f"user:{u.name}:{x}" for x in ("consumption", "return",
                                                                                     "storage_less_gain")])
                 if from_well:
@@ -969,12 +1024,13 @@ class ReplayBasin(Basin):
         self._set_intakes()
         stated = {g.name: g.concentration for g in cfg.ground}
         for u, wu in self.users:  # a return to the ground carries what the user reports, or its stated concentration
-            k, name = D.kind(u.returns)
-            if k == "ground" and name in stated:
-                missing = [sp for sp in self.transport if sp not in wu.constituents and sp not in stated[name]]
-                if missing:
-                    raise ValueError(f"user {u.name} returns to ground:{name} reporting no {missing}, and "
-                                     f"[[ground]] {name} states no concentration for them")
+            for route in (u.returns, *u.parts.values()):
+                k, name = D.kind(route)
+                if k == "ground" and name in stated:
+                    missing = [sp for sp in self.transport if sp not in wu.constituents and sp not in stated[name]]
+                    if missing:
+                        raise ValueError(f"user {u.name} returns to ground:{name} reporting no {missing}, and "
+                                         f"[[ground]] {name} states no concentration for them")
 
         self.salt = {}
         for sp in cfg.salt:
@@ -1026,6 +1082,7 @@ class ReplayBasin(Basin):
                 L.enter(a, v)
                 if a.endswith(":requested"):
                     self.router.req[a[len("route:"):-len(":requested")]] = v
+        self._day_json = j
         for u, wu in self.users:
             k = f"user:{u.name}:"
             if u.name not in self.rerun:
@@ -1033,27 +1090,8 @@ class ReplayBasin(Basin):
                     if a.startswith(k) and not a.startswith(k + "land:"):  # (the land's mass is the replay's own)
                         L.enter(a, v)
                 continue
-            wu.set_controls(**j["controls"].get(u.name, {}))
-            use = wu.advance_day(d)
-            for a, v in (("withdrawal", use.withdrawal), ("gain", use.gain), ("storage_less_gain",
-                         use.storage_change - use.gain), ("consumption", use.consumption), ("return", use.returned)):
-                was = j["ledger"].get(k + a, 0.0)
-                if abs(v - was) > 1e-12 * max(abs(was), 1.0):
-                    raise ReplayRefused(f"replay day {d}: user {u.name}'s {a} is {v!r}, the recorded run's {was!r}: its "
-                                        "water depends on what it takes in from the aquifer, so changing the salt "
-                                        "would change the flow")
-                L.enter(k + a, v)
-            self._uses[u.name] = use
-            for c, kg in use.constituents.items():
-                L.enter(k + f"{c}:kg", kg)
-            for sp in self.transport:  # the intake from the aquifer, as Basin.step books it
-                if (u.name, sp) in self.intake:
-                    L.enter(k + f"intake:{sp}", self.intake[(u.name, sp)])
-                    L.enter(k + f"intake:{sp}:kg", use.withdrawal * self.intake[(u.name, sp)])
-            if use.energy is not None:
-                L.enter(k + "MWh", use.energy)
-            for name, v in use.reported.items():
-                L.enter(k + name, v)
+            if self._driver.kind(u.withdrawal)[0] != "plant":  # (a user a plant feeds steps after it releases)
+                self._rerun_day(L, j, u, wu, d)
         from . import operations as OP
         from .operations import WATER
         date = self.start + dt.timedelta(days=d)
@@ -1109,6 +1147,10 @@ class ReplayBasin(Basin):
             self._systems_after_replay(L, date)
         if self._land_cfg and self.transport:
             self._land_hold(L)
+        for name in self.rerun:  # what a rerun user's source delivered, the recorded run's (B4; the others' above)
+            a = f"user:{name}:delivered_back"
+            if a in j["ledger"]:
+                L.enter(a, j["ledger"][a])
         t3 = time.perf_counter()
 
         for k in self.series:
@@ -1129,36 +1171,95 @@ class ReplayBasin(Basin):
         self.times["salt"] += t2 - t1
         self.times["modflow6"] += t3 - t2
 
+    def _rerun_day(self, L, j, u, wu, d: int):
+        """A user run again: its day, its water checked against the record's, booked as Basin.step books it."""
+        k = f"user:{u.name}:"
+        wu.set_controls(**j["controls"].get(u.name, {}))
+        use = wu.advance_day(d)
+        lines = [("withdrawal", use.withdrawal), ("gain", use.gain),
+                 ("storage_less_gain", use.storage_change - use.gain), ("consumption", use.consumption),
+                 ("return", use.returned)]
+        if "inflow" in wu.var:
+            lines += [("inflow_taken", use.inflow),
+                      ("storage_less_gain_inflow", use.storage_change - use.gain - use.inflow)]
+        for a, v in lines:
+            was = j["ledger"].get(k + a, 0.0)
+            if abs(v - was) > 1e-12 * max(abs(was), 1.0):
+                raise ReplayRefused(f"replay day {d}: user {u.name}'s {a} is {v!r}, the recorded run's {was!r}: its "
+                                    "water depends on what it takes in, so changing the salt would change the flow")
+            L.enter(k + a, v)
+        self._uses[u.name] = use
+        for c, kg in use.constituents.items():
+            L.enter(k + f"{c}:kg", kg)
+        if u.parts:  # its returns by destination (B1), never held here (checked at start-up)
+            got = {r: (use.parts.get(dest, 0.0), use.part_constituents.get(dest, {})) for dest, r in u.parts.items()}
+            rest = use.returned - sum(v for v, _ in got.values())
+            rest_kg = {c: m - sum(g.get(c, 0.0) for _, g in got.values()) for c, m in use.constituents.items()}
+            for route, v, kg in [(u.returns, rest, rest_kg)] + [(r, v, g) for r, (v, g) in got.items()]:
+                L.enter(k + f"return_to:{route}", v)
+                for c in wu.constituents:
+                    L.enter(k + f"{c}:kg_to:{route}", kg.get(c, 0.0))
+        for sp in self.transport:  # the intake from the aquifer, as Basin.step books it
+            if (u.name, sp) in self.intake:
+                L.enter(k + f"intake:{sp}", self.intake[(u.name, sp)])
+                L.enter(k + f"intake:{sp}:kg", use.withdrawal * self.intake[(u.name, sp)])
+        for sp in self._fed_species.get(u.name, ()):  # a plant's outflow at its effluent concentration
+            L.enter(k + f"intake:{sp}:kg", use.inflow * L.today(k + f"intake:{sp}"))
+        if use.energy is not None:
+            L.enter(k + "MWh", use.energy)
+        for name, v in use.reported.items():
+            L.enter(k + name, v)
+
+    def _user_routes(self, L, u, wu):
+        """A user's water to its water system (from the tap, back to the sewer) and its return's mass to the
+        ground, from its lines (a user with returns by destination: each part's, return_to and kg_to)."""
+        D = self._driver
+        k = f"user:{u.name}:"
+        supply, sname = D.kind(u.withdrawal)
+        back = D.kind(u.returns)[0]
+        held = self._scaled_by_delivery(u) and not (supply == "utility" and back == "utility" and not u.parts)
+        if u.parts:
+            backs = [(r, L.today(k + f"return_to:{r}"), {c: L.today(k + f"{c}:kg_to:{r}") for c in wu.constituents})
+                     for r in (u.returns, *u.parts.values())]
+        else:
+            backs = [(u.returns, L.today(k + ("return_sent" if held else "return")),
+                      {c: L.today(k + f"{c}:kg") for c in wu.constituents})]
+        if supply == "utility":
+            self.utilities[sname].add_user(L.today(k + "withdrawal"), 0.0)
+        for route, vol, reported in backs:
+            kd, bname = D.kind(route)
+            if kd == "utility" and (held or supply != "utility"):
+                self.utilities[bname].add_return(vol, reported)
+            if self.transport and kd == "ground":
+                stated = self._ground_cfg[bname].concentration
+                for sp in self.transport:
+                    m = reported.get(sp, 0.0) if sp in wu.constituents else stated.get(sp, 0.0) * vol
+                    by = self._ground_kg.setdefault(sp, {})
+                    by[route] = by.get(route, 0.0) + m
+
     def _routes_before(self, L, today):
         """Before the salt's day, as Basin.step: each user's water to its water system (from the tap, back to the
         sewer) and its return's mass to the ground, from its lines; then each system's day planned and its held
         returns released, with their mass (the plants' outfalls for the salt's point sources, the septic water and
         leaks for the ground)."""
         D = self._driver
+        fed = [(u, wu) for u, wu in self.users if u.name in self.rerun and D.kind(u.withdrawal)[0] == "plant"]
         for u, wu in self.users:
-            k = f"user:{u.name}:"
-            supply, sname = D.kind(u.withdrawal)
-            back, bname = D.kind(u.returns)
-            held = supply in ("swat:place_of_use", "utility") and not (supply == "utility" and back == "utility")
-            vol = L.today(k + ("return_sent" if held else "return"))
-            reported = {c: L.today(k + f"{c}:kg") for c in wu.constituents}
-            if supply == "utility":
-                self.utilities[sname].add_user(L.today(k + "withdrawal"), 0.0)
-            if back == "utility" and (held or supply != "utility"):
-                self.utilities[bname].add_return(vol, reported)
-            if self.transport and back == "ground":
-                stated = self._ground_cfg[bname].concentration
-                for sp in self.transport:
-                    m = reported.get(sp, 0.0) if sp in wu.constituents else stated.get(sp, 0.0) * vol
-                    by = self._ground_kg.setdefault(sp, {})
-                    by[u.returns] = by.get(u.returns, 0.0) + m
-        for chain in self.utilities.values():
+            if u.name not in {x.name for x, _ in fed}:
+                self._user_routes(L, u, wu)
+        for chain in plan_order(self.utilities):
             chain.plan(L, today, self.utilities)
+        sent = {}
         for chain in self.utilities.values():
-            chain.release(L)
+            sent.update(chain.release(L, today))
         for chain in self.utilities.values():
             if self._system_species:
                 self._systems_release(L, chain, today)
+        for u, wu in fed:  # the users the plants feed, run again on what they sent today (Basin.step's order)
+            L.enter(f"user:{u.name}:inflow", sent.get(f"user:{u.name}", 0.0))
+            self._fed_before(L, u)
+            self._rerun_day(L, self._day_json, u, wu, self.day)
+            self._user_routes(L, u, wu)
         self._land_kg = {}
         if self._land_cfg and self.transport:  # yesterday's water onto the fields, its mass for the salt today
             self._land_mass_today(L)
@@ -1172,7 +1273,7 @@ class ReplayBasin(Basin):
         for u, wu in self.users:
             supply, sname = D.kind(u.withdrawal)
             back, bname = D.kind(u.returns)
-            if supply != "utility" or back != "utility":
+            if supply != "utility" or back != "utility" or u.parts:  # (one with parts is held whole)
                 continue
             k, share = f"user:{u.name}:", self.utilities[sname]._day["share"]
             if u.name in self.rerun:

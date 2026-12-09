@@ -23,7 +23,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     project = "{swatplus_refdata}/Osu_1hru"
     places_of_use = [{name = "intake", channel = "cha01"}]    # added to the run's copy, set daily; or
                                         #   {name, reservoir = "res01"}; sharing a channel or reservoir, served in
-                                        #   this order (the first is senior)
+                                        #   this order (the first is senior); or over several channels by weight,
+                                        #   {name, channels = [{channel, weight}, ...]} (design 0028, B14): an
+                                        #   intake <name>_<i> on each, the route's request split by the weights
     point_sources = [{name = "wwtp", channel = "cha01"}]   # or {name, reservoir = "res01"}: into a reservoir
     # routing_fix = "muskingum_daily"   # optional, swatplus-bmi 0.18.0: SWAT+ 62.0.1's daily Muskingum routing
                                         #   (rte_cha 1) fixed; "none" or unset routes as stock. Given to swatplus-bmi
@@ -271,14 +273,25 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     bed_thickness = 1.0                 # m [A]: stage = RBOT + bed thickness + the day's depth
     # stage_floor = "surface"           # optional: a column of the map, each cell's floor under the day's stage (m;
                                         #   blank for none): stage = max(floor, RBOT + bed thickness + depth)
+    # exchange_in_stage = "yesterday"   # or "today" (SWAT+, the exchange's own RIV package): the depth in the stage
+                                        #   with today's exchange in it, not yesterday's (coupling/exchange.py,
+                                        #   depth_today), solved with the heads inside MODFLOW 6's day
+    # rating_exponent = 0.6             #   [A] with "today": depth ~ flow^b through SWAT+'s own depth and flow
 
     [[utilities]]                       # optional: a water system (see chain.py)
     name = "city"
-    sources = [{route = "well:pw1", share = 1.0}]
-    outfall = "swat:point_source:wwtp"
+    sources = [{route = "well:pw1", share = 1.0}]   # a route, "effluent:<system>" (reuse) or "utility:<system>"
+                                        #   (wholesale: bought from another system's tap)
+    outfall = "swat:point_source:wwtp"  # or "outfall:<name>"; or "user:<name>", a water user its plant's outflow
+                                        #   feeds (a lagoon: docs/design.md, A plant's outfall into a water user)
     temperature = [9, 9, 10, 12, 15, 18, 20, 21, 19, 16, 13, 10]   # optional: the plant's outflow, C (or one value),
                                         #   for an outfall to a SWAT+ point source; with stream temperature, state
                                         #   it: unstated, it takes the ground's [A]
+    # component = "pkg.module:Town"    or the town's own demand, losses and returns from a component (chain.py, B3):
+    #   config, forcing, inputs, variables as a user's; ground_to = "ground:<name>", land_to = "land:<name>" (either may be "offsite:<name>": leaving the area);
+    #   customers_in_record = true (or a list of users): in-record users' water set on the component
+    # infiltration = [12 monthly m3 s-1]   inflow and infiltration into the sewer: a constant, 12 monthly values or
+    #                                   a dated CSV (date,m3_s, held to the next date)
     effluent = {chloride = 0.1}         # with transport, kg m-3: the plant's outflow, and septic_effluent, what septic
                                         #   water carries to the water table (chain.py; a constant, 12 monthly
                                         #   values, a dated CSV, or "sewer" / "tap")
@@ -316,11 +329,15 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     component = "basinledger.testing:SyntheticUser"
     config = "user.toml"
     withdrawal = "well:pw1"             # source: a MODFLOW 6 well (later: a SWAT+ place of use, a utility)
-    return = "outfall:creek"            # sink: an outfall account (later: a SWAT+ point source, a sewer)
+    return = "outfall:creek"            # sink: an outfall account (later: a SWAT+ point source, a sewer); left out
+                                        #   for a user that returns nothing (B13: livestock, a reported irrigator),
+                                        #   whose return must then be nothing every day
     # variables = {withdrawal = "...", gain = "..."}   for components without the common names
     # forcing = {source = "nextgen", catchment = "cat-652059"}   hourly weather inputs (forcing.py)
     # forcing = {source = "swatplus", station = "sta035"}         or from a SWAT+ station's daily files
     # forcing = {source = "forcing", place = "campus"}            or, with no surface model, a [forcing] place
+    #   reference_et = "weather/eto.csv"  with any of them, or alone: reference ET from a daily CSV (date, a column per
+    #                                     station, mm a day: the pack's gridMET ETo), {file, column} for another column
     # inputs = {water_user_intake_water_chloride__mass_concentration = 0.012}   constant inputs [A]
     # report = {unremoved_heat_MWh = "data_center__unremoved_heat_power"}      booked as user:<name>:<key> daily
     # return_temperature = 14.0       its returned water, C (or 12 monthly), for a component that reports none and a
@@ -329,6 +346,29 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # phases = [{from = "2027-01-01", mw = 60}, {from = "2030-01-01", mw = 300}]  its size on a dated schedule, off
     #                                   before the first: mw (CoolingWaterBmi's it_capacity_mw), config = {key = value}
     #                                   (the component's config for the phase) or multiplier (phases.py)
+    # ground_return = "ground:pond"   returns by destination (design 0028, B1): the part of its return its
+    #                                   component reports going to the ground (water_user_water__ground_return_volume_
+    #                                   flux, a pond's seepage, a septic field) to a ground: route (or offsite:<name>,
+    #                                   leaving the area, as land_return may); the rest to return
+    # sewer_return = "utility:city"   the same for the sewer (water_user_water__sewer_return_volume_flux), to a
+    #                                   water system's sewer; stream_return = "swat:point_source:..." or "outfall:..."
+    #                                   (__stream_return_volume_flux); land_return = "land:..." (__land_return_
+    #                                   volume_flux), held overnight as a return to the land is. Each part carries the
+    #                                   mass its component reports in it (water_user_<dest>_return_water_<name>__
+    #                                   mass_flux)
+    # points = "homes_points.csv"     wells as arrays (design 0028, B7), for a component reporting each well's
+    #                                   withdrawal (water_user_well_water__withdrawal_volume_flux, one value a well,
+    #                                   HomeWellsBmi): each well's cell (layer,row,col or layer,icell2d; one of its
+    #                                   withdrawal's [[wells]] cells), optionally its home's septic cell (ground_layer,
+    #                                   ...; one of its ground route's cells) and id (the component's well_ids())
+
+    [[users]]                           # a user a water system's outfall feeds (outfall = "user:lagoon"): a lagoon
+    name = "lagoon"
+    component = "waterledger_models.ponds:WastewaterLagoonBmi"
+    config = "lagoon.yaml"              # no withdrawal: its inflow is the plant's outflow, set on its component's
+    return = "swat:point_source:lagoon" #   water_user_inflow_water__volume_flux and reported back as its inflow
+                                        #   (water_user_water__inflow_volume_flux); its evaporation is consumption
+    ground_return = "ground:lagoon"
     # bus = "London"                    with a [grid]: a demand user's bus, where its hourly electricity is load
     # generator = "Frankfurt Gas"       with a [grid]: a plant user's generator, whose dispatch sets its generation
     #                                   (its roles: grid.PLANT and grid.HEAT, mapped under variables like the others)
@@ -398,7 +438,7 @@ class UserConfig:
     name: str
     component: str
     config: Path | None
-    withdrawal: str
+    withdrawal: str | None   # None: a user a water system's outfall feeds, resolved to "plant:<system>" (fed_users)
     returns: str
     variables: dict = field(default_factory=dict)
     constituents: dict | None = None
@@ -407,8 +447,22 @@ class UserConfig:
     report: dict = field(default_factory=dict)   # other outputs booked each day (users.WaterUser)
     phases: list | None = None                   # phases.Phase: its size on a dated schedule (phases.py)
     return_temperature: list | None = None       # its returned water, C, 12 months, for a component that reports none
+    ground_return: str | None = None             # returns by destination (B1): a ground: route for the part of its
+                                                 #   return its component reports going to the ground (seepage);
+    sewer_return: str | None = None              #   a utility: route for its sewer part; a point source or outfall
+    stream_return: str | None = None             #   for its stream part; a land: route for its land part. The rest
+    land_return: str | None = None               #   goes to returns
+    points: tuple | None = None                  # B7: each well's cell, in its component's array order, its home's
+                                                 #   septic cell (or None) and its id (or None): ((cell, ground cell,
+                                                 #   id), ...)
+    soil: dict | None = None                     # B6: its fields' soil as inputs, {hrus = [...]} or {land = "<name>"}
     bus: str | None = None                       # [grid]: a demand user's bus, where its electricity is load (grid.py)
     generator: str | None = None                 # [grid]: a plant user's generator, whose dispatch sets its generation
+
+    @property
+    def parts(self) -> dict[str, str]:
+        """Its returns by destination with a route: destination (sewer, stream, ground, land) -> route."""
+        return {d: r for d in RETURN_PARTS if (r := getattr(self, f"{d}_return")) is not None}
 
 
 @dataclass
@@ -633,11 +687,150 @@ def _user(path: Path, base: Path, u: dict) -> UserConfig:
     return UserConfig(
         name=u["name"], component=u["component"],
         config=_path(base, u["config"]) if u.get("config") else None,
-        withdrawal=u["withdrawal"], returns=u["return"],
-        variables=u.get("variables", {}), constituents=u.get("constituents"), forcing=u.get("forcing"),
+        withdrawal=u.get("withdrawal"), returns=u.get("return") or f"none:{u['name']}",  # B13: none, consumed
+        variables=u.get("variables", {}), constituents=u.get("constituents"), forcing=_user_forcing(path, base, u),
         inputs=u.get("inputs", {}), report=u.get("report", {}), phases=phases,
         return_temperature=_return_temperature(path, u),
+        **{f"{d}_return": _return_part(path, u, d) for d in RETURN_PARTS},
+        points=_points(path, base, u), soil=_soil(path, u),
         bus=_name(path, u, "bus"), generator=_name(path, u, "generator"))
+
+
+def _soil(path: Path, u: dict) -> dict | None:
+    """A user's ``soil`` (design 0028, B6): the HRUs whose soil its component takes as inputs, ``{hrus = [...]}``
+    (weighted alike) or ``{land = "<name>"}`` (a [[land]] entry's HRUs and weights: the fields it puts water on)."""
+    s = u.get("soil")
+    if s is None:
+        return None
+    ok = isinstance(s, dict) and (
+        (set(s) == {"hrus"} and isinstance(s["hrus"], list) and s["hrus"] and all(isinstance(h, str) for h in s["hrus"])
+         and len(set(s["hrus"])) == len(s["hrus"])) or (set(s) == {"land"} and isinstance(s["land"], str)))
+    if not ok:
+        raise ValueError(f"{path}: user {u.get('name')!r}: soil is {{hrus = [\"<hru>\", ...]}} or {{land = \"<name>\"}}; "
+                         f"got {s!r}")
+    return dict(s)
+
+
+def _user_forcing(path: Path, base: Path, u: dict) -> dict | None:
+    """A user's ``forcing``; its ``reference_et`` (a daily CSV, mm a day; forcing.reference_et) made
+    ``{file, column}`` with the file's path absolute. The column is the station, catchment or place by default."""
+    f = u.get("forcing")
+    if f is None:
+        return None
+    where = f"{path}: user {u.get('name')!r} forcing"
+    if not isinstance(f, dict):
+        raise ValueError(f"{where} is a table, {{source = ..., ...}}")
+    f = dict(f)
+    if "reference_et" in f:
+        r = f["reference_et"]
+        r = {"file": r} if isinstance(r, str) else r
+        if not isinstance(r, dict) or set(r) - {"file", "column"} or not isinstance(r.get("file"), str):
+            raise ValueError(f"{where}: reference_et is a daily CSV (mm a day), or {{file, column}}; got {r!r}")
+        column = r.get("column") or f.get("station") or f.get("catchment") or f.get("place")
+        if not column:
+            raise ValueError(f"{where}: reference_et needs its column (the file's station, cell or place)")
+        f["reference_et"] = {"file": _path(base, r["file"]), "column": str(column)}
+    elif "source" not in f:
+        raise ValueError(f"{where}: no source (swatplus, nextgen or forcing) and no reference_et")
+    return f
+
+
+# a return's parts by destination (design 0028, B1): each one's key, <dest>_return, and the routes it may take
+RETURN_PARTS = ("sewer", "stream", "ground", "land")
+PART_ROUTES = {"sewer": ("utility:",), "stream": ("swat:point_source:", "outfall:"), "ground": ("ground:", "offsite:"),
+               "land": ("land:", "offsite:")}  # offsite: leaves the area (a service area outside the models, or none)
+_PART_WHAT = {"sewer": "a water system's sewer (utility:)", "stream": "a SWAT+ point source or an outfall",
+              "ground": "a ground: route ([[ground]]) or offsite:", "land": "a land: route ([[land]]) or offsite:"}
+
+
+def _return_part(path: Path, u: dict, d: str) -> str | None:
+    """A user's return to destination ``d``: a route of that kind, apart from its return and its other parts."""
+    key = f"{d}_return"
+    g = u.get(key)
+    if g is None:
+        return None
+    others = [u.get("return")] + [u.get(f"{x}_return") for x in RETURN_PARTS if x != d]
+    if not isinstance(g, str) or not g.startswith(PART_ROUTES[d]) or g in others:
+        raise ValueError(f"{path}: user {u.get('name')!r} {key} is {_PART_WHAT[d]} apart from its return and its "
+                         f"other returns; got {g!r}")
+    return g
+
+
+def _points(path: Path, base: Path, u: dict) -> tuple | None:
+    """A user's ``points`` (B7): a CSV, one row a well: its cell (layer, row, col or layer, icell2d; 0-based, as
+    [[wells]] cells), optionally its home's septic cell (ground_layer, ground_row, ground_col or ground_layer,
+    ground_icell2d) and its id (``id``: the component's, for a component that names its wells, ``well_ids()``; the
+    rows then in any order), else in the component's array order. -> ((cell, ground cell or None, id or None), ...)."""
+    f = u.get("points")
+    if f is None:
+        return None
+    where = f"{path}: user {u.get('name')!r} points"
+    with open(_path(base, f), newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    if not rows:
+        raise ValueError(f"{where}: no wells")
+    cols = set(rows[0])
+    keys = ["layer", "row", "col"] if "row" in cols else ["layer", "icell2d"]
+    gkeys = ["ground_" + k for k in keys]
+    if not set(keys) <= cols or (cols & set(gkeys) and not set(gkeys) <= cols):
+        raise ValueError(f"{where}: columns {', '.join(keys)} (and {', '.join(gkeys)} for a septic cell); got "
+                         f"{sorted(cols)}")
+    try:
+        out = tuple((tuple(int(r[k]) for k in keys),
+                     tuple(int(r[k]) for k in gkeys) if set(gkeys) <= cols else None,
+                     str(r["id"]) if "id" in cols else None) for r in rows)
+    except (TypeError, ValueError):
+        raise ValueError(f"{where}: cells are whole numbers") from None
+    ids = [x for _, _, x in out if x is not None]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"{where}: a well id is listed twice")
+    return out
+
+
+def fed_users(utilities: list[dict], users: list[UserConfig], where: str = "") -> None:
+    """Each user a water system's outfall feeds (``outfall = "user:<name>"``): its withdrawal is that plant's outflow,
+    ``plant:<system>``; or another user's return does (``return = "user:<name>"``, design 0028, B2): its withdrawal is
+    ``user:<sender>``. Such a user states no withdrawal of its own; every other user states one. One sender a user,
+    and a fed user returns to the models. Checked again when a run starts, after scenarios have added their systems and
+    users."""
+    by_name = {u.name: u for u in users}
+    feeds: dict[str, str] = {}  # user -> plant:<system> or user:<sender>
+    senders = [(f"utility {x.get('name')!r}: outfall", str(x.get("outfall", "")), f"plant:{x.get('name')}")
+               for x in utilities]
+    senders += [(f"user {u.name!r}: return", u.returns, f"user:{u.name}") for u in users]
+    for what, out, src in senders:
+        if not out.startswith("user:"):
+            continue
+        n = out[len("user:"):]
+        if n not in by_name:
+            raise ValueError(f"{where}{what} {out}: no [[users]] {n!r}")
+        if n in feeds:
+            raise ValueError(f"{where}user {n!r} is fed by {feeds[n]} and {src}; one sender to a user (one "
+                             "system's plant or one user's return)")
+        feeds[n] = src
+    for u in users:
+        plant = feeds.get(u.name)
+        if plant is not None:
+            if u.withdrawal not in (None, plant):
+                raise ValueError(f"{where}user {u.name!r}: {plant} feeds it, so its inflow is that water; it takes "
+                                 f"no withdrawal ({u.withdrawal!r})")
+            if u.phases:
+                raise ValueError(f"{where}user {u.name!r}: a user a plant's outfall feeds takes all the plant "
+                                 "sends; it has no phases (to take it out of a scenario, send the system's outfall "
+                                 "elsewhere)")
+            for r in (u.returns, u.sewer_return):
+                if r is not None and r.startswith(("utility:", "user:")):
+                    raise ValueError(f"{where}user {u.name!r}: a user a plant's outfall or another user feeds "
+                                     f"returns to the models, not to a water system or a user ({r!r})")
+            u.withdrawal = plant
+        elif u.withdrawal is None:
+            raise ValueError(f"{where}user {u.name!r} has no withdrawal (no system's outfall feeds it)")
+        elif u.withdrawal.startswith("user:"):
+            raise ValueError(f"{where}user {u.name!r}: withdrawal {u.withdrawal!r}: that user doesn't return to it; "
+                             f"a user's return comes to another through return = \"user:{u.name}\"")
+        elif u.withdrawal.startswith("plant:"):
+            raise ValueError(f"{where}user {u.name!r}: withdrawal {u.withdrawal!r}: no system's outfall feeds it; a "
+                             f"plant's outflow comes to a user through the system's outfall = \"user:{u.name}\"")
 
 
 def _name(path: Path, u: dict, key: str) -> str | None:
@@ -718,6 +911,9 @@ class ExampleConfig:
     calibration_zones: Path | None = None
     calibration_pilot_points: dict | None = None  # {file, range, nugget}: MODFLOW 6 parameters by pilot point
     places_of_use: list[tuple[str, str]] = field(default_factory=list)
+    # a place of use over several channels (B14): its name -> ((each channel's intake, weight), ...), the weights
+    # summing to 1; each intake is one of places_of_use
+    place_groups: dict = field(default_factory=dict)
     point_sources: list[tuple[str, str]] = field(default_factory=list)  # (name, channel or "res:<reservoir>")
     transfers: list[dict] = field(default_factory=list)  # name, from, to, capacity (operations.py)
     exchange: dict | None = None
@@ -808,6 +1004,34 @@ def _place_of_use(path: Path, x: dict) -> tuple[str, str]:
     return (x["name"], x["channel"]) if "channel" in x else (x["name"], "res:" + x["reservoir"])
 
 
+def _places_of_use(path: Path, xs: list) -> dict:
+    """``[swatplus] places_of_use``: each a place of its own, or one over several channels by weight (design 0028,
+    B14: a small user drawing on the streams it lies along, not all on one outlet), an intake ``<name>_<i>`` on each
+    channel, in the order given, and the place's route a group of them (``place_groups``)."""
+    places, groups = [], {}
+    for x in xs:
+        if not isinstance(x, dict) or "channels" not in x:
+            places.append(_place_of_use(path, x))
+            continue
+        where = f"{path}: [swatplus] places_of_use {x.get('name')!r}"
+        chans = x["channels"]
+        if set(x) - {"name", "channels"} or "name" not in x or not isinstance(chans, list) or not chans or any(
+                not isinstance(c, dict) or set(c) != {"channel", "weight"} or isinstance(c["weight"], bool)
+                or not isinstance(c["weight"], (int, float)) or c["weight"] <= 0 for c in chans):
+            raise ValueError(f"{where}: over several channels it is {{name, channels = [{{channel, weight}}, ...]}}, "
+                             "the weights above 0")
+        total = sum(float(c["weight"]) for c in chans)
+        subs = tuple((f"{x['name']}_{i}", float(c["weight"]) / total) for i, c in enumerate(chans, 1))
+        places += [(s, str(c["channel"])) for (s, _), c in zip(subs, chans)]
+        groups[x["name"]] = subs
+    names = [n for n, _ in places] + list(groups)
+    dup = sorted({n for n in names if names.count(n) > 1})
+    if dup:
+        raise ValueError(f"{path}: [swatplus] places_of_use: {dup} named twice (a place over several channels "
+                         "names its intakes <name>_1, <name>_2, ...)")
+    return {"places_of_use": places, "place_groups": groups}
+
+
 def _point_source(path: Path, x: dict) -> tuple[str, str]:
     """``[swatplus] point_sources``' entry: {name, channel} or {name, reservoir}, as (name, destination) with a
     reservoir written "res:<reservoir>" (as a place of use's source)."""
@@ -829,9 +1053,9 @@ def _transfer(path: Path, x: dict) -> dict:
     if not isinstance(conc, dict) or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
                                              for v in conc.values()):
         raise ValueError(f"{path}: transfer {x['name']!r}: concentration is {{<species> = kg m-3 >= 0}}")
-    if not str(x["from"]).startswith("swat:place_of_use:"):
+    if not str(x["from"]).startswith(("swat:place_of_use:", "well:")):
         raise ValueError(f"{path}: transfer {x['name']!r}: from is a SWAT+ intake (swat:place_of_use:<name>), on a "
-                         f"channel or a reservoir; got {x['from']!r}")
+                         f"channel or a reservoir, or a well (well:<name>, B9); got {x['from']!r}")
     if not str(x["to"]).startswith(("swat:point_source:", "outfall:", "offsite:")):
         raise ValueError(f"{path}: transfer {x['name']!r}: to is a point source (swat:point_source:<name>), "
                          f"outfall: or offsite:; got {x['to']!r}")
@@ -1188,6 +1412,7 @@ def load(path: str | Path) -> ExampleConfig:
                 raise ValueError(f"{path}: site {s.name!r} gage {g}: no [forcing] place {src[8:]!r}")
             if src == "swatplus" and "swatplus" not in c:
                 raise ValueError(f"{path}: site {s.name!r} gage {g}: rain from SWAT+ needs [swatplus]")
+    fed_users(c.get("utilities", []), users, f"{path}: ")
     for u in users:
         f = u.forcing or {}
         if f.get("source") == "forcing":
@@ -1222,7 +1447,7 @@ def load(path: str | Path) -> ExampleConfig:
                                 if c.get("calibration", {}).get("parameters") else None),
         calibration_zones=_path(base, c["calibration"]["zones"]) if c.get("calibration", {}).get("zones") else None,
         calibration_pilot_points=_pilot_points(path, base, c.get("calibration", {}).get("pilot_points")),
-        places_of_use=[_place_of_use(path, x) for x in sw.get("places_of_use", [])],
+        **_places_of_use(path, sw.get("places_of_use", [])),
         point_sources=[_point_source(path, x) for x in sw.get("point_sources", [])],
         transfers=[_transfer(path, x) for x in c.get("transfers", [])],
         exchange=c.get("exchange"),
