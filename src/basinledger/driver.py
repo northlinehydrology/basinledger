@@ -29,6 +29,10 @@ same as the exchange's. On the first day it is the starting concentration.
 concentrations, the ledger, and the exchange due. ``Basin(..., restart=folder)`` carries on from there. SWAT+ and
 MODFLOW 6 continue exactly, the users are stepped forward to the restart day, and a nested SWMM site is replayed
 through the saved days with the inputs it was given, so it continues exactly too.
+``Basin(..., restart=folder, restart_parameters="own")`` is a warm start with this run's parameters: everything is
+carried on as in a restart except SWAT+'s parameters, which are this run's own (its ``[[parameter]]`` changes and
+``prepare``'s file edits), by swatplus-bmi's ``load_state(..., parameters="own")`` (docs/design.md, A warm start with
+new parameters). MODFLOW 6 takes its own parameters in either restart: only its heads are carried.
 """
 
 from __future__ import annotations
@@ -170,13 +174,13 @@ class Basin:
     def __init__(self, cfg: C.ExampleConfig, run: str = "base", users: bool = True, days: int | None = None,
                  restart: str | Path | None = None, prepare=None, heads: np.ndarray | None = None,
                  wrap_surface=None, parameters: list | None = None, _problems: list | None = None,
-                 concentrations: dict | None = None):
+                 concentrations: dict | None = None, restart_parameters: str = "saved"):
         """See ``_start``. A start-up that stops finalizes the models it started, so libmf6 and SWAT+ can be started
         again in the same process (a second start of libmf6 over one left running ends the process)."""
         try:
             self._start(cfg, run=run, users=users, days=days, restart=restart, prepare=prepare, heads=heads,
                         wrap_surface=wrap_surface, parameters=parameters, _problems=_problems,
-                        concentrations=concentrations)
+                        concentrations=concentrations, restart_parameters=restart_parameters)
         except BaseException:
             self._finalize_started()
             raise
@@ -201,7 +205,7 @@ class Basin:
     def _start(self, cfg: C.ExampleConfig, run: str = "base", users: bool = True, days: int | None = None,
                restart: str | Path | None = None, prepare=None, heads: np.ndarray | None = None,
                wrap_surface=None, parameters: list | None = None, _problems: list | None = None,
-               concentrations: dict | None = None):
+               concentrations: dict | None = None, restart_parameters: str = "saved"):
         """``prepare(model, folder)``, if given, is called on the run's copy of each model's files ("swatplus",
         "modflow6") before that model starts, after the parameter set is written into them: the example's own
         (``[calibration] parameters``) with ``parameters``' values in place of any it names (calibration.py's
@@ -210,7 +214,16 @@ class Basin:
         if given, returns what the driver steps in place of the surface model once it has started: a study's way to
         hold or replace one of its values through BMI each day (a process substitution), with everything else
         passed through. ``concentrations``: each transport species' starting concentrations (per reduced node), in
-        place of its input's, as from ``transport_steady_state``."""
+        place of its input's, as from ``transport_steady_state``. ``restart_parameters``: with ``restart``, whose
+        parameters SWAT+ runs with: ``"saved"`` (the default), the saved run's, its whole state put back; ``"own"``,
+        this run's, the saved state's storages kept (a warm start; swatplus-bmi's ``load_state(path,
+        parameters="own")``). The run's copy of SWAT+ must start on the saved run's first day (its ``time.sim``), as
+        swatplus-bmi checks."""
+        if restart_parameters not in ("saved", "own"):
+            raise ValueError(f"restart_parameters must be 'saved' or 'own', not {restart_parameters!r}")
+        if restart_parameters == "own" and restart is None:
+            raise ValueError("restart_parameters='own' is a warm start from a saved state: it needs restart=")
+        self.restart_parameters = restart_parameters if restart is not None else None
         self.cfg = cfg
         self._problems = _problems  # a check (Basin.check): problems listed here, each part carrying on
         self.status = cfg.calibration_status  # 'screening' unless the example's record says 'calibrated'
@@ -356,7 +369,12 @@ class Basin:
             self.days = days or cfg.days
         self.day = 0
         if saved:
-            if self.swat is not None:
+            if restart_parameters == "own":
+                if self.swat is None or not S.has_warm_start():
+                    raise ValueError("restart_parameters='own' needs SWAT+ through a swatplus-bmi whose load_state "
+                                     "takes parameters='own' (a warm start with new parameters)")
+                self.swat.load_state(str(Path(restart) / "surface"), parameters="own")
+            elif self.swat is not None:
                 self.swat.load_state(str(Path(restart) / "surface"))
             self.day = saved["day"]
         # weather into SWAT+'s gage records, from the first day it hasn't read (weather.py): a fresh run's first days
@@ -5225,10 +5243,11 @@ class Basin:
 
     @classmethod
     def from_config(cls, path, run: str = "base", users: bool = True, days: int | None = None,
-                    restart: str | Path | None = None, prepare=None) -> "Basin":
+                    restart: str | Path | None = None, prepare=None, restart_parameters: str = "saved") -> "Basin":
         """``users=False`` runs the example without its water users (the baseline); ``days`` shortens the run;
-        ``restart`` carries on from a folder written by ``save``."""
-        return cls(C.load(path), run, users, days, restart, prepare)
+        ``restart`` carries on from a folder written by ``save`` (``restart_parameters="own"``: with this run's
+        SWAT+ parameters, a warm start)."""
+        return cls(C.load(path), run, users, days, restart, prepare, restart_parameters=restart_parameters)
 
     def __new__(cls, *args, replay: str | Path | None = None, **kwargs):
         """``Basin(cfg, ..., replay=folder)``: a replay of the salt from a recorded flow run (replay.ReplayBasin)."""

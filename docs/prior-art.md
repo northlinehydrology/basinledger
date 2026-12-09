@@ -188,3 +188,50 @@ https://pubs.usgs.gov/sir/2010/5109/
 **For a Michigan example:** start from the MODFLOW-NWT insets where they cover the basin, or ask USGS's Upper Midwest
 Water Science Center for the regional model's files. Convert to MODFLOW 6 with flopy, refine around the study basin,
 and take boundary heads from the regional model.
+
+## Coupling standards: OpenMI and BMI
+
+Added Dec 1, 2026. Basin Ledger is not the first attempt at a standard way to couple environmental models. The papers
+should say where it sits.
+
+**OpenMI (Open Modelling Interface).**
+- **Origin.** It was developed in HarmonIT, a European Commission Fifth Framework project started in 2001 to give
+  Europe a common modelling interface, in part for Water Framework Directive basin planning.
+  - Blind, M., Gregersen, J.B., 2005. Towards an Open Modelling Interface (OpenMI): the HarmonIT project. *Advances in
+    Geosciences* 4, 69–74.
+  - Gregersen, J.B., Gijsbers, P.J.A., Westen, S.J.P., 2007. OpenMI: Open Modelling Interface. *Journal of
+    Hydroinformatics* 9(3), 175–191. https://doi.org/10.2166/hydro.2007.023
+- **What it does.** It lets models exchange data in memory as they run.
+- **How it runs.** Version 1 works entirely on a "pull" principle: one component asks another for values at a time,
+  and the one asked runs until it can answer. This is from a 2005 *Advances in Geosciences* paper by the same group
+  (volume 4; the pages were not confirmed). It was written to deal with things like regridding, unit conversion and
+  temporal interpolation between components.
+  - That version 2 also allows a loop-driven mode is not confirmed here.
+- **Standard.** OpenMI 2.0 is an OGC standard: OGC 11-014r3, approved Dec 6, 2013, published May 26, 2014, announced
+  Jul 1, 2014 (https://portal.ogc.org/files/59022). It is owned by the OpenMI Association.
+- **Who used it.** The commercial hydraulic vendors in the project made their models compliant (DHI's MIKE models,
+  Wallingford Software's InfoWorks, Delft Hydraulics' SOBEK). That comes from memory and is not confirmed here.
+  - The OpenMI Association says there is no complete list of compliant models, so no count of use exists.
+  - A judgement, to be checked before it goes in a paper: outside the groups that built it, uptake appears limited.
+    Today the same vendors are mostly reached through file formats and scripting APIs (DHI's `mikeio`, InfoWorks ICM's
+    Ruby and Python interface).
+
+**BMI (Basic Model Interface).**
+- **Origin.** CSDMS's interface.
+  - Peckham, S.D., Hutton, E.W.H., Norris, B., 2013. A component-based approach to integrated modeling in the
+    geosciences: the design of CSDMS. *Computers & Geosciences* 53, 3–12. https://doi.org/10.1016/j.cageo.2012.04.002
+  - Hutton, E.W.H., Piper, M.D., Tucker, G.E., 2020. The Basic Model Interface 2.0: a standard interface for coupling
+    numerical models in the geosciences. *Journal of Open Source Software* 5(51), 2317.
+    https://doi.org/10.21105/joss.02317
+- **What it does.** It is deliberately smaller than OpenMI. A model exposes initialize, update, finalize, get and set
+  value, and its grid and time. The interface itself does nothing about time between components, regridding or units.
+  Those are left to the caller or to a framework (CSDMS's PyMT).
+- **Who uses it.** It is the interface behind NOAA's NextGen framework and MODFLOW 6's API (Hughes et al. 2022, above).
+
+**Where Basin Ledger sits.** It is built on BMI. One driver steps every model a day at a time (loop-driven, not pull),
+holds the maps between units and cells in configuration, and checks each day's exchange with the ledger. That puts
+the coupling decisions in one place that can be read and tested, rather than spread across components.
+
+**The lesson to state in the papers:** a well-specified interface wasn't enough for OpenMI to be widely adopted. Basin
+Ledger therefore leans on what modellers already run (stock SWAT+, existing MODFLOW 6 models, PEST++) rather than
+asking them to adopt a framework.
