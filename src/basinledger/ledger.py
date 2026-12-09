@@ -51,6 +51,13 @@ class Ledger:
         else:
             col.append(float(value))
 
+    def replace(self, account: str, value: float):
+        """Today's entry of an account that has one, set again (a model's day read again: coupling/sameday.py)."""
+        col = self.rows.get(account, [])
+        if len(col) <= self.days:
+            raise KeyError(f"{account} has no entry today to replace")
+        col[-1] = float(value)
+
     def today(self, account: str, default: float = 0.0) -> float:
         """The account's entry today, or ``default`` if it has none yet."""
         col = self.rows.get(account, [])

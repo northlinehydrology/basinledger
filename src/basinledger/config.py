@@ -213,6 +213,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     drains = {package = "drn", map = "maps/drains.csv"}   # optional: seepage cells, to their channels the next day
     lakes = {package = "lakes", map = "maps/lakes.csv"}   # optional: lake cells at a fixed stage (a RIV package of
                                         #   their own), each to its outlet channel, one of the rivers' or drains'
+    # timing = "next_day"               # or "same_day" (SWAT+, with [rivers] exchange_in_stage = "today"): MODFLOW
+                                        #   6's exchange for a day into SWAT+'s channels that day, not the next
+                                        #   (coupling/sameday.py: SWAT+'s day run twice, a probe for MODFLOW 6 first)
 
     [transport.chloride]                # optional: a MODFLOW 6 transport model per species (coupling/transport.py),
     recharge = 0.02                     #   built by the example's builder (add_transport); kg m-3 of recharge [A]

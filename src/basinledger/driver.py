@@ -346,6 +346,10 @@ class Basin:
                     raise
                 raise ExchangeError(f"{e}: SWAT+ was built by another swatplus-bmi; build it again with this one "
                                     f"(uv run swatplus-bmi build --jobs 2)") from e
+            self.same_day = None  # [exchange] timing = "same_day": the run's SWAT+ and its probe (coupling/sameday.py)
+            if ex and ex.get("timing") == "same_day":
+                from .coupling.sameday import SameDay
+                self.swat = self.same_day = SameDay(self.swat)
             if cfg.soil_cover is not None:  # the cover SWAT+'s soil evaporation sees (coupling/soilcover.py)
                 from .coupling.soilcover import wrap
                 try:
@@ -392,6 +396,11 @@ class Basin:
             elif self.swat is not None:
                 self.swat.load_state(str(Path(restart) / "surface"))
             self.day = saved["day"]
+            if (saved.get("probe_due") is not None and (Path(restart) / "surface_probe").is_dir()
+                    and restart_parameters == "saved"):
+                # [exchange] timing = "same_day": the probe as it was (a warm start with this run's parameters forks
+                # it from the run's SWAT+ instead, so its land is the run's)
+                self._saved_probe = (Path(restart) / "surface_probe", saved["probe_due"])
         # weather into SWAT+'s gage records, from the first day it hasn't read (weather.py): a fresh run's first days
         # are already in its files; a restart keeps the warm-up's records up to then. A change is on the project's
         # own records, not the run's copy, whose first days hold it already
@@ -552,6 +561,18 @@ class Basin:
                 self.stage_today = self._check_stage_today(cfg)
             except ValueError as e:
                 self._problem(e)
+        if cfg.exchange and "timing" in cfg.exchange:
+            try:
+                self._check_timing(cfg)
+            except ValueError as e:
+                self._problem(e)
+        if saved is not None and saved.get("exchange_timing", "next_day") != (cfg.exchange or {}).get(
+                "timing", "next_day"):
+            # what the channels carry over a pause: tomorrow's due ("next_day") or what they owe ("same_day")
+            self._problem(ValueError(
+                f"[exchange] timing is {(cfg.exchange or {}).get('timing', 'next_day')!r} but the saved state in "
+                f"{restart} was run with {saved.get('exchange_timing', 'next_day')!r}: the exchange each channel "
+                "carries over the pause means another thing; rerun the warm-up with the same timing"))
 
         self.ledger = Ledger()
         L = self.ledger
@@ -2715,6 +2736,35 @@ class Basin:
             raise ValueError("[rivers] exchange_in_stage = \"today\" doesn't take a stage_floor (yet)")
         return True
 
+    def _check_timing(self, cfg):
+        """``[exchange] timing``: "next_day" (the default: MODFLOW 6's exchange for a day reaches SWAT+ the next) or
+        "same_day" (coupling/sameday.py: SWAT+'s day run twice, a probe for MODFLOW 6 and the run's own with MODFLOW
+        6's exchange). What the probe can't stand in for is refused here; the rest is checked each day (the land the
+        same in both, ProbeDiverged)."""
+        from .coupling.sameday import TIMINGS
+        which = cfg.exchange.get("timing", "next_day")
+        if which not in TIMINGS:
+            raise ValueError(f"[exchange] timing is one of {TIMINGS}; got {which!r}")
+        if which == "next_day":
+            return
+        need = "[exchange] timing = \"same_day\""
+        if cfg.surface != "swatplus":
+            raise ValueError(f"{need} runs SWAT+'s day twice: it needs SWAT+")
+        if not S.has_groundwater_exchange():
+            raise ValueError(f"{need} sets the channels' exchange directly (swatplus-bmi 0.2.0)")
+        if not (cfg.rivers or {}).get("exchange_in_stage") == "today":
+            raise ValueError(f"{need} needs [rivers] exchange_in_stage = \"today\": MODFLOW 6's stage is then the "
+                             "channel's depth with the day's own exchange, the one the run's SWAT+ takes that day")
+        if cfg.mf6_steps != "daily":
+            raise ValueError(f"{need} needs MODFLOW 6's day every day ([modflow6] steps = \"daily\")")
+        for on, what in ((cfg.kettles, "[kettles] (a share of each channel's outflow)"),
+                         (cfg.lakes, "[[lakes]] (a reservoir's lake)"),
+                         (cfg.salt, "[salt] (the streams' mass)"),
+                         (cfg.transport, "[transport] (the streams' mass)")):
+            if on:
+                raise ValueError(f"{need} doesn't take {what} (yet): it reads the channels' day before the run's "
+                                 "SWAT+ has run it")
+
     def _check_maps_agree(self):
         """With exchange_in_stage = "today" the exchange's river entries take their stage from their channel's depth:
         the [rivers] map must give each of them the same channel, and no others."""
@@ -3621,6 +3671,12 @@ class Basin:
         d = self.day
         L = self.ledger
         rt = self.router
+        if getattr(self, "same_day", None) is not None and not self.same_day.started:
+            # the probe: a fork of the run's SWAT+ at this pause, before any of the day's inputs (coupling/sameday.py)
+            saved_probe = getattr(self, "_saved_probe", None)  # a restart's: the probe as it was at the pause
+            self.same_day.start(self.folder / "swatplus_probe", saved_probe[0] if saved_probe else None)
+            # a fork has the run's channels: nothing late on its first day
+            self._probe_due = dict(saved_probe[1]) if saved_probe else dict.fromkeys(self.due, 0.0)
         for wx, w in self.weather.items():  # a series that ends before the run would leave SWAT+ on its files
             if self.start + dt.timedelta(days=d) > w["to"]:
                 raise ValueError(f"[weather] {wx}: the series ends {w['to']}; the run needs "
@@ -4173,7 +4229,9 @@ class Basin:
                 L.enter("gw_soil:held_layers", float(gw_soil.held_count()))
         if self.direct_exchange:
             names = self.sw.names(S.GW_EXCHANGE)
-            self.sw.set(S.GW_EXCHANGE, np.array([self.due.get(c, 0.0) / DAY for c in names]))
+            # same_day: the probe's, the run's SWAT+'s yesterday (the run's own is set after MODFLOW 6's day)
+            due = self._probe_due if getattr(self, "same_day", None) is not None else self.due
+            self.sw.set(S.GW_EXCHANGE, np.array([due.get(c, 0.0) / DAY for c in names]))
         if self.lakes is not None:  # yesterday's lake leakage, on the reservoirs today
             self.lakes.before_swat()
         if self.kettles is not None:  # each kettle channel's share of today's outflow, taken after routing; none
@@ -4343,7 +4401,12 @@ class Basin:
             # less what the channel still owes: the loss SWAT+ couldn't supply today, due again tomorrow
             # (_enter_exchange)
             flow = dict(zip(self.sw.names(S.QOUT), self.sw.get(S.QOUT) * DAY))
-            side = {c: self._exchange_side(L, c) for c in self.due}
+            if getattr(self, "same_day", None) is not None:
+                # the probe's flow and the exchange it carried, and what the run's channels owe from before, which
+                # they give today: today's loss comes out of the rest (coupling/sameday.py)
+                side = {c: (self._exchanged[c], max(-self.due[c], 0.0)) for c in self.due}
+            else:
+                side = {c: self._exchange_side(L, c) for c in self.due}
             available = {c: max(flow[c] - applied - owed, 0.0) for c, (applied, owed) in side.items()}
             if sfr:
                 depth = None
@@ -4819,6 +4882,8 @@ class Basin:
         """Today's SWAT+ side of yesterday's exchange, then today's MODFLOW 6 exchange as tomorrow's due, with
         the loss SWAT+ couldn't supply today carried into it (``exchange:<c>:owed``): MODFLOW 6 has that water already,
         so the channel gives it tomorrow, or gets that much less of tomorrow's gain."""
+        if getattr(self, "same_day", None) is not None:
+            return self._enter_exchange_same_day(L)
         owed = {}
         for c in self.due:
             k = f"exchange:{c}:"
@@ -4838,6 +4903,41 @@ class Basin:
                 L.enter(f"exchange:{c}:lakes", self.exchange.lake_flow[c])  # the lakes' part of to_stream
             if self._drains_moved():
                 L.enter(f"exchange:{c}:drains_moved", self.exchange.drains_moved[c])  # drains moved in, cut
+
+    def _enter_exchange_same_day(self, L):
+        """``[exchange] timing = "same_day"`` (coupling/sameday.py): today's MODFLOW 6 exchange, less what each channel
+        owes from before, is the run's SWAT+'s day now, after its probe's and MODFLOW 6's. A loss it can't supply is
+        owed (``exchange:<c>:owed``), given the next day. What is in transit is only what the channels owe, kept as
+        ``self.due`` (its negative, as tomorrow's due is with the default timing), so the link's report and check are
+        the same. Every land value read from the probe today is checked against the run's SWAT+ (``ProbeDiverged``);
+        the water SWAT+ gave a place of use from a channel is booked again from the run's."""
+        from .coupling.sameday import GW_EXCHANGE
+        net_mf6 = self.exchange.after_solve()
+        due = {c: x + self.due.get(c, 0.0) for c, x in net_mf6.items()}   # less what is owed from before
+        names = self.sw.names(GW_EXCHANGE)
+        changed = self.same_day.lead_day(np.array([due.get(c, 0.0) / DAY for c in names]))
+        if S.WITHDRAWN in changed:
+            self.router.read_swat(again=True)
+        got = dict(zip(names, self.sw.get(GW_EXCHANGE) * DAY))
+        self._exchanged = {c: got[c] for c in due}
+        owed = {}
+        for c, x in net_mf6.items():
+            k = f"exchange:{c}:"
+            applied = got[c]
+            short = owed[c] = max(applied - due[c], 0.0) if due[c] < 0 else 0.0  # a loss it couldn't supply today
+            L.enter(k + "due", due[c])
+            L.enter(k + "applied", applied)
+            L.enter(k + "shortfall", -short)
+            L.enter(k + "owed", short)
+            L.enter(k + "to_stream", x)
+            if self.exchange.drains is not None:
+                L.enter(k + "seepage", self.exchange.seepage[c])
+            if self.exchange.lakes is not None:
+                L.enter(k + "lakes", self.exchange.lake_flow[c])
+            if self._drains_moved():
+                L.enter(k + "drains_moved", self.exchange.drains_moved[c])
+        self._probe_due = due                     # the probe gets the run's exchange tomorrow, one day late
+        self.due = {c: -v for c, v in owed.items()}  # in transit: what the channels owe, given tomorrow
 
     def run(self, days: int | None = None):
         """Run ``days`` more days (default: to the end). On the run's last day the stream exchange's link is checked
@@ -4925,6 +5025,8 @@ class Basin:
         folder.mkdir(parents=True)
         if self.swat is not None:
             self.swat.save_state(str(folder / "surface"))
+        if getattr(self, "same_day", None) is not None and self.same_day.started:  # the probe, and what it gets next
+            self.same_day.save_probe(folder / "surface_probe")
         if self.mf6 is not None:
             np.save(folder / "heads.npy", self.mf6.head())
             state = self.mf6.package_state()  # lakes' stages, multi-aquifer wells' heads (Modflow6.PACKAGE_STATE)
@@ -4957,6 +5059,8 @@ class Basin:
             "day": self.day, "ledger": self.ledger.state(), "series": self.series,
             "rule_memory": self.rule_memory,
             "exchange_due": self.due,
+            **({"exchange_timing": "same_day", "probe_due": getattr(self, "_probe_due", None)}
+               if getattr(self, "same_day", None) is not None else {}),
             "limit_lowered": self.exchange.limit_state() if self.exchange is not None else None,
             "lakes_due": self.lakes.due if self.lakes is not None else None,
             "gw_soil_due": self.gw_soil.due.tolist() if getattr(self, "gw_soil", None) is not None else None,
