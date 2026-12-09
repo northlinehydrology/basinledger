@@ -3465,7 +3465,9 @@ exchange less yesterday's debt.
 **Cost.** SWAT+'s day twice, one process after the other (one core), and its memory twice. One copy of the run folder
 at the start, the probe's own outputs while it runs, and the probe's folder removed when the run ends. A restart saves
 the probe's state beside the run's (`surface_probe/`), so a restarted run is the unbroken run's to the bit. A restart
-across a change of timing is refused. What a channel carries over the pause means another thing in each.
+across a change of timing is refused. What a channel carries over the pause means another thing in each. A warm
+start with this run's parameters (`restart_parameters = "own"`) forks the probe from the run's SWAT+ as it starts,
+since the saved probe has the saved run's parameters.
 
 **Limits (yet).** SWAT+ only, with its exchange set directly (swatplus-bmi 0.2.0). Needs `[rivers] exchange_in_stage
 = "today"` and MODFLOW 6's day every day. Not with `[kettles]`, `[[lakes]]`, `[salt]` or `[transport]`: they read
@@ -3506,8 +3508,8 @@ error left is timing.
   from the probe until the run's SWAT+ has run; a place of use short in one reported; the land checked;
 - on SWAT+, the synthetic two-way example: "next_day" said is the run without the key, number for number. With
   "same_day", gaining (bed 1 m) and losing (bed 4 m), every day closes, the link closes, the due is the day's own
-  exchange less yesterday's debt, and the probe's folder is removed. A restart is the unbroken run to the bit, and a
-  restart across the timing is refused;
+  exchange less yesterday's debt, and the probe's folder is removed. A restart is the unbroken run to the bit, a
+  restart across the timing is refused, and a warm start with new parameters runs on a fresh probe;
 - the refusals.
 
 ## A water-table link between MODFLOW 6 and SWAT+'s soils (proposed Nov 27, 2026; all eight decisions taken, Nov 27; built, released in 0.20.0)
