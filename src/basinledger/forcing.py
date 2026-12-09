@@ -6,12 +6,42 @@ A user component's weather inputs are set before each of its steps from a forcin
     atmosphere_bottom_air_water_vapor__relative_saturation    percent  from 2 m specific humidity, temperature and
                                                                        surface pressure
 
+and, from a SWAT+ station or a ``[forcing]`` place, what a pond's or a lagoon's energy and water balance takes
+(waterledger-models' CoolingPondBmi, TailingsPondBmi, WastewaterLagoonBmi):
+
+    atmosphere_water__liquid_equivalent_precipitation_rate    mm s-1   rain on it
+    land_surface_radiation~incoming~shortwave__energy_flux    W m-2    a SWAT+ station's solar radiation
+    atmosphere_bottom_air_flow__speed                         m s-1    a SWAT+ station's wind (SWAT+'s, at its own
+                                                                       height: set the component's wind height)
+
+and, where the user's forcing names one (``reference_et``), reference evapotranspiration, which lawns, turf and herds
+work from (design 0028, section 3, B0):
+
+    atmosphere_bottom_air__reference_evapotranspiration_volume_flux   m s-1   a daily series, the day's mean rate all
+                                                                               day [A]; design 0028's name [A: name]
+
+from a daily CSV (``date``, then a column per station, cell or place, mm a day): a study's pack's gridMET ETo (the ASCE
+grass reference), or any daily reference ET the study states. It goes with any source (a SWAT+ station, a NextGen
+catchment, a ``[forcing]`` place), or alone. Set, it wins over the component's own estimate from the other variables.
+SWAT+'s own PET isn't passed: SWAT+ computes it in its day, after the users' (left open).
+
+A component whose step is a day (a town's supply system) takes each of these as the day's mean, not the value at
+its step's start (00:00, near the day's minimum temperature), and, where it takes them, the day's maximum and minimum
+temperature, ``atmosphere_bottom_air__max_of_temperature`` and ``__min_of_temperature`` (degC; a SWAT+ station's
+own, the hourly series' extremes otherwise): ``daily``.
+
+Surface pressure isn't passed (the components' default is sea level's): CoolingWaterBmi takes it, and a pressure
+from the station's elevation would change every existing data center's run.
+
 Sources:
 - ``nextgen``: an NGIAB run's ``forcings/forcings.nc`` (NWM retrospective or AORC, per catchment, hourly), the
   catchment named in the user's config.
-- ``swatplus``: a SWAT+ weather station's daily files (``<station>.tmp``, ``.hmd``) in the run's project, made
-  hourly [A]: air temperature on a cosine between the day's minimum at 03:00 and maximum at 15:00 (so the day's mean
-  is SWAT+'s), relative humidity the day's value all day (SWAT+ keeps it as a fraction; here in percent).
+- ``swatplus``: a SWAT+ weather station's daily files (``<station>.tmp``, ``.hmd``, ``.pcp``, ``.slr``, ``.wnd``)
+  in the run's project, made hourly [A]: air temperature on a cosine between the day's minimum at 03:00 and maximum
+  at 15:00 (so the day's mean is SWAT+'s), relative humidity the day's value all day (SWAT+ keeps it as a fraction;
+  here in percent). Precipitation, solar radiation and wind are the day's mean rate all day, so a component's day
+  gets SWAT+'s day's total at any time step [A] (no diurnal shape: a sub-daily component sees sun at night and rain
+  spread over the day). A variable SWAT+ generates (``sim``) has no series and is left out.
 
 - ``forcing``: a place in the run's ``[forcing]`` table, an hourly CSV (``Hourly``), for a run without a surface
   model: the run's one forcing, which its SWMM sites' rain comes from too.
@@ -29,7 +59,7 @@ water, es = 611.2 exp(17.67 T / (T + 243.5)) Pa with T in degC (Bolton 1980), ca
 
 Any of the three columns; every hour, in order, from the run's first midnight to its last. A SWMM site's gage takes
 the precipitation (``[[sites]] rain = {RG1 = "forcing:campus"}``) and a user in a run without a surface model the
-temperature and humidity (``forcing = {source = "forcing", place = "campus"}``). Beside SWAT+ the place's daily totals
+temperature, humidity and precipitation (``forcing = {source = "forcing", place = "campus"}``). Beside SWAT+ the place's daily totals
 are held to SWAT+'s rain on the site's land (driver ``_site_rain``), so both models have the same water.
 """
 
@@ -42,6 +72,37 @@ import numpy as np
 
 TEMPERATURE = "atmosphere_bottom_air__temperature"
 HUMIDITY = "atmosphere_bottom_air_water_vapor__relative_saturation"
+PRECIPITATION = "atmosphere_water__liquid_equivalent_precipitation_rate"  # mm s-1
+SHORTWAVE = "land_surface_radiation~incoming~shortwave__energy_flux"     # W m-2
+WIND = "atmosphere_bottom_air_flow__speed"                                # m s-1
+REFERENCE_ET = "atmosphere_bottom_air__reference_evapotranspiration_volume_flux"  # m s-1 [A: name], design 0028
+TEMPERATURE_MAX = "atmosphere_bottom_air__max_of_temperature"             # degC, a daily component's (design 0028)
+TEMPERATURE_MIN = "atmosphere_bottom_air__min_of_temperature"             # degC
+
+
+class DayMean:
+    """A daily component's input: the mean of the hourly series over the day its step starts in (24 hours, each
+    read at its start), so a daily step sees the day, not its first hour."""
+
+    def __init__(self, hourly, how=np.mean):
+        self.hourly, self.how = hourly, how
+
+    def __call__(self, t_run_s: float) -> float:
+        start = np.floor(t_run_s / 86400.0 + 1e-9) * 86400.0
+        return float(self.how([self.hourly(start + 3600.0 * h) for h in range(24)]))
+
+
+def daily(series: dict, takes: set) -> dict:
+    """The hourly inputs as a daily component takes them: each the day's mean (the temperature's the station's mean
+    of its maximum and minimum, which the cosine keeps), and, where it takes them, the day's maximum and minimum
+    temperature from the same hours (a SWAT+ station's own, which the cosine reaches at 15:00 and 03:00)."""
+    out = {k: DayMean(f) for k, f in series.items()}
+    if TEMPERATURE in series:
+        if TEMPERATURE_MAX in takes:
+            out[TEMPERATURE_MAX] = DayMean(series[TEMPERATURE], np.max)
+        if TEMPERATURE_MIN in takes:
+            out[TEMPERATURE_MIN] = DayMean(series[TEMPERATURE], np.min)
+    return out
 
 
 def relative_humidity(q: np.ndarray, p_pa: np.ndarray, t_c: np.ndarray) -> np.ndarray:
@@ -101,10 +162,10 @@ class DailyToHourly:
 
 def swatplus_inputs(project: Path, station: str, run_start: dt.datetime,
                     weather: dict | None = None) -> dict[str, DailyToHourly]:
-    """Hourly temperature and humidity for a user from a SWAT+ station's daily files, as ``weather-sta.cli`` names
-    them, with the days a ``[weather]`` series replaced (``weather``: what ``weather.apply`` returned), so the user
-    has SWAT+'s weather. Where SWAT+ generates a variable (``sim``), there is no series: humidity is then left out,
-    and the user needs it as a constant input."""
+    """Hourly weather for a user from a SWAT+ station's daily files, as ``weather-sta.cli`` names them, with the
+    days a ``[weather]`` series replaced (``weather``: what ``weather.apply`` returned), so the user has SWAT+'s
+    weather (the module docstring). Where SWAT+ generates a variable (``sim``), there is no series: it is then left
+    out, and the user needs it as a constant input or runs on its component's default."""
     project = Path(project)
     lines = (project / "weather-sta.cli").read_text().splitlines()
     head = lines[1].split()
@@ -122,7 +183,8 @@ def swatplus_inputs(project: Path, station: str, run_start: dt.datetime,
             f = ln.split()
             if f:
                 out[dt.date(int(f[0]), 1, 1) + dt.timedelta(days=int(f[1]) - 1)] = [float(x) for x in f[2:]]
-        for key, col in {"tmp": (("temperature_max", 0), ("temperature_min", 1)), "hmd": (("humidity", 0),)}[kind]:
+        for key, col in {"tmp": (("temperature_max", 0), ("temperature_min", 1)), "hmd": (("humidity", 0),),
+                         "pcp": (("precipitation", 0),), "slr": (("solar", 0),), "wnd": (("wind", 0),)}[kind]:
             s = (weather or {}).get(key, {}).get("series")
             if s is not None and name in s.gages:
                 k = s.gages.index(name)
@@ -141,7 +203,42 @@ def swatplus_inputs(project: Path, station: str, run_start: dt.datetime,
     out = {TEMPERATURE: DailyToHourly(tmp, run_start, temperature)}
     if hmd is not None:
         out[HUMIDITY] = DailyToHourly(hmd, run_start, lambda r, hour: min(100.0 * r[0], 100.0))
+    for kind, name, factor in (("pcp", PRECIPITATION, 1.0 / 86400.0),   # mm a day -> mm s-1
+                               ("slr", SHORTWAVE, 1e6 / 86400.0),       # MJ m-2 a day -> W m-2
+                               ("wnd", WIND, 1.0)):                     # m s-1
+        days = read(kind)
+        if days is not None:
+            out[name] = DailyToHourly(days, run_start, lambda r, hour, f=factor: max(r[0], 0.0) * f)
     return out
+
+
+def reference_et(path: Path, column: str, run_start: dt.datetime, days: int) -> DailyToHourly:
+    """A user's reference ET from a daily CSV (``date``, then a column per station, cell or place; mm a day, as
+    gridMET's ETo), as its rate, m s-1, the day's mean all day [A]. Every day of the run must be in it."""
+    import csv
+    path = Path(path)
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        rows = [r for r in csv.DictReader(f)]
+    if not rows or "date" not in rows[0]:
+        raise ValueError(f"{path}: reference ET is a CSV with a date column, then a column per station (mm a day)")
+    if column not in rows[0]:
+        raise ValueError(f"{path}: no column {column!r} for reference ET (columns: "
+                         f"{', '.join(k for k in rows[0] if k != 'date')})")
+    days_ = {}
+    for n, r in enumerate(rows, start=2):
+        try:
+            d, v = dt.date.fromisoformat(r["date"].strip()), float(r[column])
+        except (ValueError, AttributeError) as e:
+            raise ValueError(f"{path}, line {n}: {e}") from None
+        if not np.isfinite(v) or v < 0:
+            raise ValueError(f"{path}, line {n}: reference ET {v} on {d}; mm a day, finite and not below zero")
+        days_[d] = [v]
+    first = run_start.date()
+    missing = [first + dt.timedelta(days=i) for i in range(days) if first + dt.timedelta(days=i) not in days_]
+    if missing:
+        raise ValueError(f"{path}: column {column!r} has no reference ET for {missing[0]}"
+                         + (f" and {len(missing) - 1} more of the run's days" if len(missing) > 1 else ""))
+    return DailyToHourly(days_, run_start, lambda r, hour: r[0] / 86_400_000.0)  # mm a day -> m s-1
 
 
 class Hourly:
@@ -211,9 +308,14 @@ class Hourly:
 
 
 def hourly_inputs(table: Hourly, run_start: dt.datetime) -> dict[str, HourlySeries]:
-    """Hourly temperature and humidity for a user from a ``[forcing]`` place, where it has them."""
+    """Hourly temperature, humidity and precipitation (mm in the hour, as mm s-1) for a user from a ``[forcing]``
+    place, where it has them."""
     out = {}
     for column, name in (("temperature", TEMPERATURE), ("humidity", HUMIDITY)):
         if column in table.columns:
             out[name] = table.series(column, run_start)
+    if "precipitation" in table.columns:
+        rain = table.series("precipitation", run_start)
+        rain.v = np.asarray(rain.v, dtype=float) / 3600.0
+        out[PRECIPITATION] = rain
     return out

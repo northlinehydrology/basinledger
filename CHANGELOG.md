@@ -19,6 +19,85 @@
   them a run warns at start-up, naming them, and keeps no channel books. Found by the Rappahannock study: water its channels
   took in that no link sent, which is SWAT+'s rain on the channels, added after the inflow it reports.
 
+- A water system's plant outfall into a water user (docs/design.md, "A plant's outfall into a water user"; asked Dec
+  5, 2026, for the Dowagiac study's lagoon towns): `outfall = "user:<name>"` hands the day's plant outflow (yesterday's
+  sewer) to that user's component (`water_user_inflow_water__volume_flux`), in place of a stream. The user states no
+  withdrawal (it reads `plant:<system>`) and steps after the plants' release; its component reports what it received
+  as a new role, `inflow` (`water_user_water__inflow_volume_flux`), apart from its withdrawal, and the user's balance
+  takes it in. `utility:<s>:outfall` = `user:<n>:inflow` = `user:<n>:inflow_taken` every day, and a restart feeds it
+  the warm-up's inflow from the ledger. With transport the plant's mass is its intake
+  (`water_user_inflow_water_<sp>__mass_concentration`; `utility:<s>:<sp>:outfall:kg` = `user:<n>:intake:<sp>:kg`),
+  and a component that can't carry it is refused. Names agreed with waterledger-models' WastewaterLagoonBmi.
+- A user's second return, to the ground (`ground_return = "ground:<name>"`): the part of its return its component
+  reports as `water_user_water__ground_return_volume_flux` (a lagoon's or pond's seepage), with its mass
+  (`water_user_ground_return_water_<sp>__mass_flux`); the rest goes to `return`. Booked as
+  `user:<n>:return_to:<route>`. A user whose return is held overnight, `[salt]` on a point source, and replays with
+  returns by destination (B1, below).
+- `basinledger.testing:StubLagoon` and `examples/synthetic/lagoon_town.toml`: a stand-in lagoon until
+  waterledger-models' lands.
+- Users' weather from a SWAT+ station adds precipitation (`atmosphere_water__liquid_equivalent_precipitation_rate`,
+  mm s-1), solar radiation (`land_surface_radiation~incoming~shortwave__energy_flux`, W m-2) and wind
+  (`atmosphere_bottom_air_flow__speed`, m s-1), each the day's mean rate all day, for a component that takes them
+  (the ponds and the lagoon); a `[forcing]` place adds precipitation. CoolingWaterBmi takes none of them, so a data
+  center's run is unchanged; LakeCoolingBmi now gets the station's wind where it ran on its configured one.
+
+- Reference ET as a user's input (design 0028, B0's remaining piece; docs/design.md, Water users): a user's
+  `forcing` takes `reference_et`, a daily CSV (date, then a column per station, cell or place, mm a day: a study's
+  pack's gridMET ETo) or `{file, column}`, with any weather source or alone, set on
+  `atmosphere_bottom_air__reference_evapotranspiration_volume_flux` (m s-1) as the day's mean rate all day. Refused
+  for a component that takes none, beside a constant input of it, with a run day missing, and beside a
+  `[weather.change]` to temperature, solar radiation, humidity or wind. Tests `tests/test_reference_et.py`.
+- Wholesale between water systems (design 0028, B16; docs/design.md, Water systems with customers): a source of
+  `utility:<seller>` buys from another system's tap, by share or priority. The sale joins the seller's demand
+  (`utility:<seller>:sales`, `:sale:<buyer>`), produced from its sources with its losses, and the buyer's source
+  delivers what the seller delivered of it at the seller's share; both ends are paired, requested and delivered, and
+  with transport the sale carries the seller's mixed water. Buyers plan before sellers and sellers settle first,
+  whatever the config's order; a cycle of sales and a system buying from itself are refused. Was refused ("a source
+  can't be another utility"). Tests `tests/test_wholesale.py`.
+- A system's sewer split across plants (design 0028, B17; docs/design.md, Water systems with customers):
+  `outfalls = [{route, share, effluent, temperature}, ...]` in place of `outfall`, shares constant, 12 monthly or
+  dated (`outfall_shares`, a CSV). Each plant takes its share of yesterday's sewer at its own effluent and
+  temperature; reuse takes from each in proportion to its outflow; `plant:<route>:outflow` = `outfall:<route>` +
+  `plant:<route>:reuse`, summing to the system's. Point sources' loads and the salt read each plant's own. Scenarios
+  may change a system's outfall to outfalls and back. Tests `tests/test_sewer_split.py`.
+- A daily component's weather (design 0028, B0): a user whose component steps a day takes each weather input as the
+  day's mean, not the 00:00 value (on a SWAT+ station's cosine, near the minimum), and, where it takes them, the day's
+  maximum and minimum temperature (`atmosphere_bottom_air__max_of_temperature`, `__min_of_temperature`). Hourly
+  components are unchanged. Tests in `tests/test_reference_et.py`.
+- Inflow and infiltration by month or date (design 0028, B18; docs/design.md, Water systems with customers): a
+  system's `infiltration` takes 12 monthly values (m3 s-1) or a dated CSV (`date,m3_s`, held to the next date) beside
+  a constant. Tests `tests/test_infiltration.py`.
+- A package's well entries set in one call (design 0028, B12): the router reads each WEL package's nodes once a day,
+  writes its `Q` once (`Modflow6.set_wells`, `Models.set_wells`) and reads its simulated flows once, so a day costs
+  the entries rather than their square; runs unchanged to the bit. Tests `tests/test_wells_at_once.py`.
+- Wells as arrays (design 0028, B7; docs/design.md, Routes): a user whose component reports each well's withdrawal
+  (`water_user_well_water__withdrawal_volume_flux`, one value a well; waterledger-models' HomeWellsBmi) gets each
+  day each well's cell's head (`water_user_well_water__head`) and, with transport, its concentration, as arrays;
+  each well's withdrawal and each home's septic (`water_user_well_water__ground_return_volume_flux`) go to their own
+  cells' WEL entries, one set per package; the counts of wells short, dry and over a standard are booked. A user's
+  `points` CSV gives the cells, in the component's order or by its well ids. A restart carries it by its
+  `get_state`/`set_state`. `basinledger.testing:SyntheticHomeWells`. Tests `tests/test_well_points.py`, with one on
+  the real component.
+- Returns by destination (design 0028, B1; docs/design.md, Routes): beside `ground_return`, a user's `sewer_return`
+  (`utility:`), `stream_return` (a point source or an outfall) and `land_return` (`land:`) send the parts of its
+  return its component reports (`water_user_water__<dest>_return_volume_flux`), each with its mass
+  (`water_user_<dest>_return_water_<sp>__mass_flux`), to their routes; the rest goes to `return`. Booked as
+  `user:<n>:return_to:<route>` and `user:<n>:<sp>:kg_to:<route>`. Three refusals lifted: a ground return on a user
+  whose return is held overnight (its parts held with it at the share delivered); `[salt]` at a point source a user
+  with a ground return sends to (the salt reads the point source's part); a replay with a user a plant's outfall
+  feeds (with transport, run again on the replay's effluent). `SyntheticUser` takes `parts`. Tests
+  `tests/test_returns_by_destination.py`.
+- A water system's demand from a component (design 0028, B3; docs/design.md, Water systems with customers):
+  `[[utilities]] component` (with `config`, `forcing`, `inputs`, `variables`) steps a town's component each day
+  before the systems plan; its classes, losses and returns by destination (sewer to the plant, ground to `ground_to`,
+  land to `land_to`, the rest consumed) are the system's day, scaled by the share its sources delivered, while the
+  chain keeps sources, users, sales, reuse, the hold and the routes. Users on its tap are asked at its loss share.
+  A restriction's outdoor cut sets its `water_user_outdoor_water__restriction_fraction`; `customers_in_record` gives
+  it the in-record users' withdrawal and return. Its unmet demand is booked as given, never added together: each
+  class's in delivered water (`component:unmet_delivered:<class>`), its total in production
+  (`component:unmet_production`). Transport and replays with one are refused.
+  `basinledger.testing:SyntheticTown` stands in for SupplySystemBmi. Tests `tests/test_town_component.py`.
+
 ## 0.33.0 (2026-12-05)
 
 - The grid slot (`[grid]`, `basinledger[grid]`; docs/power-and-grid.md, round P3, approved by Andrew Dec 5, 2026, for

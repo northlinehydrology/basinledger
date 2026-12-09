@@ -252,11 +252,18 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
 
     [[utilities]]                       # optional: a water system (see chain.py)
     name = "city"
-    sources = [{route = "well:pw1", share = 1.0}]
-    outfall = "swat:point_source:wwtp"
+    sources = [{route = "well:pw1", share = 1.0}]   # a route, "effluent:<system>" (reuse) or "utility:<system>"
+                                        #   (wholesale: bought from another system's tap)
+    outfall = "swat:point_source:wwtp"  # or "outfall:<name>"; or "user:<name>", a water user its plant's outflow
+                                        #   feeds (a lagoon: docs/design.md, A plant's outfall into a water user)
     temperature = [9, 9, 10, 12, 15, 18, 20, 21, 19, 16, 13, 10]   # optional: the plant's outflow, C (or one value),
                                         #   for an outfall to a SWAT+ point source; with stream temperature, state
                                         #   it: unstated, it takes the ground's [A]
+    # component = "pkg.module:Town"    or the town's own demand, losses and returns from a component (chain.py, B3):
+    #   config, forcing, inputs, variables as a user's; ground_to = "ground:<name>", land_to = "land:<name>";
+    #   customers_in_record = true (or a list of users): in-record users' water set on the component
+    # infiltration = [12 monthly m3 s-1]   inflow and infiltration into the sewer: a constant, 12 monthly values or
+    #                                   a dated CSV (date,m3_s, held to the next date)
     effluent = {chloride = 0.1}         # with transport, kg m-3: the plant's outflow, and septic_effluent, what septic
                                         #   water carries to the water table (chain.py; a constant, 12 monthly
                                         #   values, a dated CSV, or "sewer" / "tap")
@@ -305,6 +312,8 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # forcing = {source = "nextgen", catchment = "cat-652059"}   hourly weather inputs (forcing.py)
     # forcing = {source = "swatplus", station = "sta035"}         or from a SWAT+ station's daily files
     # forcing = {source = "forcing", place = "campus"}            or, with no surface model, a [forcing] place
+    #   reference_et = "weather/eto.csv"  with any of them, or alone: reference ET from a daily CSV (date, a column per
+    #                                     station, mm a day: the pack's gridMET ETo), {file, column} for another column
     # inputs = {water_user_intake_water_chloride__mass_concentration = 0.012}   constant inputs [A]
     # report = {unremoved_heat_MWh = "data_center__unremoved_heat_power"}      booked as user:<name>:<key> daily
     # return_temperature = 14.0       its returned water, C (or 12 monthly), for a component that reports none and a
@@ -313,6 +322,28 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # phases = [{from = "2027-01-01", mw = 60}, {from = "2030-01-01", mw = 300}]  its size on a dated schedule, off
     #                                   before the first: mw (CoolingWaterBmi's it_capacity_mw), config = {key = value}
     #                                   (the component's config for the phase) or multiplier (phases.py)
+    # ground_return = "ground:pond"   returns by destination (design 0028, B1): the part of its return its
+    #                                   component reports going to the ground (water_user_water__ground_return_volume_
+    #                                   flux, a pond's seepage, a septic field) to a ground: route; the rest to return
+    # sewer_return = "utility:city"   the same for the sewer (water_user_water__sewer_return_volume_flux), to a
+    #                                   water system's sewer; stream_return = "swat:point_source:..." or "outfall:..."
+    #                                   (__stream_return_volume_flux); land_return = "land:..." (__land_return_
+    #                                   volume_flux), held overnight as a return to the land is. Each part carries the
+    #                                   mass its component reports in it (water_user_<dest>_return_water_<name>__
+    #                                   mass_flux)
+    # points = "homes_points.csv"     wells as arrays (design 0028, B7), for a component reporting each well's
+    #                                   withdrawal (water_user_well_water__withdrawal_volume_flux, one value a well,
+    #                                   HomeWellsBmi): each well's cell (layer,row,col or layer,icell2d; one of its
+    #                                   withdrawal's [[wells]] cells), optionally its home's septic cell (ground_layer,
+    #                                   ...; one of its ground route's cells) and id (the component's well_ids())
+
+    [[users]]                           # a user a water system's outfall feeds (outfall = "user:lagoon"): a lagoon
+    name = "lagoon"
+    component = "waterledger_models.ponds:WastewaterLagoonBmi"
+    config = "lagoon.yaml"              # no withdrawal: its inflow is the plant's outflow, set on its component's
+    return = "swat:point_source:lagoon" #   water_user_inflow_water__volume_flux and reported back as its inflow
+                                        #   (water_user_water__inflow_volume_flux); its evaporation is consumption
+    ground_return = "ground:lagoon"
     # bus = "London"                    with a [grid]: a demand user's bus, where its hourly electricity is load
     # generator = "Frankfurt Gas"       with a [grid]: a plant user's generator, whose dispatch sets its generation
     #                                   (its roles: grid.PLANT and grid.HEAT, mapped under variables like the others)
@@ -382,7 +413,7 @@ class UserConfig:
     name: str
     component: str
     config: Path | None
-    withdrawal: str
+    withdrawal: str | None   # None: a user a water system's outfall feeds, resolved to "plant:<system>" (fed_users)
     returns: str
     variables: dict = field(default_factory=dict)
     constituents: dict | None = None
@@ -391,8 +422,21 @@ class UserConfig:
     report: dict = field(default_factory=dict)   # other outputs booked each day (users.WaterUser)
     phases: list | None = None                   # phases.Phase: its size on a dated schedule (phases.py)
     return_temperature: list | None = None       # its returned water, C, 12 months, for a component that reports none
+    ground_return: str | None = None             # returns by destination (B1): a ground: route for the part of its
+                                                 #   return its component reports going to the ground (seepage);
+    sewer_return: str | None = None              #   a utility: route for its sewer part; a point source or outfall
+    stream_return: str | None = None             #   for its stream part; a land: route for its land part. The rest
+    land_return: str | None = None               #   goes to returns
+    points: tuple | None = None                  # B7: each well's cell, in its component's array order, its home's
+                                                 #   septic cell (or None) and its id (or None): ((cell, ground cell,
+                                                 #   id), ...)
     bus: str | None = None                       # [grid]: a demand user's bus, where its electricity is load (grid.py)
     generator: str | None = None                 # [grid]: a plant user's generator, whose dispatch sets its generation
+
+    @property
+    def parts(self) -> dict[str, str]:
+        """Its returns by destination with a route: destination (sewer, stream, ground, land) -> route."""
+        return {d: r for d in RETURN_PARTS if (r := getattr(self, f"{d}_return")) is not None}
 
 
 @dataclass
@@ -579,11 +623,128 @@ def _user(path: Path, base: Path, u: dict) -> UserConfig:
     return UserConfig(
         name=u["name"], component=u["component"],
         config=_path(base, u["config"]) if u.get("config") else None,
-        withdrawal=u["withdrawal"], returns=u["return"],
-        variables=u.get("variables", {}), constituents=u.get("constituents"), forcing=u.get("forcing"),
+        withdrawal=u.get("withdrawal"), returns=u["return"],
+        variables=u.get("variables", {}), constituents=u.get("constituents"), forcing=_user_forcing(path, base, u),
         inputs=u.get("inputs", {}), report=u.get("report", {}), phases=phases,
         return_temperature=_return_temperature(path, u),
+        **{f"{d}_return": _return_part(path, u, d) for d in RETURN_PARTS},
+        points=_points(path, base, u),
         bus=_name(path, u, "bus"), generator=_name(path, u, "generator"))
+
+
+def _user_forcing(path: Path, base: Path, u: dict) -> dict | None:
+    """A user's ``forcing``; its ``reference_et`` (a daily CSV, mm a day; forcing.reference_et) made
+    ``{file, column}`` with the file's path absolute. The column is the station, catchment or place by default."""
+    f = u.get("forcing")
+    if f is None:
+        return None
+    where = f"{path}: user {u.get('name')!r} forcing"
+    if not isinstance(f, dict):
+        raise ValueError(f"{where} is a table, {{source = ..., ...}}")
+    f = dict(f)
+    if "reference_et" in f:
+        r = f["reference_et"]
+        r = {"file": r} if isinstance(r, str) else r
+        if not isinstance(r, dict) or set(r) - {"file", "column"} or not isinstance(r.get("file"), str):
+            raise ValueError(f"{where}: reference_et is a daily CSV (mm a day), or {{file, column}}; got {r!r}")
+        column = r.get("column") or f.get("station") or f.get("catchment") or f.get("place")
+        if not column:
+            raise ValueError(f"{where}: reference_et needs its column (the file's station, cell or place)")
+        f["reference_et"] = {"file": _path(base, r["file"]), "column": str(column)}
+    elif "source" not in f:
+        raise ValueError(f"{where}: no source (swatplus, nextgen or forcing) and no reference_et")
+    return f
+
+
+# a return's parts by destination (design 0028, B1): each one's key, <dest>_return, and the routes it may take
+RETURN_PARTS = ("sewer", "stream", "ground", "land")
+PART_ROUTES = {"sewer": ("utility:",), "stream": ("swat:point_source:", "outfall:"), "ground": ("ground:",),
+               "land": ("land:",)}
+_PART_WHAT = {"sewer": "a water system's sewer (utility:)", "stream": "a SWAT+ point source or an outfall",
+              "ground": "a ground: route ([[ground]])", "land": "a land: route ([[land]])"}
+
+
+def _return_part(path: Path, u: dict, d: str) -> str | None:
+    """A user's return to destination ``d``: a route of that kind, apart from its return and its other parts."""
+    key = f"{d}_return"
+    g = u.get(key)
+    if g is None:
+        return None
+    others = [u.get("return")] + [u.get(f"{x}_return") for x in RETURN_PARTS if x != d]
+    if not isinstance(g, str) or not g.startswith(PART_ROUTES[d]) or g in others:
+        raise ValueError(f"{path}: user {u.get('name')!r} {key} is {_PART_WHAT[d]} apart from its return and its "
+                         f"other returns; got {g!r}")
+    return g
+
+
+def _points(path: Path, base: Path, u: dict) -> tuple | None:
+    """A user's ``points`` (B7): a CSV, one row a well: its cell (layer, row, col or layer, icell2d; 0-based, as
+    [[wells]] cells), optionally its home's septic cell (ground_layer, ground_row, ground_col or ground_layer,
+    ground_icell2d) and its id (``id``: the component's, for a component that names its wells, ``well_ids()``; the
+    rows then in any order), else in the component's array order. -> ((cell, ground cell or None, id or None), ...)."""
+    f = u.get("points")
+    if f is None:
+        return None
+    where = f"{path}: user {u.get('name')!r} points"
+    with open(_path(base, f), newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    if not rows:
+        raise ValueError(f"{where}: no wells")
+    cols = set(rows[0])
+    keys = ["layer", "row", "col"] if "row" in cols else ["layer", "icell2d"]
+    gkeys = ["ground_" + k for k in keys]
+    if not set(keys) <= cols or (cols & set(gkeys) and not set(gkeys) <= cols):
+        raise ValueError(f"{where}: columns {', '.join(keys)} (and {', '.join(gkeys)} for a septic cell); got "
+                         f"{sorted(cols)}")
+    try:
+        out = tuple((tuple(int(r[k]) for k in keys),
+                     tuple(int(r[k]) for k in gkeys) if set(gkeys) <= cols else None,
+                     str(r["id"]) if "id" in cols else None) for r in rows)
+    except (TypeError, ValueError):
+        raise ValueError(f"{where}: cells are whole numbers") from None
+    ids = [x for _, _, x in out if x is not None]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"{where}: a well id is listed twice")
+    return out
+
+
+def fed_users(utilities: list[dict], users: list[UserConfig], where: str = "") -> None:
+    """Each user a water system's outfall feeds (``outfall = "user:<name>"``): its withdrawal is that plant's outflow,
+    ``plant:<system>``. Such a user states no withdrawal of its own; every other user states one. Checked again when a
+    run starts, after scenarios have added their systems and users."""
+    by_name = {u.name: u for u in users}
+    feeds: dict[str, str] = {}
+    for x in utilities:
+        out = str(x.get("outfall", ""))
+        if not out.startswith("user:"):
+            continue
+        n = out[len("user:"):]
+        if n not in by_name:
+            raise ValueError(f"{where}utility {x.get('name')!r}: outfall {out}: no [[users]] {n!r}")
+        if n in feeds:
+            raise ValueError(f"{where}user {n!r} is fed by the outfalls of utilities {feeds[n]!r} and "
+                             f"{x.get('name')!r}; one system's plant to a user")
+        feeds[n] = x["name"]
+    for u in users:
+        plant = f"plant:{feeds[u.name]}" if u.name in feeds else None
+        if plant is not None:
+            if u.withdrawal not in (None, plant):
+                raise ValueError(f"{where}user {u.name!r}: utility {feeds[u.name]!r}'s outfall feeds it, so its "
+                                 f"inflow is that plant's outflow; it takes no withdrawal ({u.withdrawal!r})")
+            if u.phases:
+                raise ValueError(f"{where}user {u.name!r}: a user a plant's outfall feeds takes all the plant "
+                                 "sends; it has no phases (to take it out of a scenario, send the system's outfall "
+                                 "elsewhere)")
+            for r in (u.returns, u.sewer_return):
+                if r is not None and r.startswith(("utility:", "user:")):
+                    raise ValueError(f"{where}user {u.name!r}: a user a plant's outfall feeds returns to the models, "
+                                     f"not to a water system ({r!r})")
+            u.withdrawal = plant
+        elif u.withdrawal is None:
+            raise ValueError(f"{where}user {u.name!r} has no withdrawal (no system's outfall feeds it)")
+        elif u.withdrawal.startswith("plant:"):
+            raise ValueError(f"{where}user {u.name!r}: withdrawal {u.withdrawal!r}: no system's outfall feeds it; a "
+                             f"plant's outflow comes to a user through the system's outfall = \"user:{u.name}\"")
 
 
 def _name(path: Path, u: dict, key: str) -> str | None:
@@ -1145,6 +1306,7 @@ def load(path: str | Path) -> ExampleConfig:
                 raise ValueError(f"{path}: site {s.name!r} gage {g}: no [forcing] place {src[8:]!r}")
             if src == "swatplus" and "swatplus" not in c:
                 raise ValueError(f"{path}: site {s.name!r} gage {g}: rain from SWAT+ needs [swatplus]")
+    fed_users(c.get("utilities", []), users, f"{path}: ")
     for u in users:
         f = u.forcing or {}
         if f.get("source") == "forcing":

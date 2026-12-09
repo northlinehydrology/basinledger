@@ -13,12 +13,30 @@ usually hourly. Basin Ledger reads it through roles, not through model-specific 
     power         water_user__electric_power                                 MW       optional
     constituents  water_user_return_water_<name>__mass_flux                  kg s-1   in the return, one per constituent, optional
 
+A user whose water leaves by more than one way (a pond or lagoon that discharges and also seeps through its bed; a
+food plant's sewer, spray field and stream) reports the parts of its return by destination, ``sewer``, ``stream``,
+``ground`` or ``land`` (design 0028, B1). Basin Ledger sends each part it has a route for (``sewer_return``,
+``stream_return``, ``ground_return``, ``land_return``) there, and the rest of the return to ``return``:
+
+    <dest>_return water_user_water__<dest>_return_volume_flux                m3 s-1   the part of return to <dest>
+    <dest> constituents water_user_<dest>_return_water_<name>__mass_flux     kg s-1   the part of each in it
+
+A user a water system's plant feeds (``outfall = "user:<name>"``, chain.py: a lagoon) reports what it received apart
+from what it withdrew, and Basin Ledger sets what the plant sends:
+
+    inflow        water_user_water__inflow_volume_flux                       m3 s-1   received from the plant, not
+                                                                                      withdrawn (0 for other users)
+    inflow_input  water_user_inflow_water__volume_flux                       m3 s-1   input: the plant's outflow, the
+                                                                                      day's mean, all of it taken in
+    (input)       water_user_inflow_water_<name>__mass_concentration         kg m-3   the plant's effluent's, by species
+
 Inputs a feedback rule sets (optional; a rule asking for one the component lacks is refused):
 
     limit         water_user_water__withdrawal_volume_flux_limit             m3 s-1   a cap on withdrawal; inf = none
     dry_mode      water_user__dry_mode_flag                                  1        1 = run without evaporative cooling
 
-The balance every user must close, every step:  withdrawal + gain = consumption + return + d(storage)/dt.
+The balance every user must close, every step:  withdrawal + inflow + gain = consumption + return + d(storage)/dt,
+and each part, and their sum, between 0 and the return.
 
 A component using other names is mapped role by role in the example's config (CoolingWaterBmi reports
 ``data_center_cooling_water__withdrawal_volume_flux`` and so on, and its condensate is a gain). Nothing here knows what
@@ -46,17 +64,38 @@ COMMON = {
     "storage": "water_user_water__volume",
     "temperature": "water_user_return_water__temperature",
     "power": "water_user__electric_power",
+    "sewer_return": "water_user_water__sewer_return_volume_flux",
+    "stream_return": "water_user_water__stream_return_volume_flux",
+    "ground_return": "water_user_water__ground_return_volume_flux",
+    "land_return": "water_user_water__land_return_volume_flux",
+    "inflow": "water_user_water__inflow_volume_flux",
 }
 CONTROLS = {
     "limit": "water_user_water__withdrawal_volume_flux_limit",
     "dry_mode": "water_user__dry_mode_flag",
 }
+INFLOW = "water_user_inflow_water__volume_flux"  # the input a plant's outflow sets (role "inflow_input")
+INFLOW_CONCENTRATION = "water_user_inflow_water_{}__mass_concentration"
 VOLUME_ROLES = ("withdrawal", "gain", "consumption", "return")
 CONSTITUENT = "water_user_return_water_{}__mass_flux"
+# a user that holds its wells as arrays (design 0028, B7; waterledger-models' HomeWellsBmi): one value a well, on a grid
+# of points, in its ``points`` order
+WELL_Q = "water_user_well_water__withdrawal_volume_flux"          # m3 s-1, out: each well's pumping
+WELL_GROUND = "water_user_well_water__ground_return_volume_flux"   # m3 s-1, out: each home's septic return
+WELL_HEAD = "water_user_well_water__head"                         # m, in: each well's cell's head, yesterday's
+WELL_COUNTS = {c: f"water_user_wells__{c}" for c in ("short_count", "dry_count", "over_standard_count")}
+DESTINATIONS = ("sewer", "stream", "ground", "land")  # a return's parts by where they go (design 0028, B1)
+PART_CONSTITUENT = "water_user_{}_return_water_{}__mass_flux"
+GROUND_CONSTITUENT = "water_user_ground_return_water_{}__mass_flux"
 
 
 class BalanceError(RuntimeError):
     pass
+
+
+def _value(x) -> np.ndarray:
+    """An input's value as the BMI takes it: a scalar as one value, an array (one value a point) as it is."""
+    return np.asarray(x, dtype=np.float64).reshape(-1)
 
 
 @dataclass
@@ -65,11 +104,14 @@ class DailyUse:
 
     day: int
     withdrawal: float = 0.0
+    inflow: float = 0.0  # received from a water system's plant, not withdrawn
     gain: float = 0.0
     consumption: float = 0.0
     returned: float = 0.0
     storage_change: float = 0.0
     constituents: dict[str, float] = field(default_factory=dict)  # kg returned
+    parts: dict[str, float] = field(default_factory=dict)  # the parts of returned by destination (DESTINATIONS)
+    part_constituents: dict[str, dict[str, float]] = field(default_factory=dict)  # kg of constituents in each
     return_temperature: float | None = None  # flow-weighted mean, degC
     energy: float | None = None  # MWh
     reported: dict[str, float] = field(default_factory=dict)  # other outputs the example asked for (``report``)
@@ -77,6 +119,17 @@ class DailyUse:
     hourly: dict[str, np.ndarray] = field(default_factory=dict)  # each hour of the day's time-weighted mean
     integrals: dict[str, float] = field(default_factory=dict)  # each variable x its factor, integrated over the day
     heat_above_intake: float | None = None  # sum of return x (return temperature - intake temperature) x dt, m3 C
+    arrays: dict[str, np.ndarray] = field(default_factory=dict)  # an array variable x its factor, per point, integrated
+
+    @property
+    def ground_returned(self) -> float:
+        """The part of returned to the ground."""
+        return self.parts.get("ground", 0.0)
+
+    @property
+    def ground_constituents(self) -> dict[str, float]:
+        """The kg of constituents in the part returned to the ground."""
+        return self.part_constituents.get("ground", {})
 
     def rate(self, volume: float) -> float:
         """A day's volume as the day's mean rate, m3 s-1."""
@@ -84,7 +137,7 @@ class DailyUse:
 
     @property
     def imbalance(self) -> float:
-        return self.withdrawal + self.gain - self.consumption - self.returned - self.storage_change
+        return self.withdrawal + self.inflow + self.gain - self.consumption - self.returned - self.storage_change
 
 
 def load_component(spec: str):
@@ -137,6 +190,17 @@ class WaterUser:
             for v in outs:
                 if v.startswith("water_user_return_water_") and v.endswith("__mass_flux"):
                     self.constituents[v[len("water_user_return_water_"):-len("__mass_flux")]] = v
+        # the part of each constituent in each part of the return, where the component reports one
+        self.parts = [d for d in DESTINATIONS if f"{d}_return" in self.var]
+        self.part_constituents: dict[str, dict[str, str]] = {
+            d: {c: PART_CONSTITUENT.format(d, c) for c in self.constituents if PART_CONSTITUENT.format(d, c) in outs}
+            for d in self.parts}
+        self.ground_constituents = self.part_constituents.get("ground", {})
+        # the plant's outflow into it, for a user a water system's outfall feeds (None: the component takes none)
+        v = (variables or {}).get("inflow_input", INFLOW)
+        self.inflow_var = v if v in ins else None
+        if variables and "inflow_input" in variables and self.inflow_var is None:
+            raise KeyError(f"{name}: {v!r} (role inflow_input) is not an input of {self.bmi.get_component_name()}")
         self.report: dict[str, tuple[str, str]] = {}
         for name, spec in (report or {}).items():
             v, how = (spec, None) if isinstance(spec, str) else (spec["variable"], spec.get("how"))
@@ -151,7 +215,7 @@ class WaterUser:
         self._factor = {}
         for role, v in self.var.items():
             u = self.bmi.get_var_units(v)
-            if role in VOLUME_ROLES:
+            if role in VOLUME_ROLES or role == "inflow" or role.endswith("_return"):
                 self._factor[role] = U.factor(U.VOLUME_FLUX, u, v)
             elif role == "storage":
                 self._factor[role] = U.factor(U.VOLUME, u, v)
@@ -161,13 +225,18 @@ class WaterUser:
                 self._factor[role] = U.factor(U.TEMPERATURE, u, v)
         for c, v in self.constituents.items():
             self._factor["c:" + c] = U.factor(U.MASS_FLUX, self.bmi.get_var_units(v), v)
+        for d, cs in self.part_constituents.items():
+            for c, v in cs.items():
+                self._factor[f"p:{d}:{c}"] = U.factor(U.MASS_FLUX, self.bmi.get_var_units(v), v)
         self._buf = np.zeros(1, dtype=np.float64)
         self._hourly: dict[str, tuple[str, float]] = {}
         self._integrals: dict[str, tuple[str, float]] = {}
         self._intake_temperature: str | None = None
+        self._arrays: dict[str, tuple[str, float]] = {}
 
     def track(self, hourly: dict[str, tuple[str, float]] | None = None,
-              integrals: dict[str, tuple[str, float]] | None = None, intake_temperature: str | None = None):
+              integrals: dict[str, tuple[str, float]] | None = None, intake_temperature: str | None = None,
+              arrays: dict[str, tuple[str, float]] | None = None):
         """What the grid slot needs from the day (grid.py), beside the roles: ``hourly`` name -> (variable, factor),
         each hour of the day's time-weighted mean of the variable x factor (a power in MW: the hour's MWh);
         ``integrals`` name -> (variable, factor per second), the day's integral (a power in MW with 1/3600: MWh; a
@@ -176,8 +245,12 @@ class WaterUser:
         for v, _ in [*(hourly or {}).values(), *(integrals or {}).values()]:
             if v not in self.bmi.get_output_var_names() and v not in self.bmi.get_input_var_names():
                 raise KeyError(f"{self.name}: {v!r} is not a variable of {self.bmi.get_component_name()}")
+        for v, _ in (arrays or {}).values():
+            if v not in self.bmi.get_output_var_names():
+                raise KeyError(f"{self.name}: {v!r} is not an output of {self.bmi.get_component_name()}")
         self._hourly.update(hourly or {})
         self._integrals.update(integrals or {})
+        self._arrays.update(arrays or {})  # (B7: each well's withdrawal and septic, one value a point)
         if intake_temperature is not None:
             if "temperature" not in self.var:
                 raise KeyError(f"{self.name}: the return's heat above the intake needs its return temperature")
@@ -188,6 +261,13 @@ class WaterUser:
                        dtype=self.bmi.get_var_type(var) or "float64")
         self.bmi.get_value(var, buf)
         return float(buf.sum())  # one user per component; a multi-point component is summed
+
+    def _get_array(self, var: str) -> np.ndarray:
+        """An array variable's values, one a point of its grid."""
+        buf = np.zeros(self.bmi.get_grid_size(self.bmi.get_var_grid(var)),
+                       dtype=self.bmi.get_var_type(var) or "float64")
+        self.bmi.get_value(var, buf)
+        return buf.astype(np.float64)
 
     def _role(self, role: str) -> float:
         v = self.var.get(role)
@@ -216,7 +296,7 @@ class WaterUser:
         while self.bmi.get_current_time() < t_end - 1e-9 * max(1.0, abs(t_end)):
             t0 = self.bmi.get_current_time()
             for v, f in self.inputs.items():
-                self.bmi.set_value(v, np.array([f(t0 * self.seconds)], dtype=np.float64))
+                self.bmi.set_value(v, _value(f(t0 * self.seconds)))
             self.bmi.update()
 
     def advance_day(self, day: int) -> DailyUse:
@@ -233,7 +313,7 @@ class WaterUser:
         while self.bmi.get_current_time() < t_end - eps:
             t0 = self.bmi.get_current_time()
             for v, f in self.inputs.items():
-                self.bmi.set_value(v, np.array([f(t0 * self.seconds)], dtype=np.float64))
+                self.bmi.set_value(v, _value(f(t0 * self.seconds)))
             self.bmi.update()
             dt = (self.bmi.get_current_time() - t0) * self.seconds
             if dt <= 0:
@@ -243,21 +323,41 @@ class WaterUser:
             if "storage" in self.var:
                 s1 = self._role("storage")
                 ds, s0 = s1 - s0, s1
-            scale = max(w + g, c + r, 1e-12)
-            if abs((w + g) * dt - (c + r) * dt - ds) > self.rtol * scale * dt:
-                raise BalanceError(f"{self.name}: withdrawal + gain != consumption + return + storage change "
-                                   f"at t={t0} ({w}+{g} vs {c}+{r}, ds={ds})")
+            q = self._role("inflow")
+            scale = max(w + q + g, c + r, 1e-12)
+            if abs((w + q + g) * dt - (c + r) * dt - ds) > self.rtol * scale * dt:
+                raise BalanceError(f"{self.name}: withdrawal + inflow + gain != consumption + return + storage change "
+                                   f"at t={t0} ({w}+{q}+{g} vs {c}+{r}, ds={ds})")
             out.withdrawal += w * dt
+            out.inflow += q * dt
             out.gain += g * dt
             out.consumption += c * dt
             out.returned += r * dt
             out.storage_change += ds
+            if self.parts:
+                total = 0.0
+                for d in self.parts:
+                    x = self._role(f"{d}_return")
+                    if x < -self.rtol * scale or x > r + self.rtol * scale:
+                        raise BalanceError(f"{self.name}: {d} return {x} outside 0 to the return {r} at t={t0}")
+                    out.parts[d] = out.parts.get(d, 0.0) + x * dt
+                    total += x
+                if total > r + self.rtol * scale:
+                    raise BalanceError(f"{self.name}: its returns by destination ({total}) above the return {r} at "
+                                       f"t={t0}")
             for name, v in self.constituents.items():
                 out.constituents[name] = out.constituents.get(name, 0.0) + self._get(v) * self._factor["c:" + name] * dt
+            for d, cs in self.part_constituents.items():
+                got = out.part_constituents.setdefault(d, {})
+                for name, v in cs.items():
+                    got[name] = got.get(name, 0.0) + self._get(v) * self._factor[f"p:{d}:{name}"] * dt
             if "temperature" in self.var:
                 heat += r * dt * self._role("temperature")
             if "power" in self.var:
                 energy += self._role("power") * dt / 3600.0
+            for name, (v, f) in self._arrays.items():
+                a = self._get_array(v) * (f * dt)
+                out.arrays[name] = out.arrays[name] + a if name in out.arrays else a
             if self._hourly or self._integrals or self._intake_temperature:
                 self._track_step(out, day, t0 * self.seconds, dt, r)
             for name, (v, how) in self.report.items():

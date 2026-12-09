@@ -168,7 +168,7 @@ def test_reuse_takes_another_plants_effluent_before_its_outfall():
 
 
 @pytest.mark.parametrize("bad", [dict(sources=[Source("well:a", 0.5)]), dict(losses=1.0), dict(sewered=1.2),
-                                 dict(sources=[Source("utility:other", 1.0)]),
+                                 dict(sources=[Source("utility:city", 1.0)]),
                                  dict(sources=[Source("well:a", 0.5), Source("well:b", None, 1)]),
                                  dict(sources=[Source("effluent:city", 1.0)]),
                                  dict(leaks=0.5)])

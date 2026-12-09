@@ -255,11 +255,35 @@ knows what kind of user it is.
 | constituents | `water_user_return_water_<name>__mass_flux` | kg s-1 | no: one per constituent, in the return |
 | power | `water_user__electric_power` | MW | no: facility electricity, for the power side of a trade-off |
 | limit (input) | `water_user_water__withdrawal_volume_flux_limit` | m3 s-1 | no: a cap a feedback rule sets; infinity means none |
+| returns by destination | `water_user_water__<dest>_return_volume_flux`, `<dest>` one of `sewer`, `stream`, `ground`, `land` | m3 s-1 | no: the part of the return going there (a pond's or lagoon's seepage to the ground, a food plant's sewer), sent to the user's `<dest>_return` route; each part, and their sum, between 0 and the return |
+| part constituents | `water_user_<dest>_return_water_<name>__mass_flux` | kg s-1 | with a routed part and constituents: the part of each in it |
+| inflow | `water_user_water__inflow_volume_flux` | m3 s-1 | for a user a water system's outfall feeds: what it received from the plant, apart from any withdrawal (a lagoon withdraws nothing) |
+| inflow (input) | `water_user_inflow_water__volume_flux` | m3 s-1 | the plant's outflow, set by Basin Ledger (`variables.inflow_input` maps another name) |
+| inflow concentration (input) | `water_user_inflow_water_<name>__mass_concentration` | kg m-3 | with transport: the plant's effluent's |
+
+**Reference ET for a user** (design 0028, B0; Dec 6, 2026). Lawns, turf and herds work from reference ET. A user's
+`forcing` may name a daily CSV of it, `reference_et = "weather/eto.csv"` (a `date` column, then a column per station,
+cell or place, mm a day: a study's pack's gridMET ETo, the ASCE grass reference), or `{file, column}`; the column is
+the user's station, catchment or place by default. It goes with any weather source, or alone. Basin Ledger sets it on
+`atmosphere_bottom_air__reference_evapotranspiration_volume_flux` (m s-1, design 0028's name [A: name]) as the day's
+mean rate all day [A], and, set, it wins over a component's own estimate from the other weather. Refused: a component
+that takes none, a constant input giving it too, a run day missing from the file, and `[weather.change]` to
+temperature, solar radiation, humidity or wind (the file's ET wouldn't follow the scenario's weather; a change to
+precipitation alone is accepted). SWAT+'s own PET isn't passed: SWAT+ computes it in its day, after the users'.
+
+**A daily component's weather** (design 0028, B0; Dec 6, 2026: a town's supply system steps a day). A component whose
+time step is a day takes each weather input as the day's mean (24 hours, each at its start) instead of the value at
+its step's start, 00:00, which on a SWAT+ station's hourly cosine is near the day's minimum. The mean temperature is
+then the station's mean of its maximum and minimum; where the component takes them, it also gets the day's maximum
+and minimum, `atmosphere_bottom_air__max_of_temperature` and `__min_of_temperature` (degC: a station's own; an hourly
+place's or catchment's extremes). Humidity, precipitation, solar radiation and wind are the day's means; reference
+ET, when set, is the file's day. An hourly component is as before.
 
 Units are converted on reading (`units.py`): m3 d-1, L s-1, kW and kg d-1 are accepted, and anything else is
 refused. Names follow the [CSDMS Standard Names](https://csdms.colorado.edu/wiki/CSDMS_Standard_Names) pattern.
 
-**The user's balance.** Every step, withdrawal + gain = consumption + return + change in storage. The interface checks
+**The user's balance.** Every step, withdrawal + inflow + gain = consumption + return + change in storage (inflow
+only for a user a plant's outfall feeds). The interface checks
 it on each step, to a relative 1e-9, and refuses a component that doesn't close. `CoolingWaterBmi` closes with its
 condensate mapped as a gain.
 
@@ -317,10 +341,48 @@ A component with a daily or other step works the same way. The driver only asks 
     route's request splits by weight into a WEL entry per cell, and its delivered is their sum. This serves a
     town's septic water and leaks across its service area, and domestic wells grouped by HUC-12. With transport
     (0.17.0) a well over several cells takes each cell's concentration by what it gave;
+  - Set at once (design 0028, B12; Dec 6, 2026): each day the router reads a WEL package's nodes once, writes its
+    `Q` once with every well's and ground return's rate, and reads its simulated flows once, so a day costs the
+    entries, not their square. Writing the whole array for each entry ran tens of thousands of home-well cells at
+    minutes a day. The rates are the same, and the runs unchanged to the bit;
 - `outfall:<name>`: a return entered in the ledger only;
 - `utility:<name>`: the utility chain.
 
-Each route gets `requested` and `delivered` accounts in the ledger, paired every day.
+**Returns by destination** (design 0028, B1). A user may send the parts of its return its component reports by
+destination to their own routes: `sewer_return` (a `utility:` route), `stream_return` (a `swat:point_source:` or an
+`outfall:`), `ground_return` (a `ground:` route) and `land_return` (a `land:` route), each apart from `return` and
+from the others. The rest goes to `return`; a part its component reports with no route stays in the rest. A part its
+component doesn't report is refused, and so is a part without its share of each constituent the return reports (its
+mass couldn't be split). Each route gets `user:<n>:return_to:<route>` and `user:<n>:<sp>:kg_to:<route>`, and
+`return` (or, held, `return_sent`) = the sum of the `return_to`. Where the user's return is held overnight (a user on
+an intake, a water system or a site's storage, or putting water on the land), its parts are held with it at the share
+delivered and leave the next day together; a user on a system returning to its sewer is held whole once it has a
+part, since the parts leave before the system's share is known. Held water's heat goes to each part by its volume
+[A]. A land part is held as a return to the land is, and carries what its component reports in it, or its water at
+the `[[land]]` entry's or its source's concentration [A]; a user has one land route. `[salt]` reads a point source's
+part (`kg_to`), so a user returning there and to the ground is no longer refused. Each route gets `requested` and
+`delivered` accounts in the ledger, paired every day.
+
+**Wells as arrays** (design 0028, B7). A user whose component holds its wells as arrays, one value a well on a grid
+of points (waterledger-models' `HomeWellsBmi`, a group of homes each on its own well), reports each well's
+withdrawal (`water_user_well_water__withdrawal_volume_flux`) and, for its homes' septic,
+`water_user_well_water__ground_return_volume_flux`. Its `points` CSV gives each well's cell, one of its withdrawal's
+`[[wells]]` cells, and its home's septic cell, one of its ground route's cells (its `return` or `ground_return`),
+in the component's order or by the component's `well_ids()` (an `id` column). Each day Basin Ledger:
+- sets `water_user_well_water__head` to each well's cell's head at the day's start (MODFLOW 6's latest), read once
+  a day for all of them, and, with transport, `water_user_intake_water_<sp>__mass_concentration` to each well's
+  cell's concentration, as arrays;
+- sums each well's withdrawal and each home's septic onto its own cell's WEL entry (`Router.request_split`), so the
+  package is set once a day (B12), not split by the route's weights; the arrays must sum to the user's withdrawal
+  and to its water on the ground route, or the day is refused;
+- books its intake's mass as each well's water at its own cell's concentration, and the counts it reports
+  (`water_user_wells__short_count`, `__dry_count`, `__over_standard_count`) as `user:<n>:wells:<count>`, the day's
+  mean.
+A septic route's water all takes the route's concentration, so the mass splits with the water. Where the user's
+return is held overnight (outdoor water onto the land), each home's septic is held at the share delivered and set
+on its cell the next day. A restart carries the component by its own state (`get_state`, `set_state`), since its
+wells' past heads aren't kept; a component without them is refused. A replay running one again is refused.
+Asked Dec 6 for the Rappahannock study's homes.
 
 **The utility chain** (`chain.py`, built in its first form) is accounting, not a model:
 
@@ -360,6 +422,54 @@ share, the rest consumed).
   priorities don't mix within a system. Production asked = demand / (1 - losses). A source can be any withdrawal
   route (`swat:place_of_use:`, `well:`, `offsite:`, an import), or `effluent:<system>`, another system's treated
   plant outflow, taken before it reaches its outfall (reuse: a data center supplied from a town's plant).
+- **A system's demand from a component** (design 0028, B3; Andrew's decision 3, Dec 6, 2026: split by job). With
+  `component = "package.module:Class"` (and `config`, `forcing`, `inputs` and `variables`, as a user's), the town's
+  own demand, losses and returns come from a BMI component stepped through each day before the systems plan; the
+  chain keeps its sources and their split, the users on its tap, sales, reuse, the overnight hold, the shortfall and
+  the routes. The chain never models demand, and the component never chooses a route. `customers`, `demand`,
+  `sewered`, `losses`, `leaks` and `septic_effluent` are the component's job, and refused beside it. The chain reads
+  the component's production (`withdrawal`), its classes (`water_user_<class>_water__volume_flux`, class indoor,
+  outdoor, pool or commercial), its losses (`water_user_loss_water__volume_flux`), its returns by destination
+  (`water_user_water__<dest>_return_volume_flux`: `sewer` to the plant, `ground` to `ground_to`, a `ground:` route for
+  septic water and leaks, `land` to `land_to`, a `land:` route for lawns), its consumption, and what it reports
+  beside (each class's unmet demand, in delivered water, as `component:unmet_delivered:<class>`, and its total unmet demand, in production, as `component:unmet_production`: booked as given and never added together; `water_user_water__day_over_mean_ratio`). Under
+  `utility:<name>:component:`: its `withdrawal` and `loss` asked, and at the day's share delivered its `delivered` =
+  `sewer` + `ground` + `land` + `consumed` + `storage_less_gain`; its classes are the system's `demand:<class>` and
+  `delivered:<class>`, and its losses delivered (`loss_met`) join the system's `losses` beside the users' share.
+  The users on its tap are asked at its loss share of the day [A]. Its ground and land returns leave the next day.
+  A return to a destination with no route, a return elsewhere, and classes and losses that aren't its production
+  are refused on the day. A restriction rule's `cut = {outdoor = ...}` reaches it as
+  `water_user_outdoor_water__restriction_fraction` (another class is refused). **A campus inside its city's record**:
+  `customers_in_record = true` (every user on its tap) or a list of users sets
+  `water_user_customer_water__withdrawal_volume_flux` and `__return_volume_flux` on the component each day, their
+  sums over those users, and books its `from_indoor` and `uncovered` (`water_user_customer_water__<>_volume_flux`
+  [A]); the component's production plus their withdrawal is then its record. A restart fast-forwards it with the
+  saved ledger's inputs. Not built: its mass with transport (refused), replays (refused), and a component's
+  constrained mode's totals from a run of its own (B20: until then the study writes them into its config).
+  `basinledger.testing:SyntheticTown` stands in for waterledger-models' SupplySystemBmi with its names.
+- **Wholesale** (design 0028, B16; asked Dec 6, 2026, for the Little River study). A source may be another
+  system's tap, `utility:<seller>`, by share or in priority like any other. The buyer's day asks the seller for its part of production; the sale joins the seller's demand beside its
+  classes and users (`utility:<seller>:sales`, `:sale:<buyer>`), so the seller produces it from its own sources with
+  its own losses [A] (a master meter at the seller's tap). What the seller delivered of it, at the seller's share, is
+  what the buyer's source delivered, and a short seller makes a short buyer. Booked at both ends and paired:
+  `utility:<seller>:sale:<buyer>` = `utility:<buyer>:source:utility:<seller>:requested`, and the same for delivered.
+  Buyers plan their day before their sellers and sellers settle before their buyers, whatever the config's order
+  (`chain.ordered`); a system buying from itself, or a cycle of sales, is refused. With transport the sale carries the
+  seller's mixed water of the day (`utility:<seller>:<sp>:sale:<buyer>:kg` = the buyer's source's kg). Before this, a
+  study took sales off the seller's record and bought from `offsite:`, which left the seller's wells under-pumping
+  by its sales.
+- **A sewer split across plants** (design 0028, B17; asked Dec 6, 2026, for the Little River study).
+  `outfalls = [{route, share, effluent, temperature}, ...]` in place of `outfall`: each share a constant or 12
+  monthly values summing to 1, or dated in `outfall_shares = "file.csv"` (date, a column per outfall's route, each row
+  summing to 1 and held to the next date). Yesterday's sewer leaves through each plant at the day's share, each at
+  its own effluent (its `effluent` over the system's, by species) and its own temperature (stated per outfall, only
+  for a SWAT+ point source). Reuse takes from every plant in proportion to its outflow, at its own concentration
+  [A], so the reusing system gets the plants' water mixed by their outflow. Booked under `utility:<name>:`:
+  `plant:<route>:outflow` = `outfall:<route>` + `plant:<route>:reuse` for each plant, and the system's
+  `plant_outflow`, `outfall` and `reuse` are their sums (with transport, `<sp>:outfall:<route>:kg` sums to
+  `<sp>:outfall:kg`). A point source's load and the salt take each plant's own. A user (`user:<name>`) can't be one
+  of several outfalls. Several systems into one plant already sum on the plant's route; before this a shared
+  sewershed went to its largest plant, the totals right and each plant's share wrong.
 - **Shortfall.** What the sources delivered is known only after the models' day. So the system's day scales by
   production delivered / asked:
   - each class and user gets that share, and the rest is unmet;
@@ -371,7 +481,12 @@ share, the rest consumed).
   water and leaks are held overnight. So yesterday's sewer is today's plant outflow, less what other systems take
   from it as reuse, which is known at the day's start. The plant's inflow beyond the customers' sewered water
   (inflow and infiltration) stays out by default, since the models already carry it. `infiltration` (m3 s-1) still
-  adds it as water from outside where a study wants it.
+  adds it as water from outside where a study wants it: a constant, 12 monthly values, or a dated CSV (`date,m3_s`,
+  each row held to the next date) (design 0028, B18; asked Dec 6, 2026, for the Little River study, whose plants run
+  lower in summer than their towns' water use explains). It is a series the study states with its source [A], not a
+  constant fitted beside a flat indoor class: the two are collinear, and the fit gives the constant what is the
+  class's. It carries no mass [A]. The process version, groundwater into sewers from MODFLOW 6 drains (B5) and
+  rain-derived inflow from a sewershed model, is for later.
 - **Ledger** (`utility:<name>:`), every day, closing:
   - production asked and delivered by source, and the share;
   - each class's demand, delivered, sewered, septic and consumed;
@@ -383,6 +498,8 @@ share, the rest consumed).
   carries what is held.
 - **Constituents** (0.17.0): the sources' concentrations mixed by what each delivered, each class's returns at a
   stated concentration or the mixed water's (Mass through the human-system routes).
+- **Into a water user** (Dec 5, 2026): `outfall = "user:<name>"` hands the plant's outflow to a water user's
+  component, a lagoon that holds it for months, in place of a stream (A plant's outfall into a water user).
 - **Not built:** a short source made up by the next in priority the same day; a plant's own consumption.
 
 **Feedback rules** (`rules.py`) run at the pause before each day, on yesterday's state:
@@ -907,7 +1024,12 @@ as it always does. Basin Ledger's side:
   the first day it can (`run_case(..., change=...)` editing `cfg.weather`). A case with the warm-up's weather matches
   the unbroken run bit for bit.
 - **Water users** on a SWAT+ station's weather (`forcing = {source = "swatplus"}`) read the series where it replaced
-  the files, so the campus and SWAT+ see the same days.
+  the files, so the campus and SWAT+ see the same days. Beside temperature and humidity, a user whose component takes
+  them gets the station's precipitation (mm s-1), solar radiation (W m-2) and wind (m s-1), each the day's mean rate
+  all day (Dec 5, 2026, for the lagoon towns and the ponds, whose water and energy balances lean on rain, sun and
+  wind) [A]. SWAT+'s wind is at its own measurement height, so a pond's `wind_height_m` should say so. A `[forcing]`
+  place gives a user its precipitation too. Surface pressure isn't passed: CoolingWaterBmi takes it, and a pressure
+  from a station's elevation would change every existing data center's run.
 - **Gridded data to gages** (`from_grid`): each gage takes its nearest cell, or the area-weighted mean of the cells
   nearest the HRUs whose station reads it (`hru_points`, from `hru.con` and `weather-sta.cli`). Fetching ERA5, AORC
   or a climate model's output belongs in a study; Basin Ledger takes the daily grid.
@@ -4450,6 +4572,122 @@ On the models, Osu_1hru's one channel cha01 as one kettle over two cells and hal
 swatplus-bmi's side has its own tests (`tests/test_outflow_taken.py` there): shares 0, 0.5 and 1 against a run with
 nothing set, 0 every day stock to the byte, the loss after the share, nutrients and salt with the share and apart from
 the exchange, one day only, saved and loaded, refusals, and the bounds-checked build.
+
+## A plant's outfall into a water user: lagoon towns (asked Dec 5, 2026, for the Dowagiac study; built, not released)
+
+### Why
+
+Three of the Dowagiac domain's towns (Decatur, Marcellus, Eau Claire) treat their sewage in wastewater stabilization
+lagoons: ponds that hold a town's sewer for months, lose some to evaporation and some through their beds, and
+discharge in their permit's windows, spring and fall. A `[[utilities]]` system's outfall put its plant's outflow in the
+stream the next day, so a lagoon town's wastewater reached the stream in summer, when the real lagoon holds it, and
+none of its seepage reached the water table. Andrew's rule holds: the lagoon's physics is a waterledger-models BMI
+component (session `lagoon-model`); Basin Ledger keeps the routes, the step order, the ledger and its checks.
+
+### The setting
+
+```toml
+[[utilities]]
+name = "decatur"
+sources = [{route = "well:decatur_pw1", share = 0.5}, {route = "well:decatur_pw2", share = 0.5}]
+losses = 0.12
+customers = [{name = "town", demand = "decatur_demand.csv", sewered = 0.85, consumed = 0.15}]
+outfall = "user:decatur_lagoon"          # the plant's outflow into the lagoon, not a stream
+
+[[users]]
+name = "decatur_lagoon"
+component = "waterledger_models.ponds:WastewaterLagoonBmi"
+config = "users/decatur_lagoon.yaml"
+return = "swat:point_source:decatur_lagoon"   # its discharge
+ground_return = "ground:decatur_lagoon"       # its seepage, to the water table under it
+                                              # no withdrawal: the plant's outfall feeds it
+```
+
+- **The user.** It states no `withdrawal`: the system whose `outfall` names it feeds it, and its withdrawal reads
+  `plant:<system>` (`config.fed_users`, checked at load and again at a run's start, after scenarios). One system per
+  user; a user that states a withdrawal, has phases, or returns to a sewer is refused, and so is a user with no
+  withdrawal that no outfall feeds.
+- **Its component** (waterledger-models' `WastewaterLagoonBmi`; names agreed with session `lagoon-model`, Dec 5)
+  takes `water_user_inflow_water__volume_flux` (or maps one, `variables.inflow_input`) and reports what it received,
+  `water_user_water__inflow_volume_flux` (role `inflow`), apart from its withdrawal (0: it draws on no source). As
+  any user it reports gain (rain on it), consumption (evaporation), return (discharge and seepage together) and
+  storage; and, for the second return, `water_user_water__ground_return_volume_flux` (the seepage), between 0 and
+  the return every step. Its balance: inflow + withdrawal + gain = consumption + return + change in storage.
+- **Two returns.** `ground_return` is a `ground:` route apart from `return`. The return route gets the return less the
+  ground return; the ground route the ground return. Any user can have one, a mill's tailings pond or a cooling pond
+  (waterledger-models' ponds already report both), and, with returns by destination (B1), a user whose return is
+  held overnight.
+
+### How it works
+
+1. At the day's start the system releases yesterday's sewer as today's plant outflow, less reuse (unchanged). To a
+   user, it is booked as the user's inflow (`user:<name>:inflow`) and not put on any model's route.
+2. The user is then stepped through the day with that inflow as its rate (the day's volume / 86,400 s, all day), after
+   every system's release and its mass, and before SWAT+'s day. Its discharge goes to its point source and its
+   seepage to its `ground:` entry the same day, as any user's return does.
+3. Its evaporation is its consumption; what it holds is its storage, carried by the component.
+
+So a lagoon town's sewer is held overnight at the plant (as every outfall's is) and then for as long as the lagoon
+holds it. In a run without users (a warm-up's, `users = False`) the systems still run and the plant's outflow is
+booked as the user's inflow only, leaving the basin as an `outfall:` does. Restarts: the inflow is read from the ledger by day, so a restart's fast-forward feeds the lagoon what the
+warm-up did and it reaches the same state (to the byte, `tests/test_lagoon.py`).
+
+### The ledger
+
+- `utility:<s>:outfall` = `user:<n>:inflow` (what the plant sent) = `user:<n>:inflow_taken` (what the component
+  reports it received), every day;
+- the user's own pair: withdrawal = consumption + return + `storage_less_gain_inflow` (storage change less gain less
+  inflow taken). A user no plant feeds whose component reports an inflow must report none
+  (`user:<n>:inflow_taken` held at zero);
+- with a ground return: `user:<n>:return` = `user:<n>:return_to:<return route>` + `user:<n>:return_to:<ground route>`,
+  and each route's requested = delivered;
+- the whole-basin balance takes the discharge in `returns_to_streams` and the seepage in `returns_to_ground` (the
+  routes' deliveries); the lagoon's evaporation and storage are the user's, outside the models' budgets.
+
+### Mass
+
+With transport, the plant's mass passes through. The user takes in the plant's effluent concentration
+(`water_user_inflow_water_<sp>__mass_concentration`, set from the plant's outflow each day and read by day on a
+restart), and `utility:<s>:<sp>:outfall:kg` = `user:<n>:intake:<sp>:kg` (its inflow taken times that
+concentration) every day. What its returns carry; what the lagoon transforms or stores stays the component's is what the
+component reports: the return's mass (`water_user_return_water_<sp>__mass_flux`), the ground return's part of it
+(`water_user_ground_return_water_<sp>__mass_flux`) to the aquifer, and the rest to SWAT+'s point source load. A
+component that takes no intake concentration or reports no return mass for a carried species is refused (the plant's
+mass would stop at it), and so is a ground return without its part of each reported constituent.
+
+### Not built (refused)
+
+- (built with B1: `[salt]` with a user returning to a point source and the ground, which reads the point source's
+  part; a replay of a run with a user a plant feeds, which with transport runs it again on the replay's effluent
+  after the plants release, its water checked against the record's, and with returns by destination, from their
+  lines. Still refused in a replay: a user run again, on the aquifer's or a system's water, with parts held
+  overnight)
+- one lagoon fed by several systems' plants; a stated plant `temperature` (the lagoon's discharge leaves at the
+  component's temperature, or the user's `return_temperature`);
+- the lagoon's longwave and surface pressure from the run. Its weather is the SWAT+ station's (`forcing = {source =
+  "swatplus", station = ...}`): temperature, humidity, precipitation, solar radiation and wind (Forcing: AORC). What
+  SWAT+ generates (`sim`) isn't passed, and WastewaterLagoonBmi then falls back: shortwave from FAO-56's
+  extraterrestrial radiation (its config needs the lagoon's `latitude`), wind 3 m/s, and no rain, which overstates
+  the lagoon's net loss by the rain on its cells (some 0.9 m a year in southwest Michigan). Longwave comes from
+  Brutsaert's clear sky with a cloud factor, pressure is sea level's [A].
+
+### Tests (`tests/test_lagoon.py`, 15)
+
+Without models: the example's lagoon read as fed by its plant, and `fed_users`' refusals; a ground return that isn't
+a `ground:` route apart from the return; the stub lagoon (`basinledger.testing:StubLagoon`, until waterledger-models'
+lagoon lands) through the user interface, its ground return within its return and its mass closing; a ground return
+above the return refused.
+
+On the models, the lagoon town (`examples/synthetic/lagoon_town.toml`, Osu_1hru over the small aquifer, 400 days):
+the plant's outflow is the lagoon's inflow and all of it is taken in; the discharge reaches the point source only in
+the permit's months and the seepage the aquifer every day, each as its model took it; the lagoon's balance; a restart
+in April matches the unbroken run to the byte. On the nitrate example with the same town: the plant's nitrate and
+phosphorus are the lagoon's intake, the discharge's and seepage's reported mass reach SWAT+'s point source and the
+aquifer, and the lagoon keeps the rest. The start-up's refusals: a component with no inflow, a ground return the
+component doesn't report, and a lagoon that can't carry the plant's mass. And with waterledger-models'
+WastewaterLagoonBmi in place of the stub (skipped until the installed package has it; run Dec 5 against its branch
+`wastewater-lagoon`, c1b5ea7): all the plant sends taken in, nothing withdrawn, the station's rain gained, and its
+discharge and seepage delivered.
 
 ## Extending an existing MODFLOW 6 model (decided Nov 14, 2026; first step built)
 
