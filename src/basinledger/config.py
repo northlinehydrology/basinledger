@@ -144,6 +144,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   unmet demand SWAT+'s HRUs left, max(0, PET - ET). Needs SWAT+, MODFLOW 6
                                         #   and [recharge] source = "hru"; with [groundwater_to_soil] too. One model;
                                         #   not with transport, salt or a replay record (yet)
+    # leaf_on = [0, 0, 0, 0.5, 1, 1, 1, 1, 1, 1, 0.5, 0]  # optional: twelve monthly factors, 0 to 1, January
+                                        #   first, on the day's rate (a dormant HRU's unmet demand isn't the trees');
+                                        #   unset, 1 every month
 
     [kettles]                           # optional: closed depressions whose inflow recharges MODFLOW 6 under them
     depressions = "kettles.csv"         #   (coupling/kettles.py): channel (the SWAT+ channel a depression's
@@ -965,7 +968,7 @@ class ExampleConfig:
     replay_mantissa_bits: int | None = None  # float32's mantissa rounded to these bits (replay.Precision)
     replay_specific_discharge: bool = True  # recorded, for dispersion
     budget_areas: list = field(default_factory=list)  # [budget] areas: files of areas, a budget for each (budget.py)
-    riparian_et: dict | None = None  # [riparian_et]: cells (a path), width_m, extinction_depth, package (riparian.py)
+    riparian_et: dict | None = None  # [riparian_et]: cells (a path), width_m, extinction_depth, package, leaf_on (riparian.py)
     kettles: dict | None = None  # [kettles]: depressions, map (paths), share by class (coupling/kettles.py)
     grid: dict | None = None  # [grid]: network, basin_buses, without_water (grid.py)
     # [checks]: SWAT+'s channels' own books (channels.py): "stop" (default), "warn" or "off", and their tolerance
@@ -1565,7 +1568,7 @@ def _riparian(path: Path, base: Path, c: dict) -> dict | None:
         return None
     r = c["riparian_et"]
     where = f"{path}: [riparian_et]"
-    known = {"cells", "width_m", "extinction_depth", "package"}
+    known = {"cells", "width_m", "extinction_depth", "package", "leaf_on"}
     if set(r) - known:
         raise ValueError(f"{where} unknown settings {sorted(set(r) - known)} (it takes {sorted(known)})")
     missing = [k for k in ("cells", "width_m", "extinction_depth") if k not in r]
@@ -1579,6 +1582,11 @@ def _riparian(path: Path, base: Path, c: dict) -> dict | None:
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not (v >= 0 if low is not None else v > 0):
             raise ValueError(f"{where} {k} is a number of metres, {'0 or more' if low is not None else 'above 0'}; "
                              f"got {v!r}")
+    leaf_on = r.get("leaf_on")
+    if leaf_on is not None and (not isinstance(leaf_on, list) or len(leaf_on) != 12 or not all(
+            not isinstance(v, bool) and isinstance(v, (int, float)) and 0 <= v <= 1 for v in leaf_on)):
+        raise ValueError(f"{where} leaf_on is twelve monthly factors, January first, each 0 to 1 (the share of the "
+                         "unmet demand the strip takes that month)")
     package = r.get("package", "riparian")
     if not isinstance(package, str) or not package or len(package) > 16 or " " in package:
         raise ValueError(f"{where} package is a MODFLOW 6 package name (1 to 16 characters, no spaces)")
@@ -1592,4 +1600,5 @@ def _riparian(path: Path, base: Path, c: dict) -> dict | None:
         raise ValueError(f"{where} is not built with {', '.join('[' + k + ']' for k in with_)} yet: EVT takes the "
                          "water and leaves its mass, which the transport side doesn't carry")
     return {"cells": _path(base, r["cells"]), "width_m": float(r["width_m"]),
-            "extinction_depth": float(r["extinction_depth"]), "package": package.lower()}
+            "extinction_depth": float(r["extinction_depth"]), "package": package.lower(),
+            "leaf_on": None if leaf_on is None else [float(v) for v in leaf_on]}

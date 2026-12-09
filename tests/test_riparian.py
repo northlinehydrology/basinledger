@@ -144,6 +144,35 @@ def test_share_0_sets_no_et():
     np.testing.assert_array_equal(mf.set_to["RATE"], [0.0, 0.0])
 
 
+def test_leaf_on_scales_the_days_rate_by_its_month():
+    link, mf = stand_in_link()
+    full = link.before_solve()
+    link.leaf_on = np.array([0.0] * 3 + [0.5] + [1.0] * 6 + [0.5, 0.0])
+    assert link.before_solve(1) == 0.0
+    np.testing.assert_array_equal(mf.set_to["RATE"], [0.0, 0.0])
+    assert link.before_solve(4) == pytest.approx(0.5 * full)
+    assert link.before_solve(7) == pytest.approx(full)
+    with pytest.raises(ValueError, match="needs the day's month"):
+        link.before_solve()
+
+
+def test_leaf_on_must_be_twelve_factors_0_to_1():
+    m = AreaMap(["a"], np.array([0]), np.array([0]), np.array([40_000.0]))
+    cells = RP.Cells([(0, 0, 0)], np.array([100.0]), np.array([200.0]))
+    for bad in ([1.0] * 11, [1.2] + [1.0] * 11, [-0.1] + [1.0] * 11):
+        with pytest.raises(ValueError, match="twelve monthly factors"):
+            RP.RiparianET(StandInSwat(["a"], [1.0], [0.0]), m, cells, 30.0, 3.0, "riparian", bad)
+
+
+def test_the_config_takes_leaf_on(tmp_path):
+    from basinledger import config as C
+    r = C.load(write(tmp_path / "t.toml", config_text(more="leaf_on = [0, 0, 0, 0.5, 1, 1, 1, 1, 1, 1, 0.5, 0]")))
+    assert r.riparian_et["leaf_on"] == [0, 0, 0, 0.5, 1, 1, 1, 1, 1, 1, 0.5, 0]
+    for bad in ("leaf_on = [1, 1]", "leaf_on = [2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]", 'leaf_on = "summer"'):
+        with pytest.raises(ValueError, match="twelve monthly factors"):
+            C.load(write(tmp_path / "u.toml", config_text(more=bad)))
+
+
 def test_the_link_refuses_a_package_off_the_cells_file():
     m = AreaMap(["a"], np.array([0]), np.array([0]), np.array([4e4]))
     cells = RP.Cells([(0, 0, 0), (0, 0, 2)], np.array([1.0, 1.0]), np.array([1.0, 1.0]))
@@ -277,7 +306,8 @@ def config_text(extra="", more="", width="30", depth="3.0"):
 def test_the_config_takes_riparian_et(tmp_path):
     from basinledger import config as C
     r = C.load(write(tmp_path / "t.toml", config_text(more='package = "Rip"'))).riparian_et
-    assert r == {"cells": tmp_path / "riparian.csv", "width_m": 30.0, "extinction_depth": 3.0, "package": "rip"}
+    assert r == {"cells": tmp_path / "riparian.csv", "width_m": 30.0, "extinction_depth": 3.0, "package": "rip",
+                 "leaf_on": None}
     assert C.load(write(tmp_path / "u.toml", config_text())).riparian_et["package"] == "riparian"
 
 

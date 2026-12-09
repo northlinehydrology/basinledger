@@ -8,6 +8,11 @@ cell times the cell's unmet ET demand: the mean over the cell's HRU pieces, by t
 SWAT+'s day just run. MODFLOW 6 multiplies the rate by the cell's area, so the strip never takes more than its own
 area times that demand.
 
+``leaf_on`` (optional, added Dec 7, 2026): twelve monthly factors, 0 to 1, that the day's rate is multiplied by. A
+dormant HRU leaves most of PET unmet because its plants aren't growing, not because it is short of water, so the
+unmet demand alone is largest in winter; the factors keep the strip's take to the months its trees are in leaf.
+Without it every month's factor is 1, as before.
+
 The pieces:
 
 - ``read_cells``: the cells file (the cell in the grid's form, ``surface_m``, ``length_m``);
@@ -143,9 +148,16 @@ class RiparianET:
     the package has its entries (after the first ``prepare_day``). Each day ``before_solve`` sets the rate from SWAT+'s
     day just run, and ``after_solve`` reads what EVT took."""
 
-    def __init__(self, sw, amap: AreaMap, cells: Cells, width: float, depth: float, package: str = PACKAGE):
+    def __init__(self, sw, amap: AreaMap, cells: Cells, width: float, depth: float, package: str = PACKAGE,
+                 leaf_on=None):
         """``amap``: each HRU's ground in each cell (the recharge map by HRU, as read). ``width``: the strip's width
-        on each side of the stream (m); ``depth``: the extinction depth (m)."""
+        on each side of the stream (m); ``depth``: the extinction depth (m); ``leaf_on``: twelve monthly factors, 0
+        to 1, on the day's rate (None: 1 every month)."""
+        if leaf_on is not None:
+            leaf_on = np.asarray(leaf_on, float)
+            if leaf_on.shape != (12,) or not np.all((leaf_on >= 0) & (leaf_on <= 1)):
+                raise ValueError("[riparian_et] leaf_on is twelve monthly factors, each 0 to 1")
+        self.leaf_on = leaf_on
         missing = [v for v in (PET, ET) if not sw.has(v)]
         if missing:
             raise ValueError(f"[riparian_et] needs swatplus-bmi's {', '.join(missing)}")
@@ -204,11 +216,20 @@ class RiparianET:
         et = self.sw.get(ET).astype(float) * DAY
         return np.clip(pet - et, 0.0, None)[self.hru]
 
-    def before_solve(self) -> float:
+    def leaf_factor(self, month: int | None) -> float:
+        """The day's ``leaf_on`` factor (1 without ``leaf_on``); ``month`` 1 to 12 is needed with it."""
+        if self.leaf_on is None:
+            return 1.0
+        if month is None or not 1 <= int(month) <= 12:
+            raise ValueError("[riparian_et] leaf_on needs the day's month (1 to 12)")
+        return float(self.leaf_on[int(month) - 1])
+
+    def before_solve(self, month: int | None = None) -> float:
         """Set the day's rate, after ``prepare_day`` and before the solve: the strip's share times each cell's unmet
-        demand. The surface and the extinction depth are set with it, in the model's units, whatever a period of the
-        file read. Returns the most EVT may take today, m3."""
-        rate = self.share * cell_demand(self.map, self.hru_demand(), self.nodes, self.n_cells)  # m d-1 of the cell
+        demand, times the month's ``leaf_on`` factor. The surface and the extinction depth are set with it, in the
+        model's units, whatever a period of the file read. Returns the most EVT may take today, m3."""
+        rate = (self.share * cell_demand(self.map, self.hru_demand(), self.nodes, self.n_cells)
+                * self.leaf_factor(month))  # m d-1 of the cell
         self.mf6.set_entries("SURFACE", self.package, self.cells.surface)
         self.mf6.set_entries("DEPTH", self.package, np.full(len(self.nodes), self.depth))
         self.mf6.set_entries("RATE", self.package, rate)
@@ -227,4 +248,5 @@ class RiparianET:
     def summary(self) -> dict:
         """The setting and the strip, for ``summary.json`` (the driver adds the run's totals from the ledger)."""
         return {"cells": len(self.cells), "package": self.package, "width_m": self.width,
-                "extinction_depth_m": self.depth, "strip_area_m2": getattr(self, "strip_area", float("nan"))}
+                "extinction_depth_m": self.depth, "strip_area_m2": getattr(self, "strip_area", float("nan")),
+                "leaf_on": None if self.leaf_on is None else [float(x) for x in self.leaf_on]}
