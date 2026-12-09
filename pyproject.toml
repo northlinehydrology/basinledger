@@ -37,7 +37,7 @@ nextgen = ["netCDF4>=1.6,<1.7.5"]
 # building a link from geometry: SFR reaches from channel lines (coupling/sfr.py, through flopy's GridIntersect)
 gis = ["shapely>=2", "pyproj>=3.6"]
 # a nested SWMM site (coupling/swmm.py): EPA SWMM 5 through epaswmm-bmi
-swmm = ["epaswmm-bmi>=0.3"]
+swmm = ["epaswmm-bmi>=0.4"]
 # the grid slot ([grid]): a PyPSA network dispatched in rolling windows through pypsa-bmi (grid.py); 0.1.2 for its
 # get_state and set_state, which restarts use
 grid = ["pypsa-bmi>=0.1.2"]
@@ -53,7 +53,7 @@ DOI = "https://doi.org/10.5281/zenodo.23967791"
 basinledger = "basinledger.__main__:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "netCDF4>=1.6,<1.7.5", "waterledger-models>=3.11", "pyyaml>=6", "epaswmm-bmi>=0.3",
+dev = ["pytest>=8", "netCDF4>=1.6,<1.7.5", "waterledger-models>=3.11", "pyyaml>=6", "epaswmm-bmi>=0.4",
        "bmi-tester>=0.5.10", "shapely>=2", "pyproj>=3.6", "pypsa-bmi>=0.1.2"]
 examples = ["marimo>=0.9", "matplotlib>=3.8"]
 # building an example's groundwater model from public data (examples/plaster-creek/groundwater)
