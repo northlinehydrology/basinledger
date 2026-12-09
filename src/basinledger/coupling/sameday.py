@@ -188,7 +188,7 @@ class SameDay:
                 p, self._p = self._p, None
                 try:
                     p.finalize()
-                except Exception:  # noqa: BLE001  (the probe ends mid-run; its exit code isn't the run's)
+                except Exception:  # noqa: BLE001, S110  (the probe ends mid-run; its exit code isn't the run's)
                     pass
                 if self._probe_dir is not None:
                     shutil.rmtree(self._probe_dir, ignore_errors=True)

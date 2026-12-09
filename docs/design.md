@@ -3400,6 +3400,116 @@ Every day closed in both runs. The link's residual was 2.4 m3 over test J's two 
   closes the link and sets the stage it reports;
 - the refusals.
 
+## The exchange on its own day (asked Dec 9, 2026, from the Dowagiac study's coupled test M; built, not released)
+
+**Why.** MODFLOW 6 runs each day after SWAT+ and takes its stage from SWAT+'s day. So the stream-aquifer exchange it
+computes for day *t* reaches SWAT+'s channels on day *t+1*. On a storm day the stage is high and the streams lose to
+bank storage, but SWAT+ is handed that loss the next day, after the storm has passed. The gage then drops below its
+pre-storm flow the day after a storm. In the Dowagiac study's test M (WY2014-15, `[rivers] exchange_in_stage =
+"today"`, the 1-day recharge store):
+- the domain's exchange was -5.0 m3/s on Oct 2, 2014, against 16.2 the day before;
+- SWAT+ applied 0.9 m3/s of exchange on Oct 3;
+- Sumnerville (cha1222) ran 21.2, 5.5, 9.3 m3/s on Oct 2-4, against the gage's 13.3, 18.5, 18.0.
+
+The bank storage is physical and returns over the following days. Only its timing is the coupling's. "The stage with
+today's exchange" (above) set MODFLOW 6's stage as if the day's exchange were in the channel. The water still went
+across a day late.
+
+**The rule** (`coupling/sameday.py`, `SameDay`):
+
+    [exchange]
+    timing = "same_day"           # default "next_day": as before
+
+    [rivers]
+    stage = "surface_depth"
+    exchange_in_stage = "today"   # needed with "same_day"
+
+SWAT+'s day runs twice, in two processes that start from the same state:
+1. **The probe.** A fork of the run's SWAT+, made once at the run's first pause (swatplus-bmi's `branch`, run in
+   `swatplus_probe/`), runs day *t* first. It gets every input the run sets that day, in the same order. Its exchange
+   is the run's of the day before, so it is the model the next-day timing would have run. MODFLOW 6 takes its day from
+   the probe: the recharge, the water returned to the soil, the irrigation, and each channel's flow and depth. With
+   `exchange_in_stage = "today"` the exchange the probe carried is swapped for today's inside the solve, so the stage
+   is the channel's with the day's own exchange in it. The supply limit's water is the probe's flow without the
+   exchange it carried, less what the channel owes.
+2. **The run's SWAT+.** After MODFLOW 6's day, the run's SWAT+ runs day *t* with the same inputs and MODFLOW 6's
+   exchange for day *t*, less what each channel owes. Its day is the run's: the flows, the exchange applied, the
+   ledger. The probe gets that exchange the next day.
+
+Only the exchange differs between the two days. So everything SWAT+ computes on its land (HRUs, soil layers,
+aquifers, landscape units, weather) is the same to the bit in both, and MODFLOW 6 took the run's own recharge. That is
+checked every day. Every land value the driver read from the probe is read again from the run's SWAT+, and the run
+stops with `ProbeDiverged`, naming the variable, if one differs. That would mean something the channels carry reaches
+the land, such as SWAT+'s own irrigation from a channel. The water SWAT+ gave a place of use from a channel can differ
+(the channel carries another exchange), so the driver books the run's (`Router.read_swat(again=True)`).
+
+**Why this one.** The run's SWAT+ takes MODFLOW 6's exchange on the day MODFLOW 6 computed it, from that day's flow,
+which is what a river does. MODFLOW 6's stage is the depth with that exchange in it, so the two models agree on the
+day to the rating's accuracy. Stock SWAT+ can't stop inside its day, so the exchange can't go in before its routing
+any other way. The other candidates:
+- *Setting the channel's input on the same SWAT+ day* needs MODFLOW 6's exchange before SWAT+'s day. MODFLOW 6 needs
+  SWAT+'s day for its stage and recharge. Without a probe that is a forecast of the storm.
+- *Re-stepping the run's SWAT+ day after MODFLOW 6* is the same physics. But swatplus-bmi rewinds a day only by a
+  saved state or a branch, and both copy the run folder (500 MB at the end of test M) every day. The probe is forked
+  once, and kept in step by running it.
+- *Picard iteration within the day* needs the same rewind once per iteration. With today's exchange in the stage,
+  one pass already agrees to the rating's accuracy (the toy below).
+- *A split of the loss* (taking part of the storm-day loss from later days) moves water by rule rather than by
+  physics. It can't take a loss from the storm itself, so the storm peak stays too high.
+
+**Water.** The link closes every day. MODFLOW 6's exchange for the day is SWAT+'s applied that day, except a loss a
+channel couldn't supply (`exchange:<c>:owed`), which it gives the next day. Nothing else is in transit, so the
+link's report and check are the same (`in_transit_m3` is what is owed, negative). `exchange:<c>:due` is today's
+exchange less yesterday's debt.
+
+**Cost.** SWAT+'s day twice, one process after the other (one core), and its memory twice. One copy of the run folder
+at the start, the probe's own outputs while it runs, and the probe's folder removed when the run ends. A restart saves
+the probe's state beside the run's (`surface_probe/`), so a restarted run is the unbroken run's to the bit. A restart
+across a change of timing is refused. What a channel carries over the pause means another thing in each.
+
+**Limits (yet).** SWAT+ only, with its exchange set directly (swatplus-bmi 0.2.0). Needs `[rivers] exchange_in_stage
+= "today"` and MODFLOW 6's day every day. Not with `[kettles]`, `[[lakes]]`, `[salt]` or `[transport]`: they read
+the channels' or reservoirs' day before the run's SWAT+ has run it. Each is refused at the start.
+
+**Test M** (WY2014-15, `dowagiac_t_m.toml` with `timing = "same_day"`, one core, beside the Rappahannock runs):
+
+| WY2014-15 | next_day (test M as run) | same_day |
+|---|---|---|
+| Sumnerville (cha1222, 04101800) NSE / log NSE | 0.21 / 0.11 | 0.29 / 0.38 |
+| M-51 (cha0848, 04101535) NSE / log NSE | 0.23 / 0.24 | 0.28 / 0.42 |
+| the same from Jan 1, 2014, Sumnerville | 0.19 / 0.24 | 0.27 / 0.32 |
+| the same from Jan 1, 2014, M-51 | 0.24 / 0.37 | 0.29 / 0.44 |
+| domain exchange, Oct 1-5, 2014 (m3/s, to the streams) | 16.2, -5.0, 16.4, 19.5, 22.3 | 16.2, -4.8, 15.1, 18.6, 22.1 |
+| applied in SWAT+, Oct 1-5, 2014 (m3/s) | 16.4, 13.8, 0.9, 16.1, 20.2 | 16.2, -4.7, 14.9, 18.5, 22.1 |
+| Sumnerville, Oct 1-5, 2014 (m3/s; gage 5.7, 5.8, 13.3, 18.5, 18.0) | 5.9, 21.2, 5.5, 9.3, 7.4 | 5.8, 17.6, 8.9, 9.4, 7.7 |
+| Sumnerville, June 22-25, 2014 (m3/s; gage 8.9, 11.4, 25.3, 30.6) | 7.8, 20.8, 9.3, 11.5 | 7.8, 18.9, 13.0, 12.0 |
+| Sumnerville flow, days it changes direction | 407 | 269 |
+| mean exchange to the streams (m3/s) | 23.27 | 23.21 |
+| what the channels owe at the end / at most (m3) | 213,944 / 574,254 | 78,276 / 147,370 |
+| link residual over the two years (m3) | 0.79 | 0.98 |
+| MODFLOW 6 outer iterations a day (mean) | 12.9 | 12.8 |
+| run time, one core (min) | 52.0 | 52.3 |
+
+NSE and log NSE on daily flow, observed from the study's daily_discharge pack; log NSE is log(Q + eps), eps a
+hundredth of the gage's mean flow (the study's CALIBRATION.md). Test M's log NSE as written in the study (0.29, 0.35)
+was computed otherwise; both columns here are scored the same way. Every day closed in both runs. SWAT+'s day twice
+cost no more time here: MODFLOW 6's day is most of it. The day after a storm no longer drops below the day before it.
+SWAT+'s storm peak still comes a day before the gage's (its routing; the study's calibration), so most of the storm's
+error left is timing.
+
+**Tested** (`tests/test_same_day.py`):
+- a toy of the coupling, a chain of three channels over an aquifer with a storm and the stage with today's exchange.
+  A day late, the outlet falls below its pre-storm flow the day after the storm; on its own day it doesn't, and the
+  storm's loss comes off the storm. The water closes both ways. With a weak link the two agree. On a slow rise the
+  same-day flow is the next-day flow a day earlier;
+- the probe, on a fake SWAT+: inputs to both, the exchange to the probe before the day and the run's after, reads
+  from the probe until the run's SWAT+ has run; a place of use short in one reported; the land checked;
+- on SWAT+, the synthetic two-way example: "next_day" said is the run without the key, number for number. With
+  "same_day", gaining (bed 1 m) and losing (bed 4 m), every day closes, the link closes, the due is the day's own
+  exchange less yesterday's debt, and the probe's folder is removed. A restart is the unbroken run to the bit, and a
+  restart across the timing is refused;
+- the refusals.
+
 ## A water-table link between MODFLOW 6 and SWAT+'s soils (proposed Nov 27, 2026; all eight decisions taken, Nov 27; built, released in 0.20.0)
 
 Requested by Andrew on Nov 27, 2026, from the Rappahannock's joint calibration. This is a design note only: no code

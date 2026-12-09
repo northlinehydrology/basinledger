@@ -12,6 +12,8 @@ exchange on its own day"):
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 import numpy as np
 import pytest
 from conftest import ROOT, RUNS
@@ -129,8 +131,8 @@ class FakeSwat:
     input), and a place of use taking from the channel. ``update`` routes: the channel's outflow is its inflow plus
     the exchange, the place of use takes what it asks of it, up to what is there."""
 
-    GRIDS = {"cha": 0, "hru": 1, "pou": 2}
-    VARS = {GW_EXCHANGE: "cha", "channel_water__volume_outflow_rate": "cha", "land_in": "hru",
+    GRIDS: ClassVar = {"cha": 0, "hru": 1, "pou": 2}
+    VARS: ClassVar = {GW_EXCHANGE: "cha", "channel_water__volume_outflow_rate": "cha", "land_in": "hru",
             "soil_water__percolation_rate": "hru", "pou_demand": "pou", "pou_withdrawn": "pou"}
 
     def __init__(self, land_feedback=False):
