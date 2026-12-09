@@ -6,8 +6,8 @@ authors:
   - family-names: Sommerlot
     given-names: Andrew
     affiliation: Northline Hydrology
-version: 0.34.0
-date-released: 2026-12-08
+version: 0.35.0
+date-released: 2026-12-09
 doi: 10.5281/zenodo.23967791
 identifiers:
   - type: doi

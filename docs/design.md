@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 8, 2026, release 0.34.0). Built and tested on synthetic examples:
+Status (Dec 9, 2026, release 0.35.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -23,6 +23,8 @@ Status (Dec 8, 2026, release 0.34.0). Built and tested on synthetic examples:
 - groundwater up into the soil where the water table rises into it, by a drain at the profile's bottom or SWAT+
   gwflow's rule (swatplus-bmi 0.7.0; the drain chosen), and its recirculation, gross and net recharge (Recirculation);
 - a floor under a river stage set from SWAT+'s depth, cell by cell (The MODFLOW 6 coupling, Stage floor);
+- SWAT+'s channels' own books, each channel's day closed (SWAT+'s channels' own books), and the channel surface
+  passed through to swatplus-bmi;
 - a start consistent with the coupling (`Basin.spin_up`), and warnings for a start that can drift;
 - the soil cover SWAT+'s soil evaporation sees, on the HRUs a study names: a tree's leaves and residue, not its wood
   (Soil cover for soil evaporation; swatplus-bmi's soil cover);
@@ -1624,7 +1626,7 @@ before a calibration's runs. The checks are the run's own code, so a check and a
 arguments are in the config), so a study checks what it runs. Before, a study whose prepare hook rewrites SWAT+'s
 `calibration.cal` was told that the project's stored file turned `flo_min` back on.
 
-## SWAT+'s channels' own books (asked Dec 6, 2026, from the Rappahannock study; Andrew: "It is paramount")
+## SWAT+'s channels' own books (asked Dec 6, 2026, from the Rappahannock study; Andrew: "It is paramount"; released in 0.35.0)
 
 **Why.** The pairs check what crosses between models; MODFLOW 6's closure checks its own budget every day. Nothing
 checked SWAT+'s channels. In the Rappahannock study every pair closed while its channels took in about 2 million m3
@@ -3321,7 +3323,7 @@ growing from the start, its paddy and management schedule taken away):
 - `"swat"`: the same run as off, to the bit, every day;
 - `"leaves"`: the forest's ET rises and the whole basin still closes.
 
-## Soil held above freezing under snow: a state set (asked Dec 8, 2026, for the Dowagiac study)
+## Soil held above freezing under snow: a state set (asked Dec 8, 2026, for the Dowagiac study; released in 0.35.0)
 
 **Why.** SWAT+ 62.0.1 lets soil layers freeze hard under snow. It halves the snow's insulation (`stmp_solt.f90`), so
 a layer follows the air. A layer at or below 0 C neither percolates (`tmp <= 0.` in `swr_percmicro.f90`) nor takes
@@ -3390,7 +3392,7 @@ settings, `held_layer_days`, `days_held` and `days_read`.
     temperature, all at 0.1; they end the day at 0.1; a held layer stays held while the snow lasts; on the first held
     day the other layers end at SWAT+'s own; and every account matches off's before that day.
 
-## The stage with today's exchange (asked Dec 8, 2026, from the Dowagiac study's coupled test J; built, not released)
+## The stage with today's exchange (asked Dec 8, 2026, from the Dowagiac study's coupled test J; built, released in 0.35.0)
 
 **Why.** With `[rivers] stage = "surface_depth"`, day *d*'s stage is the river bottom, plus the bed, plus SWAT+'s
 depth for day *d*. That depth is on SWAT+'s rating at the day's outflow, and the outflow includes the exchange applied
@@ -4447,7 +4449,7 @@ land_surface = "build/maps/hru_land.csv" # each map row's land surface (object, 
   - the same under `water_table` with `modflow6_top = "land_surface"`;
   - a restart is bit for bit and carries the pieces' totals.
 
-## A warm start with new parameters (prototype for the Virginia study's calibration trial, Nov 29, 2026)
+## A warm start with new parameters (prototype for the Virginia study's calibration trial, Nov 29, 2026; released in 0.35.0)
 
 **Why.** A restart puts SWAT+'s whole saved state back, its parameters with it: SWAT+ keeps both in the same arrays.
 A calibration therefore can't restart its realizations from a shared state, and each one starts SWAT+ fresh and runs
@@ -4507,7 +4509,7 @@ SWAT+ routing cha01 differently (a year's daily outflow, its centroid 5 days ear
 before 0.18.0; a restart refused against another setting either way, and with the same one matching the unbroken run
 to the bit. How the fix routes is swatplus-bmi's to test (its `tests/test_routing_fix.py`).
 
-## The channel surface passed through to swatplus-bmi (approved by Andrew Dec 6, 2026, for the Virginia study; built)
+## The channel surface passed through to swatplus-bmi (approved by Andrew Dec 6, 2026, for the Virginia study; built, released in 0.35.0)
 
 **Why.** SWAT+ 62.0.1 puts rain and evaporation on each channel's bankfull width times its length, and its HRUs tile
 the whole routing unit, so the channels' footprint is counted twice: as land, and again as channel, whose rain reaches
@@ -4749,7 +4751,7 @@ gaps in the interface:
 2. **The demand is PET - ET as SWAT+ computes it** (above). Another demand, such as reference ET by month as in the
    study's test, would be a setting to add. `leaf_on` (below) shapes it by month.
 
-### Leaf on (added Dec 7, 2026, for the Rappahannock study)
+### Leaf on (added Dec 7, 2026, for the Rappahannock study; released in 0.35.0)
 
 **Why.** A dormant HRU leaves most of PET unmet because its plants aren't growing, not because it is short of water,
 so `PET - ET` alone is largest in winter: the Rappahannock's drain-cell test took 68% of the strip's water November
@@ -5165,7 +5167,7 @@ swatplus-bmi's side has its own tests (`tests/test_outflow_taken.py` there): sha
 nothing set, 0 every day stock to the byte, the loss after the share, nutrients and salt with the share and apart from
 the exchange, one day only, saved and loaded, refusals, and the bounds-checked build.
 
-## A plant's outfall into a water user: lagoon towns (asked Dec 5, 2026, for the Dowagiac study; built, not released)
+## A plant's outfall into a water user: lagoon towns (asked Dec 5, 2026, for the Dowagiac study; built, released in 0.35.0)
 
 ### Why
 

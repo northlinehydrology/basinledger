@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.34.0).** Built and tested:
+**Status: early (0.35.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -52,6 +52,16 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   column of the rivers' map (`[rivers] stage_floor`), for main stems whose bottom sits below the surveyed surface;
   that stage with today's exchange in it rather than yesterday's (`[rivers] exchange_in_stage = "today"`), so a
   well-connected river doesn't swing between gaining and losing day to day;
+- SWAT+'s channels' own books (`[checks] channel_water`, on by default, swatplus-bmi 0.23.0): each channel's day
+  closed from what swatplus-bmi reports of it, rain, evaporation, transmission loss, diversions and floodplain storage
+  included, to SWAT+'s float32 rounding, a day that doesn't close stopping the run; and SWAT+'s rain and evaporation
+  on a channel's footprint left to the land (`[swatplus] channel_surface = "land"`, opt-in);
+- a household well group's wells as arrays (waterledger-models' HomeWellsBmi): each well's cell's head and
+  concentration in, each well's withdrawal and septic return to its own cells, the short, dry and over-standard
+  wells counted; a plant's outfall into a water user (a lagoon town), returns by destination, wholesale between
+  systems, a sewer split across plants, inflow and infiltration, and users' parameters in calibration (design 0028);
+- a warm start with SWAT+'s parameters the run's own (`restart_parameters = "own"`), for calibration from a
+  warmed-up state;
 - MODFLOW 6 on a structured grid (DIS) or a vertex grid (DISV, such as a quadtree refined around a site): maps, wells,
   head outputs and rules name cells as `layer, row, col` or `layer, icell2d`; every solve checked for non-finite
   heads, a run stopping at the first with the day, the iteration and the solver settings that usually fix it;

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.35.0 (2026-12-09)
 
 - `[riparian_et] leaf_on` (docs/design.md, "Leaf on"; added Dec 7, 2026, for the Rappahannock study): twelve monthly
   factors, 0 to 1, January first, on the strip's daily rate, since a dormant HRU's unmet demand (PET - ET) is largest
