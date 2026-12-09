@@ -284,7 +284,7 @@ def test_next_day_is_the_default():
 
 # ---------- with SWAT+ and MODFLOW 6 ----------
 
-def _two_way(run, days, timing=None, bed=1.0, restart=None, save_at=None):
+def _two_way(run, days, timing=None, bed=1.0, restart=None, save_at=None, restart_parameters="saved"):
     """The synthetic two-way example with the stage from SWAT+'s depth and today's exchange in it: bed 1 m, it gains
     (Osu_1hru's channel is centimeters deep); bed 4 m, its stage is above the heads and it loses."""
     from basinledger.coupling import swatplus as S
@@ -292,7 +292,7 @@ def _two_way(run, days, timing=None, bed=1.0, restart=None, save_at=None):
         pytest.skip("needs swatplus-bmi 0.2.0 (channel depth)")
     cfg = _cfg(timing, bed_thickness=bed)
     cfg.run_folder = RUNS
-    b = Basin(cfg, run=run, days=days, restart=restart)
+    b = Basin(cfg, run=run, days=days, restart=restart, restart_parameters=restart_parameters)
     if save_at is not None:
         b.run(save_at - b.day)
         b.save(RUNS / f"{run}-state")
@@ -360,3 +360,15 @@ def test_a_restart_keeps_the_timing(swatplus):
     _two_way("timing-kept", 30, timing="same_day", bed=4.0, save_at=30)
     with pytest.raises(ValueError, match="saved state .* was run with 'same_day'"):
         _two_way("timing-changed", 100, timing="next_day", bed=4.0, restart=RUNS / "timing-kept-state")
+
+
+def test_a_warm_start_forks_the_probe_from_the_run(swatplus):
+    """A warm start with this run's parameters (restart_parameters = "own"): the probe isn't the saved one, whose
+    parameters are the saved run's, but a fork of the run's SWAT+ as it starts; the land is the same in both."""
+    from basinledger.coupling import swatplus as S
+    if not S.has_warm_start():
+        pytest.skip("needs a swatplus-bmi with load_state(..., parameters='own')")
+    _two_way("timing-own-warm", 40, timing="same_day", bed=4.0, save_at=40)
+    t, link, _, _ = _two_way("timing-own", 80, timing="same_day", bed=4.0, restart=RUNS / "timing-own-warm-state",
+                             restart_parameters="own")
+    assert abs(link["residual_m3"]) <= 1e-6 * max(link["exchanged_m3"], 1.0) + 1e-3

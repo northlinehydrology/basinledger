@@ -18,6 +18,11 @@
   0.24 to 0.42; Oct 2-4, 2014 ran 17.6, 8.9, 9.4 m3/s; every day closed and the run took 52 minutes, as before.
   `tests/test_same_day.py`.
 
+- **A warm start with new parameters** (`Basin(..., restart=folder, restart_parameters="own")`, `--restart-parameters
+  own`; docs/design.md, A warm start with new parameters). A restart with SWAT+'s parameters this run's own, through
+  swatplus-bmi's `load_state(path, parameters="own")` (its PR 22, in 0.20.0); everything else carried on as in a
+  restart. A prototype for the Virginia study's calibration trial; `"saved"`, the default, is the restart as before.
+
 - **The stage with today's exchange** (`[rivers] exchange_in_stage = "today"`, `rating_exponent`; docs/design.md, "The
   stage with today's exchange"; asked Dec 8, 2026, from the Dowagiac study's coupled test J). With the stage set from
   SWAT+'s depth, that depth carries yesterday's exchange, so a reach that lost yesterday gains today and loses again

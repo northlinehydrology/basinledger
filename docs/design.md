@@ -4482,6 +4482,40 @@ land_surface = "build/maps/hru_land.csv" # each map row's land surface (object, 
   - the same under `water_table` with `modflow6_top = "land_surface"`;
   - a restart is bit for bit and carries the pieces' totals.
 
+## A warm start with new parameters (prototype for the Virginia study's calibration trial, Nov 29, 2026)
+
+**Why.** A restart puts SWAT+'s whole saved state back, its parameters with it: SWAT+ keeps both in the same arrays.
+A calibration therefore can't restart its realizations from a shared state, and each one starts SWAT+ fresh and runs
+warm-up years nobody scores (the Rappahannock's joint calibration: water years 2011-2013 of 2011-2023). swatplus-bmi's
+`load_state(path, parameters="own")` (its PR 22, docs/warm-start.md there; in 0.20.0) keeps a saved state's
+storages and this run's parameters, by a three-way merge against the two runs' own start-ups.
+
+**The setting.** `Basin(cfg, ..., restart=folder, restart_parameters="own")` (`--restart-parameters own` on the
+command line; `"saved"`, the default, is the restart as before). Everything is carried on as in a restart (the
+ledger, the series, the rules' memory, the exchange due, the users stepped forward, MODFLOW 6's heads and package
+state) except SWAT+'s parameters: SWAT+ starts on the run's own copy, with its `[[parameter]]` changes and `prepare`'s
+file edits, and swatplus-bmi merges the saved state into it.
+
+- MODFLOW 6 needs nothing new: a restart already builds (or cuts) the model for the days left with this run's
+  parameters written into its files, and sets only the saved heads. So MODFLOW 6's parameters are this run's in
+  either restart.
+- The run's copy of SWAT+ must start on the saved run's first day (`time.sim`): swatplus-bmi runs forward to the saved
+  day without computing it and refuses a state its `time.sim` reaches on another date.
+- What Basin Ledger saves of its own (the exchange due, the drain's due, what was held) is state, not parameters, and
+  is carried as in a restart. Values set into SWAT+ for the next day before the save are in the saved state, and
+  swatplus-bmi keeps them (they differ from the saving run's start-up).
+- Refused without `restart=`, with another value, or with a swatplus-bmi whose `load_state` takes no `parameters`
+  (`coupling/swatplus.has_warm_start`, read from the signature, so an unreleased build is found).
+
+What it changes about a run is swatplus-bmi's to state (its docs/warm-start.md, "What it changes about SWAT+'s
+behavior"): the storages come from one parameter set's history and the parameters from another's.
+
+**Tested** (`tests/test_warm_start.py`, on the synthetic two-way example, 400 days saved after 200): with the saving
+run's own parameters it is the unbroken run to the bit (ledger, series, heads); a plain restart with new SWAT+
+parameters carries on the saving run's exactly (why the warm start is needed); with new `cn2` and `esco` the flows
+after the load are the new set's, the days before the saved run's, and swatplus-bmi's merge report is in the run;
+the refusals.
+
 ## The routing fix passed through to swatplus-bmi (approved by Andrew Nov 27, 2026, for the Virginia study; built)
 
 **Why.** With `rte_cha` 1 on a daily step, SWAT+ 62.0.1's `ch_rtmusk.f90` resets the stability substeps that
