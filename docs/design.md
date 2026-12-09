@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 8, 2026, release 0.34.0). Built and tested on synthetic examples:
+Status (Dec 9, 2026, release 0.35.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -23,6 +23,9 @@ Status (Dec 8, 2026, release 0.34.0). Built and tested on synthetic examples:
 - groundwater up into the soil where the water table rises into it, by a drain at the profile's bottom or SWAT+
   gwflow's rule (swatplus-bmi 0.7.0; the drain chosen), and its recirculation, gross and net recharge (Recirculation);
 - a floor under a river stage set from SWAT+'s depth, cell by cell (The MODFLOW 6 coupling, Stage floor);
+- SWAT+'s channels' own books, each channel's day closed (SWAT+'s channels' own books), and the channel surface
+  passed through to swatplus-bmi;
+- the exchange into SWAT+'s channels on its own day, through a probe of SWAT+'s day (The exchange on its own day);
 - a start consistent with the coupling (`Basin.spin_up`), and warnings for a start that can drift;
 - the soil cover SWAT+'s soil evaporation sees, on the HRUs a study names: a tree's leaves and residue, not its wood
   (Soil cover for soil evaporation; swatplus-bmi's soil cover);
@@ -67,7 +70,8 @@ Status (Dec 8, 2026, release 0.34.0). Built and tested on synthetic examples:
   packages, and PEST++ IES files (Calibration);
 - nested EPA SWMM 5 sites through epaswmm-bmi 0.4, several in a run, each in a worker process of its own (Several
   sites, each in a process of its own), its land handed from SWAT+, its outfalls on routes into channels,
-  its infiltration and seepage to MODFLOW 6, and water into its nodes on routes (A nested site: EPA SWMM 5;
+  its infiltration and seepage to MODFLOW 6 or its own aquifers beside it (A site's own aquifers), and water into
+  its nodes on routes (A nested site: EPA SWMM 5;
   docs/components-and-links.md, round B); its outfalls' loads into SWAT+'s point sources, its recharge's mass into
   MODFLOW 6's transport, its outfalls' heat at a stated temperature, and restarts that replay it (A nested site's
   mass and heat), and its outfalls' nitrate and soluble phosphorus into SWAT+'s point sources without transport
@@ -1037,7 +1041,7 @@ it; SWAT+ the same land before and less of it after, the water booked the HRU's 
 restarts saved six days before, on the day (the save's last day the one before) and four days after, every ledger
 column and series the unbroken run's to the byte.
 
-## A site's own aquifers (asked Dec 9, 2026, for the Little River study; built Dec 9)
+## A site's own aquifers (asked Dec 9, 2026, for the Little River study; built Dec 9, released in 0.35.0)
 
 Andrew (Dec 9): "Aquifers should be from modflow ... so we can do two zones like swat+ and modflow." Little River's
 SWMM models of upper Brushy Creek sit on the Edwards outcrop. Their creeks gain from the Edwards in places and lose to
@@ -1709,6 +1713,81 @@ before a calibration's runs. The checks are the run's own code, so a check and a
 2026 `check` takes the run's start-up hooks (`prepare`, `parameters`, `wrap_surface`, `heads`; the builder's
 arguments are in the config), so a study checks what it runs. Before, a study whose prepare hook rewrites SWAT+'s
 `calibration.cal` was told that the project's stored file turned `flo_min` back on.
+
+## SWAT+'s channels' own books (asked Dec 6, 2026, from the Rappahannock study; Andrew: "It is paramount"; released in 0.35.0)
+
+**Why.** The pairs check what crosses between models; MODFLOW 6's closure checks its own budget every day. Nothing
+checked SWAT+'s channels. In the Rappahannock study every pair closed while its channels took in about 2 million m3
+in one August 2002 storm above Fredericksburg that no link had sent them, a quarter of the storm at the gauge
+(`virginia-basin-study/rappahannock/calibration/gw_fit_review_2026-12-03.md`, "The channels make water on the first
+storm day"). Traced the same day: it is rain on the channels. SWAT+ 62.0.1's `sd_channel_sediment3` adds rain on
+each channel's surface (`chl x chw`) to its inflow after `sd_channel_control3` has set the inflow it reports
+(`ch_in_d`, `flo_in`), so a day closed from the printed file shows the rain as water from nowhere. With the rain
+counted, the days that "made" water close like the dry days (all 1,183 channels, Aug 28: -1,820,406 m3 without it,
+1,920,827 m3 of rain, 47 mm on 4,088 ha of channel). The rain is still a question for the study: SWAT+'s HRUs cover
+the channels' surface too, so rain on about 1% of the basin is counted twice, and the channel's copy reaches the
+gauge whole. That is the model's choice, not the coupler's; the books make it visible
+(`channels:water:rain`).
+
+**What it checks.** Each SWAT+ channel, each day, from what swatplus-bmi reports of it (`channels.py`):
+
+    inflow + rain = outflow + evaporation + transmission loss + groundwater loss + outflow taken + diversions
+                    + irrigation + gain in storage (channel and floodplain)
+
+| Term | swatplus-bmi (`channel_water__...`) | SWAT+ 62.0.1 |
+|---|---|---|
+| inflow | `volume_inflow_rate` | `ch_in_d`: upstream objects, land, aquifers, point sources, transfers, a groundwater gain |
+| rain | `channel_sd:precip` (m3, the daily record) | `ch_wat_d%precip`, added in `sd_channel_sediment3` on a day with inflow |
+| outflow | `volume_outflow_rate` | `ch_out_d`, after everything below |
+| evaporation | `channel_sd:evap` (m3, the daily record) | `ch_wat_d%evap` (`ch_rtmusk`) |
+| transmission loss | `transmission_loss_volume_flow_rate` (asked) | `ch_rtmusk`'s `trans_loss` (zero in two-way runs) |
+| groundwater loss | `groundwater_volume_exchange_rate`, its negative | `exch_channel`: a set loss after routing |
+| outflow taken | `outflow_taken_volume_rate` | `exch_channel`: a set share (`[kettles]`) |
+| diversions | `diversion_volume_flow_rate` (asked) | `wallo_withdraw`: places of use, Basin Ledger's and the project's |
+| irrigation | `irrigation_withdrawal_volume_flow_rate` | `irrigate` actions, from the channel's storage |
+| storage | `volume` + `floodplain_volume` (asked) | `ch_stor` + `fp_stor` at the day's end |
+
+Nothing is computed but the storage's gain (today's end less yesterday's, as sediment's books do) and the
+groundwater loss: the reported exchange is the gain less what was taken, Basin Ledger sets a channel a gain or a
+loss on a day, and the gain is in the inflow. Floodplain wetlands aren't in the storage: 62.0.1's routing moves no
+water into or out of them. SWAT+ makes its daily `channel_sd` records only after `print.prt`'s `nyskip` years, so
+with the books on the driver sets `nyskip` to 0 in the run's copy, as salt, transport and the recirculation's reads
+do; it changes only what SWAT+ prints.
+
+**Tolerance.** A channel's day closes if what it made (out + storage gain - in) is within 1e-3 m3 + 2,048 of float32's
+unit roundoff (2^-24), 1.22e-4, of its gross (every term's size and both storages') [A]. SWAT+ keeps 4-byte reals and
+routes a day in substeps (with Muskingum, `det / detmax + 1`, more on a short reach), updating storage and outflow in
+each, so its rounding grows with a substep count Basin Ledger doesn't read; a bound of a few roundoffs can't hold. The
+first default, 1e-5, stopped the Rappahannock on its second day (1997-10-03) on rounding: cha0169 made 0.26 m3,
+1.47e-5 of its gross 17,681 (247 roundoffs), and cha0237 -1.98e-5 of 158 (332). 2,048 gives those six times room and
+still stops a leak of 0.01% of a channel's day; the channels' doubled rain was 4% of a main stem's storm day (about
+670,000 roundoffs). A message gives each channel's share in roundoffs and the tolerance in roundoffs, so rounding and
+a leak read differently. Checked on the Rappahannock, WY1998-2003 (1,183 channels, 2,191 days, `channel_surface =
+"land"`, Muskingum with the routing fix): the worst channel-day was +2.83e-5 / -2.87e-5 of its gross, about 480
+roundoffs, a quarter of the tolerance; 1e-5 would have flagged a channel on 1,535 of the 2,191 days (never more than
+three a day). The network's day closed to 3.9e-7 of its gross at worst. The full run, WY1998-2025 (28 years), has the
+same worst: 2.88e-5 of cha0237's gross 2,050 m3 on 2014-03-25 (0 m3 made, about 480 roundoffs), with no rain or
+evaporation on the channels.
+
+**On by default.** `[checks] channel_water = "stop"`: the day a channel doesn't close stops the run after booking the
+day, with a `ChannelWaterError` (an `AssertionError`, as the ledger's) naming the date, the run's day, how many
+channels are off and what they made, and the five largest with every term. `"warn"` books it and goes on with a
+`ChannelWaterWarning`; `"off"` must be said, and says at start-up that nothing inside SWAT+'s routing is caught. A
+swatplus-bmi that doesn't report the whole day is a start-up warning (a `ChannelWaterWarning`, not a
+`StartWarning`) naming what it lacks (`docs/requests.md`,
+swatplus-bmi request 10), and the run goes on without the books until it does. A NaN in a channel's day is refused.
+
+**Booked.** The network's day in the ledger (`channels:water:<term>` summed over the channels, `storage`,
+`storage_gain`, `made`, `made_gross`, `closure_share` (made over the gross), `channels_off`, `worst_made`,
+`worst_share`); each channel's own day isn't (a study basin has over 1,000 channels). Each channel's run totals,
+its worst day and its days off go to `outputs/channel_water.csv`, and the run's to `summary.json`
+(`channel_water`). Restarts carry the totals; the storage the first day starts from is what SWAT+ holds then.
+
+**Tests** (`tests/test_channels.py`): a stand-in reports a three-channel chain routed with every term in 4-byte
+reals; it closes every day, floodplain included. Rain left out of the reported inflow (the Rappahannock case), water
+made or lost in a reach, an unreported diversion and a NaN are each caught, naming the channel, day and amount; warn
+mode books and goes on; 4-byte rounding passes and a 1e-4 gap doesn't; a missing variable is named; a restart's totals
+match the unbroken run's; `[checks]` is on by default and checked.
 
 ## Water quality across links (Andrew, Nov 6, 2026; written before the build)
 
@@ -3332,7 +3411,7 @@ growing from the start, its paddy and management schedule taken away):
 - `"swat"`: the same run as off, to the bit, every day;
 - `"leaves"`: the forest's ET rises and the whole basin still closes.
 
-## Soil held above freezing under snow: a state set (asked Dec 8, 2026, for the Dowagiac study)
+## Soil held above freezing under snow: a state set (asked Dec 8, 2026, for the Dowagiac study; released in 0.35.0)
 
 **Why.** SWAT+ 62.0.1 lets soil layers freeze hard under snow. It halves the snow's insulation (`stmp_solt.f90`), so
 a layer follows the air. A layer at or below 0 C neither percolates (`tmp <= 0.` in `swr_percmicro.f90`) nor takes
@@ -3401,7 +3480,7 @@ settings, `held_layer_days`, `days_held` and `days_read`.
     temperature, all at 0.1; they end the day at 0.1; a held layer stays held while the snow lasts; on the first held
     day the other layers end at SWAT+'s own; and every account matches off's before that day.
 
-## The stage with today's exchange (asked Dec 8, 2026, from the Dowagiac study's coupled test J; built, not released)
+## The stage with today's exchange (asked Dec 8, 2026, from the Dowagiac study's coupled test J; built, released in 0.35.0)
 
 **Why.** With `[rivers] stage = "surface_depth"`, day *d*'s stage is the river bottom, plus the bed, plus SWAT+'s
 depth for day *d*. That depth is on SWAT+'s rating at the day's outflow, and the outflow includes the exchange applied
@@ -3486,7 +3565,7 @@ Every day closed in both runs. The link's residual was 2.4 m3 over test J's two 
   closes the link and sets the stage it reports;
 - the refusals.
 
-## The exchange on its own day (asked Dec 9, 2026, from the Dowagiac study's coupled test M; built, not released)
+## The exchange on its own day (asked Dec 9, 2026, from the Dowagiac study's coupled test M; built, released in 0.35.0)
 
 **Why.** MODFLOW 6 runs each day after SWAT+ and takes its stage from SWAT+'s day. So the stream-aquifer exchange it
 computes for day *t* reaches SWAT+'s channels on day *t+1*. On a storm day the stage is high and the streams lose to
@@ -4570,7 +4649,7 @@ land_surface = "build/maps/hru_land.csv" # each map row's land surface (object, 
   - the same under `water_table` with `modflow6_top = "land_surface"`;
   - a restart is bit for bit and carries the pieces' totals.
 
-## A warm start with new parameters (prototype for the Virginia study's calibration trial, Nov 29, 2026)
+## A warm start with new parameters (prototype for the Virginia study's calibration trial, Nov 29, 2026; released in 0.35.0)
 
 **Why.** A restart puts SWAT+'s whole saved state back, its parameters with it: SWAT+ keeps both in the same arrays.
 A calibration therefore can't restart its realizations from a shared state, and each one starts SWAT+ fresh and runs
@@ -4629,6 +4708,33 @@ water-table link's file as it was; on the synthetic example with Muskingum routi
 SWAT+ routing cha01 differently (a year's daily outflow, its centroid 5 days earlier), and no start file unset; refused
 before 0.18.0; a restart refused against another setting either way, and with the same one matching the unbroken run
 to the bit. How the fix routes is swatplus-bmi's to test (its `tests/test_routing_fix.py`).
+
+## The channel surface passed through to swatplus-bmi (approved by Andrew Dec 6, 2026, for the Virginia study; built, released in 0.35.0)
+
+**Why.** SWAT+ 62.0.1 puts rain and evaporation on each channel's bankfull width times its length, and its HRUs tile
+the whole routing unit, so the channels' footprint is counted twice: as land, and again as channel, whose rain reaches
+the outlet whole. On the Rappahannock (about 1% of the basin in channel surface) that rain was 1.92 million m3 on
+2002-08-28, a dry spell's storm, more than the day's simulated outflow at the outlet. swatplus-bmi's patch 0006 puts
+neither on the channel when a run asks (`channel_surface = "land"` in its start file); the footprint's rain and
+evaporation are then the land's alone. The fix is swatplus-bmi's; Basin Ledger only passes the setting on.
+
+**The setting.** `[swatplus] channel_surface = "land"` (or `"swat"`, stock), checked on read, refused on a
+swatplus-bmi without the patch (0.23.0 and later, or a checkout whose start file reads it). Unset is stock and changes
+nothing: no start file unless another option wants one. Set, it goes in swatplus-bmi's start file after
+`routing_fix`, and `summary.json` gives it. Whether coupled runs should default to `"land"` is Andrew's to decide;
+for now each study sets it.
+
+**Restarts.** As the routing fix: swatplus-bmi's saved state carries the setting and a load takes it, so Basin Ledger
+saves it in `basin.json` and refuses a restart whose config says otherwise. A `basin.json` without it was saved unset,
+which is `"swat"`.
+
+**The channel books.** With `"land"` the channels' rain and evaporation are 0 and each day still closes; with stock
+the books count the rain as an inflow (SWAT+'s Channels' own books, above).
+
+**Tested** (`tests/test_channel_surface.py`): the setting and its refusals; its place in the start file; on the
+synthetic example, `"land"` in the start file and `summary.json`, the channels' rain booked under stock and none with
+`"land"`, every day closing both ways, and no start file unset; refused without the patch; a restart refused against
+another setting either way, and with the same one matching the unbroken run to the bit.
 
 ## Groundwater budgets by area (asked Nov 29, 2026, for the Virginia study; built, released in 0.23.0)
 
@@ -4738,6 +4844,7 @@ cells = "riparian.csv"     # the stream cells: the cell (layer, row, col | layer
 width_m = 30.0             # the strip's width on each side of the stream, m [A]
 extinction_depth = 3.0     # m below the surface, where the strip's ET stops [A]
 # package = "riparian"     # the EVT package Basin Ledger adds to the run's copy (default "riparian")
+# leaf_on = [0, 0, 0, 0.5, 1, 1, 1, 1, 1, 1, 0.5, 0]   # twelve monthly factors on the day's rate, January first
 ```
 
 - `surface_m`: the stream bed's top in the cell, m. The study gives it, as its riparian test does (the RIV bottom
@@ -4842,7 +4949,25 @@ gaps in the interface:
 1. **The width is calibrated.** It is one number for the basin. A calibration parameter for it is the next step
    (a `riparian_et` parameter on `width_m`), not part of this build.
 2. **The demand is PET - ET as SWAT+ computes it** (above). Another demand, such as reference ET by month as in the
-   study's test, would be a setting to add.
+   study's test, would be a setting to add. `leaf_on` (below) shapes it by month.
+
+### Leaf on (added Dec 7, 2026, for the Rappahannock study; released in 0.35.0)
+
+**Why.** A dormant HRU leaves most of PET unmet because its plants aren't growing, not because it is short of water,
+so `PET - ET` alone is largest in winter: the Rappahannock's drain-cell test took 68% of the strip's water November
+to April, when riparian trees are bare.
+
+**The setting.** `leaf_on`, optional: twelve numbers, January first, each 0 to 1. The day's rate is the strip's
+share times each cell's unmet demand times its month's factor. Without it every factor is 1, and the run is as
+before. Checked on read (twelve numbers, each 0 to 1) and again by the link.
+
+**What it changes.** Only the rate set on the package, so `riparian_et:demand` (the most EVT may take) is scaled with
+it and the take is still held to it; the ledger's terms and checks are the same. `summary.json`'s `riparian_et`
+block gives the factors (`null` without them). The month is the model day's, from the run's start and its day count,
+so a restart takes the right month.
+
+**Tests.** A stand-in link's rate at factor 0, 0.5 and 1 against its rate without `leaf_on`, and refused without the
+day's month; the link and the config refuse eleven factors, one above 1 and one below 0, and the config a string.
 
 ### As built (Nov 29, 2026)
 
@@ -4851,7 +4976,7 @@ gaps in the interface:
 The package's flow is in the ledger as planned. The surface and the extinction depth are set in memory each day with
 the rate, in the model's units, so a model not in metres takes them right too.
 
-### Tests (`tests/test_riparian.py`, 33 passing)
+### Tests (`tests/test_riparian.py`, 36 passing)
 
 Without models: the cells file in each grid form and what it refuses; the strip's share and its hold to the HRU
 ground; the demand from stand-in PET and ET (negative demand clipped, the ground weighting, the map's HRUs in another
@@ -5242,7 +5367,7 @@ swatplus-bmi's side has its own tests (`tests/test_outflow_taken.py` there): sha
 nothing set, 0 every day stock to the byte, the loss after the share, nutrients and salt with the share and apart from
 the exchange, one day only, saved and loaded, refusals, and the bounds-checked build.
 
-## A plant's outfall into a water user: lagoon towns (asked Dec 5, 2026, for the Dowagiac study; built, not released)
+## A plant's outfall into a water user: lagoon towns (asked Dec 5, 2026, for the Dowagiac study; built, released in 0.35.0)
 
 ### Why
 
