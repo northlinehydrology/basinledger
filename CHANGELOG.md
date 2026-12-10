@@ -24,6 +24,8 @@
   booked carries on with it, its days rebuilt from the saved fuel, unless a plant user reports that species itself.
   `basinledger.testing.SyntheticPlantWithAir` stands in for a plant with its own air.
 
+## 0.36.0 (2026-12-10)
+
 - Observations of more kinds, for the forward model, the statistics and the PEST++ files: `log_flow` by day,
   `base_flow` by month (groundwater discharge to one coupled channel or all of them, from the ledger or the rivers;
   `base_flow_series`) and `et` by calendar year (SWAT+'s ET over its land and lakes, `swatplus_et`; the forward model
