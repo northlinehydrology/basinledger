@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **The grid's air** (`[grid] emission_rates`; docs/power-and-grid.md; waterledger design 0029, decision 2's study path,
+  Dec 9, 2026). Each generator's emissions by species, booked by carrier each day as `grid:<species>:<carrier>`
+  (tonnes) and per generator in `grid_generators.csv` (`<species>_t`), so on-site generation and the grid plants a
+  campus would draw on carry their own air in the same run. Rates are kg per MWh of fuel, by generator or by carrier
+  (`grid.read_rates`), and a study builds them from its sources (eGRID's plants, AP-42). A plant user that reports its
+  own emissions (waterledger-models' `GasPlantBmi`, `water_user_<species>__emission_rate`) is booked from them, scaled
+  with its water as its fuel is. Without a table or a plant's own, nothing changes: CO2 is the carrier's as before,
+  and the synthetic grid's ledger and generator file are the same to the byte. A pause saved before a species was
+  booked carries on with it, its days rebuilt from the saved fuel, unless a plant user reports that species itself.
+  `basinledger.testing.SyntheticPlantWithAir` stands in for a plant with its own air.
+
 ## 0.36.0 (2026-12-10)
 
 - Observations of more kinds, for the forward model, the statistics and the PEST++ files: `log_flow` by day,

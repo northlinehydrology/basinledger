@@ -192,7 +192,8 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   through pypsa-bmi, dispatched a day at a time between the users who use its electricity (a campus at a bus) and the
   plants that make it (a plant user at a generator: waterledger-models' `GasPlantBmi` or `ThermalPlantBmi`). The
   network's energy balance, each plant's fuel and heat and each user's electricity close every day and tie to the
-  water each plant takes, evaporates and returns; fuel and CO2 by carrier and by generator; restarts to the byte;
+  water each plant takes, evaporates and returns; fuel, CO2 and the other species of `[grid] emission_rates` or a plant's
+  own (NOx, SO2, ...) by carrier and by generator; restarts to the byte;
 - any of these models alone or with the others, the surface model optional (`[run] start` and `days` give the
   run's clock without one; `[run] utc_offset` states its days against UTC, and NextGen's hours and SWAT+'s days made
   hourly are put on it): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone (their weather
