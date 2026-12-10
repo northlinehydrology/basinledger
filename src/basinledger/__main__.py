@@ -8,6 +8,8 @@
                                                                                           [--replay RECORD]
     python -m basinledger scenarios set.toml [--workers N] [--cases A,B] [--fresh] [--tables]
     python -m basinledger increments PROJECT AREA=CHANNEL [AREA=CHANNEL ...] --out areas.csv
+    python -m basinledger diagnose MASTER CASE parameters.csv [--json OUT]
+    python -m basinledger compare OLD_RUN NEW_RUN [--json OUT]
 
 ``run`` steps the example's models through its period (or ``--days``), checking the ledger every day, and writes
 ledger.csv, series.csv and summary.json to the run's outputs folder. ``--baseline`` runs it without its water users.
@@ -25,6 +27,11 @@ parallel processes, skipping what is done and resuming what was stopped, and wri
 (attribution.py); ``--tables`` only writes the tables from the cases already run. ``increments`` writes a file of
 channel areas for ``[budget] areas`` (budget.py): for each gage, named by its area and the SWAT+ channel it is at the
 outlet of, the channels and reservoirs upstream of it in the SWAT+ project, less those upstream of the gages above it.
+``diagnose`` reads each iteration's parameter ensemble a PEST++ IES run (control file ``CASE.pst``) wrote in
+``MASTER``, against the parameter table it was set up with, and names the parameters pinned at a bound and the
+spreads that collapsed (calibration.diagnose); it exits with 1 if the last iteration has any. ``compare`` says
+whether two runs' ``series.csv`` and ``ledger.csv`` are the same to the bit (reproduce.py), e.g. a study's run
+before and after a new version of the tools; it exits with 1 if they aren't.
 """
 
 from __future__ import annotations
@@ -100,7 +107,31 @@ def main(argv=None) -> int:
     inc.add_argument("--out", required=True, help="the CSV to write (area, channel)")
     bl = sub.add_parser("block", help="a block of a finished run's cells, for Basinworks' block cutaway")
     bl.add_argument("spec", help="the block spec (TOML): the run, its config, the box and the study's words (block.py)")
+    g = sub.add_parser("diagnose", help="a PEST++ IES run's ensembles: parameters pinned at bounds, collapsed spreads")
+    g.add_argument("master")
+    g.add_argument("case")
+    g.add_argument("parameters")
+    g.add_argument("--json", default=None, help="write the whole diagnosis here")
+    q = sub.add_parser("compare", help="two runs' outputs, bit for bit")
+    q.add_argument("old")
+    q.add_argument("new")
+    q.add_argument("--json", default=None, help="write the comparison here")
     a = ap.parse_args(argv)
+
+    if a.cmd == "compare":
+        from .reproduce import main as compare
+        return compare(a.old, a.new, a.json)
+
+    if a.cmd == "diagnose":
+        from .calibration import diagnose, diagnosis_lines, read_parameters
+        d = diagnose(a.master, a.case, read_parameters(a.parameters))
+        for ln in diagnosis_lines(d):
+            print(ln)
+        if a.json:
+            from pathlib import Path
+            Path(a.json).write_text(json.dumps(d, indent=1))
+        last = d["iterations"][max(d["iterations"])]
+        return 1 if last["pinned"] or last["collapsed"] else 0
 
     if a.cmd == "place":
         return _place(a)

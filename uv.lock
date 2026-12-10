@@ -75,6 +75,13 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+checks = [
+    { name = "pyproj", version = "3.7.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "pyproj", version = "3.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "rasterio", version = "1.4.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "rasterio", version = "1.5.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "shapely" },
+]
 gis = [
     { name = "pyproj", version = "3.7.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "pyproj", version = "3.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -129,14 +136,17 @@ requires-dist = [
     { name = "modflowapi", specifier = ">=0.2" },
     { name = "netcdf4", marker = "extra == 'nextgen'", specifier = ">=1.6,<1.7.5" },
     { name = "numpy", specifier = ">=1.26" },
+    { name = "pyproj", marker = "extra == 'checks'", specifier = ">=3.6" },
     { name = "pyproj", marker = "extra == 'gis'", specifier = ">=3.6" },
     { name = "pypsa-bmi", marker = "extra == 'grid'", specifier = ">=0.1.2" },
     { name = "pyyaml", marker = "extra == 'users'", specifier = ">=6" },
+    { name = "rasterio", marker = "extra == 'checks'", specifier = ">=1.3" },
+    { name = "shapely", marker = "extra == 'checks'", specifier = ">=2" },
     { name = "shapely", marker = "extra == 'gis'", specifier = ">=2" },
     { name = "swatplus-bmi", specifier = ">=0.23.0" },
     { name = "waterledger-models", marker = "extra == 'users'", specifier = ">=3.11" },
 ]
-provides-extras = ["users", "nextgen", "gis", "swmm", "grid"]
+provides-extras = ["users", "nextgen", "gis", "swmm", "grid", "checks"]
 
 [package.metadata.requires-dev]
 dev = [
