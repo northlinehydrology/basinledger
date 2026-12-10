@@ -10,8 +10,8 @@
   gas plant is a link on the same gas bus as the grid's plants and the heating, so they compete for its gas. The
   `grid:` balance is the electric buses' (`grid:links:in` and `out` for other carriers), and each fuel bus is booked
   as `fuel:<bus>:` (in and out by link carrier, load, unserved, stores) and closes every day. A network without fuel
-  buses books as before. `examples/synthetic/grid/build_network.py` `add_gas`, `tests/test_grid_gas.py` (skipped
-  until pypsa-bmi 0.2 is installed).
+  buses books as before. The `grid` extra needs pypsa-bmi 0.2 (released Dec 10, 2026).
+  `examples/synthetic/grid/build_network.py` `add_gas`, `tests/test_grid_gas.py`.
 
 - **The grid's air** (`[grid] emission_rates`; docs/power-and-grid.md; waterledger design 0029, decision 2's study path,
   Dec 9, 2026). Each generator's emissions by species, booked by carrier each day as `grid:<species>:<carrier>`
