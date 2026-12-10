@@ -19,8 +19,15 @@ The ledger's families (MWh each day; thermal MWh for heat and fuel):
 - ``grid:``, the network's energy balance: ``grid:supply`` = generation + unserved + storage discharging = network
   load + users' load + losses + storage charging; generation in the basin (generators at ``basin_buses``) and
   outside; each plant's dispatch (``grid:plant:<p>:generation``) = its electricity made + what it couldn't make
-  (curtailed, derated, unserved); fuel by carrier = electricity + rejected heat, with CO2 where the carrier has an
-  emission factor.
+  (curtailed, derated, unserved); fuel by carrier = electricity + rejected heat, with what it emits by species
+  (``grid:<species>:<carrier>``, tonnes): CO2 at the carrier's factor, and every species at the rates of ``[grid]
+  emission_rates`` (``read_rates``: kg per MWh of fuel, by generator or carrier), or a plant user's own where it
+  reports them (design 0029: GasPlantBmi's ``water_user_<species>__emission_rate``). So a grid that a campus draws on
+  carries its own air, plant by plant, as on-site generation does.
+- ``fuel:<bus>:``, each fuel bus's (a sector network in PyPSA-USA's layout: "{ST} gas"), its own MWh: what links
+  bring in and take out by their carrier, its load, what goes unserved, stores and generators on it. Plant units are
+  generators at electric buses and links from a fuel bus to an electric one (PyPSA-USA's gas plants); there, the
+  ``grid:`` balance is the electric buses' alone, with ``grid:links:in`` and ``out`` for other links to other carriers.
 - ``heat:``, each user's: a plant's fuel = electricity + sensible and latent heat to water + heat to air + stack, or
   + ``unsplit`` where its component doesn't split its rejected heat (GasPlantBmi); a demand user's electricity =
   sensible + latent + heat to air (all of it leaves as heat [A]), or ``unsplit``. Latent heat ties to the water evaporated (``latent_of_evaporation``, within the
@@ -72,11 +79,66 @@ HEAT = {
     "air": "water_user__heat_to_air_power",
     "stack": "water_user__stack_heat_power",
 }
+# a plant user's own emissions (waterledger-models' GasPlantBmi, design 0029), each species it reports, kg s-1: booked as
+# its own, as its fuel is, in place of the network's rate for its generator
+EMISSION = ("water_user_", "__emission_rate")
+SPECIES = {"carbon~dioxide": "co2", "nitrogen~oxides": "nox", "sulfur~dioxide": "so2", "methane": "ch4",
+           "nitrous~oxide": "n2o", "carbon~monoxide": "co", "volatile~organic~compounds": "voc",
+           "particulate~matter": "pm", "formaldehyde": "formaldehyde"}
 EVAPORATION = "water_user_water__evaporation_volume_flux"
 INTAKE_TEMPERATURE = ("power_plant_intake_water__temperature", "water_user_intake_water__temperature")
 RHO, CP = 1000.0, 4186.0      # water, kg m-3 and J kg-1 K-1
 J_PER_MWH = 3.6e9
 MMBTU_PER_MWH = 3.412142      # 1 MWh = 3.412142 MMBtu
+# bus carriers (PyPSA's ``carrier`` of a bus; blank is AC): the electric ones, whose balance is the grid's, and the fuels
+# whose buses are booked as ``fuel:`` (a sector network in PyPSA-USA's layout: "{ST} gas" buses). A link from a fuel
+# bus to an electric bus is a plant (PyPSA-USA's gas plants, convert_generators_2_links), as a generator is.
+ELECTRIC = ("AC", "DC")
+FUELS = ("gas",)
+
+
+def species_of(name: str) -> str | None:
+    """The species a ``water_user_<species>__emission_rate`` output reports (its short name), or None."""
+    pre, suf = EMISSION
+    if not (name.startswith(pre) and name.endswith(suf)) or name == pre + "water" + suf:
+        return None
+    long = name[len(pre):-len(suf)]
+    return SPECIES.get(long, long.replace("~", "_"))
+
+
+def read_rates(path, generators: list[str], carriers: list[str]) -> dict[str, np.ndarray]:
+    """``[grid] emission_rates``: a CSV of ``species,kg_per_mwh_fuel`` with a ``generator`` or a ``carrier`` on each
+    row (the other blank). A carrier's row applies to each of its generators, and a generator's row to it alone,
+    over its carrier's. Returns {species: t per MWh of fuel for each generator}, NaN where the table gives none.
+    A study builds it from its sources (eGRID's plants, AP-42); Basin Ledger only applies it, per MWh of the fuel
+    the network or the plant burns [A]."""
+    import csv
+    with open(path, newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    parsed = []
+    for line, r in enumerate(rows, 2):
+        g, c, sp = ((r.get(k) or "").strip() for k in ("generator", "carrier", "species"))
+        if bool(g) == bool(c) or not sp:
+            raise ValueError(f"{path}, line {line}: each row names a species and one of generator or carrier")
+        try:
+            v = float(r["kg_per_mwh_fuel"])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"{path}, line {line}: kg_per_mwh_fuel is a number") from None
+        if not v >= 0:
+            raise ValueError(f"{path}, line {line}: a rate is 0 or more; got {v}")
+        if g and g not in generators:
+            raise ValueError(f"{path}, line {line}: {g!r} isn't a generator of the network")
+        if c and c not in carriers:
+            raise ValueError(f"{path}, line {line}: no generator of the network has carrier {c!r}")
+        parsed.append((g, c, sp, v / 1000.0))
+    out: dict[str, np.ndarray] = {}
+    for g, c, sp, v in sorted(parsed, key=lambda x: bool(x[0])):   # carriers' rows first, generators' over them
+        a = out.setdefault(sp, np.full(len(generators), np.nan))
+        if g:
+            a[generators.index(g)] = v
+        else:
+            a[np.array(carriers) == c] = v
+    return out
 
 
 def latent_heat(t_c: float) -> float:
@@ -103,6 +165,7 @@ class Mapped:
     heat: dict[str, str] = field(default_factory=dict)
     evaporation: str | None = None
     intake_temperature: str | None = None
+    emissions: dict[str, str] = field(default_factory=dict)   # species -> the plant's own emission rate output
 
 
 def pypsa_bmi():
@@ -144,13 +207,22 @@ class GridSlot:
                              f"{days}")
         n = b.network
         self.ids = {k: list(v) for k, v in b.ids.items()}
-        buses, gens = self.ids["bus"], self.ids["generator"]
-        self.gen_bus = [str(x) for x in n.generators.loc[gens, "bus"]]
-        self.carrier = [str(x) for x in n.generators.loc[gens, "carrier"]]
+        buses = self.ids["bus"]
+        self._units(cfg, n)
+        gens = self.units
         co2 = n.carriers["co2_emissions"] if "co2_emissions" in n.carriers else None
         self.co2 = [float(co2.get(c, 0.0)) if co2 is not None else 0.0 for c in self.carrier]  # t per MWh of fuel
-        self.efficiency = n.get_switchable_as_dense("Generator", "efficiency")[gens].to_numpy(float)
-        bad = [g for g, e in zip(gens, self.efficiency.min(axis=0) if len(self.efficiency) else []) if not e > 0]
+        for i, x in self.link_co2.items():   # a plant link's own: its CO2 port, or its fuel's carrier
+            self.co2[i] = x if x is not None else float(co2.get(self.fuel_of[i], 0.0)) if co2 is not None else 0.0
+        # t per MWh of fuel by species for each generator: CO2 the carrier's, the rest (and any CO2 given) the table's
+        self.rates = {"co2": np.array(self.co2, float)}
+        if cfg.get("emission_rates"):
+            for sp, r in read_rates(cfg["emission_rates"], list(gens), self.carrier).items():
+                base = self.rates.get(sp, np.zeros(len(gens)))
+                self.rates[sp] = np.where(np.isnan(r), base, r)
+        gen_units = [g for g, k in zip(gens, self.kind) if k == "generator"]
+        self.efficiency = n.get_switchable_as_dense("Generator", "efficiency")[gen_units].to_numpy(float)
+        bad = [g for g, e in zip(gen_units, self.efficiency.min(axis=0) if len(self.efficiency) else []) if not e > 0]
         if bad:
             raise ValueError(f"[grid] generators with efficiency 0 or less burn no defined fuel: {bad[:5]}")
         self.basin = set(cfg.get("basin_buses", []))
@@ -160,7 +232,8 @@ class GridSlot:
                              f"{', ...' if len(buses) > 8 else ''})")
         self.without_water = set(cfg.get("without_water", []))
         for g in sorted(self.without_water - set(gens)):
-            problem(ValueError(f"[grid] without_water {g!r} isn't a generator of the network"))
+            problem(ValueError(f"[grid] without_water {g!r} isn't a generator of the network (or a plant link, from "
+                               "a fuel bus to an electric one)"))
 
         # the maps: each demand user to a bus, each plant user to a generator
         self.demand: list[Mapped] = []
@@ -184,21 +257,81 @@ class GridSlot:
         for g in sorted(self.without_water & set(mapped_gens)):
             problem(ValueError(f"[grid] without_water {g!r} is mapped to plant user {mapped_gens[g]}"))
         self.plant_of = {p.index: p for p in self.plants}
+        # what's booked by species and carrier: where a generator of the carrier has a rate, or a plant user on it
+        # reports the species; the same keys every day
+        own = {(sp, self.carrier[m.index]) for m in self.plants for sp in m.emissions}
+        self.air = sorted({(sp, c) for sp, r in self.rates.items() for c, x in zip(self.carrier, r) if x > 0} | own)
+        self.species = sorted({sp for sp, _ in self.air} | {"co2"})
 
         # the days' records: each plant's dispatch and availability by hour, per generator by day
         self.day = day
         self.dispatch: dict[str, list[np.ndarray]] = {p.name: [] for p in self.plants}
         self.available: dict[str, np.ndarray] = {}
-        self.by_generator = {k: [] for k in ("dispatched", "electricity", "fuel")}
+        self.by_generator = {k: [] for k in ("dispatched", "electricity", "fuel", *(f"t_{sp}" for sp in self.species))}
         self.unserved_days: list[int] = []
         if saved is not None:
             self.load(saved, restart)
         self._declare(ledger)
 
     # ---------- start-up ----------
+    def _units(self, cfg: dict, n):
+        """The plant units: every generator at an electric bus, and every link from a fuel bus to an electric one (a
+        plant, in a sector network: PyPSA-USA's gas plants). Each unit's electric bus, carrier and fuel; and the
+        buses of each carrier."""
+        b = self.bmi
+        self.electric = set(cfg.get("electric_carriers", ELECTRIC))
+        self.fuels = set(cfg.get("fuel_carriers", FUELS))
+        c = n.buses.carrier.reindex(self.ids["bus"]).fillna("").astype(str)
+        self.bus_carrier = {k: (v or "AC") for k, v in c.items()}
+        self.sector = any(v not in self.electric for v in self.bus_carrier.values())
+        outs, ins = set(b.get_output_var_names()), set(b.get_input_var_names())
+        self.ports = sorted(int(v[len("link_bus"):].split("__")[0]) for v in outs
+                            if v.startswith("link_bus") and v.endswith("__active_power_flow"))
+        if self.sector and self.ids["link"] and not self.ports:
+            raise ImportError(f"[grid] {cfg['network']} has buses of {sorted(set(self.bus_carrier.values()) - self.electric)}"
+                              ": a sector network needs pypsa-bmi with stores and link ports (0.2 or later)")
+        self.link_bus = {k: n.links[f"bus{k}"].reindex(self.ids["link"]).fillna("").astype(str).to_list()
+                         for k in [0, *self.ports]}
+        el = lambda bus: bool(bus) and self.bus_carrier.get(bus) in self.electric
+        units, kind, pos, bus, carrier = [], [], [], [], []
+        for i, g in enumerate(self.ids["generator"]):
+            gb = str(n.generators.at[g, "bus"])
+            if el(gb):
+                units.append(g); kind.append("generator"); pos.append(i); bus.append(gb)
+                carrier.append(str(n.generators.at[g, "carrier"]))
+        self.fuel_of: dict[int, str] = {}
+        self.link_co2: dict[int, float | None] = {}
+        for i, name in enumerate(self.ids["link"]):
+            b0, b1 = self.link_bus[0][i], self.link_bus.get(1, [""] * (i + 1))[i]
+            if self.bus_carrier.get(b0) in self.fuels and el(b1):
+                if name in units:
+                    raise ValueError(f"[grid] {name!r} is both a generator and a plant link; rename one")
+                j = len(units)
+                units.append(name); kind.append("link"); pos.append(i); bus.append(b1)
+                carrier.append(str(n.links.at[name, "carrier"]) or self.bus_carrier[b0])
+                self.fuel_of[j] = self.bus_carrier[b0]
+                b2 = self.link_bus.get(2, [""] * (i + 1))[i]
+                self.link_co2[j] = (float(n.links.at[name, "efficiency2"])
+                                    if b2 and "co2" in self.bus_carrier.get(b2, "").lower() else None)
+        if "link" in kind and "link__capacity_fraction" not in ins:
+            raise ImportError("[grid] plant links need pypsa-bmi with link__capacity_fraction (0.2 or later)")
+        self.units, self.kind, self.pos, self.gen_bus, self.carrier = units, kind, np.array(pos, int), bus, carrier
+        self.is_link = np.array([k == "link" for k in kind], bool)
+        self.fuel_buses = [x for x in self.ids["bus"] if self.bus_carrier[x] in self.fuels]
+        # what flows in and out of each fuel bus, by the carrier of the link that carries it: fixed now, so the
+        # ledger's keys are the same every day
+        self.fuel_links = {}
+        for f in self.fuel_buses:
+            cs = {str(n.links.at[name, "carrier"]) or "link" for i, name in enumerate(self.ids["link"])
+                  if any(self.link_bus[k][i] == f for k in self.link_bus)}
+            self.fuel_links[f] = sorted(cs)
+
     def _add_demand(self, u, wu, buses):
         if u.bus not in buses:
             raise ValueError(f"user {u.name}: bus {u.bus!r} isn't a bus of the network")
+        if self.bus_carrier[u.bus] not in self.electric:
+            raise ValueError(f"user {u.name}: bus {u.bus!r} is a {self.bus_carrier[u.bus]} bus; a user's electricity "
+                             f"goes on an electric one ({sorted(self.electric)})")
         if "power" not in wu.var:
             raise ValueError(f"user {u.name}: mapped to bus {u.bus} but reports no electricity (map its "
                              "water_user__electric_power under variables.power)")
@@ -217,7 +350,8 @@ class GridSlot:
 
     def _add_plant(self, u, wu, gens, mapped):
         if u.generator not in gens:
-            raise ValueError(f"user {u.name}: generator {u.generator!r} isn't a generator of the network")
+            raise ValueError(f"user {u.name}: generator {u.generator!r} isn't a generator of the network, or a plant "
+                             f"link (from a bus of {sorted(self.fuels)} to an electric bus)")
         if u.generator in mapped:
             raise ValueError(f"user {u.name}: generator {u.generator!r} is already mapped to {mapped[u.generator]}")
         if u.bus is not None:
@@ -246,6 +380,7 @@ class GridSlot:
             if m.roles[k] not in outs:
                 del m.roles[k]
         m.heat = {k: v for k, v in self._names(u, HEAT).items() if v in outs}
+        m.emissions = {sp: v for v in sorted(outs) if (sp := species_of(v)) is not None}
         if m.heat and len(m.heat) != len(HEAT):
             raise ValueError(f"user {u.name}: reports {sorted(m.heat)} of its rejected heat, not all of "
                              f"{sorted(HEAT)}; map the rest under variables, or none")
@@ -257,6 +392,8 @@ class GridSlot:
         mw = {k: m.roles[k] for k in ("output", "fuel", *SHORT) if k in m.roles} | m.heat
         wu.track(hourly={"available": (m.roles["available"], 1.0)} if "available" in m.roles else {},
                  integrals={**{k: (v, self._mw(wu, v) / 3600.0) for k, v in mw.items()},
+                            **{f"emission:{sp}": (v, U.factor(U.MASS_FLUX, wu.bmi.get_var_units(v), v))
+                               for sp, v in m.emissions.items()},
                             **({"evaporation": (m.evaporation, self._m3(wu, m.evaporation))} if m.evaporation
                                else {})},
                  intake_temperature=m.intake_temperature)
@@ -295,9 +432,17 @@ class GridSlot:
 
     def _declare(self, L):
         """Every pair the grid and heat families close on each day."""
-        L.pair("grid:supply", ["grid:generation", "grid:unserved", "grid:storage:discharging"], rtol=GRID_RTOL)
-        L.pair("grid:supply", ["grid:load:network", "grid:load:users", "grid:losses", "grid:storage:charging"],
+        links = (["grid:links:in"], ["grid:links:out"]) if self.sector else ([], [])
+        L.pair("grid:supply", ["grid:generation", "grid:unserved", "grid:storage:discharging", *links[0]],
                rtol=GRID_RTOL)
+        L.pair("grid:supply", ["grid:load:network", "grid:load:users", "grid:losses", "grid:storage:charging",
+                               *links[1]], rtol=GRID_RTOL)
+        for f in self.fuel_buses:   # each fuel bus balances: what comes in = what goes out
+            k = f"fuel:{f}:"
+            L.pair(k + "supply", [k + "generation", k + "unserved", k + "stores:discharging",
+                                  *(k + "in:" + c for c in self.fuel_links[f])], rtol=GRID_RTOL)
+            L.pair(k + "supply", [k + "load", k + "stores:charging", *(k + "out:" + c for c in self.fuel_links[f])],
+                   rtol=GRID_RTOL)
         L.pair("grid:generation", ["grid:generation:basin", "grid:generation:outside"], rtol=GRID_RTOL)
         if self.demand:
             L.pair("grid:load:users", [f"heat:{m.name}:electricity" for m in self.demand])
@@ -340,7 +485,7 @@ class GridSlot:
         b = self.bmi
         if b.get_current_time() != 24 * d:
             raise RuntimeError(f"the grid is at hour {b.get_current_time():g}, not day {d}'s start")
-        nb, ng = len(self.ids["bus"]), len(self.ids["generator"])
+        nb, ng, nl = len(self.ids["bus"]), len(self.ids["generator"]), len(self.ids["link"])
         added = np.zeros((nb, 24))
         for m in self.demand:
             use = uses[m.name]
@@ -355,12 +500,15 @@ class GridSlot:
                 L.enter(k + "unsplit", use.energy)
             self._water_ties(m, use, L)
         avail = np.ones((ng, 24))
+        lavail = np.ones((nl, 24))
         for m in self.plants:
-            avail[m.index] = self.availability(m)
+            (lavail if self.is_link[m.index] else avail)[self.pos[m.index]] = self.availability(m)
         if nb:
             b.set_value("bus_electric_load__added_power", added)
         if ng:
             b.set_value("generator__available_capacity_fraction", avail)
+        if self.is_link.any():
+            b.set_value("link__capacity_fraction", lavail)
         b.update()
 
         def get(name, rows):
@@ -368,14 +516,59 @@ class GridSlot:
                 return np.zeros((rows, 24))
             return b.get_value_ptr(name).reshape(rows, 24).copy()
 
-        gen = get("generator__electric_power", ng)
-        sign = b.network.generators.loc[self.ids["generator"], "sign"].to_numpy(float)
+        n = b.network
+        gen = get("generator__electric_power", ng) * n.generators.loc[self.ids["generator"], "sign"].to_numpy(float)[:, None]
         unserved = get("bus__unserved_power", nb)
         load = get("bus_electric_load__power", nb)
-        losses = get("network__transmission_power_loss", 1)
-        ns = len(self.ids["storage"])
-        sp = get("storage__electric_power", ns)  # positive discharging
-        g = gen * sign[:, None]
+        losses = get("network__transmission_power_loss", 1).sum()
+        sp = get("storage__electric_power", len(self.ids["storage"]))  # positive discharging
+        # each plant unit's electricity (a link's at its electric bus) and fuel: a generator's over the network's
+        # efficiency [A], on its own heating-value basis; a link's is what it takes from its fuel bus, as PyPSA has it
+        p = {k: get("link__active_power_flow" if k == 0 else f"link_bus{k}__active_power_flow", nl)
+             for k in [0, *self.ports]} if nl else {}
+        g = np.zeros((len(self.units), 24))
+        fuel = np.zeros_like(g)
+        gi = ~self.is_link
+        g[gi] = gen[self.pos[gi]]
+        eff = self.efficiency[24 * d:24 * (d + 1)].T if len(self.efficiency) else np.ones((int(gi.sum()), 24))
+        fuel[gi] = g[gi] / eff
+        if self.is_link.any():
+            g[self.is_link] = -p[1][self.pos[self.is_link]]
+            fuel[self.is_link] = p[0][self.pos[self.is_link]]
+        el_bus = np.array([self.bus_carrier[x] in self.electric for x in self.ids["bus"]], bool)
+        if self.sector:
+            # the electric buses' balance only: stores there count as storage; a link wholly between electric buses
+            # (a converter) loses what it carries as the lines do; any other link that isn't a plant moves
+            # electricity to or from another carrier (links:in, links:out)
+            st = get("store__power", len(self.ids["store"])) if self.ids.get("store") else np.zeros((0, 24))
+            st_el = np.array([self.bus_carrier[x] in self.electric for x in b.network.stores.loc[self.ids["store"], "bus"]],
+                             bool) if len(st) else np.zeros(0, bool)
+            su_el = np.array([self.bus_carrier.get(x) in self.electric
+                              for x in n.storage_units.loc[self.ids["storage"], "bus"]], bool) if len(sp) else \
+                np.zeros(0, bool)
+            sp = np.vstack([sp[su_el], st[st_el]]) if len(sp) or len(st) else sp
+            branch = losses - sum(float(x.sum()) for x in p.values())     # lines and transformers
+            el_in = np.zeros(24)
+            el_out = np.zeros(24)
+            conv = 0.0
+            plant_rows = set(self.pos[self.is_link].tolist())
+            for i in range(nl):
+                ports = [k for k in p if self.link_bus[k][i]]
+                into = sum(-p[k][i] for k in ports if self.bus_carrier[self.link_bus[k][i]] in self.electric)
+                if i in plant_rows or not np.any(into):
+                    continue
+                if all(self.bus_carrier[self.link_bus[k][i]] in self.electric for k in ports):
+                    conv -= float(into.sum())
+                else:
+                    el_in += np.clip(into, 0.0, None)
+                    el_out += -np.clip(into, None, 0.0)
+            losses = branch + conv
+            L.enter("grid:links:in", float(el_in.sum()))
+            L.enter("grid:links:out", float(el_out.sum()))
+            self._fuel_day(unserved, load, gen, p, L)
+            unserved, load = unserved[el_bus], load[el_bus]
+        else:
+            el_in = np.zeros(24)
         basin = np.array([bus in self.basin for bus in self.gen_bus], bool)
         L.enter("grid:generation", float(g.sum()))
         L.enter("grid:generation:basin", float(g[basin].sum()))
@@ -383,16 +576,50 @@ class GridSlot:
         L.enter("grid:unserved", float(unserved.sum()))
         L.enter("grid:load:users", float(added.sum()))
         L.enter("grid:load:network", float(load.sum() - added.sum()))
-        L.enter("grid:losses", float(losses.sum()))
+        L.enter("grid:losses", float(losses))
         L.enter("grid:storage:discharging", float(np.clip(sp, 0.0, None).sum()))
         L.enter("grid:storage:charging", float(-np.clip(sp, None, 0.0).sum()))
-        L.enter("grid:supply", float(g.sum() + unserved.sum() + np.clip(sp, 0.0, None).sum()))
+        L.enter("grid:supply", float(g.sum() + unserved.sum() + np.clip(sp, 0.0, None).sum() + el_in.sum()))
         if unserved.sum() > 0:
             self.unserved_days.append(d)
         for m in self.plants:
             self.dispatch[m.name].append(g[m.index].copy())
         self._gen = g
-        self._eff = self.efficiency[24 * d:24 * (d + 1)].T if len(self.efficiency) else np.ones((ng, 24))
+        self._fuel = fuel
+
+    def _fuel_day(self, unserved, load, gen, p, L):
+        """Each fuel bus's day, in its own MWh: what links bring in and take out by their carrier (production,
+        pipelines, storage, the plants that burn it), its load (heating), what goes unserved, generators and stores
+        on it; it closes as the network's own balance at the bus does."""
+        b, n = self.bmi, self.bmi.network
+        buses = self.ids["bus"]
+        st = self.ids.get("store", [])
+        sp = (b.get_value_ptr("store__power").reshape(len(st), 24) if st else np.zeros((0, 24)))
+        st_bus = list(n.stores.loc[st, "bus"]) if st else []
+        gens_bus = list(n.generators.loc[self.ids["generator"], "bus"])
+        lc = [str(n.links.at[x, "carrier"]) or "link" for x in self.ids["link"]]
+        for f in self.fuel_buses:
+            k, j = f"fuel:{f}:", buses.index(f)
+            ins = {c: 0.0 for c in self.fuel_links[f]}
+            outs = dict(ins)
+            for i in range(len(self.ids["link"])):
+                into = sum(-p[q][i] for q in p if self.link_bus[q][i] == f)
+                if isinstance(into, np.ndarray):
+                    ins[lc[i]] += float(np.clip(into, 0.0, None).sum())
+                    outs[lc[i]] += float(-np.clip(into, None, 0.0).sum())
+            here = [i for i, x in enumerate(st_bus) if x == f]
+            s = sp[here] if here else np.zeros((0, 24))
+            gen_f = float(sum(gen[i].sum() for i, x in enumerate(gens_bus) if x == f))
+            sup = gen_f + float(unserved[j].sum()) + float(np.clip(s, 0.0, None).sum()) + sum(ins.values())
+            L.enter(k + "supply", sup)
+            L.enter(k + "generation", gen_f)
+            L.enter(k + "unserved", float(unserved[j].sum()))
+            L.enter(k + "load", float(load[j].sum()))
+            L.enter(k + "stores:discharging", float(np.clip(s, 0.0, None).sum()))
+            L.enter(k + "stores:charging", float(-np.clip(s, None, 0.0).sum()))
+            for c in self.fuel_links[f]:
+                L.enter(k + "in:" + c, ins[c])
+                L.enter(k + "out:" + c, outs[c])
 
     def after_plants(self, d: int, uses: dict, L):
         """The plants have stepped their day: kept until the day's end (``close_day``), when the share of water their
@@ -408,7 +635,7 @@ class GridSlot:
 
     def close_day(self, d: int, L):
         """The plants' day booked: their heat, what the grid asked against what they made, and every generator's
-        electricity, fuel and CO2 by carrier.
+        electricity, fuel and emissions by carrier (a plant user's own where it reports them, scaled with its water).
 
         A plant whose intake delivered only a share of its water is scaled by that share, its electricity, fuel and
         heat with its water, as any user's day is (the driver's ``_user_share``), through its own outputs: Basin
@@ -417,8 +644,9 @@ class GridSlot:
         g = self._gen
         dispatched = g.sum(axis=1)
         electricity = dispatched.copy()
-        fuel = (g / self._eff).sum(axis=1)       # [A] the network's efficiency, on its own heating-value basis
+        fuel = self._fuel.sum(axis=1)       # the network's: see window
         not_made = 0.0
+        own: dict[int, dict] = {}
         missing = sorted(set(self.awaiting) & set(self._plant_uses) - set(self._share))
         if missing:
             raise RuntimeError(f"day {d}: plant users {missing} got no share of their water before the day's end")
@@ -446,20 +674,30 @@ class GridSlot:
             self._water_ties(m, use, L, f)
             electricity[m.index] = e["output"]   # a mapped plant's own electricity and fuel, not the network's
             fuel[m.index] = e["fuel"]
+            own[m.index] = {sp: e[f"emission:{sp}"] / 1000.0 for sp in m.emissions}   # kg to t
             if "available" in use.hourly:
                 self.available[m.name] = use.hourly["available"].copy()
         L.enter("grid:not_made", not_made)
+        emitted = {}
+        for sp in self.species:   # t: fuel x the generator's rate, or a plant user's own
+            x = fuel * self.rates.get(sp, np.zeros(len(fuel)))
+            for i, o in own.items():
+                if sp in o:
+                    x[i] = o[sp]
+            emitted[sp] = x
+        carriers = np.array(self.carrier)
         for c in sorted(set(self.carrier)):
-            sel = np.array([x == c for x in self.carrier], bool)
+            sel = carriers == c
             L.enter(f"grid:electricity:{c}", float(electricity[sel].sum()))
             L.enter(f"grid:fuel:{c}", float(fuel[sel].sum()))
             L.enter(f"grid:rejected:{c}", float(fuel[sel].sum() - electricity[sel].sum()))
-            co2 = np.array(self.co2)[sel]
-            if (co2 > 0).any():
-                L.enter(f"grid:co2:{c}", float((fuel[sel] * co2).sum()))
+        for sp, c in self.air:
+            L.enter(f"grid:{sp}:{c}", float(emitted[sp][carriers == c].sum()))
         self.by_generator["dispatched"].append(dispatched)
         self.by_generator["electricity"].append(electricity)
         self.by_generator["fuel"].append(fuel)
+        for sp in self.species:
+            self.by_generator[f"t_{sp}"].append(emitted[sp])
         self.day = d + 1
 
     def _water_ties(self, m: Mapped, use, L, f: float = 1.0):
@@ -496,19 +734,22 @@ class GridSlot:
                         "couldn't make of its dispatch is booked as grid:not_made, never smoothed"}
 
     def write_generators(self, path: Path, dates: list[str]):
-        """Each generator's day: its dispatch, the electricity made, fuel (thermal MWh and MMBtu) and CO2, for a
-        study to route fuel to pipelines and supply basins."""
-        gens = self.ids["generator"]
+        """Each generator's day: its dispatch, the electricity made, fuel (thermal MWh and MMBtu) and what it emitted
+        (tonnes, CO2 first and then each other species booked), for a study to route fuel to pipelines and supply
+        basins and its air to a dispersion model."""
+        gens = self.units
+        others = [sp for sp in self.species if sp != "co2"]
+        keys = ("dispatched", "electricity", "fuel", "t_co2", *(f"t_{sp}" for sp in others))
         with open(path, "w") as f:
             f.write("day,date,generator,carrier,bus,basin,plant_user,dispatched_MWh,electricity_MWh,fuel_MWh,"
-                    "fuel_mmbtu,co2_t\n")
-            for d, (di, el, fu) in enumerate(zip(*(self.by_generator[k] for k in ("dispatched", "electricity",
-                                                                                     "fuel")))):
+                    "fuel_mmbtu,co2_t" + "".join(f",{sp}_t" for sp in others) + "\n")
+            for d, (di, el, fu, *em) in enumerate(zip(*(self.by_generator[k] for k in keys))):
                 for i, g in enumerate(gens):
                     plant = self.plant_of[i].name if i in self.plant_of else ""
                     f.write(f"{d},{dates[d]},{_csv(g)},{_csv(self.carrier[i])},{_csv(self.gen_bus[i])},"
                             f"{int(self.gen_bus[i] in self.basin)},{_csv(plant)},{float(di[i])!r},{float(el[i])!r},"
-                            f"{float(fu[i])!r},{float(fu[i]) * MMBTU_PER_MWH!r},{float(fu[i]) * self.co2[i]!r}\n")
+                            f"{float(fu[i])!r},{float(fu[i]) * MMBTU_PER_MWH!r}"
+                            + "".join(f",{float(x[i])!r}" for x in em) + "\n")
 
     def state(self, folder: Path) -> dict:
         """The grid at the pause: the network's own state (pypsa-bmi's ``get_state``: the window count, storage state
@@ -522,7 +763,7 @@ class GridSlot:
         for name, a in self.available.items():
             arrays[f"available|{name}"] = a
         for k, rows in self.by_generator.items():
-            arrays[f"by_generator|{k}"] = np.array(rows, float).reshape(-1, len(self.ids["generator"]))
+            arrays[f"by_generator|{k}"] = np.array(rows, float).reshape(-1, len(self.units))
         np.savez(folder / "grid.npz", **arrays)
         return {"hour": int(self.bmi.get_current_time()), "unserved_days": self.unserved_days}
 
@@ -544,6 +785,18 @@ class GridSlot:
                 elif kind == "by_generator":
                     self.by_generator[name] = list(z[f])
         self.unserved_days = list(saved.get("unserved_days", []))
+        # a pause saved before a species was booked (an earlier Basin Ledger, or no rates for it): its days are the saved
+        # fuel x the rate, exactly, unless a plant user reports the species itself, whose days weren't kept
+        fuel = self.by_generator["fuel"]
+        own = {sp for m in self.plants for sp in m.emissions}
+        for sp in self.species:
+            k = f"t_{sp}"
+            if len(self.by_generator[k]) != len(fuel):
+                if sp in own:
+                    raise ValueError(f"the saved grid in {restart} has no {sp} for its generators' days, and plant "
+                                     f"users report {sp} of their own: it was saved by an earlier Basin Ledger or "
+                                     "without them; warm up again")
+                self.by_generator[k] = [f * self.rates.get(sp, np.zeros(len(f))) for f in fuel]
         missing = sorted(name for name, days in self.dispatch.items() if len(days) * 24 != s)
         if missing:
             raise ValueError(f"plant users {missing} aren't in the saved state {restart}: a restart carries on the "

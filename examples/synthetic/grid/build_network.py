@@ -84,6 +84,71 @@ def build(days: int = DAYS, start: str = START, example: str = "ac_dc_meshed",
     return n
 
 
+# [A] A gas sector in PyPSA-USA's layout (its build_natural_gas.py and add_sectors.py), for the tests of plants at links
+# and fuel buses: a gas bus per region, production as a link from a production bus whose store counts the gas drawn,
+# a pipeline, underground storage on its own bus with injection and withdrawal links, heating load on the gas buses,
+# and gas plants as links from their gas bus to their electric bus whose second port sends CO2 to a CO2 bus. Every
+# number is set here, and none comes from data.
+GAS_PRODUCTION = {"DE": 14000.0, "UK": 2500.0}   # MW of gas
+GAS_PRICE = {"DE": 1.5, "UK": 2.0}               # a MWh of gas drawn
+GAS_HEATING = {"DE": 3000.0, "UK": 2000.0}       # MW of gas
+GAS_HEATING_DAY = (1.0, 2.5, 1.2, 1.0, 0.9, 1.0, 1.1)   # by day of the week, like DAY_LOAD: the second day is cold
+GAS_PIPELINE = (3000.0, 0.99)                    # MW and efficiency, DE to UK
+GAS_STORAGE = {"e_nom": 100_000.0, "e_initial": 60_000.0, "e_min_pu": 0.2, "standing_loss": 1e-5,
+               "charge": 1000.0, "discharge": 2500.0}   # UK, MWh and MW
+CO2_PER_MWH_GAS = 0.24                           # t a MWh of gas, the example's gas carrier
+ONSITE = {"bus": "London", "p_nom": 300.0, "efficiency": 0.5}   # MW of electricity: a campus's own gas plant
+
+
+def add_gas(n: pypsa.Network, onsite: bool = True) -> pypsa.Network:
+    """The network with a gas sector in PyPSA-USA's layout (see the numbers above). Frankfurt Gas becomes a link from
+    the DE gas bus; ``onsite`` adds a campus's gas plant at London ("London Gas", carrier "onsite gas") on the UK gas
+    bus, so it competes with Frankfurt's plant and the heating for gas."""
+    for c in ("gas production", "gas storage", "gas pipeline", "co2", "onsite gas"):
+        if c not in n.carriers.index:
+            n.add("Carrier", c)
+    n.add("Bus", "co2 atmosphere", carrier="co2")
+    n.add("Store", "co2 atmosphere", bus="co2 atmosphere", carrier="co2", e_nom=1e12)
+    day = np.arange(len(n.snapshots)) // 24
+    where = {"DE": "Frankfurt", "UK": "Manchester"}
+    for r, el in where.items():
+        x, y = n.buses.loc[el, ["x", "y"]]
+        n.add("Bus", f"{r} gas", carrier="gas", x=x, y=y)
+        n.add("Bus", f"{r} gas production", carrier="gas production", x=x, y=y)
+        n.add("Store", f"{r} gas production", bus=f"{r} gas production", carrier="gas production", e_nom=1e12,
+              e_min_pu=-1.0, e_max_pu=0.0)
+        n.add("Link", f"{r} gas production", bus0=f"{r} gas production", bus1=f"{r} gas", carrier="gas production",
+              p_nom=GAS_PRODUCTION[r], marginal_cost=GAS_PRICE[r])
+        heat = GAS_HEATING[r] * np.array(GAS_HEATING_DAY)[day % len(GAS_HEATING_DAY)]
+        n.add("Load", f"{r} gas heating", bus=f"{r} gas", carrier="gas", p_set=pd.Series(heat, index=n.snapshots))
+    n.add("Link", "DE UK pipeline", bus0="DE gas", bus1="UK gas", carrier="gas pipeline", p_nom=GAS_PIPELINE[0],
+          efficiency=GAS_PIPELINE[1])
+    g = GAS_STORAGE
+    n.add("Bus", "UK gas storage", carrier="gas storage")
+    n.add("Store", "UK gas storage", bus="UK gas storage", carrier="gas storage", e_nom=g["e_nom"],
+          e_initial=g["e_initial"], e_min_pu=g["e_min_pu"], standing_loss=g["standing_loss"])
+    n.add("Link", "UK charge gas storage", bus0="UK gas", bus1="UK gas storage", carrier="gas storage",
+          p_nom=g["charge"])
+    n.add("Link", "UK discharge gas storage", bus0="UK gas storage", bus1="UK gas", carrier="gas storage",
+          p_nom=g["discharge"])
+    plants = {"Frankfurt Gas": "DE", "Manchester Gas": "UK", "Norway Gas": "DE"}
+    for name, r in plants.items():
+        row = n.generators.loc[name]
+        if row.p_nom > 0:   # as convert_generators_2_links: rated on the gas it takes
+            n.add("Link", f"{name} link", bus0=f"{r} gas", bus1=row.bus, bus2="co2 atmosphere", carrier="gas",
+                  p_nom=row.p_nom / row.efficiency, efficiency=row.efficiency, efficiency2=CO2_PER_MWH_GAS)
+        n.remove("Generator", name)
+    keep = {f"{x} link": x for x in plants}                              # the plant keeps its name
+    n.links.index = n.links.index.map(lambda x: keep.get(x, x))   # (map keeps the index's name)
+    n.carriers.loc["gas", "co2_emissions"] = 0.0    # its CO2 goes to the CO2 bus
+    if onsite:
+        o = ONSITE
+        n.add("Link", "London Gas", bus0="UK gas", bus1=o["bus"], bus2="co2 atmosphere", carrier="onsite gas",
+              p_nom=o["p_nom"] / o["efficiency"], efficiency=o["efficiency"], efficiency2=CO2_PER_MWH_GAS,
+              marginal_cost=0.5)
+    return n
+
+
 if __name__ == "__main__":
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "meshed.nc"
     build().export_to_netcdf(out)
