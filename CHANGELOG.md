@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.36.0 (2026-12-10)
 
 - Observations of more kinds, for the forward model, the statistics and the PEST++ files: `log_flow` by day,
   `base_flow` by month (groundwater discharge to one coupled channel or all of them, from the ledger or the rivers;
