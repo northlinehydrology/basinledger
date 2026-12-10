@@ -212,7 +212,8 @@ def test_waterledger_models_home_wells(swatplus, tmp_path):
     start = S._period(cfg.swat_project)[0]
     (tmp_path / "wells.csv").write_text("id,pump_elevation_m\n" + "".join(f"w{i + 1},{p}\n"
                                                                          for i, p in enumerate(PUMPS)))
-    (tmp_path / "real.toml").write_text(f'start_date = "{start}"\npeople = 12\nwells = "{tmp_path / "wells.csv"}"\n'
+    (tmp_path / "real.toml").write_text(f'start_date = "{start}"\npeople = 12\n'
+                                        f'wells = "{(tmp_path / "wells.csv").as_posix()}"\n'
                                         'outdoor_to = "consumed"\nlatitude = 36.0\nconstituents = {chloride = {}}\n')
     homes = cfg.users[-1]
     homes.component = "waterledger_models.users.homes:HomeWellsBmi"

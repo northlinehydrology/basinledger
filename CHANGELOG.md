@@ -24,6 +24,10 @@
   booked carries on with it, its days rebuilt from the saved fuel, unless a plant user reports that species itself.
   `basinledger.testing.SyntheticPlantWithAir` stands in for a plant with its own air.
 
+- `uv.lock` has waterledger-models 3.31.0 (was 3.25.0), the first release with HomeWellsBmi (wells as arrays),
+  WastewaterLagoonBmi and ThermalPlantBmi, so CI runs their tests instead of skipping them. The `users` extra's
+  minimum stays 3.11. Every reference is unchanged, compared strictly.
+
 ## 0.36.0 (2026-12-10)
 
 - Observations of more kinds, for the forward model, the statistics and the PEST++ files: `log_flow` by day,
