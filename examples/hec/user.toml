@@ -1,0 +1,6 @@
+# The synthetic water user (basinledger.testing.SyntheticUser), larger than the synthetic example's
+withdrawal = 0.05         # m3 s-1 mean (4,320 m3 a day)
+consumed_fraction = 0.7
+gain_fraction = 0.0
+intake_tds = 0.3          # kg m-3
+power = 50.0              # MW

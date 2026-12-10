@@ -1,0 +1,32 @@
+name = "hec-hms-ras"
+description = """HEC-HMS on the land and HEC-RAS in the river: HEC's Tifton sample (with a source and a diversion added)
+draining into Butte Creek in HEC-RAS's groundwater interflow example, on Sep 3 to 6, 1998 (examples/hec/build.py).
+Tifton's outlet is Butte Creek's upstream inflow; Fall River keeps its own; a water user draws from the HEC-HMS
+diversion and returns to Butte Creek. For the engine's tests only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/hec-hms-ras"
+start = 1998-09-03
+days = 3
+
+[forcing]
+tifton = "weather/tifton.csv"
+
+[hechms]                                   # HEC-HMS from $HECHMS_HOME (or hms = "<its install>")
+project = "{cache}/hec/tifton_user/tifton.hms"
+run = "1970 simulation"
+rain = {"Gage 38" = "forcing:tifton"}
+outlets = {"Station I" = "ras:butte"}      # HEC-HMS ends where HEC-RAS starts
+recharge = "offsite:deep"
+
+[hecras]                                   # HEC's Linux engine from $HECRAS_ENGINE (or engine = "<its folder>")
+plan = "{cache}/hec/ras/groundwater/GroundwaterInterac.p01.tmp.hdf"
+boundaries = {butte = "River: Butte Cr.  Reach: Butte Cr.  RS: 0.4"}
+outlets = {"Fall River/Lower Reach/9.3" = "outfall:fall"}
+
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticUser"
+config = "user.toml"
+withdrawal = "hms:Dv"
+return = "ras:butte"

@@ -1,0 +1,26 @@
+name = "hec-hms-alone"
+description = """HEC-HMS alone (HEC's Tifton sample with a source and a diversion added, examples/hec/build.py), on the
+run's one forcing, with a water user drawing from the diversion and returning to the source. For the engine's tests
+only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/hec-hms-alone"
+start = 1998-09-03
+days = 3
+
+[forcing]
+tifton = "weather/tifton.csv"
+
+[hechms]                                   # HEC-HMS from $HECHMS_HOME (or hms = "<its install>")
+project = "{cache}/hec/tifton_user/tifton.hms"
+run = "1970 simulation"
+rain = {"Gage 38" = "forcing:tifton"}
+outlets = {"Station I" = "outfall:creek"}
+recharge = "offsite:deep"
+
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticUser"
+config = "user.toml"
+withdrawal = "hms:Dv"
+return = "hms:In"
