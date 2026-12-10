@@ -168,6 +168,8 @@ def user_start_problem(units: str, start: dt.date, utc_offset: int | None) -> st
 class Basin:
     areas = area_budget = None  # [budget] areas (budget.py): none without the section, and in a replay (no flow solved)
     grid = None  # [grid]: the grid slot (grid.GridSlot)
+    hms = None  # [hechms]: HEC-HMS's slot (coupling/hechms.HmsSlot)
+    ras = None  # [hecras]: HEC-RAS's slot (coupling/hecras.RasSlot)
     stream_temperature = None  # [outputs] temperature: the reach heat balance during the run (temperature.Stepper)
     _record_rel = 0.0  # a replay's record precision (replay.Precision.rel): 0 in a run and from a float64 record
 
@@ -196,6 +198,10 @@ class Basin:
         if getattr(self, "grid", None) is not None:
             with contextlib.suppress(Exception):
                 self.grid.finalize()
+        for name in ("hms", "ras"):
+            if getattr(self, name, None) is not None:
+                with contextlib.suppress(Exception):
+                    getattr(self, name).finalize()
         for name in ("mf6", "swat"):
             model = getattr(self, name, None)
             if model is not None:
@@ -634,6 +640,7 @@ class Basin:
             groups[f"swat:place_of_use:{name}"] = [(f"swat:place_of_use:{s}", w) for s, w in subs]
         self.router = Router(self.sw, self.mf6, wells, L, grounds, lands)
         self.router.groups = groups
+        self.router.hec = {k for k, c in (("hms", cfg.hechms), ("ras", cfg.hecras)) if c is not None}
         if getattr(self, "mf6_steps", None):
             self.router.stepped = True
             self._mf6_k = self._mf6_in_step = 0
@@ -743,6 +750,9 @@ class Basin:
         self._site_state = {site.name: (self._sites_saved[site.name]["state"] if site.name in self._sites_saved
                                         else site.state()) for site in self.sites}
         self._part("routes into SWMM", self.router.check_swmm)
+        # the HEC slots (docs/design/hec-slots.md), where the surface model stands
+        if cfg.hechms is not None or cfg.hecras is not None:
+            self._part("the HEC slots", lambda: self._start_hec(cfg, L, saved))
         if self.recharge is not None and getattr(self, "mf6_steps", None):
             # what the senders sent today is received at the step's end or held till then
             L.pair("recharge:sent_to_groundwater", ["recharge:received", "recharge:held_change"])
@@ -863,6 +873,11 @@ class Basin:
             self.series.update({f"{sp}_mg_l:{c}": [] for c in self.out_channels})
         if self.salt and cfg.salt_conductance is not None:
             self.series.update({f"conductance_us_cm:{c}": [] for c in self.out_channels})
+        if self.hms is not None:  # each outlet's flow at the day's end, m3 s-1
+            self.series.update({f"flow:hms:{e}": [] for e in self.hms.outlets})
+        if self.ras is not None:  # each outlet section's flow and stage at the day's end, m3 s-1 and m
+            for x in self.ras.outlets:
+                self.series.update({f"flow:ras:{x}": [], f"stage:ras:{x}": []})
 
         if saved:
             L.load(saved["ledger"])
@@ -1333,7 +1348,8 @@ class Basin:
     def _scaled_by_delivery(u) -> bool:
         """A user whose day is scaled by the share of its withdrawal delivered (``_user_share``): on an intake, a
         water system or a site's storage unit, or returning to the land."""
-        return (kind(u.withdrawal)[0] in ("swat:place_of_use", "utility", "swmm") or kind(u.returns)[0] == "land"
+        return (kind(u.withdrawal)[0] in ("swat:place_of_use", "utility", "swmm", "hms")
+                or kind(u.returns)[0] == "land"
                 or Basin._land_part(u))
 
     @staticmethod
@@ -1348,6 +1364,48 @@ class Basin:
             if route is not None and kind(route)[0] == "land":
                 return kind(route)[1]
         return None
+
+    def _start_hec(self, cfg, L, saved):
+        """HEC-RAS's slot, then HEC-HMS's (whose outlets may go into RAS), each checking the routes that name it
+        (docs/design/hec-slots.md)."""
+        if saved:
+            raise ValueError("a restart of a run with [hechms] or [hecras] isn't built (docs/design/hec-slots.md)")
+        rt = self.router
+        if cfg.hecras is not None:
+            from .coupling.hecras import RasSlot
+            self.ras = rt.ras = RasSlot(cfg.hecras, self.start, self.days, self.folder)
+        if cfg.hechms is not None:
+            from .coupling.hechms import HmsSlot
+            self.hms = rt.hms = HmsSlot(cfg.hechms, self.start, self.days, self.folder, self._hourly, L)
+        for r in sorted(rt.used):  # routes checked before the slots existed (the users')
+            k = kind(r)[0]
+            if k == "hms":
+                self.hms.check_route(r)
+            elif k == "ras":
+                self.ras.check_route(r)
+        if self.hms is not None:
+            for r in list(self.hms.outlets.values()) + ([cfg.hechms["recharge"]] if cfg.hechms["recharge"] else []):
+                rt.check(r)
+        if self.ras is not None:
+            for _, r in self.ras.outlets.values():
+                rt.check(r)
+            self.ras.declare(L)
+        if self.hms is not None:
+            self.hms.declare(L)
+
+    def _hec_day(self, L, rt, d: int):
+        """HEC-HMS's day, then HEC-RAS's, which takes HMS's outlets the same day (docs/design/hec-slots.md)."""
+        if self.hms is not None:
+            self.hms.day(L, rt, d)
+            if self._held:  # users drawing from a diversion: their day at the share it gave
+                self._held_returns(L, rt, ("hms",))
+            for e in self.hms.outlets:
+                self.series[f"flow:hms:{e}"].append(self.hms.flow(e))
+        if self.ras is not None:
+            self.ras.day(L, rt, d)
+            for x in self.ras.outlets:
+                self.series[f"flow:ras:{x}"].append(self.ras.flow(x))
+                self.series[f"stage:ras:{x}"].append(self.ras.stage(x))
 
     def _start_grid(self, cfg, users: bool, saved, restart, L):
         """The grid slot: every demand user at a bus, every plant user at a generator, every generator at a basin bus
@@ -3761,7 +3819,10 @@ class Basin:
         if self._held:  # users drawing from a site's storage unit: their day at the share it gave
             self._held_returns(L, rt, ("swmm",))
 
-        # 4. the surface model (SWAT+ live, or the next day of a NextGen run), where the run has one
+        # 4. the surface model (SWAT+ live, or the next day of a NextGen run), where the run has one; or HEC-HMS and
+        # HEC-RAS in its place
+        if self.hms is not None or self.ras is not None:
+            self._hec_day(L, rt, d)
         if self.swat is not None:
             self._surface_day(L, rt, d)
             if getattr(self, "site_land", None):
@@ -5020,6 +5081,8 @@ class Basin:
         """The state at the pause after the last day run, for ``Basin(..., restart=folder)``."""
         if getattr(self, "mf6_steps", None):
             raise NotImplementedError("saving a run with [modflow6] steps = \"own\" isn't built")
+        if self.hms is not None or self.ras is not None:
+            raise NotImplementedError("saving a run with [hechms] or [hecras] isn't built (docs/design/hec-slots.md)")
         folder = Path(folder)
         if folder.exists():
             shutil.rmtree(folder)
@@ -5280,6 +5343,7 @@ class Basin:
         steps += [wu.finalize for wu in getattr(self, "system_components", {}).values()]
         if getattr(self, "grid", None) is not None:
             steps.append(self.grid.finalize)
+        steps += [m.finalize for m in (self.hms, self.ras) if m is not None]
         steps += [m.finalize for m in (self.mf6, self.swat) if m is not None]
         first = None
         for step in steps:
