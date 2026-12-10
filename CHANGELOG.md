@@ -13,6 +13,35 @@
   booked carries on with it, its days rebuilt from the saved fuel, unless a plant user reports that species itself.
   `basinledger.testing.SyntheticPlantWithAir` stands in for a plant with its own air.
 
+- Observations of more kinds, for the forward model, the statistics and the PEST++ files: `log_flow` by day,
+  `base_flow` by month (groundwater discharge to one coupled channel or all of them, from the ledger or the rivers;
+  `base_flow_series`) and `et` by calendar year (SWAT+'s ET over its land and lakes, `swatplus_et`; the forward model
+  asks SWAT+ for the daily files). A month or year is scored only whole. The gage's side of base flow by month:
+  `monthly_base_flow` (Eckhardt's filter with the gage's recession constant, `recession_constant`).
+- Weights balanced by family (`balance_weights`, on an observation table `balanced`, written back by
+  `write_observations`): each family (flow with its log, base flow, heads, ET, or a study's own) makes a set share of
+  the objective at the start, the objective kept; a family can be weighted by a nominal error instead of its starting
+  misfit.
+- PEST++ IES's ensembles: `read_ensemble`, `median_member` (on log10 where log-transformed), `validate_member` (the
+  pick run over the whole period and scored by period, `statistics_by_period`), `restart` (from an iteration, a
+  lambda 100 times PEST++'s own, `restart_files` for control files written elsewhere). `write_pest_files` now starts
+  with lambda tests on a subset spread over the objective and automatic adaptive localization (`IES_OPTIONS`;
+  `options` changes them). `read_parameters` puts a value PEST++ wrote a hair past a bound on it (`on_bounds`).
+- `basinledger diagnose MASTER CASE parameters.csv` (`calibration.diagnose`): each IES iteration's parameters pinned
+  at a bound, spreads collapsed against the prior's, and an ensemble collapsed onto one point, with the objective's
+  spread; exit code 1 when the last iteration has any.
+- Scenarios across an ensemble as paired differences (`ensemble.py`: `members_from_ensemble`, `run_ensemble`,
+  `paired_summary`): every realization's own warm-up and cases, in its own process, each case less the base case of
+  the same realization. `scenarios.warm_up` and `run_case` take a parameter set.
+- Independent checks before calibration for any U.S. basin (`independent.py`, extra `checks`): annual ET against USGS
+  SSEBop (`ssebop_basin_mean`, `ssebop_series`, `et_check`), and a boundary's outside heads against USGS's national
+  water table, Zell and Sanford 2020 (`water_table_depth`, `boundary_check`), by side of the basin. Downloads go to a
+  cache and are fetched only when asked.
+- Reproduction between versions, a seventh testing tier: `basinledger compare OLD NEW` (`reproduce.py`) compares two
+  runs' `series.csv` and `ledger.csv` column by column, bit for bit, with exit code 1 on any difference.
+- docs/calibration-guide.md: calibrating coupled SWAT+ and MODFLOW 6 in stages (SWAT+ alone, MODFLOW 6 one way under
+  SWAT+'s recharge, then jointly), why, the checks before calibrating and the functions for each step.
+
 ## 0.35.0 (2026-12-09)
 
 - `[riparian_et] leaf_on` (docs/design.md, "Leaf on"; added Dec 7, 2026, for the Rappahannock study): twelve monthly

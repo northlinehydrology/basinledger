@@ -155,6 +155,11 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 - MODFLOW 6 recharge from NextGen (CFE's percolation), used as interim recharge in the Plaster Creek example;
 - the ledger and the command line, with `check`: every problem an example's start-up finds, without running a day
   (with a run's start-up hooks);
+- independent checks before calibration, for any U.S. basin: SWAT+'s annual ET against USGS SSEBop, and a
+  boundary's outside heads against USGS's national water table (Zell and Sanford 2020), downloads cached and fetched
+  only when asked (`independent.py`, `pip install basinledger[checks]`);
+- scenarios across a calibration's ensemble, as paired differences: each realization's own warm-up and cases, and
+  each change's spread across the ensemble beside the spread of the flow itself (`ensemble.py`);
 - calibration records per model. An example is a screening run unless every model it runs is calibrated;
 - a SWMM site's own aquifers beside MODFLOW 6 (`[[sites]] aquifer_leakance`, epaswmm-bmi 0.4, Linux and macOS):
   MODFLOW 6's water table under each subcatchment's aquifer, their exchange as the site's recharge, and an outfall
@@ -203,7 +208,11 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   each day and handed over at the step's end, the ledger closing every day;
 - calibration parameters written into a run's copy of the models' files: SWAT+ through its own `calibration.cal`
   (swatplus-bmi 0.9.0), MODFLOW 6 as multipliers on package values everywhere, by layer or by zone; and PEST++ IES
-  files with Basin Ledger's forward model as the model command;
+  files with Basin Ledger's forward model as the model command, scoring daily flow and its log, heads, monthly base
+  flow (the gage's by Eckhardt's filter against groundwater discharge to the streams) and SWAT+'s annual ET, with
+  weights balanced so each family makes a set share of the objective; PEST++ IES's ensembles read for the pick (the
+  median-parameter member run over the whole period), for a restart from an iteration, and after each iteration for
+  parameters pinned at a bound and spreads that collapsed;
 
 Examples:
 
@@ -350,6 +359,8 @@ uv run python -m basinledger run examples/synthetic/two_way.toml --restart runs/
 uv run python -m basinledger status examples/synthetic/surface.toml           # calibrated, or a screening run
 uv run python -m basinledger check examples/synthetic/sfr.toml                # every problem the start-up finds
 uv run python -m basinledger forward basin.toml parameters.csv observations.csv simulated.csv --run-folder runs
+uv run python -m basinledger diagnose master basin parameters.csv   # PEST++ IES's ensembles: pinned, collapsed
+uv run python -m basinledger compare runs/old runs/new               # two runs' outputs, bit for bit
 uv run python -m basinledger run examples/synthetic/salt.toml --replay runs/flow-record   # the salt alone, from a record
 uv run python -m basinledger increments TxtInOut lower=cha1029 upper=cha0295 --out areas.csv  # areas between gages
 uv run python -m basinledger block block.toml      # a block of a finished run for Basinworks' cutaway (block.py)
@@ -363,7 +374,9 @@ A run with `[replay] record = "runs/flow-record"` in its config records its flow
 (docs/design.md, Replay).
 
 `forward` is the forward model PEST++ runs. `calibration.write_pest_files(basin.toml, parameters.csv,
-observations.csv, folder)` writes the control file, the template and the instructions that call it.
+observations.csv, folder)` writes the control file, the template and the instructions that call it. How to calibrate
+coupled SWAT+ and MODFLOW 6 in stages (SWAT+ alone, then MODFLOW 6 under SWAT+'s recharge, then both jointly), why,
+and the checks before and after: [docs/calibration-guide.md](docs/calibration-guide.md).
 
 Or from Python:
 
@@ -564,9 +577,11 @@ and returns that share the next day. See [docs/design.md](docs/design.md#water-u
 | Riparian ET | share 0 is the run without it, bit for bit; the take never above the strip's area times SWAT+'s PET - ET, all of it with the head above the bed, none below the extinction depth; libmf6 solves with the rate, surface and depth set in memory; beside the soil drain both flow on the same days, each booked once, the drain sending less up; the column and the whole basin close; an area's budget has it as its own term; a restart bit for bit; the model's own EVT refused on a riparian cell or with the link |
 | Closed depressions | the share taken is the share of the outflow before it, every day, and the depression's cells get all of it in MODFLOW 6's recharge the same day; share 0 is the run without the link, bit for bit; share 1 leaves nothing at the outlet; the heads under the depression rise with the share; the whole basin closes with the water taken out of the channels; with a river loss on the same channel, the loss comes from what the take leaves; a depression at its floor takes nothing; calibration's share replaces the config's |
 | Routing fix | the setting reaches swatplus-bmi's start file and SWAT+ routes a Muskingum channel differently; unset, no start file; refused before swatplus-bmi 0.18.0; a restart against another setting refused, with the same one bit for bit |
-| Restarts and scenarios | saved after a warm-up and carried on, runs match unbroken runs bit for bit; a case with no change matches the baseline |
+| Restarts and scenarios | saved after a warm-up and carried on, runs match unbroken runs bit for bit; a case with no change matches the baseline; across an ensemble, each realization in its own process from its own warm-up, a case with no change a paired change of zero, records read instead of run again |
 | Start-up warnings | soils that start empty, and a warm-up whose soils haven't settled, are warned of, not stopped |
-| Command line, calibration | outputs and status written; statistics on known values; the forward model writes simulated values at observations |
+| Reproduction | two runs' series and ledger compared bit for bit, each difference measured (a sign of zero, a value for none, columns and days); the driver run twice reproduces itself |
+| Independent checks | SSEBop's mean over a basin bounded by the pixels it covers and touches, kept once computed; a water table averaged onto a model grid; outward and inward sides found; nothing downloaded unless asked, and fetched into the cache when asked |
+| Command line, calibration | outputs and status written; statistics on known values; the forward model writes simulated values at observations, flow by day and its log, base flow by month from the ledger and ET by year from SWAT+'s daily files, a month or year scored only whole; balanced weights give each family its share and keep the objective; the median member picked on log scales where log-transformed and run over the whole period; a restart's files and options; values a hair past a bound put on it; an ensemble's pinned parameters and collapsed spreads named, by iteration |
 | Calibration parameters | SWAT+ changes reach the run's `calibration.cal` after the project's own rows, and changes SWAT+ wouldn't make are refused; MODFLOW 6 multipliers everywhere, by layer and by zone, on arrays and list packages (SFR's bed included); a zero change and a multiplier of one give the plain coupled run bit for bit; restarts with parameters match; PEST++ files' template, instructions and control data agree |
 
 ## Prior work
