@@ -2805,7 +2805,35 @@ it names.
 - A restart writes the parameters into the new run's files again (MODFLOW 6's; SWAT+'s saved state already has
   them), and matches the unbroken run bit for bit (tested).
 
-**Observations.** An example's `fetch.py` loads them into its cache, with their source and retrieval date:
+**Observations.** `observations.csv` has a kind per row, each scored on its own time step (built Nov 16, 2026,
+from a study's stage scripts):
+
+- `flow` and `log_flow` by day at a channel. The log (floored at 0.001 m3 s-1 [A]) lets low flows count, where a
+  large user shows;
+- `head` by day at a named head output;
+- `base_flow` by month (`YYYY-MM`), the month's mean groundwater discharge to one coupled channel or to `all` of
+  them: in a two-way run each channel's net exchange from the ledger (rivers or SFR, drains and lakes), in a one-way
+  run the river package's discharge (`base_flow_series`). The observed side is the gage's base flow by Eckhardt's
+  filter (BFImax 0.8 [A]) with its own recession constant (`monthly_base_flow`). The filter counts a lake's slow
+  release as base flow, so below lakes the target is high by that share;
+- `et` by calendar year (`YYYY`), SWAT+'s ET over its land and lakes by area (`swatplus_et`; the forward model asks
+  SWAT+ to print `basin_wb` and `reservoir` daily), against an independent estimate such as SSEBop (Checks before
+  calibration).
+
+A month or a year is scored only when all its days are in the run. Statistics follow the kind: NSE, KGE and percent
+bias for flow and base flow, NSE on the logs, ET's mean error, percent bias and the years' correlation.
+
+**Weights balanced by family** (built Nov 16, 2026). Left to their counts, the most numerous observations decide the
+fit: a study's 1,462 days of flow outweighed its 24 months of base flow and 151 wells. `balance_weights` scales each
+family's weights (flow with its log, base flow, heads, ET, or families of a study's own) so that it makes a set share
+of the objective at the starting parameters, keeping the objective those families had together and the weights'
+proportions within each family. A family whose starting misfit may be small by chance (ET against a satellite
+estimate) can be weighted by a nominal error instead: its share is then what a miss of that size in every
+observation would weigh (a study: a 10% miss in every year, a tenth of the objective). Unweighted observations stay
+unweighted. `balanced` does it on an observation table from the forward model's values at the start, and
+`write_observations` writes the table back for `write_pest_files`.
+
+An example's `fetch.py` loads them into its cache, with their source and retrieval date:
 
 - **USGS streamflow:** daily values from the National Water Information System. Each gage is matched to its
   hydrofabric flowpath or nexus through the hydrofabric's gage crosswalk.
@@ -2814,6 +2842,28 @@ it names.
   lower quality.
 - **Where a question needs them:** water quality from the Water Quality Portal, and base flow separated from gage
   records.
+
+**Checks before calibration** (built Nov 16, 2026; `independent.py`, for any basin in the conterminous United
+States). A calibration fits what it is given, so a build is checked first against estimates made apart from the
+study's models and data:
+
+- **ET against USGS SSEBop** (Senay and others 2013): annual actual ET from MODIS, about 1 km, over the basin (the
+  mean of the pixels with centers inside and of those it touches, which bound a share-weighted mean), beside SWAT+'s
+  ET over its land and lakes (`calibration.swatplus_et`, `annual`, `et_check`). SSEBop is itself a model, with an
+  error of the order of 10-25% on annual totals in humid regions [A]: a check, or an `et` observation weighted
+  loosely, not the truth. In a study it showed what the gage doesn't see: precipitation less SSEBop's ET left 320 mm
+  a year against the gage's 188, the water a basin closed at its divide had no way to lose.
+- **Boundary heads against USGS's national water table** (Zell and Sanford 2020, doi:10.5066/P91LFFN1): depth to water
+  from a steady-state MODFLOW 6 model of the surficial aquifer, 250 m, averaged onto the model grid
+  (`water_table_depth`). `boundary_check` compares a boundary's outside heads with it on the same cells, and reads
+  whether the water table falls outward from the domain's edge, by side of the basin: falling outward means
+  groundwater leaves on that side by the independent map. Neither is the truth (the national model ties the water
+  table closely to land surface; well records cluster in valleys and many wells are screened deep); the check says
+  where they disagree, for a sensitivity run.
+
+The downloads (SSEBop's yearly files from USGS EROS; the national model's 918 MB depth-to-water archive, found by
+name in its ScienceBase listing) go to a cache folder the caller names, and only when asked (`fetch=True`).
+Reading them needs the `checks` extra (rasterio, pyproj, shapely). Tested on small rasters made in the tests.
 
 **How models are calibrated.**
 
@@ -2831,12 +2881,39 @@ it names.
     2026). Parameters start at their table values within their bounds, log-transformed where the table says;
     observations keep their weights, grouped by kind and site; `ies_num_reals` sets the ensemble. The files are
     checked against each other in the tests; PEST++ itself isn't run there.
+  - Since Nov 16, 2026 the control file starts with the wide-prior settings a study's joint calibration needed
+    (`IES_OPTIONS`): lambda tests on 12 realizations spread over the ensemble's objective (`ies_subset_how
+    phi_based`), and automatic adaptive localization (`ies_autoadaloc`). With 42 realizations, 26 parameters and 6,841
+    observations, random subsets of 10% judged improving steps bad against the whole ensemble's mean twice, and
+    without localization the ensemble's spurious correlations drove every upgraded realization onto one extreme
+    point. `options` changes or removes them.
+  - **The pick** (`validate_member`): an iteration's median-parameter realization (`median_member`, the
+    realization closest to the ensemble's median parameters, each scaled by its spread, in log10 where
+    log-transformed), run by the forward model over the example's whole period and scored by period
+    (`statistics_by_period`, e.g. calibration and validation years; a calibration may run only its own years). A
+    real member, not the median vector, whose values were never run together.
+  - **Restarts** (`restart`): a stopped run carried on from an iteration's ensembles, no runs repeated unless the
+    model changed since (`rerun`), from a lambda sized to the objective: 100 times PEST++'s own first lambda,
+    10^floor(log10(mean phi / 2n)) [A] (the study's restart from PEST++'s own collapsed; 100 times held), with the
+    wide-prior settings. `restart_files` makes the files for a control file written elsewhere (pyEMU's) and returns
+    the options to set.
+  - PEST++ writes a log-transformed parameter at its bound as 10^log10(x), which can land a hair past it (surlag
+    0.049999999 against SWAT+'s 0.05). `read_parameters` puts a value within 1e-6 of a bound on it
+    (`on_bounds`); further out is refused.
+  - **Reading the ensemble after each iteration** (`diagnose`, `basinledger diagnose MASTER CASE parameters.csv`):
+    each parameter's median, its shares of realizations at each bound and its spread against the prior's (in log10
+    where log-transformed); flagged when half the realizations sit at one bound (pinned) or the spread fell below a
+    tenth of the prior's (collapsed) [A: both thresholds], and the ensemble as collapsed when every spread did. A
+    study's lesson: pinned parameters and a collapsed spread are first a sign of a build or structure error (a basin
+    closed at its divide could only lose water as ET, and its fit pushed four parameters to bounds), and only then of
+    a range to widen. The command exits with 1 when the last iteration has a flag, so it can stop a script.
   - The adjustable parameters are those the feedback touches: streambed conductance, aquifer hydraulic conductivity
     and specific yield near streams, and SWAT+'s percolation and channel parameters.
   - IES gives an ensemble, so results can carry its spread.
 - **Shared machines:** calibration runs are parallel, and are held to the cores that are free.
 
-**The order, for an example with SWAT+ and MODFLOW 6** (Andrew, November 5, 2026; Plaster Creek first):
+**The order, for an example with SWAT+ and MODFLOW 6** (Andrew, November 5, 2026; Plaster Creek first; a guide with
+the reasons and the functions for each step, from a study that ran it: calibration-guide.md):
 
 1. **SWAT+ alone,** against streamflow: land, soil and channel parameters. SWAT+'s own aquifer parameters (alpha_bf,
    delay) are a stand-in that the coupled run replaces.
@@ -2902,6 +2979,28 @@ source). All of them start from one warm-up:
 
 Scenarios then run in parallel, each in its own process. `branch()` (fork) isn't used by the driver yet, because
 libmf6 lives in the driver's process. A branch would need MODFLOW 6 restarted from heads in the child process.
+
+## Scenarios across an ensemble (built Nov 16, 2026)
+
+A calibration by PEST++ IES ends with an ensemble of parameter sets that fit the data about equally well. A study's
+answer (how much a well takes from a reach in summer) is then given across it, as paired differences
+(`ensemble.py`, from a study's uncertainty script): every realization runs its own warm-up with its parameters
+(`scenarios.warm_up(..., parameters=)`), then every case from it, and each case's metrics are taken less the base
+case's of the same realization. Errors the two runs share (the forcing, the structure, most of the parameters'
+error) mostly cancel in the change, so the change is far better constrained than the flow itself: in the study, the
+summer flow spread 2.3 to 5.7 times the well's depletion across the same 24 realizations, while the depletion's 5-95%
+range was 4.0-5.5% of the flow.
+
+- `members_from_ensemble(<case>.<i>.par.csv, parameters.csv)`: each realization as a parameter set;
+- `run_ensemble(cfg, members, cases, warm_days, metrics, folder, workers)`: `cases` maps a name to a `Case` (users
+  or not, and a change to a copy of the config), the base first; `metrics(case, run_folder)` returns a case's
+  numbers from its outputs. Each realization runs in its own process (libmf6 lives in the process that runs it), its
+  record written as it finishes and read instead of run again, its run folders deleted once measured;
+- `paired_summary(records)`: each change's median, 5-95% range, min and max, the share of realizations agreeing with
+  the median's sign, and the base metric's own spread beside it.
+
+What it leaves out: the structure and the forcing, which every realization shares, and an ensemble that converged,
+which understates the spread (`calibration.diagnose` says whether it collapsed).
 
 ## Scenarios of water users, and what each one does to the basin (designed and built Nov 25, 2026, for the Virginia study)
 

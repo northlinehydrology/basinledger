@@ -30,10 +30,22 @@ across links").
 | 4. Faithfulness and settings | each model unchanged but for the coupling's settings; wrong settings refused; a start that can drift warned of | `tests/` (and swatplus-bmi's own suite) | CI |
 | 5. Real basins | every function on a real coupled model: a scenario matrix from a shared warm-up, each run closing, the effects in the right direction, the numbers recorded | the study's own repository, not here | on demand, after a change to the engine |
 | 6. Regression | tier 5's recorded summary compared with the last accepted one, with tolerances | the study repo | on demand |
+| 7. Reproduction between versions | a run made with one version of the tools (Basin Ledger, swatplus-bmi, SWAT+, MODFLOW 6) made again with another: `series.csv` and `ledger.csv` the same to the bit, or each difference measured (`basinledger compare`) | the study repo, with Basin Ledger's tool | after every upgrade |
 
 Tier 5 lives in the study, not in Basin Ledger, because the models are the study's (Basin Ledger is a tool, not a
 study). Its results are screening runs: the study's calibration stopped short of its targets, so it tests the engine,
 not the basin.
+
+## Tier 7: reproduction between versions
+
+A new version of a tool should change a study's numbers only where it means to. Tier 6 compares summaries within
+tolerances; tier 7 asks more: one short case of the study (a warm-up and a scenario, or a try run of the coupled
+models) is run again with the new versions into its own folder, from the same inputs, and the two runs' `series.csv`
+and `ledger.csv` are compared column by column (`reproduce.compare_outputs`, `basinledger compare OLD NEW`, exit code
+1 on any difference). The driver writes every value with `repr`, so the comparison is of the floats' bits: a sign
+of zero counts. Where a release means to change a result, the check names the columns that moved and by how much,
+and the release notes say why. A study's Nov 15 upgrade (swatplus-bmi 0.10.0 to 0.11.0) was checked this way, its
+base and campus cases the same to the bit. The tool's own test runs the synthetic example twice: bit for bit.
 
 ## Tier 1: what every run checks
 
@@ -68,7 +80,7 @@ not the basin.
 | unsaturated zone's mass (`[recharge.uzf]` UZT, `[recharge.delay]` with transport) | yes (the store well mixed: a store and inflow at one concentration stay at it; tau = 0 passes through) | yes (sent = to UZT + to recharge; to UZT = applied; UZT's applied = to the water table + storage change + rejected within closure; to recharge = the store's released + change; received = recharge's + UZT's) | yes (nitrate over Osu_1hru and the three-layer aquifer, two years; the nitrate arriving after the water; UZT beside the store, each cell's mass going one way; tau = 0 the same as no store; restarts bit for bit) | MODFLOW 6 budget (UZT's own to ~1e-15) | yes (no UZT, a wrong name, salt, a replay with the delay, the steady start) | |
 | two-way exchange, supply limit, drains | yes | yes | yes | MODFLOW 6 budget | settings | study |
 | groundwater up into the soil | yes (cell to HRU to layer split, drain elevation) | yes (sent, due, received) | yes (Osu_1hru, each rule and cap, restarts) | MODFLOW 6 budget, SWAT+'s gwsoilq | the config names a rule and a cap | |
-| calibration parameters and PEST++ files | yes (targets, multipliers by where, by pilot point (kriging weights; each point's value at its cell, the field as kriged), refusals, file agreement) | | yes (a zero change and a multiplier of one = the plain run; restarts) | | parameters for a model not run refused | |
+| calibration parameters and PEST++ files | yes (targets, multipliers by where, by pilot point (kriging weights; each point's value at its cell, the field as kriged), refusals, file agreement; observation kinds and their dates, log flow's floor, base flow from the ledger or the rivers, ET over land and lakes, a month or year only whole, Eckhardt by month; weights balanced by family: each its share, the objective kept, a study's rule for ET by a nominal error reproduced, refusals; on_bounds; the median member, linear and log; a restart's files, options and NOPTMAX, with and without a rerun; the ensemble's pinned parameters and collapsed spreads by iteration, and the command's exit code) | | yes (a zero change and a multiplier of one = the plain run; restarts; the forward model's base flow and a year of ET; the median member run and scored by period) | | parameters for a model not run refused | |
 | SFR reaches from channel lines | yes (both grids, order, lengths, refusals) | | yes (the synthetic SFR example is built with it) | | | |
 | `basinledger check` | yes (several problems listed, knock-ons not; a run's start-up hooks) | | | | yes (exit codes) | |
 | two-way exchange through SFR | yes (inflow at the top reach, refusals, map rows by reach) | yes | yes (Osu_1hru, three years; restarts) | MODFLOW 6 budget | no reach loses more than it carries | |
@@ -107,6 +119,8 @@ not the basin.
 | restarts | | | yes (bit for bit) | | | |
 | weather into SWAT+'s records | yes (series, changes, grid to gages) | | yes (Osu_1hru: the files' run from their own records, first days in the run's files, changes read back from the first day, cases from a warm-up) | | | |
 | scenarios from a shared warm-up | | | yes (G5) | | | study |
+| independent checks (SSEBop, the national water table) | yes (small rasters: a basin's mean bounded by centers and touched pixels, the stored means, a water table averaged onto a grid, sides that fall outward or inward, fetches only when asked) | | | the estimates themselves | | study |
+| scenarios across an ensemble, paired | yes (the summary; members from an ensemble, put on bounds) | | yes (two realizations in two processes: a case with no change a change of zero, the well's positive, records read back) | | | study |
 | stream temperature | yes (energy closes; a return at its stated temperature, returned water with none at the ground's; a value that isn't a finite number refused, naming the reach and the day; a stated return temperature beside a reported one refused) | yes (the reaches' heat paired every day; each return's heat booked with its water) | yes (G4; during the run on the two-way and surface examples, 730 days; restarts; temperature rules; the reach-days where the ground's temperature decides) | energy; the after-run module on the printed files (to their rounding) | | study |
 | whole-basin balance | | | yes (G3) | | | study |
 | NextGen replay | yes | yes | yes | | | Plaster Creek |

@@ -3,8 +3,10 @@
 Built:
 - the record and its status (no record, or a status other than "calibrated", means a screening run);
 - parameters and observations as tables (CSV);
-- simulated values at observations, from a run's series (channel flow, heads at named cells);
+- simulated values at observations, from a run's series: channel flow and its log by day, heads at named cells,
+  base flow (groundwater discharge to the streams) by month, and SWAT+'s ET by calendar year;
 - statistics: NSE, KGE, percent bias, a low-flow NSE (on log flows), mean error and RMSE;
+- base flow separated from a gage's record (Eckhardt's filter, by month), the observed side of base flow;
 - the forward model: run an example and write simulated values at every observation, for PEST++ to read;
 - applying a parameter set to a run's copy of the models' files before they start (``apply_parameters``): SWAT+
   through its own ``calibration.cal`` (swatplus-bmi 0.9.0, which refuses changes SWAT+ 62.0.1 wouldn't make as
@@ -13,6 +15,14 @@ Built:
   values in place of any it names;
 - PEST++ IES files (``write_pest_files``): the control file, a template for the parameter table and an instruction
   file for the simulated values; the forward model as the model command (``python -m basinledger forward``);
+- weights balanced by family (``balance_weights``, ``balanced``), so each family of observations (flow, base flow,
+  heads, ET) makes a set share of the objective at the start;
+- PEST++ IES's ensembles read and used: the median-parameter realization (``median_member``) run over the whole
+  period and scored by period (``validate_member``), and a stopped run carried on from an iteration (``restart``,
+  with a lambda sized to the objective and the wide-prior settings, ``IES_OPTIONS``); values PEST++ writes a hair
+  past a bound put on it (``on_bounds``);
+- each iteration's ensemble read for the signs of a build or structure error (``diagnose``): parameters pinned at a
+  bound, spreads collapsed against the prior's, an ensemble collapsed onto one point.
 - water users' parameters (design 0028, B8; ``user_parameters``, ``calibrated_config``, ``calibrated_system``): a
   multiplier on a setting of a user's component config, a system's component config, or a system's own table,
   written into the run's copy before the user or system starts.
@@ -51,8 +61,17 @@ Tables:
                       ``range``, with ``nugget``), in log10 where the set's parameters are log-transformed, and
                       multiply the array there; a layer without points of the set is unchanged.
     observations.csv  name, kind, object, date, value, weight, source
-                      kind: flow (m3 s-1, object = channel or hydrofabric id) | head (m, object = a named head
-                      output) | <species>_mg_l, conductance_us_cm (salt, object = an output channel); date ISO;
+                      kind and the date it takes:
+                        flow       m3 s-1, a day (YYYY-MM-DD); object = channel or hydrofabric id
+                        log_flow   ln(m3 s-1), a day; the log of flow at a channel, floored at LOG_FLOW_FLOOR, so
+                                   low flows count
+                        head       m, a day; object = a named head output
+                        base_flow  m3 s-1, a month (YYYY-MM), the month's mean; object = a channel, or ``all``
+                                   (groundwater discharge to every coupled stream; base_flow_series)
+                        et         mm, a calendar year (YYYY), the year's total; object = ``basin`` (SWAT+'s ET over
+                                   its land and lakes; swatplus_et)
+                        <species>_mg_l, conductance_us_cm
+                                   salt, a day; object = an output channel
                       source: e.g. "USGS 04119055 dv"
 """
 
@@ -129,11 +148,17 @@ class Parameter:
             raise ValueError(f"parameter {self.name}: {self.value} outside [{self.lower}, {self.upper}]")
 
 
+# kind -> (the series it reads, the date's length: a day, a month or a year, and how the days are combined)
+KINDS = {"flow": ("flow", 10, None), "log_flow": ("flow", 10, None), "head": ("head", 10, None),
+         "base_flow": ("baseflow", 7, "mean"), "et": ("et", 4, "sum")}
+LOG_FLOW_FLOOR = 1e-3  # m3 s-1: a day below it counts as it [A]; no flow has no log
+
+
 @dataclass
 class Observation:
     name: str
-    kind: str       # flow | head | <species>_mg_l | conductance_us_cm
-    object: str     # channel (or hydrofabric id) for flow; named head output for head
+    kind: str       # one of KINDS, or salt's <species>_mg_l | conductance_us_cm (module docstring)
+    object: str     # channel (or hydrofabric id) for flow; named head output for head; channel or all; basin
     date: str
     value: float
     weight: float = 1.0
@@ -141,9 +166,15 @@ class Observation:
 
 
 def read_parameters(path: Path) -> list[Parameter]:
+    """A parameter table. A value a hair past its bound, as PEST++ writes one at a log-transformed bound, is put on
+    the bound (``on_bounds``); one further out is refused."""
+    out = []
     with open(path, newline="") as f:
-        return [Parameter(r["name"], r["model"], r["target"], float(r["value"]), float(r["lower"]),
-                          float(r["upper"]), r.get("transform") or "none") for r in csv.DictReader(f)]
+        for r in csv.DictReader(f):
+            lo, hi = float(r["lower"]), float(r["upper"])
+            v = on_bounds({r["name"]: float(r["value"])}, {r["name"]: (lo, hi)})[r["name"]]
+            out.append(Parameter(r["name"], r["model"], r["target"], v, lo, hi, r.get("transform") or "none"))
+    return out
 
 
 def read_observations(path: Path) -> list[Observation]:
@@ -151,9 +182,27 @@ def read_observations(path: Path) -> list[Observation]:
         obs = [Observation(r["name"], r["kind"], r["object"], r["date"], float(r["value"]),
                            float(r.get("weight") or 1.0), r.get("source", "")) for r in csv.DictReader(f)]
     for o in obs:
-        if o.kind not in ("flow", "head", "conductance_us_cm") and not o.kind.endswith("_mg_l"):
-            raise ValueError(f"observation {o.name}: kind must be flow, head, <species>_mg_l or conductance_us_cm")
+        check_observation(o)
     return obs
+
+
+def kind_of(o: Observation) -> tuple:
+    """The observation's entry in KINDS; salt's (``<species>_mg_l``, ``conductance_us_cm``) are its own series, by
+    day."""
+    if o.kind in KINDS:
+        return KINDS[o.kind]
+    if o.kind == "conductance_us_cm" or o.kind.endswith("_mg_l"):
+        return (o.kind, 10, None)
+    raise ValueError(f"observation {o.name}: kind must be one of {', '.join(KINDS)}, <species>_mg_l or "
+                     f"conductance_us_cm, not {o.kind!r}")
+
+
+def check_observation(o: Observation):
+    """A known kind, with a date of the length the kind takes (a day, a month or a year)."""
+    n = kind_of(o)[1]
+    form = {10: "YYYY-MM-DD", 7: "YYYY-MM", 4: "YYYY"}[n]
+    if len(o.date) != n or not o.date.replace("-", "").isdigit() or o.date.count("-") != {10: 2, 7: 1, 4: 0}[n]:
+        raise ValueError(f"observation {o.name}: a {o.kind} observation's date is {form}, not {o.date!r}")
 
 
 def merged(base: list[Parameter], over: list[Parameter]) -> list[Parameter]:
@@ -460,18 +509,96 @@ def apply_modflow6(folder: Path, params: list[Parameter], zones: Path | None, gw
 
 
 def simulated(series: dict[str, list[float]], dates: list[str], observations: list[Observation]) -> np.ndarray:
-    """The run's value at each observation: channel flow (``flow:<object>``) or head (``head:<object>``) on its
-    date."""
+    """The run's value at each observation (module docstring): channel flow (``flow:<object>``) or its log, or head
+    (``head:<object>``), on its day; base flow (``baseflow:<object>``, m3 s-1) as the month's mean; ET (``et:<object>``,
+    mm a day) as the year's total. A month or a year is only scored whole: every one of its days must be in the run."""
     index = {d: i for i, d in enumerate(dates)}
+    spans: dict[str, list[int]] = {}
+    for i, d in enumerate(dates):
+        spans.setdefault(d[:7], []).append(i)
+        spans.setdefault(d[:4], []).append(i)
     out = np.empty(len(observations))
     for j, o in enumerate(observations):
-        key = f"{o.kind}:{o.object}"
+        check_observation(o)
+        prefix, _, how = kind_of(o)
+        key = f"{prefix}:{o.object}"
         if key not in series:
-            raise KeyError(f"observation {o.name}: the run has no {key!r} output (add it under [outputs])")
-        if o.date not in index:
-            raise KeyError(f"observation {o.name}: {o.date} is outside the run")
-        out[j] = series[key][index[o.date]]
+            where = {"baseflow": "base_flow_series", "et": "swatplus_et"}.get(prefix, "add it under [outputs]")
+            raise KeyError(f"observation {o.name}: the run has no {key!r} output ({where})")
+        if how is None:
+            if o.date not in index:
+                raise KeyError(f"observation {o.name}: {o.date} is outside the run")
+            v = series[key][index[o.date]]
+            out[j] = float(np.log(max(v, LOG_FLOW_FLOOR))) if o.kind == "log_flow" else v
+            continue
+        idx = spans.get(o.date, [])
+        whole = _days_in(o.date)
+        if len(idx) != whole:
+            raise KeyError(f"observation {o.name}: the run has {len(idx)} of {o.date}'s {whole} days")
+        x = np.asarray(series[key], float)[idx]
+        out[j] = float(x.mean() if how == "mean" else x.sum())
     return out
+
+
+def _days_in(period: str) -> int:
+    import calendar
+    y = int(period[:4])
+    if len(period) == 4:
+        return 366 if calendar.isleap(y) else 365
+    return calendar.monthrange(y, int(period[5:7]))[1]
+
+
+DAY = 86400.0
+
+
+def base_flow_series(ledger_rows: dict[str, list[float]], series: dict[str, list[float]] | None = None
+                     ) -> dict[str, list[float]]:
+    """Each day's groundwater discharge to the streams, m3 s-1, as ``baseflow:<channel>`` and ``baseflow:all``. In a
+    two-way run, each coupled channel's net exchange from the ledger (``exchange:<channel>:to_stream``: its rivers or
+    SFR reaches, drains and lakes, gains less losses); in a one-way run with ``[rivers]``, the driver's own
+    ``baseflow:<channel>`` series (the river package's discharge). Neither: an empty dict."""
+    out = {f"baseflow:{k.split(':')[1]}": [v / DAY for v in vals] for k, vals in ledger_rows.items()
+           if k.startswith("exchange:") and k.endswith(":to_stream") and k.count(":") == 2}
+    if not out and series:
+        out = {k: list(v) for k, v in series.items() if k.startswith("baseflow:") and k != "baseflow:all"}
+    if out:
+        out["baseflow:all"] = np.sum([np.asarray(v, float) for v in out.values()], axis=0).tolist()
+    return out
+
+
+def swatplus_et(folder: str | Path, lakes: bool = True) -> tuple[list[str], list[float]]:
+    """SWAT+'s ET each day over its land and lakes, mm, from a run's ``basin_wb_day.txt`` (mm over the land) and
+    ``reservoir_day.txt`` (each lake's evaporation, m3), weighted by area: the land's from ``hru.con``, the lakes'
+    from ``reservoir.con`` [A: the connection file's area as the lake's surface]. As a satellite estimate sees a basin
+    (SSEBop: independent.py). ``lakes`` False, or a project without reservoirs: the land's ET alone. SWAT+ prints
+    both files daily once ``print.prt`` asks (``temperature.print_daily(folder, ["basin_wb", "reservoir"])``)."""
+    from .balance import _table
+    folder = Path(folder)
+    head, rows = _table(folder / "basin_wb_day.txt")
+    c = {k: head.index(k) for k in ("yr", "mon", "day", "et")}
+    dates = [f"{int(r[c['yr']]):04d}-{int(r[c['mon']]):02d}-{int(r[c['day']]):02d}" for r in rows]
+    land = np.array([float(r[c["et"]]) for r in rows])
+    land_ha = _con_area(folder / "hru.con")
+    lake_ha = _con_area(folder / "reservoir.con") if lakes and (folder / "reservoir.con").exists() else 0.0
+    if not lake_ha:
+        return dates, land.tolist()
+    head, rows = _table(folder / "reservoir_day.txt")
+    c = {k: head.index(k) for k in ("yr", "mon", "day", "evap")}
+    lake_m3 = dict.fromkeys(dates, 0.0)
+    for r in rows:
+        d = f"{int(r[c['yr']]):04d}-{int(r[c['mon']]):02d}-{int(r[c['day']]):02d}"
+        if d not in lake_m3:
+            raise ValueError(f"{folder}: reservoir_day.txt has {d}, which basin_wb_day.txt doesn't")
+        lake_m3[d] += float(r[c["evap"]])
+    lake_mm = np.array([lake_m3[d] for d in dates]) / (lake_ha * 1e4) * 1000.0
+    return dates, ((land * land_ha + lake_mm * lake_ha) / (land_ha + lake_ha)).tolist()
+
+
+def _con_area(path: Path) -> float:
+    """The objects' total area in a SWAT+ connection file (ha)."""
+    lines = Path(path).read_text().splitlines()
+    i = lines[1].split().index("area")
+    return sum(float(ln.split()[i]) for ln in lines[2:] if ln.split())
 
 
 def nse(sim, obs) -> float:
@@ -506,21 +633,117 @@ def rmse(sim, obs) -> float:
 
 
 def statistics(observations: list[Observation], sim: np.ndarray) -> dict[str, dict[str, float]]:
-    """Statistics per site (kind and object): flow gets NSE, log NSE, KGE and percent bias; heads mean error, RMSE
-    and RMSE over the observed range."""
+    """Statistics per site (kind and object): flow gets NSE, log NSE, KGE and percent bias; log flow NSE and mean
+    error (in log units); base flow NSE, KGE and percent bias by month; ET mean error (mm), percent bias and, with three
+    years or more, the correlation of the years; heads mean error, RMSE and RMSE over the observed range."""
     out = {}
     for key in dict.fromkeys((o.kind, o.object) for o in observations):
         idx = [i for i, o in enumerate(observations) if (o.kind, o.object) == key]
         s = sim[idx]
         o = np.array([observations[i].value for i in idx])
-        if key[0] == "flow":
-            out[f"flow:{key[1]}"] = {"n": len(idx), "nse": nse(s, o), "log_nse": log_nse(s, o), "kge": kge(s, o),
-                                     "pbias": pbias(s, o)}
+        kind, n = key[0], len(idx)
+        if kind == "flow":
+            st = {"nse": nse(s, o), "log_nse": log_nse(s, o), "kge": kge(s, o), "pbias": pbias(s, o)}
+        elif kind == "log_flow":
+            st = {"nse": nse(s, o), "mean_error": mean_error(s, o)}
+        elif kind == "base_flow":
+            st = {"nse": nse(s, o), "kge": kge(s, o), "pbias": pbias(s, o)}
+        elif kind == "et":
+            st = {"mean_error": mean_error(s, o), "pbias": pbias(s, o)}
+            if n >= 3:
+                st["r"] = float(np.corrcoef(s, o)[0, 1])
         else:
             rng = float(o.max() - o.min())
-            out[f"head:{key[1]}"] = {"n": len(idx), "mean_error": mean_error(s, o), "rmse": rmse(s, o),
-                                     "rmse_over_range": rmse(s, o) / rng if rng > 0 else float("nan")}
+            st = {"mean_error": mean_error(s, o), "rmse": rmse(s, o),
+                  "rmse_over_range": rmse(s, o) / rng if rng > 0 else float("nan")}
+        out[f"{kind}:{key[1]}"] = {"n": n, **st}
     return out
+
+
+def balance_weights(weights, residuals, families, shares: dict[str, float], nominal: dict[str, float] | None = None,
+                    values=None) -> np.ndarray:
+    """Weights scaled so each family of observations makes a set share of the objective (phi, the sum of squared
+    weighted residuals) at the starting parameters. Otherwise the family with the most observations decides the fit:
+    1,462 days of flow outweigh 24 months of base flow and 151 wells.
+
+    ``weights``, ``residuals`` (simulated less observed, at the start) and ``families`` (each observation's family, or
+    None to leave it as it is) are one entry per observation; ``shares``: family -> its share of the objective, adding
+    to 1. Observations with no weight keep none.
+
+    ``nominal``: family -> a relative error used in place of the family's residuals at the start, for a family whose
+    starting misfit may be small by chance (ET against a satellite estimate, say: its share is then what a miss of that
+    size in every observation would weigh). Its residuals are ``nominal`` times the observed ``values``.
+
+    The families scaled by their residuals keep the objective they had together: with phi_f each family's at the start
+    and S the sum of their shares, the objective is G = sum(phi_f) / S, and each family is scaled to share_f x G."""
+    w = np.asarray(weights, float).copy()
+    r = np.asarray(residuals, float)
+    fam = np.asarray([f if f is not None else "" for f in families], dtype=object)
+    nominal = nominal or {}
+    if abs(sum(shares.values()) - 1.0) > 1e-9 or min(shares.values()) <= 0:
+        raise ValueError(f"balance_weights: shares are above 0 and add to 1, not {shares}")
+    if set(nominal) - set(shares):
+        raise ValueError(f"balance_weights: nominal families {sorted(set(nominal) - set(shares))} have no share")
+    if nominal and values is None:
+        raise ValueError("balance_weights: a nominal error needs the observed values")
+    v = None if values is None else np.asarray(values, float)
+    phi = {}
+    for f in shares:
+        on = (fam == f) & (w != 0)
+        if not on.any():
+            raise ValueError(f"balance_weights: family {f!r} has no weighted observations")
+        res = nominal[f] * v[on] if f in nominal else r[on]
+        if not np.isfinite(res).all():
+            raise ValueError(f"balance_weights: family {f!r} has residuals that aren't numbers")
+        phi[f] = float(np.sum((w[on] * res) ** 2))
+        if phi[f] == 0:
+            raise ValueError(f"balance_weights: family {f!r} fits exactly at the start; give it a nominal error")
+    fitted = [f for f in shares if f not in nominal]
+    if not fitted:
+        raise ValueError("balance_weights: at least one family is scaled by its residuals")
+    total = sum(phi[f] for f in fitted) / sum(shares[f] for f in fitted)
+    for f in shares:
+        on = fam == f
+        w[on] *= np.sqrt(shares[f] * total / phi[f])
+    return w
+
+
+def phi_by_family(weights, residuals, families) -> dict[str, float]:
+    """The objective's parts (sum of squared weighted residuals) by family."""
+    w, r = np.asarray(weights, float), np.asarray(residuals, float)
+    out: dict[str, float] = {}
+    for f, x in zip(families, (w * r) ** 2):
+        if f is not None:
+            out[f] = out.get(f, 0.0) + float(x)
+    return out
+
+
+def observation_family(o: Observation) -> str:
+    """An observation's family by default: flow and its log together, the others by kind."""
+    return "flow" if o.kind in ("flow", "log_flow") else o.kind
+
+
+def balanced(observations: list[Observation], sim, shares: dict[str, float], nominal: dict[str, float] | None = None,
+             family=observation_family) -> list[Observation]:
+    """The observations with ``balance_weights``' weights, families by ``family`` (default: flow with log flow, then
+    by kind; return None to leave an observation alone), at the simulated values ``sim`` (the forward model's at the
+    starting parameters)."""
+    import dataclasses
+    fam = [family(o) if o.weight else None for o in observations]
+    fam = [f if f in shares else None for f in fam]
+    w = balance_weights([o.weight for o in observations], np.asarray(sim, float) - [o.value for o in observations],
+                        fam, shares, nominal, [o.value for o in observations])
+    return [dataclasses.replace(o, weight=float(x)) for o, x in zip(observations, w)]
+
+
+def write_observations(path: Path, observations: list[Observation]) -> Path:
+    """An observations table (module docstring), weights at full precision."""
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["name", "kind", "object", "date", "value", "weight", "source"])
+        for o in observations:
+            w.writerow([o.name, o.kind, o.object, o.date, repr(o.value), repr(o.weight), o.source])
+    return Path(path)
 
 
 def run_forward_model(config: str | Path, parameters: Path | None, observations: Path, out: Path,
@@ -529,11 +752,14 @@ def run_forward_model(config: str | Path, parameters: Path | None, observations:
     """The forward model PEST++ calls: apply a parameter set (the example's own, with these values in place of any
     it names), run the example, and write the simulated value at every observation (name, simulated) to ``out``.
     ``run_folder``: where the run's files go, instead of the example's, so parallel workers don't share one.
+    Base flow comes from the ledger or the rivers (``base_flow_series``); ET from SWAT+'s daily files, which the run
+    is asked to print when an observation needs them (``swatplus_et``).
     ``replay``: a record of the flow (replay.py), to run only the salt from it; the parameters may then be salt's
     only. A forward run never records ([replay] record is for ``basinledger run``): its workers would overwrite one
     record."""
     from . import config as C
     from .driver import Basin
+    from .temperature import print_daily
 
     cfg = C.load(config)
     cfg.replay_record = None
@@ -541,12 +767,28 @@ def run_forward_model(config: str | Path, parameters: Path | None, observations:
         cfg.run_folder = Path(run_folder).resolve()
     obs = read_observations(observations)
     params = read_parameters(parameters) if parameters else []
-    b = Basin(cfg, run=run, parameters=params, **({"replay": replay} if replay is not None else {}))
+    kinds = {o.kind for o in obs}
+    if "et" in kinds and cfg.surface != "swatplus":
+        raise ValueError(f"{observations}: ET observations need SWAT+ as the surface model")
+
+    def prepare(model, folder):
+        if model == "swatplus" and "et" in kinds:
+            print_daily(folder, ["basin_wb", "reservoir"])
+
+    b = Basin(cfg, run=run, parameters=params, prepare=prepare,
+              **({"replay": replay} if replay is not None else {}))
     try:
         b.run()
-        sim = simulated(b.series, b.dates(), obs)
+        series, dates = dict(b.series), b.dates()
+        if "base_flow" in kinds:
+            series |= base_flow_series(b.ledger.rows, b.series)
     finally:
         b.finalize()
+    if "et" in kinds:
+        et_dates, et = swatplus_et(b.folder / "swatplus")
+        by_date = dict(zip(et_dates, et))
+        series["et:basin"] = [by_date.get(d, float("nan")) for d in dates]
+    sim = simulated(series, dates, obs)
     with open(out, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["name", "simulated"])
@@ -565,13 +807,15 @@ def _pest_name(kind: str, name: str) -> str:
 
 
 def write_pest_files(config: str | Path, parameters: Path, observations: Path, folder: Path, reals: int = 50,
-                     iterations: int = 3, python: str | None = None) -> Path:
+                     iterations: int = 3, python: str | None = None, options: dict | None = None) -> Path:
     """PEST++ IES files for an example, in ``folder``: ``parameters.csv.tpl`` (the parameter table with each value
     a PEST++ marker), ``simulated.csv.ins`` (where each observation's value is in the forward model's output), a copy
     of the observations, and ``basin.pst``, whose model command runs the forward model in the worker's own folder
     (``python -m basinledger forward``). Parameters start at their values in ``parameters``; observations carry their
     weights, grouped by kind and object. ``reals``: the ensemble's size; ``iterations``: IES's iterations
-    (NOPTMAX). Returns the control file."""
+    (NOPTMAX); ``options``: PEST++ options beside the wide-prior defaults (``IES_OPTIONS``: lambda tests on a
+    subset spread over the objective, automatic adaptive localization), a value of None removing one. Returns the
+    control file."""
     import shutil
     import sys
 
@@ -630,10 +874,337 @@ def write_pest_files(config: str | Path, parameters: Path, observations: Path, f
         "parameters.csv.tpl parameters.csv",
         "simulated.csv.ins simulated.csv",
         f"++ ies_num_reals({reals})",
+        *[f"++ {k}({_pest_value(v)})" for k, v in ({**IES_OPTIONS, **(options or {})}).items() if v is not None],
     ]
     pst = folder / "basin.pst"
     pst.write_text("\n".join(lines) + "\n")
     return pst
+
+
+# ---------- PEST++ IES: ensembles, the median member, restarts ----------
+
+@dataclass
+class Ensemble:
+    """A PEST++ IES parameter or observation ensemble (``<case>.<iteration>.par.csv``, ``.obs.csv``): one row per
+    realization, one column per parameter or observation (PEST++'s lower-case names), values as the model sees them
+    (not log-transformed)."""
+    realizations: list[str]
+    columns: list[str]
+    values: np.ndarray
+
+    def row(self, realization: str) -> dict[str, float]:
+        return dict(zip(self.columns, self.values[self.realizations.index(str(realization))].tolist()))
+
+
+def read_ensemble(path: Path) -> Ensemble:
+    with open(path, newline="") as f:
+        rows = list(csv.reader(f))
+    return Ensemble([r[0] for r in rows[1:]], [c.lower() for c in rows[0][1:]],
+                    np.array([[float(x) for x in r[1:]] for r in rows[1:]], dtype=float).reshape(len(rows) - 1, -1))
+
+
+def write_ensemble(path: Path, ens: Ensemble) -> Path:
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["real_name", *ens.columns])
+        for name, v in zip(ens.realizations, ens.values):
+            w.writerow([name, *(repr(float(x)) for x in v)])
+    return Path(path)
+
+
+def median_member(ens: Ensemble, log: set[str] | frozenset = frozenset()) -> str:
+    """The realization closest to the ensemble's median parameters, each parameter scaled by its spread across the
+    ensemble (log10 for those named in ``log``, as PEST++ sees log-transformed parameters). A real model run, unlike
+    the median vector itself, whose parameters were never run together: the ensemble's central member, used as the
+    calibration's pick."""
+    x = ens.values.copy()
+    for j, c in enumerate(ens.columns):
+        if c in log:
+            if (x[:, j] <= 0).any():
+                raise ValueError(f"median_member: {c} is log-transformed and has values at or below 0")
+            x[:, j] = np.log10(x[:, j])
+    med = np.median(x, axis=0)
+    d = (((x - med) / (x.max(axis=0) - x.min(axis=0) + 1e-12)) ** 2).sum(axis=1)
+    return ens.realizations[int(np.argmin(d))]
+
+
+def on_bounds(values: dict[str, float], bounds: dict[str, tuple[float, float]], rel: float = 1e-6) -> dict[str, float]:
+    """Values a hair outside their bounds put back on them. PEST++ writes a log-transformed parameter at its bound
+    through 10**log10(x), which can land just past it (surlag 0.049999999 against 0.05, SWAT+'s own minimum, which
+    swatplus-bmi rightly refuses). Anything further out than ``rel`` of the bound (or of 1e-12, at a bound of 0) is a
+    real error and raises."""
+    out = dict(values)
+    for name, v in values.items():
+        if name not in bounds:
+            continue
+        lo, hi = bounds[name]
+        for b, past in ((lo, v < lo), (hi, v > hi)):
+            if past:
+                if abs(v - b) > rel * max(abs(b), 1e-12):
+                    raise ValueError(f"parameter {name}: {v} outside [{lo}, {hi}]")
+                out[name] = b
+    return out
+
+
+def read_phi(master: Path, case: str) -> dict[int, dict[str, float]]:
+    """Each iteration's objective by realization, from PEST++ IES's ``<case>.phi.actual.csv`` in ``master``."""
+    with open(Path(master) / f"{case}.phi.actual.csv", newline="") as f:
+        rows = list(csv.DictReader(f))
+    skip = {"iteration", "total_runs", "mean", "standard_deviation", "min", "max"}
+    return {int(r["iteration"]): {k: float(v) for k, v in r.items() if k not in skip and v not in ("", None)}
+            for r in rows}
+
+
+# A restart's starting lambda, as a multiple of PEST++ IES's own, 10^floor(log10(mean phi / (2 n))) over n weighted
+# observations (PEST++ manual, section 9.2.5; a negative ``ies_initial_lambda`` is read as that multiple). In a
+# wide-prior coupled calibration PEST++'s own (10 there) and the tests a decade either side barely damped the
+# ensemble's spurious correlations, and every upgraded realization collapsed onto one extreme point; 100 times it held
+# (one study, Nov 14, 2026: phi 574,000 over 6,841 observations, lambda 1,000) [A].
+RESTART_LAMBDA = 100.0
+
+
+# What a wide-prior coupled calibration starts with (the Nov 14, 2026 lessons, docs/calibration-guide.md): the lambda
+# tests on a subset spread over the ensemble's objective, not drawn at random (random subsets of 10% judged improving
+# steps bad against the whole ensemble's mean), and automatic adaptive localization from the first iteration (with
+# more observations than realizations, the ensemble's spurious correlations otherwise drive the upgrade).
+IES_OPTIONS = {"ies_subset_how": "phi_based", "ies_subset_size": 12, "ies_autoadaloc": True}
+
+
+def restart_files(folder: Path, master: Path, case: str, iteration: int, observed: dict[str, float],
+                  rerun: bool = False) -> dict[str, object]:
+    """Files for PEST++ IES to carry on from ``iteration``'s ensembles in ``master`` (``<case>.<iteration>.par.csv``
+    and ``.obs.csv``), copied into ``folder`` (the template the workers start from); returns the PEST++ options that
+    read them. The observation-plus-noise ensemble is the observed values under each realization's name (``observed``:
+    name -> value), so a run without noise carries on without it. ``rerun``: the model changed since, so PEST++ runs
+    the parameter ensemble again first instead of taking the outputs as they were."""
+    import shutil
+    folder, master = Path(folder), Path(master)
+    par = master / f"{case}.{iteration}.par.csv"
+    if not par.exists():
+        raise FileNotFoundError(f"{par}: no parameter ensemble for iteration {iteration}")
+    shutil.copyfile(par, folder / "restart.par.csv")
+    names = read_ensemble(folder / "restart.par.csv").realizations
+    cols = list(observed)
+    write_ensemble(folder / "restart.noise.csv",
+                   Ensemble(names, cols, np.tile([observed[c] for c in cols], (len(names), 1))))
+    # ies_no_noise off: the given observation ensemble is used as it is (it has no noise)
+    options: dict[str, object] = {"ies_par_en": "restart.par.csv", "ies_obs_en": "restart.noise.csv",
+                                  "ies_no_noise": False}
+    if rerun:
+        (folder / "restart.obs.csv").unlink(missing_ok=True)
+    else:
+        obs = master / f"{case}.{iteration}.obs.csv"
+        if not obs.exists():
+            raise FileNotFoundError(f"{obs}: no output ensemble for iteration {iteration} (rerun=True to run it again)")
+        shutil.copyfile(obs, folder / "restart.obs.csv")
+        options["ies_restart_obs_en"] = "restart.obs.csv"
+    return options
+
+
+def set_pest_options(pst: Path, options: dict[str, object], iterations: int | None = None,
+                     drop: tuple[str, ...] = ()) -> Path:
+    """PEST++ options (``++ name(value)`` lines) set in a control file Basin Ledger wrote (``write_pest_files``),
+    replacing any given before, the ones in ``drop`` removed, and NOPTMAX set to ``iterations`` if given."""
+    pst = Path(pst)
+    lines = pst.read_text().splitlines()
+    names = {k.lower() for k in options} | {k.lower() for k in drop}
+    lines = [ln for ln in lines if not (ln.startswith("++") and ln[2:].strip().split("(")[0].strip().lower() in names)]
+    if iterations is not None:
+        i = lines.index("* control data") + 7
+        f = lines[i].split()
+        lines[i] = " ".join([str(int(iterations)), *f[1:]])
+    lines += [f"++ {k}({_pest_value(v)})" for k, v in options.items()]
+    pst.write_text("\n".join(lines) + "\n")
+    return pst
+
+
+def _pest_value(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return repr(v) if isinstance(v, float) else str(v)
+
+
+def read_pest_observations(pst: Path) -> dict[str, tuple[float, float, str]]:
+    """Each observation in a control file Basin Ledger wrote: name -> (value, weight, group)."""
+    lines = Path(pst).read_text().splitlines()
+    a, b = lines.index("* observation data") + 1, lines.index("* model command line")
+    return {r.split()[0]: (float(r.split()[1]), float(r.split()[2]), r.split()[3]) for r in lines[a:b]}
+
+
+def restart(pst: Path, master: Path, iteration: int, iterations: int, rerun: bool = False,
+            lambda_factor: float = RESTART_LAMBDA, options: dict | None = None) -> dict[str, object]:
+    """Carry a stopped PEST++ IES run (control file ``pst``, written by ``write_pest_files``, its outputs in
+    ``master``) on from ``iteration``'s ensembles for ``iterations`` more, with no runs repeated unless ``rerun``.
+    The restart starts from a lambda sized to the objective, ``lambda_factor`` times PEST++'s own for the restarted
+    ensemble (``RESTART_LAMBDA``), with the wide-prior settings (``IES_OPTIONS``, then ``options``). Returns the
+    options set."""
+    pst = Path(pst)
+    case = pst.stem
+    obs = read_pest_observations(pst)
+    opts = restart_files(pst.parent, master, case, iteration, {k: v[0] for k, v in obs.items()}, rerun)
+    if lambda_factor <= 0:
+        raise ValueError("restart: lambda_factor is above 0")
+    opts |= IES_OPTIONS | {"ies_initial_lambda": -float(lambda_factor)} | dict(options or {})
+    set_pest_options(pst, opts, iterations, drop=("ies_restart_obs_en",) if rerun else ())
+    return opts
+
+
+def write_parameters(path: Path, params: list[Parameter]) -> Path:
+    """A parameter table (module docstring), values at full precision."""
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["name", "model", "target", "value", "lower", "upper", "transform"])
+        for p in params:
+            w.writerow([p.name, p.model, p.target, repr(p.value), repr(p.lower), repr(p.upper), p.transform])
+    return Path(path)
+
+
+def member_parameters(params: list[Parameter], ens: Ensemble, realization: str) -> list[Parameter]:
+    """The table ``params`` with one realization's values (by PEST++'s lower-case names), put on a bound where
+    PEST++ wrote them a hair past it (``on_bounds``)."""
+    row = ens.row(realization)
+    missing = [p.name for p in params if p.name.lower() not in row]
+    if missing:
+        raise KeyError(f"realization {realization}: no values for {missing}")
+    vals = on_bounds({p.name: row[p.name.lower()] for p in params}, {p.name: (p.lower, p.upper) for p in params})
+    return [Parameter(p.name, p.model, p.target, vals[p.name], p.lower, p.upper, p.transform) for p in params]
+
+
+def _in_window(o: Observation, a: str, b: str) -> bool:
+    """Whether all of an observation's days are within [a, b] (ISO dates)."""
+    first = o.date + ("-01-01" if len(o.date) == 4 else "-01" if len(o.date) == 7 else "")
+    last = (o.date + "-12-31" if len(o.date) == 4 else
+            f"{o.date}-{_days_in(o.date):02d}" if len(o.date) == 7 else o.date)
+    return a <= first and last <= b
+
+
+def statistics_by_period(observations: list[Observation], sim, periods: dict[str, tuple[str, str]]) -> dict:
+    """``statistics`` within each period (name -> first and last day, ISO); an observation counts in a period when
+    all its days are in it."""
+    sim = np.asarray(sim, float)
+    out = {}
+    for name, (a, b) in periods.items():
+        idx = [i for i, o in enumerate(observations) if _in_window(o, a, b)]
+        out[name] = statistics([observations[i] for i in idx], sim[idx]) if idx else {}
+    return out
+
+
+def validate_member(config: str | Path, parameters: Path, ensemble: Path, observations: Path, folder: Path,
+                    periods: dict[str, tuple[str, str]], realization: str | None = None) -> dict:
+    """The pick: an iteration's median-parameter realization (``median_member``, on log10 where the table says;
+    or ``realization``) run by the forward model over the whole period of ``config`` (a calibration may have run a
+    shorter one), and scored in each period (``statistics_by_period``; e.g. calibration and validation years) against
+    ``observations``, which may hold the validation's observations at no weight. Writes, in ``folder``, the member's
+    parameter table (``parameters.csv``), its simulated values and ``member.json`` (the realization, its parameters
+    and statistics); returns the last."""
+    import json
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    table = read_parameters(parameters)
+    ens = read_ensemble(ensemble)
+    pick = str(realization) if realization is not None else median_member(
+        ens, {p.name.lower() for p in table if p.transform == "log"})
+    member = member_parameters(table, ens, pick)
+    write_parameters(folder / "parameters.csv", member)
+    run_forward_model(config, folder / "parameters.csv", observations, folder / "simulated.csv", run="validate",
+                      run_folder=folder / "runs")
+    with open(folder / "simulated.csv", newline="") as f:
+        sim = np.array([float(r["simulated"]) for r in csv.DictReader(f)])
+    obs = read_observations(observations)
+    res = {"ensemble": str(ensemble), "realization": pick, "median_member": realization is None,
+           "parameters": {p.name: p.value for p in member}, "periods": {k: list(v) for k, v in periods.items()},
+           "statistics": statistics_by_period(obs, sim, periods)}
+    (folder / "member.json").write_text(json.dumps(res, indent=1))
+    return res
+
+
+# ---------- reading the ensemble after each iteration ----------
+
+AT_BOUND = 0.005     # a realization is at a bound within this share of the parameter's range (transformed) [A]
+PINNED_SHARE = 0.5   # a parameter is pinned when this share of the realizations sits at one bound [A]
+COLLAPSED = 0.1      # a spread collapsed: below this share of the prior's (iteration 0's), transformed [A]
+
+
+def diagnose(master: Path, case: str, parameters: list[Parameter], iterations: list[int] | None = None) -> dict:
+    """Each iteration's parameter ensemble read for the signs of a build or structure error, before they are taken
+    for a parameter range to widen (one study's lesson, Nov 2026): parameters pinned at a bound, spreads that
+    collapsed against the prior's, and an ensemble that collapsed onto one point. For each iteration in ``master``
+    (``<case>.<i>.par.csv``; all of them unless ``iterations``), each parameter's median, its shares of realizations
+    at the lower and upper bound (within ``AT_BOUND`` of the range), and its spread (standard deviation, in log10 for
+    log-transformed parameters) over iteration 0's, with the flags ``pinned`` (``PINNED_SHARE`` at one bound) and
+    ``collapsed`` (spread below ``COLLAPSED`` of the prior's). The objective's spread by iteration, where PEST++ wrote
+    it. ``parameters``: the table the calibration was set up with (bounds and transforms)."""
+    master = Path(master)
+    found = sorted(int(p.name.split(".")[-3]) for p in master.glob(f"{case}.*.par.csv")
+                   if p.name.split(".")[-3].isdigit())
+    if not found:
+        raise FileNotFoundError(f"{master}: no {case}.<iteration>.par.csv")
+    its = [i for i in found if iterations is None or i in iterations]
+    table = {p.name.lower(): p for p in parameters}
+
+    def transformed(ens: Ensemble) -> dict[str, np.ndarray]:
+        out = {}
+        for j, c in enumerate(ens.columns):
+            p = table.get(c)
+            if p is None:
+                continue
+            x = ens.values[:, j]
+            out[c] = np.log10(x) if p.transform == "log" else x
+        return out
+
+    prior = transformed(read_ensemble(master / f"{case}.0.par.csv")) if 0 in found else None
+    try:
+        phi = read_phi(master, case)
+    except FileNotFoundError:
+        phi = {}
+    out = {"case": case, "iterations": {}}
+    for i in its:
+        ens = read_ensemble(master / f"{case}.{i}.par.csv")
+        x = transformed(ens)
+        rows, pinned, collapsed = {}, [], []
+        for c, v in x.items():
+            p = table[c]
+            lo, hi = (np.log10(p.lower), np.log10(p.upper)) if p.transform == "log" else (p.lower, p.upper)
+            tol = AT_BOUND * (hi - lo)
+            r = {"median": float(np.median(10 ** v if p.transform == "log" else v)),
+                 "at_lower": float(np.mean(v <= lo + tol)), "at_upper": float(np.mean(v >= hi - tol)),
+                 "spread": float(np.std(v))}
+            if prior is not None and c in prior and np.std(prior[c]) > 0:
+                r["spread_of_prior"] = float(np.std(v) / np.std(prior[c]))
+            r["pinned"] = max(r["at_lower"], r["at_upper"]) >= PINNED_SHARE
+            r["collapsed"] = r.get("spread_of_prior", 1.0) < COLLAPSED
+            rows[c] = r
+            if r["pinned"]:
+                pinned.append(c)
+            if r["collapsed"]:
+                collapsed.append(c)
+        it = {"realizations": len(ens.realizations), "parameters": rows, "pinned": pinned, "collapsed": collapsed,
+              "ensemble_collapsed": bool(rows) and len(collapsed) == len(rows)}
+        if i in phi:
+            v = np.array(list(phi[i].values()))
+            it["phi"] = {"mean": float(v.mean()), "min": float(v.min()), "max": float(v.max()),
+                         "spread_over_mean": float(v.std() / v.mean()) if v.mean() else float("nan")}
+        out["iterations"][i] = it
+    return out
+
+
+def diagnosis_lines(d: dict) -> list[str]:
+    """``diagnose``'s findings in a few lines, an iteration a line, flags named."""
+    lines = []
+    for i, it in d["iterations"].items():
+        s = f"iteration {i}: {it['realizations']} realizations"
+        if "phi" in it:
+            s += f", phi {it['phi']['mean']:.4g} (min {it['phi']['min']:.4g}, max {it['phi']['max']:.4g})"
+        if it["ensemble_collapsed"]:
+            s += "; THE ENSEMBLE COLLAPSED (every spread below {:.0%} of the prior's)".format(COLLAPSED)
+        if it["pinned"]:
+            s += "; pinned at a bound: " + ", ".join(
+                f"{c} ({'lower' if it['parameters'][c]['at_lower'] >= it['parameters'][c]['at_upper'] else 'upper'})"
+                for c in it["pinned"])
+        if it["collapsed"] and not it["ensemble_collapsed"]:
+            s += "; spread collapsed: " + ", ".join(it["collapsed"])
+        lines.append(s)
+    return lines
 
 
 USGS_DAILY = "https://api.waterdata.usgs.gov/ogcapi/v0/collections/daily/items"
@@ -690,6 +1261,28 @@ def eckhardt(q: np.ndarray, alpha: float, bfi_max: float = 0.8) -> np.ndarray:
     for i in range(1, len(q)):
         b[i] = min(((1 - bfi_max) * alpha * b[i - 1] + (1 - alpha) * bfi_max * q[i]) / (1 - alpha * bfi_max), q[i])
     return b
+
+
+def recession_constant(q, quantile: float = 0.9, run_days: int = 5) -> float:
+    """A gage's recession constant: the ``quantile`` of its recession ratios (``recession_ratios``)."""
+    return float(np.quantile(recession_ratios(q, run_days), quantile))
+
+
+def monthly_base_flow(dates: list[str], q, alpha: float | None = None, bfi_max: float = 0.8) -> dict[str, float]:
+    """A gage's base flow by month, m3 s-1, the observed side of ``base_flow`` observations: Eckhardt's filter over the
+    daily record (``dates``, gapless, ISO), with the gage's own recession constant unless ``alpha`` is given, as SWAT
+    calibrations have done since Arnold and Allen (1999). Each month whose days are all in the record, as its days'
+    mean. The filter also counts a lake's slow release as base flow, so below lakes the target is high by that share."""
+    q = np.asarray(q, float)
+    if len(dates) != len(q):
+        raise ValueError("monthly_base_flow: a flow for every date")
+    if np.isnan(q).any():
+        raise ValueError("monthly_base_flow: the filter needs a gapless record (fill or cut the gaps first)")
+    b = eckhardt(q, recession_constant(q) if alpha is None else alpha, bfi_max)
+    months: dict[str, list[float]] = {}
+    for d, v in zip(dates, b):
+        months.setdefault(d[:7], []).append(float(v))
+    return {m: float(np.mean(v)) for m, v in months.items() if len(v) == _days_in(m)}
 
 
 def fetch_usgs(*args, **kwargs):

@@ -41,6 +41,9 @@ swmm = ["epaswmm-bmi>=0.4"]
 # the grid slot ([grid]): a PyPSA network dispatched in rolling windows through pypsa-bmi (grid.py); 0.2 for stores
 # and link ports (sector networks: gas plants at links, fuel buses), and get_state and set_state, which restarts use
 grid = ["pypsa-bmi>=0.2"]
+# independent checks before calibration (independent.py): SSEBop's ET and USGS's national water table, read from
+# rasters
+checks = ["rasterio>=1.3", "pyproj>=3.6", "shapely>=2"]
 
 [project.urls]
 Homepage = "https://github.com/northlinehydrology/basinledger"
