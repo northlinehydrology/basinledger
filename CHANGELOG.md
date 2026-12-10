@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **Gas plants at links, and gas booked by its bus** (`[grid] electric_carriers`, `fuel_carriers`;
+  docs/power-and-grid.md, Gas; waterledger design 0029, Route 1 round 2, Dec 10, 2026). A sector network in
+  PyPSA-USA's layout runs through pypsa-bmi 0.2 (stores and link ports): gas plants are links from a state's gas bus
+  to their electric bus, and a plant user maps to one with `generator = "..."` as to a generator. Its electricity,
+  fuel and CO2 are read from the link's ports; its availability goes to `link__capacity_fraction`. A campus's own
+  gas plant is a link on the same gas bus as the grid's plants and the heating, so they compete for its gas. The
+  `grid:` balance is the electric buses' (`grid:links:in` and `out` for other carriers), and each fuel bus is booked
+  as `fuel:<bus>:` (in and out by link carrier, load, unserved, stores) and closes every day. A network without fuel
+  buses books as before. The `grid` extra needs pypsa-bmi 0.2 (released Dec 10, 2026).
+  `examples/synthetic/grid/build_network.py` `add_gas`, `tests/test_grid_gas.py`.
+
+- **The grid's air** (`[grid] emission_rates`; docs/power-and-grid.md; waterledger design 0029, decision 2's study path,
+  Dec 9, 2026). Each generator's emissions by species, booked by carrier each day as `grid:<species>:<carrier>`
+  (tonnes) and per generator in `grid_generators.csv` (`<species>_t`), so on-site generation and the grid plants a
+  campus would draw on carry their own air in the same run. Rates are kg per MWh of fuel, by generator or by carrier
+  (`grid.read_rates`), and a study builds them from its sources (eGRID's plants, AP-42). A plant user that reports its
+  own emissions (waterledger-models' `GasPlantBmi`, `water_user_<species>__emission_rate`) is booked from them, scaled
+  with its water as its fuel is. Without a table or a plant's own, nothing changes: CO2 is the carrier's as before,
+  and the synthetic grid's ledger and generator file are the same to the byte. A pause saved before a species was
+  booked carries on with it, its days rebuilt from the saved fuel, unless a plant user reports that species itself.
+  `basinledger.testing.SyntheticPlantWithAir` stands in for a plant with its own air.
+
 - `uv.lock` has waterledger-models 3.31.0 (was 3.25.0), the first release with HomeWellsBmi (wells as arrays),
   WastewaterLagoonBmi and ThermalPlantBmi, so CI runs their tests instead of skipping them. The `users` extra's
   minimum stays 3.11. Every reference is unchanged, compared strictly.
