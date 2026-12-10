@@ -24,6 +24,33 @@
   booked carries on with it, its days rebuilt from the saved fuel, unless a plant user reports that species itself.
   `basinledger.testing.SyntheticPlantWithAir` stands in for a plant with its own air.
 
+## 0.35.0 (2026-12-09)
+
+- `[riparian_et] leaf_on` (docs/design.md, "Leaf on"; added Dec 7, 2026, for the Rappahannock study): twelve monthly
+  factors, 0 to 1, January first, on the strip's daily rate, since a dormant HRU's unmet demand (PET - ET) is largest
+  in winter, when riparian trees are bare (the Rappahannock's drain-cell test took 68% of its water November-April).
+  Unset, every factor is 1 and a run is unchanged. `summary.json`'s `riparian_et` block gives the factors.
+- `[swatplus] channel_surface` (`"swat"`, stock, or `"land"`), passed to swatplus-bmi's start file as `routing_fix` is
+  (docs/design.md, "The channel surface passed through to swatplus-bmi"): `"land"` puts no rain or evaporation on
+  SWAT+'s channels, whose footprint the HRUs already count (swatplus-bmi's patch 0006). Unset changes nothing; refused
+  on a swatplus-bmi without it; kept in a saved state, and a restart that says otherwise is refused.
+- SWAT+'s channels' own books (`[checks] channel_water`, on by default; `channels.py`; docs/design.md, "SWAT+'s
+  channels' own books"): each channel's day closes from what swatplus-bmi reports of it, inflow + rain = outflow +
+  evaporation + transmission loss + groundwater loss + outflow taken + diversions + irrigation + the gain in channel
+  and floodplain storage, to 1e-3 m3 + 2,048 float32 roundoffs (1.22e-4) of the channel's gross [A], since SWAT+ rounds
+  each routing substep in 4-byte reals (1e-5 stopped the Rappahannock on rounding). A day that doesn't close stops the run
+  (`ChannelWaterError`), naming the date, the channels and what each made; `"warn"` books it and goes on; `"off"` is
+  said and warned. The network's day is in the ledger (`channels:water:*`), each channel's run in
+  `outputs/channel_water.csv`. Rain and evaporation come from SWAT+'s daily channel record (`channel_sd:precip`,
+  `channel_sd:evap`), so with the books on `print.prt`'s `nyskip` is set to 0 in the run's copy (only what SWAT+
+  prints changes). Needs three swatplus-bmi reads (SWAT+'s own transmission loss, floodplain storage, diversions:
+  docs/requests.md, swatplus-bmi request 10; released in swatplus-bmi 0.23.0, now the floor); without them (an older
+  swatplus-bmi installed by hand) a run warns at start-up, naming them, and keeps no channel books. Found by the Rappahannock study: water its channels
+  took in that no link sent, which is SWAT+'s rain on the channels, added after the inflow it reports.
+
+- `examples/synthetic/lagoon_town.toml` states `[run] utc_offset = 9`, as the other Osu_1hru examples do: since 0.34.0
+  a user on SWAT+'s station's hourly weather needs it, so `test_waterledger_models_lagoon` stopped at start-up on a
+  waterledger-models with WastewaterLagoonBmi (not yet on PyPI, so CI skipped it).
 - **The exchange on its own day** (`[exchange] timing = "same_day"`; docs/design.md, "The exchange on its own day";
   asked Dec 9, 2026, from the Dowagiac study's coupled test M). MODFLOW 6's exchange for a day reached SWAT+'s
   channels the next day, so a storm's loss to bank storage came off the day after the storm: in test M Sumnerville ran

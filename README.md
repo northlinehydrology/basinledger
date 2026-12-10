@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.34.0).** Built and tested:
+**Status: early (0.35.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -54,6 +54,16 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   well-connected river doesn't swing between gaining and losing day to day; and the exchange into SWAT+'s channels
   on its own day rather than the next (`[exchange] timing = "same_day"`: SWAT+'s day run twice, a probe for MODFLOW
   6 first), so a storm's loss to bank storage comes off the storm and not the day after;
+- SWAT+'s channels' own books (`[checks] channel_water`, on by default, swatplus-bmi 0.23.0): each channel's day
+  closed from what swatplus-bmi reports of it, rain, evaporation, transmission loss, diversions and floodplain storage
+  included, to SWAT+'s float32 rounding, a day that doesn't close stopping the run; and SWAT+'s rain and evaporation
+  on a channel's footprint left to the land (`[swatplus] channel_surface = "land"`, opt-in);
+- a household well group's wells as arrays (waterledger-models' HomeWellsBmi): each well's cell's head and
+  concentration in, each well's withdrawal and septic return to its own cells, the short, dry and over-standard
+  wells counted; a plant's outfall into a water user (a lagoon town), returns by destination, wholesale between
+  systems, a sewer split across plants, inflow and infiltration, and users' parameters in calibration (design 0028);
+- a warm start with SWAT+'s parameters the run's own (`restart_parameters = "own"`), for calibration from a
+  warmed-up state;
 - MODFLOW 6 on a structured grid (DIS) or a vertex grid (DISV, such as a quadtree refined around a site): maps, wells,
   head outputs and rules name cells as `layer, row, col` or `layer, icell2d`; every solve checked for non-finite
   heads, a run stopping at the first with the day, the iteration and the solver settings that usually fix it;
@@ -146,6 +156,9 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 - the ledger and the command line, with `check`: every problem an example's start-up finds, without running a day
   (with a run's start-up hooks);
 - calibration records per model. An example is a screening run unless every model it runs is calibrated;
+- a SWMM site's own aquifers beside MODFLOW 6 (`[[sites]] aquifer_leakance`, epaswmm-bmi 0.4, Linux and macOS):
+  MODFLOW 6's water table under each subcatchment's aquifer, their exchange as the site's recharge, and an outfall
+  onto MODFLOW 6's recharge;
 - a nested SWMM site (`[[sites]]`, `basinledger[swmm]`): each outfall's water on a route into its channel the same day
   (its loads booked beside it), flooded water on a route, infiltration and pond seepage into MODFLOW 6's recharge on
   the cells under them, and SWMM's own balance booked term by term, its error as its own account. Every outfall must
@@ -213,7 +226,7 @@ Still to come ([docs/design.md](docs/design.md)):
 - USGS groundwater levels as observations;
 - a placed footprint's land converted on its online date (a `[[sites]]` entry can hand its land over on a date now;
   `basinledger place` still puts it in place from the run's first day);
-- for nested SWMM sites: sites under a NextGen replay, a site's outfall into another site's node, SWMM's own aquifer linked to MODFLOW 6, the outfalls' runoff temperature modelled rather than stated (designed: docs/design.md, A nested site's mass and heat), and pond seepage at SWMM's own pond concentration.
+- for nested SWMM sites: sites under a NextGen replay, a site's outfall into another site's node, the outfalls' runoff temperature modelled rather than stated (designed: docs/design.md, A nested site's mass and heat), and pond seepage at SWMM's own pond concentration.
 
 ## How it works
 
@@ -439,6 +452,7 @@ areas = "areas.csv"            #   area, channel (SWAT+'s channels and reservoir
 cells = "riparian.csv"         #   layer, row, col (or layer, icell2d), surface_m (the stream bed's top), length_m
 width_m = 30.0                 #   the strip a side: its share 2 x width_m x length_m / cell area, held to HRU ground
 extinction_depth = 3.0         #   m below the bed; the rate each day the share x max(0, PET - ET) of SWAT+'s HRUs
+# leaf_on = [0, 0, 0, 0.5, 1, 1, 1, 1, 1, 1, 0.5, 0]   # optional: twelve monthly factors, 0 to 1, on that rate
 
 [kettles]                      # optional: closed depressions whose inflow recharges MODFLOW 6 under them
 depressions = "kettles.csv"    #   channel (the SWAT+ channel the depression's catchment ends in), class, floor_m

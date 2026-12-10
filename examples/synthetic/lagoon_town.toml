@@ -6,6 +6,7 @@ until waterledger-models' lagoon lands. For the engine's tests only."""
 
 [run]
 folder = "../../runs/synthetic-lagoon-town"
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
 
 [swatplus]
 project = "{swatplus_refdata}/Osu_1hru"
