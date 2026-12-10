@@ -28,6 +28,8 @@ The ledger's families (MWh each day; thermal MWh for heat and fuel):
   bring in and take out by their carrier, its load, what goes unserved, stores and generators on it. Plant units are
   generators at electric buses and links from a fuel bus to an electric one (PyPSA-USA's gas plants); there, the
   ``grid:`` balance is the electric buses' alone, with ``grid:links:in`` and ``out`` for other links to other carriers.
+  Units under ``[grid] onsite`` (a campus's own plant) run only when a plant user maps to them, held at zero
+  otherwise, so a scenario set's baseline has no campus plant (attribution.py compares the cases on the grid).
 - ``heat:``, each user's: a plant's fuel = electricity + sensible and latent heat to water + heat to air + stack, or
   + ``unsplit`` where its component doesn't split its rejected heat (GasPlantBmi); a demand user's electricity =
   sensible + latent + heat to air (all of it leaves as heat [A]), or ``unsplit``. Latent heat ties to the water evaporated (``latent_of_evaporation``, within the
@@ -234,6 +236,13 @@ class GridSlot:
         for g in sorted(self.without_water - set(gens)):
             problem(ValueError(f"[grid] without_water {g!r} isn't a generator of the network (or a plant link, from "
                                "a fuel bus to an electric one)"))
+        self.onsite = set(cfg.get("onsite", []))
+        for g in sorted(self.onsite - set(gens)):
+            problem(ValueError(f"[grid] onsite {g!r} isn't a generator of the network (or a plant link, from a fuel "
+                               "bus to an electric one)"))
+        for g in sorted(self.onsite & self.without_water):
+            problem(ValueError(f"[grid] onsite {g!r} is also under without_water: an on-site unit runs only with its "
+                               "plant user"))
 
         # the maps: each demand user to a bus, each plant user to a generator
         self.demand: list[Mapped] = []
@@ -249,7 +258,7 @@ class GridSlot:
                                    "map it to a bus (bus = \"...\"), or to a generator if it is a plant"))
         self.basin_generators = [g for g, bus in zip(gens, self.gen_bus) if bus in self.basin]
         for g in self.basin_generators:   # a plant inside the basin can't run without its water
-            if g not in mapped_gens and g not in self.without_water:
+            if g not in mapped_gens and g not in self.without_water and g not in self.onsite:
                 i = gens.index(g)
                 problem(ValueError(f"[grid] generator {g!r} (carrier {self.carrier[i]}) at basin bus "
                                    f"{self.gen_bus[i]} isn't mapped to a plant user: map one (generator = {g!r}), "
@@ -257,6 +266,9 @@ class GridSlot:
         for g in sorted(self.without_water & set(mapped_gens)):
             problem(ValueError(f"[grid] without_water {g!r} is mapped to plant user {mapped_gens[g]}"))
         self.plant_of = {p.index: p for p in self.plants}
+        # on-site units with no plant user in this run: held at zero, so a case without the campus has no plant of its
+        # own running for the grid
+        self.held = [i for i, g in enumerate(gens) if g in self.onsite and g not in mapped_gens]
         # what's booked by species and carrier: where a generator of the carrier has a rate, or a plant user on it
         # reports the species; the same keys every day
         own = {(sp, self.carrier[m.index]) for m in self.plants for sp in m.emissions}
@@ -503,6 +515,8 @@ class GridSlot:
         lavail = np.ones((nl, 24))
         for m in self.plants:
             (lavail if self.is_link[m.index] else avail)[self.pos[m.index]] = self.availability(m)
+        for i in self.held:
+            (lavail if self.is_link[i] else avail)[self.pos[i]] = 0.0
         if nb:
             b.set_value("bus_electric_load__added_power", added)
         if ng:
@@ -797,10 +811,14 @@ class GridSlot:
                                      f"users report {sp} of their own: it was saved by an earlier Basin Ledger or "
                                      "without them; warm up again")
                 self.by_generator[k] = [f * self.rates.get(sp, np.zeros(len(f))) for f in fuel]
-        missing = sorted(name for name, days in self.dispatch.items() if len(days) * 24 != s)
-        if missing:
-            raise ValueError(f"plant users {missing} aren't in the saved state {restart}: a restart carries on the "
-                             "warm-up's plants")
+        # a plant user the saved run didn't have (a scenario's campus, added after the warm-up) starts at the pause:
+        # it dispatched nothing before
+        for name, days in self.dispatch.items():
+            if not days:
+                self.dispatch[name] = [np.zeros(24) for _ in range(s // 24)]
+        bad = sorted(name for name, days in self.dispatch.items() if len(days) * 24 != s)
+        if bad:
+            raise ValueError(f"plant users {bad} have a saved record that doesn't reach the pause in {restart}")
 
     def finalize(self):
         self.bmi.finalize()

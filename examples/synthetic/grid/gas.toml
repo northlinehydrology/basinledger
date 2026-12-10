@@ -1,0 +1,9 @@
+# pypsa-bmi's config for the synthetic grid with its gas sector (build_network.py --gas): a window a day, a day of
+# look-ahead
+network = "gas.nc"
+window_hours = 24
+lookahead_hours = 24
+
+[solver_options]
+output_flag = false
+threads = 1              # one thread, so a run and its restart solve the same way

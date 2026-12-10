@@ -1,0 +1,7 @@
+# A campus's own gas plant (basinledger.testing.SyntheticPlant) at the synthetic gas network's London Gas link
+# (build_network.py, ONSITE): 300 MW of electricity at 50 %. For the engine's tests only.
+capacity_mw = 300.0
+efficiency = 0.5
+latent_share = 0.00002      # of the cooling's heat to water by evaporation; the rest to air
+cycles = 4
+blowdown_rise = 6.0         # C

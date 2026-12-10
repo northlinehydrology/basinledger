@@ -1,0 +1,44 @@
+# A campus with and without its own gas plant, against the grid without the campus (design 0029, "Gas supply: no
+# free lunch for on-site power"; docs/power-and-grid.md, Gas). For the engine's tests only.
+name = "synthetic-campus-gas"
+description = """A 50 MW campus at London, on the synthetic gas grid: with its own 300 MW gas plant on the UK gas bus,
+and on the grid alone. Each against the grid without the campus."""
+example = "../grid_gas.toml"
+
+[warm_up]
+days = 2
+
+[run]
+days = 9                  # the compared days take in the cold one (the ninth)
+
+[[scenario]]
+name = "campus_onsite"
+description = "The campus and its own gas plant, drawing on the UK gas bus"
+
+  [[scenario.users]]
+  name = "campus"
+  component = "basinledger.testing:SyntheticUser"
+  config = "../user.toml"
+  withdrawal = "offsite:supply"
+  return = "outfall:creek"
+  bus = "London"
+
+  [[scenario.users]]
+  name = "onsite"
+  component = "basinledger.testing:SyntheticPlant"
+  config = "../grid/onsite.toml"
+  withdrawal = "offsite:river"
+  return = "outfall:river"
+  generator = "London Gas"
+
+[[scenario]]
+name = "campus_grid"
+description = "The campus on the grid alone"
+
+  [[scenario.users]]
+  name = "campus"
+  component = "basinledger.testing:SyntheticUser"
+  config = "../user.toml"
+  withdrawal = "offsite:supply"
+  return = "outfall:creek"
+  bus = "London"
