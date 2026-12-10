@@ -394,8 +394,35 @@ Every term in that chain is booked, and each model computes only what it was bui
 
 ## Gas
 
-Gas is not in the first build.
-- **On-site gas** is a generator at the campus's bus, dispatched like any other, and a plant user for its water.
+- **On-site gas** is a generator at the campus's bus, dispatched like any other, and a plant user for its water. In a
+  sector network it is a link from its state's gas bus instead (below).
+- **Gas competition** (Route 1, round 2; Dec 10, 2026): a sector network in PyPSA-USA's layout, through pypsa-bmi 0.2
+  (stores and link ports). PyPSA-USA's gas plants are links from the state's gas bus ("{ST} gas") to their electric
+  bus, with a second port sending CO2 to a CO2 bus (`convert_generators_2_links`). Basin Ledger's plant units are
+  every generator at an electric bus and every link from a fuel bus to an electric one; a plant user maps to either
+  with `generator = "..."`. A link's electricity is what it delivers to its electric bus (`-p1`) and its fuel what
+  it takes from the gas bus (`p0`), as PyPSA has them, not the dispatch over an efficiency; its CO2 is its CO2 port's
+  rate (`efficiency2`, t per MWh of gas) where the second bus is a CO2 bus, or its fuel carrier's `co2_emissions`; its
+  availability goes to pypsa-bmi's `link__capacity_fraction`. A campus's own gas plant is a link from the same gas bus
+  as the grid's plants and the heating, so on a cold day the network decides who gets the gas, and the plant user's
+  fuel is booked on that bus.
+  - `[grid] electric_carriers` (default `["AC", "DC"]`) and `fuel_carriers` (default `["gas"]`) say which buses are
+    which by their carrier. In a sector network the `grid:` balance is the electric buses' alone: stores at electric
+    buses count with storage, a link wholly between electric buses (a converter) loses what it carries as lines do, and
+    any other link that isn't a plant moves electricity to or from another carrier (`grid:links:in`,
+    `grid:links:out`). A user's electricity goes on an electric bus; a gas bus is refused.
+  - Each fuel bus is booked as `fuel:<bus>:`, its own MWh each day, and closes: generation + unserved + stores
+    discharging + what links bring in = load (heating) + stores charging + what links take out, the links by their
+    carrier (`in:gas production`, `in:gas pipeline`, `in:gas storage`, `out:gas` for the grid's plants, `out:onsite
+    gas` for a campus plant given its own carrier, ...). Unserved gas is the network's shedding at the gas bus.
+  - The synthetic network's gas sector (`examples/synthetic/grid/build_network.py`, `add_gas`; every number [A]) and
+    `tests/test_grid_gas.py`: the electric and gas balances close every day; a plant at a link is dispatched from its
+    electric port; its CO2 is its fuel at the port's rate; the campus's plant draws on the UK gas bus (5,250 to 14,400
+    MWh a day, all it can on the cold day, when storage gives 55,000 MWh and the grid sheds 15,000 MWh of
+    electricity); without it, the gas it burned stays with the bus's other uses, MWh for MWh; restarts are byte for
+    byte (stores carried by pypsa-bmi). The with-and-without comparison as a study's result is round 3.
+  - Not yet: freeze-offs from EIA daily production as link availability, heating from the study's own weather, a
+    campus lateral.
 - **Pipeline limits** are a cap on fuel to the gas generators at a bus, per window [A], from tier 0 and 1 data.
 - **A gas network model** (pandapipes in Python, GasModels.jl in Julia) comes only when a study needs one.
 - **Pipeline construction and hydrostatic test water** is a scheduled user, booked like any other.
