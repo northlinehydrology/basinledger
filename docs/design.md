@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 9, 2026, release 0.35.0). Built and tested on synthetic examples:
+Status (Dec 10, 2026, release 0.36.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -2980,7 +2980,7 @@ source). All of them start from one warm-up:
 Scenarios then run in parallel, each in its own process. `branch()` (fork) isn't used by the driver yet, because
 libmf6 lives in the driver's process. A branch would need MODFLOW 6 restarted from heads in the child process.
 
-## Scenarios across an ensemble (built Nov 16, 2026)
+## Scenarios across an ensemble (built Nov 16, 2026; released in 0.36.0)
 
 A calibration by PEST++ IES ends with an ensemble of parameter sets that fit the data about equally well. A study's
 answer (how much a well takes from a reach in summer) is then given across it, as paired differences
