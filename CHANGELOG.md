@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **A campus's externality on the grid and its gas** (`[grid] onsite`; docs/power-and-grid.md, Gas; waterledger
+  design 0029, Route 1 round 3, Dec 10, 2026). A set of scenarios on an example with a `[grid]` now sets each case
+  against the baseline on the grid as well as the water. With `tables/grid.csv`, every `grid:` and `fuel:` account
+  is compared. With `tables/generators.csv`, each unit's electricity, fuel and emissions are compared, and a unit run by
+  a plant user the case adds is marked `own`. `tables/externality.csv` and a section of `tables.md` split the change
+  in two: what the campus's own units made, burned and emitted, and what the rest of the grid did differently
+  because the campus was there. They also give the lines that moved: the users' load, electricity and gas not
+  served, storage drawn, and what each fuel bus's links brought in and took out. The grid's plant users' water is in
+  the use table in every case. Units listed under `[grid] onsite` run only when a plant user maps to them; otherwise
+  they are held at zero, so the baseline doesn't run the campus's plant for the grid. A plant user that a case adds
+  after the warm-up starts at the pause, where before it was refused. `examples/synthetic/grid_gas.toml`,
+  `scenarios/campus_gas.toml` and `grid/gas.nc` (`build_network.py --gas`); `tests/test_campus_gas.py`.
+
 - **Gas plants at links, and gas booked by its bus** (`[grid] electric_carriers`, `fuel_carriers`;
   docs/power-and-grid.md, Gas; waterledger design 0029, Route 1 round 2, Dec 10, 2026). A sector network in
   PyPSA-USA's layout runs through pypsa-bmi 0.2 (stores and link ports): gas plants are links from a state's gas bus

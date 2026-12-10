@@ -71,6 +71,10 @@ Two more configs use the same SWAT+ project:
   a campus at the London bus; the synthetic plant (`SyntheticPlant`, a stand-in with ThermalPlantBmi's names) is the
   Frankfurt Gas generator, mostly air-cooled, 60 % available from day 8. `grid_alone.toml` books its water to ledger
   accounts; `grid.toml` takes it from Osu_1hru's channel and returns its blowdown, warmer, to it.
+- **`grid_gas.toml`** and **`scenarios/campus_gas.toml`:** the same network with a gas sector in PyPSA-USA's layout
+  (`grid/build_network.py --gas`, written to `grid/gas.nc`; docs/power-and-grid.md, Gas), with the synthetic plant
+  at the Frankfurt Gas link and London Gas, a campus's own plant, under `[grid] onsite`. The set adds a 50 MW campus
+  at London, with its own gas plant and on the grid alone, each against the grid without it.
 - **`campus_handover.toml`:** the east campus's land handed from SWAT+ to SWMM on Feb 1, 2010 (`[[sites]] from`;
   docs/design.md, A dated handover of a site's land). Its SWAT+ project is Osu_1hru with a scenario table taking the
   3.25 ha out of the HRU that morning: `uv run python examples/synthetic/handover.py` writes it to

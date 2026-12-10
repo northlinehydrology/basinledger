@@ -150,6 +150,10 @@ def add_gas(n: pypsa.Network, onsite: bool = True) -> pypsa.Network:
 
 
 if __name__ == "__main__":
-    out = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "meshed.nc"
-    build().export_to_netcdf(out)
+    # python build_network.py [out.nc]: the electric network (meshed.nc); with --gas, its gas sector and the campus's
+    # on-site gas plant too (gas.nc, for grid_gas.toml and scenarios/campus_gas.toml)
+    gas = "--gas" in sys.argv
+    args = [a for a in sys.argv[1:] if a != "--gas"]
+    out = Path(args[0]) if args else HERE / ("gas.nc" if gas else "meshed.nc")
+    (add_gas(build()) if gas else build()).export_to_netcdf(out)
     print(out)

@@ -1,0 +1,26 @@
+name = "synthetic-grid-gas"
+description = """The grid slot on a sector network with no hydrologic model: PyPSA's ac_dc_meshed example network with
+a gas sector in PyPSA-USA's layout (grid/build_network.py, add_gas): a gas bus for each of two states, production,
+heating, a pipeline and storage, and the gas plants as links from their state's gas bus. The basin's one thermal plant
+(the synthetic plant, at the Frankfurt Gas link) is the existing system; London Gas, a campus's own plant, is on site:
+it runs only when a scenario adds the plant user that maps to it (scenarios/campus_gas.toml). For the engine's tests
+only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/synthetic-grid-gas"
+start = 2010-01-01
+days = 14
+
+[grid]
+network = "grid/gas.toml"
+basin_buses = ["Frankfurt", "London"]
+without_water = ["Frankfurt Wind"]
+onsite = ["London Gas"]
+
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticPlant"
+config = "grid/plant.toml"
+withdrawal = "offsite:river"
+return = "outfall:river"
+generator = "Frankfurt Gas"
