@@ -1,10 +1,13 @@
 """The command line.
 
     python -m basinledger run basin.toml [--run NAME] [--days N] [--baseline] [--out DIR]
-                                         [--save-at DAY --save DIR] [--restart DIR]
+                                         [--save-at DAY --save DIR] [--restart DIR] [--replay RECORD]
     python -m basinledger status basin.toml
     python -m basinledger check basin.toml [--baseline]
     python -m basinledger forward basin.toml parameters.csv observations.csv simulated.csv [--run-folder DIR]
+                                                                                          [--replay RECORD]
+    python -m basinledger scenarios set.toml [--workers N] [--cases A,B] [--fresh] [--tables]
+    python -m basinledger increments PROJECT AREA=CHANNEL [AREA=CHANNEL ...] --out areas.csv
     python -m basinledger diagnose MASTER CASE parameters.csv [--json OUT]
     python -m basinledger compare OLD_RUN NEW_RUN [--json OUT]
 
@@ -16,12 +19,19 @@ running a day, prints MODFLOW 6's units and the factors that convert them at eve
 with what Basin Ledger takes over in each and what it leaves as the model's (coupling/existing.py), and lists every
 problem its start-up finds (``Basin.check``); it exits with 1 if there are any. ``forward`` is the forward model PEST++
 runs (calibration.py): the parameter set applied, the example run, and its value at each observation written;
-``--run-folder`` puts the run's files there instead of the example's run folder. ``diagnose`` reads each iteration's
-parameter ensemble a PEST++ IES run (control file ``CASE.pst``) wrote in ``MASTER``, against the parameter table it
-was set up with, and names the parameters pinned at a bound and the spreads that collapsed (calibration.diagnose);
-it exits with 1 if the last iteration has any. ``compare`` says whether two runs' ``series.csv`` and ``ledger.csv``
-are the same to the bit (reproduce.py), e.g. a study's run before and after a new version of the tools; it exits with
-1 if they aren't.
+``--run-folder`` puts the run's files there instead of the example's run folder. ``--replay`` (``run`` and
+``forward``) runs only the salt, from a record of the flow made by a run with ``[replay] record`` (replay.py); the
+parameters may then be salt's only, and anything that would change the flow is refused. ``scenarios`` runs a set of
+scenarios of water users (scenarios.py): the warm-up once, then the baseline, each scenario and each combination in
+parallel processes, skipping what is done and resuming what was stopped, and writes the tables comparing them
+(attribution.py); ``--tables`` only writes the tables from the cases already run. ``increments`` writes a file of
+channel areas for ``[budget] areas`` (budget.py): for each gage, named by its area and the SWAT+ channel it is at the
+outlet of, the channels and reservoirs upstream of it in the SWAT+ project, less those upstream of the gages above it.
+``diagnose`` reads each iteration's parameter ensemble a PEST++ IES run (control file ``CASE.pst``) wrote in
+``MASTER``, against the parameter table it was set up with, and names the parameters pinned at a bound and the
+spreads that collapsed (calibration.diagnose); it exits with 1 if the last iteration has any. ``compare`` says
+whether two runs' ``series.csv`` and ``ledger.csv`` are the same to the bit (reproduce.py), e.g. a study's run
+before and after a new version of the tools; it exits with 1 if they aren't.
 """
 
 from __future__ import annotations
@@ -32,6 +42,7 @@ import sys
 
 from . import config as C
 from .driver import Basin
+from .ledger import LinkNotClosed
 
 
 def main(argv=None) -> int:
@@ -46,6 +57,9 @@ def main(argv=None) -> int:
     r.add_argument("--save-at", type=int, default=None, help="stop after this many days and save the state")
     r.add_argument("--save", default=None, help="folder for the saved state")
     r.add_argument("--restart", default=None, help="carry on from a saved state")
+    r.add_argument("--restart-parameters", choices=("saved", "own"), default="saved",
+                   help="with --restart: SWAT+ with the saved run's parameters (default) or this run's own")
+    r.add_argument("--replay", default=None, help="run only the salt, from this record of the flow (replay.py)")
     s = sub.add_parser("status", help="calibrated or screening run")
     s.add_argument("config")
     k = sub.add_parser("check", help="every problem the start-up finds, without running a day")
@@ -55,6 +69,44 @@ def main(argv=None) -> int:
     for name in ("config", "parameters", "observations", "out"):
         f.add_argument(name)
     f.add_argument("--run-folder", default=None, help="where the run's files go (default: the example's)")
+    f.add_argument("--replay", default=None, help="run only the salt, from this record of the flow (replay.py)")
+    sc = sub.add_parser("scenarios", help="a set of scenarios of water users, run and compared")
+    sc.add_argument("set")
+    sc.add_argument("--workers", type=int, default=None, help="cases at once (default: the set's [run] workers)")
+    sc.add_argument("--cases", default=None, help="only these cases, comma-separated")
+    sc.add_argument("--fresh", action="store_true", help="run everything again")
+    sc.add_argument("--tables", action="store_true", help="only write the tables from the cases already run")
+    pl = sub.add_parser("place", help="water users from a table (CSV or GeoJSON) placed as a set of scenarios")
+    pl.add_argument("table", help="the records: a CSV or GeoJSON (placement.record has the columns)")
+    pl.add_argument("--example", required=True, help="the example the scenarios add to")
+    pl.add_argument("--out", required=True, help="the set's TOML file to write")
+    pl.add_argument("--name", default=None, help="the set's name (default: the out file's stem)")
+    pl.add_argument("--workspace", default=None, help="a built MODFLOW 6 model of the example (default: its own)")
+    pl.add_argument("--crs", default=None, help="the grid's world CRS, e.g. EPSG:5070")
+    pl.add_argument("--hru-map", default=None, help="HRU-to-cell map, where the example's recharge isn't by HRU")
+    pl.add_argument("--by", default="record", choices=["record", "group", "all"], help="one scenario per ...")
+    pl.add_argument("--component", default=None, help="the users' component, where a row gives none")
+    pl.add_argument("--config", default=None, help="the users' component config file, where a row gives none")
+    pl.add_argument("--rules", default=None, help="a TOML of placement rules: [options], [user], component, config")
+    pl.add_argument("--warm-up-days", type=int, default=None)
+    pl.add_argument("--days", type=int, default=None, help="the run's days in all, warm-up included")
+    pl.add_argument("--land", default=None, help="a TOML of the land template's settings (land.SiteDesign), for "
+                    "records that change their land")
+    pl.add_argument("--strict", action="store_true", help="fail if any record is refused")
+    cap = sub.add_parser("capture", help="a capture map: each candidate well's water by stream reach, steady model")
+    cap.add_argument("workspace", help="the steady MODFLOW 6 model's folder")
+    cap.add_argument("cells", help="a CSV of candidate cells (layer, row, col or layer, icell2d; 0-based)")
+    cap.add_argument("--rate", type=float, required=True, help="each well's rate, the model's units (L3/T)")
+    cap.add_argument("--model", default="gwf")
+    cap.add_argument("--reaches", default=None, help="the exchange map (object, layer, row, col) for channels")
+    cap.add_argument("--workers", type=int, default=1)
+    cap.add_argument("--out", required=True)
+    inc = sub.add_parser("increments", help="channel areas between gages, for [budget] areas")
+    inc.add_argument("project", help="the SWAT+ project (its TxtInOut folder)")
+    inc.add_argument("gages", nargs="+", help="AREA=CHANNEL: an area's name and the channel its gage is at")
+    inc.add_argument("--out", required=True, help="the CSV to write (area, channel)")
+    bl = sub.add_parser("block", help="a block of a finished run's cells, for Basinworks' block cutaway")
+    bl.add_argument("spec", help="the block spec (TOML): the run, its config, the box and the study's words (block.py)")
     g = sub.add_parser("diagnose", help="a PEST++ IES run's ensembles: parameters pinned at bounds, collapsed spreads")
     g.add_argument("master")
     g.add_argument("case")
@@ -81,6 +133,53 @@ def main(argv=None) -> int:
         last = d["iterations"][max(d["iterations"])]
         return 1 if last["pinned"] or last["collapsed"] else 0
 
+    if a.cmd == "place":
+        return _place(a)
+
+    if a.cmd == "capture":
+        import csv as _csv
+
+        from .capture_map import capture_map, write
+        with open(a.cells, newline="") as f:
+            rows = list(_csv.DictReader(f))
+        keys = ["layer", "row", "col"] if rows and "row" in rows[0] else ["layer", "icell2d"]
+        cells = [tuple(int(r[k]) for k in keys) for r in rows]
+        res = capture_map(a.workspace, cells, a.rate, model=a.model, reaches=a.reaches, workers=a.workers)
+        print(f"capture map: {write(res, a.out)} ({len(cells)} cells; largest closure "
+              f"{max(abs(c) for c in res.closure) if cells else 0:.1e})")
+        return 0
+
+    if a.cmd == "block":
+        from .block import extract, load_spec
+        out = extract(load_spec(a.spec))
+        print(f"block: {out}")
+        return 0
+
+    if a.cmd == "increments":
+        from .budget import gage_increments, write_channel_areas
+        gages = {}
+        for g in a.gages:
+            name, sep, channel = g.partition("=")
+            if not sep or not name or not channel:
+                ap.error(f"increments: {g!r} isn't AREA=CHANNEL")
+            gages[name] = channel
+        areas = gage_increments(a.project, gages)
+        out = write_channel_areas(a.out, areas)
+        for name, bodies in areas.items():
+            print(f"{name}: {len(bodies)} channels and reservoirs")
+        print(f"areas: {out}")
+        return 0
+
+    if a.cmd == "scenarios":
+        from . import scenarios as SC
+        if a.tables:
+            from .attribution import write_tables
+            out = write_tables(SC.load_set(a.set))
+        else:
+            out = SC.run_set(a.set, workers=a.workers, cases=a.cases.split(",") if a.cases else None, fresh=a.fresh)
+        print(f"tables: {out}")
+        return 0
+
     if a.cmd == "check":
         cfg = C.load(a.config)
         takeover, units = [], []
@@ -104,7 +203,7 @@ def main(argv=None) -> int:
 
     if a.cmd == "forward":
         from .calibration import run_forward_model
-        run_forward_model(a.config, a.parameters, a.observations, a.out, run_folder=a.run_folder)
+        run_forward_model(a.config, a.parameters, a.observations, a.out, run_folder=a.run_folder, replay=a.replay)
         return 0
 
     if a.cmd == "status":
@@ -114,14 +213,23 @@ def main(argv=None) -> int:
 
     if (a.save_at is None) != (a.save is None):
         ap.error("--save-at and --save go together")
-    run = a.run or ("baseline" if a.baseline else "base")
-    b = Basin.from_config(a.config, run=run, users=not a.baseline, days=a.days, restart=a.restart)
+    if a.replay:
+        b = Basin(C.load(a.config), run=a.run or "replay", users=False if a.baseline else None, days=a.days,
+                  restart=a.restart, replay=a.replay)
+    else:
+        run = a.run or ("baseline" if a.baseline else "base")
+        b = Basin.from_config(a.config, run=run, users=not a.baseline, days=a.days, restart=a.restart,
+                              restart_parameters=a.restart_parameters)
     try:
         if a.save_at is not None:
             b.run(a.save_at - b.day)
             b.save(a.save)
         else:
-            b.run()
+            try:
+                b.run()
+            except LinkNotClosed:  # the outputs still written, to look into it
+                print(f"outputs: {b.write_outputs(a.out)}", file=sys.stderr)
+                raise
         out = b.write_outputs(a.out)
     finally:
         b.finalize()
@@ -132,6 +240,36 @@ def main(argv=None) -> int:
         print("note: " + summary["status_note"])
     return 0
 
+
+def _place(a) -> int:
+    """``basinledger place``: a table of records to a set of scenarios, with a report of what was placed."""
+    import tomllib
+    from pathlib import Path
+
+    from . import placement as P
+    rules = P.Rules(component=a.component, config=Path(a.config).resolve() if a.config else None)
+    if a.rules:
+        with open(a.rules, "rb") as f:
+            r = tomllib.load(f)
+        rules.options.update(r.get("options", {}))
+        rules.user.update(r.get("user", {}))
+        rules.component = rules.component or r.get("component")
+        if "config" in r and rules.config is None:
+            rules.config = (Path(a.rules).resolve().parent / r["config"]).resolve()
+    ctx = P.context_from_example(a.example, a.workspace, a.crs, a.hru_map)
+    placed, refused = P.place_all(P.read_table(a.table), ctx, rules)
+    out = Path(a.out).resolve()
+    land = None
+    if a.land:
+        from .land import Land
+        land = Land.from_toml(a.land, a.example, out.parent / f"{out.stem}_land", ctx, days=a.days)
+    s = P.scenario_set(placed, a.example, a.name or out.stem, by=a.by, base=out.parent, land=land,
+                       warm_up={"days": a.warm_up_days} if a.warm_up_days else None,
+                       run={"days": a.days} if a.days else None)
+    P.write_set(s, out)
+    print(P.report(placed, refused))
+    print(f"set: {out} ({len(s['scenario'])} scenarios)")
+    return 1 if refused and a.strict else 0
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -20,7 +20,12 @@ model Basin Ledger didn't write. It isn't coupled yet; no SWAT+ project is built
   through the line-up rule with SFRmaker's lines as SWAT+'s channels. They line up: 2 lines in the inset, 48 in the
   parent (21 connections cut at channel boundaries), no channel problems. SWAT+ built on the same lines would route
   every channel (A). It also lists the parent's 10 confluences, and cuts the mover at run time (its factor set to 0).
-- **What stops a coupled run, in order:** time steps longer than a day (the time discretization rewritten to daily
+- **Run as given at its own steps (Dec 1, 2026, `pleasant.toml`):** with no surface model, parent and inset coupled
+  together, a steady day and then each month's five growing steps, links exchanging at its stress periods
+  (docs/components-and-links.md, round D). Its heads are identical to the byte to MODFLOW 6 run alone. Its budget
+  closes to its solver's settings (`closure_rtol = 1e-4`, the reason in the config). `pleasant_user.toml` adds a
+  made-up water user pumping a new well in the inset (`tests/test_pleasant_own_steps.py`).
+- **What stops a coupled run with SWAT+, in order:** time steps longer than a day (the time discretization rewritten to daily
   steps, next); the mover (built as a cut, but the SFR exchange still refuses a package with the mover on); two
   groundwater models in one simulation (Basin Ledger couples one); the lake (LAK's rain, evaporation and runoff from
   SWAT+, possible through the API, not built).

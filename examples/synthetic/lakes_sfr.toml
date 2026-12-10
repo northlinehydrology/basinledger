@@ -4,6 +4,7 @@ stage has a supply limit of its own against the channel's water, since SFR limit
 engine's tests only."""
 
 [run]
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
 folder = "../../runs/synthetic-lakes-sfr"
 
 [swatplus]

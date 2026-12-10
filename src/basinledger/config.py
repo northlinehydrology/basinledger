@@ -9,11 +9,30 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     [run]
     folder = "../../runs/synthetic"     # each run copies the models here
     days = 0                            # 0: the SWAT+ project's whole period
+    # start = 2010-01-01                # the run's first day; with a surface model, its start (and the default)
+    # utc_offset = -5                   # the run's clock, hours from UTC: its days are the calibration observations'
+                                        #   days (USGS daily values: the gage's local standard time, -5 in Michigan).
+                                        #   Required with [nextgen], whose hours are UTC; with SWAT+ the clock is the
+                                        #   study's weather files' (their days), and this says what it is, for any
+                                        #   UTC source in the run. Hours stay real instants; only days are cut here
+
+    The surface model is optional (docs/components-and-links.md): a run of MODFLOW 6, SWMM sites or water users
+    without one gives [run] start and days, and the links that need a surface model are refused.
 
     [swatplus]                          # the surface model: SWAT+, stepped live through swatplus-bmi
     project = "{swatplus_refdata}/Osu_1hru"
-    places_of_use = [{name = "intake", channel = "cha01"}]    # added to the run's copy, set daily
-    point_sources = [{name = "wwtp", channel = "cha01"}]
+    places_of_use = [{name = "intake", channel = "cha01"}]    # added to the run's copy, set daily; or
+                                        #   {name, reservoir = "res01"}; sharing a channel or reservoir, served in
+                                        #   this order (the first is senior); or over several channels by weight,
+                                        #   {name, channels = [{channel, weight}, ...]} (design 0028, B14): an
+                                        #   intake <name>_<i> on each, the route's request split by the weights
+    point_sources = [{name = "wwtp", channel = "cha01"}]   # or {name, reservoir = "res01"}: into a reservoir
+    # routing_fix = "muskingum_daily"   # optional, swatplus-bmi 0.18.0: SWAT+ 62.0.1's daily Muskingum routing
+                                        #   (rte_cha 1) fixed; "none" or unset routes as stock. Given to swatplus-bmi
+                                        #   in its start file; a restart keeps the setting it was saved with
+    # channel_surface = "land"          # optional, swatplus-bmi's patch 0006: no rain or evaporation on the channels,
+                                        #   whose footprint the HRUs already cover (SWAT+ 62.0.1 counts it twice);
+                                        #   "swat" or unset is stock. Given and kept as routing_fix is
 
     # or [nextgen]                      # the surface model: a finished NGIAB run, replayed (coupling/nextgen.py)
     # run = "{nextgen_michigan}/runs/scenarios/baseline"
@@ -25,6 +44,14 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # length_units = "feet"             # the model's, only where its DIS leaves LENGTH_UNITS undefined
     # time_units = "days"               # the model's, only where its TDIS leaves TIME_UNITS undefined
     model = "gwf"
+    # steps = "daily"                   # "daily" (default): every step cut to one day; "own": the model's own steps
+                                        #   (monthly, say), its one-way links (recharge, wells) held each day and set
+                                        #   as the step's mean rates at its end; links that feed back each day are
+                                        #   refused (docs/components-and-links.md, section 7)
+    # rules_on_step_heads = true        # with steps = "own": rules may read heads held from its last step
+    # closure_rtol = 1e-6               # how closely MODFLOW 6's budget must close each day, as a share of its gross
+                                        #   flow (default 1e-6); a model taken as given closes to its own solver's
+                                        #   settings, so an example may set it, saying why
     # storage = {sy = 0.15, ss = 1e-5}  # for a model handed over steady: Basin Ledger adds a storage package to the
                                         #   run's copy (or makes the model's own transient, with storage = {}); sy a
                                         #   fraction, ss per meter, the study's values [A] (existing.add_storage)
@@ -43,7 +70,26 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     area_rtol = 1e-6                    # mapped area must match each object's area in the surface model (default 1e-6);
     area_check = false                  #   or no check, where an example maps more or less area on purpose (say why)
 
-    [weather]                           # optional, SWAT+ only: series written into its gage records (weather.py)
+    [recharge.delay]                    # optional, off unless given: a linear store per cell between the soil's
+    tau_days = 30                       #   bottom and the water table, released at store / tau, solved exactly over
+                                        #   the day (coupling/recharge.py). tau_days for every cell; or a table of
+    # zones = "maps/delay_zones.csv"    #   zone = days with zones (cells as the recharge map gives them, and zone);
+    # map = "maps/delay_tau.csv"        #   or map (cells and tau_days), without tau_days. Calibration multiplies it
+                                        #   (model recharge, target delay.tau:all or delay.tau:zone=<id>). With
+                                        #   [transport], each species' mass through a store of its own beside the
+                                        #   water's, well mixed [A]; refused with [salt] and [replay]
+
+    [recharge.uzf]                      # optional, off unless given: the percolation on cells with a UZF land entry
+    package = "uzf"                     #   goes to MODFLOW 6's UZF as infiltration (FINF), the rest to [recharge]
+    # cells = "maps/uzf_cells.csv"      #   (and its delay). cells: the study's choice, held equal to the model's land
+    # sy_tolerance = 1e-6               #   cells. Every UZF cell needs convertible storage and SY = thts - thtr
+    # closure_rtol = 1e-6               #   (within sy_tolerance); UZF's ET, seepage and mover off. UZF's own budget
+    # uzt = "uzt"                       #   held to closure_rtol a day; rejected water reported (coupling/uzf.py).
+                                        #   With [transport], each species' transport model has a UZT package on UZF
+                                        #   (uzt names it) that carries the percolation's mass (coupling/uzt.py);
+                                        #   refused with [salt]
+
+    [weather]                      # optional, SWAT+ only: series written into its gage records (weather.py)
     precipitation = "weather/pcp.csv"   # a date column, then one column per gage file, mm/day (temperature_max,
     change = {temperature = 2.0}        #   temperature_min, solar, humidity, wind); a scenario's change, on the
                                         #   series or the project's own records
@@ -52,7 +98,65 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     cap = "none"                        #   bottom, solved by MODFLOW 6) or "gwflow" (SWAT+ gwflow's rule, a well);
     package = "soil"                    #   cap "none" or "room" (no more than the layers' room). The package (DRN for
                                         #   drain, WEL for gwflow) has one entry on each mapped cell. Needs recharge by
-                                        #   HRU and the two-way [exchange]
+                                        #   HRU and the two-way [exchange]. Or "water_table" (a DRN; cap "room", the
+                                        #   drain's conductance cut each day to the held layers' room, or "none"): the
+    # held_lateral = "none"             #   layers below MODFLOW 6's water table held saturated, its top the profile's
+    # top_tolerance = 1.0               #   bottom (checked per HRU against hru.con's elev less the profile, m, or
+    # land_surface = "land.csv"         #   cell by cell against land_m per cell, a map table's cell columns);
+                                        #   or each map row's (a file with the recharge map's object and cell
+                                        #   columns, in its order: each HRU's piece of a cell its own table, the
+                                        #   drain at the pieces' mean profile bottom), with cell_land_surface (per
+                                        #   cell) for the top check where cells are only partly under HRUs;
+                                        #   held_lateral "none" (default) or "swatplus" (SWAT+'s own lateral flow from
+                                        #   held layers). Not with transport, salt or a replay record (yet).
+    # modflow6_top = "profile_bottom"   #   water_table's MODFLOW 6 top: "profile_bottom" (default, as above) or
+                                        #   "land_surface" (the drain rule's layout: the drain at the profile's bottom
+                                        #   by share inside layer 1, its water split as drain's, the layers below the
+                                        #   table held; no top check, and no top_tolerance or land surface files)
+    # drains = "cell"                   # "cell" (default: one drain per cell at its share-weighted profile bottom)
+                                        #   or "piece" (drain, or water_table with modflow6_top = "land_surface"):
+                                        #   each HRU piece of a cell its own drain at its own land surface less its
+                                        #   profile, with land_surface a file per map row; Basin Ledger rewrites the
+                                        #   package in the run's copy, one entry per drain, a bottom below layer 1
+                                        #   clipped to it; outputs/gw_soil_pieces.csv per row. cap "none" with drain;
+                                        #   not with transport, salt or a replay record (yet)
+    [soil_cover]                        # optional, SWAT+ only: the soil cover its soil evaporation sees, for the HRUs
+    rule = "leaves"                     #   and land uses named (coupling/soilcover.py). "leaves": a tree's leaves and
+    land_uses = ["frst_lum"]            #   the residue, no wood; other plants SWAT+'s own. And/or hrus = ["hru0001"].
+                                        #   Off without this section
+    [soil_hold]                         # optional, SWAT+ only: soil layers held above freezing under snow, each day
+    temperature_c = 0.1                 #   before SWAT+'s (coupling/soilhold.py): a layer at or below this [A], in an
+    snow_m = 0.010                      #   HRU with more snow water (m) than this [A], is set to it. Both default as
+                                        #   shown. Off without this section
+
+    [budget]                            # optional: a groundwater budget for each area, every day, in the ledger
+    areas = "areas.csv"                 #   (budget:<area>:<term>; budget.py): a CSV of areas as cells (area, layer,
+                                        #   row, col; area, row, col a column of cells; area, layer, icell2d; area,
+                                        #   node) or SWAT+ channels and reservoirs (area, channel: the columns under
+                                        #   their HRUs, by majority, through the recharge map by HRU), or a list of
+                                        #   such files. One groundwater model; areas don't overlap
+
+    [riparian_et]                       # optional: riparian groundwater ET at stream cells (coupling/riparian.py):
+    cells = "riparian.csv"              #   an EVT package Basin Ledger adds on the cells (layer, row, col or layer,
+    width_m = 30.0                      #   icell2d, 0-based; surface_m the stream bed's top, length_m the stream's
+    extinction_depth = 3.0              #   length in the cell), its rate each day the strip's share of the cell
+    # package = "riparian"              #   (2 x width_m x length_m / cell area, held to the HRU ground) times the
+                                        #   unmet demand SWAT+'s HRUs left, max(0, PET - ET). Needs SWAT+, MODFLOW 6
+                                        #   and [recharge] source = "hru"; with [groundwater_to_soil] too. One model;
+                                        #   not with transport, salt or a replay record (yet)
+    # leaf_on = [0, 0, 0, 0.5, 1, 1, 1, 1, 1, 1, 0.5, 0]  # optional: twelve monthly factors, 0 to 1, January
+                                        #   first, on the day's rate (a dormant HRU's unmet demand isn't the trees');
+                                        #   unset, 1 every month
+
+    [kettles]                           # optional: closed depressions whose inflow recharges MODFLOW 6 under them
+    depressions = "kettles.csv"         #   (coupling/kettles.py): channel (the SWAT+ channel a depression's
+    map = "kettle_cells.csv"            #   catchment ends in), class; and the depressions' footprints on MODFLOW 6's
+    share = { outwash = 1.0, till = 0.5 }  # cells (object = the channel; columns as a [recharge] map). Each day the
+                                        #   class's share of each channel's outflow is taken out of SWAT+'s routing
+                                        #   and set on its cells in the [recharge] package: 0 behaves as filled, 1
+                                        #   as closed. Calibration sets a class's share (model kettles, target the
+                                        #   class). Needs SWAT+ (swatplus-bmi 0.21.0), MODFLOW 6 and [recharge];
+                                        #   not with transport, salt or a replay record (yet)
 
     [[wells]]
     name = "pw1"
@@ -63,6 +167,18 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   package of its own, named by package, to the run's copy (existing.py)
     # well = 3                          # or, for a multi-aquifer well (package a MAW package), its number there,
                                         #   from 1, in place of cell: its rate is set and what it pumped read
+
+    [[ground]]                          # optional: a return to the ground (route ground:<name>): a septic
+    name = "drainfield1"                #   drainfield, a system's leaks. Its water goes into this aquifer cell,
+    cell = [0, 20, 31]                  #   through a WEL entry Basin Ledger adds (package "wel_ground" unless named;
+                                        #   add = false for an entry the model has), and MODFLOW 6's budget takes it
+    # concentration = {chloride = 0.08}  # with transport: kg m-3 for water from users that report none of it [A]
+
+    [[land]]                            # optional: water put on SWAT+'s fields (route land:<name>; swatplus-bmi
+    name = "golf1"                      #   0.15.0): a reported irrigator's return, the day after it was withdrawn,
+    hrus = [{hru = "hru0012", weight = 1.0}]  # over HRUs by weight (or a CSV of hru, weight); runoff = 0.0 the share
+                                        #   that runs off [A]; concentration = {nitrate = 0.002} for a source Basin
+                                        #   Ledger can't work out [A]
 
     [irrigation]                        # optional: SWAT+'s irrigation pumped from MODFLOW 6's wells (coupling/
     wells = [{hru = "hru0001", well = "irr1", share = 1.0}]  # irrigation.py; swatplus-bmi 0.11.0): each day, the
@@ -83,28 +199,118 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   object, reach for SFR's 0-based reach numbers)
     limit = true                        # RIV: a losing reach takes no more than its channel carries (default; SFR
                                         #   does this itself)
+    limit_tolerance = 0.001             # m: the limit's stages agree with the heads once none moves more than this
+                                        #   in an outer iteration (default 1 mm; a large model's stages can chase
+                                        #   its heads for dozens of iterations at 1 mm: 1 cm took a 1,157-channel
+                                        #   basin from 43 outer iterations a day to 11)
+    limit_warm_start = true             # each day's limit starts from yesterday's lowered stages (default); the
+                                        #   answer is the same, found in fewer outer iterations
+    owed_tolerance = 0.01               # a loss SWAT+ can't supply the next day is owed: carried into the channel's
+                                        #   next due, and the channel's water for the limit is that much less. What
+                                        #   the channels still owe at the run's end beyond each one's largest day's
+                                        #   loss (the lag's own transit) may be this share of the water the link
+                                        #   exchanged (default 1%); above it the run fails (LinkNotClosed)
     sfr = "route"                       # SFR: "route" (each channel's reaches route its water, A; a channel that
                                         #   doesn't line up is refused), "route_or_stage" (A where a channel lines up,
                                         #   a fixed stage from SWAT+'s depth where it doesn't, B) or "stage" (B for all)
     drains = {package = "drn", map = "maps/drains.csv"}   # optional: seepage cells, to their channels the next day
     lakes = {package = "lakes", map = "maps/lakes.csv"}   # optional: lake cells at a fixed stage (a RIV package of
                                         #   their own), each to its outlet channel, one of the rivers' or drains'
+    # timing = "next_day"               # or "same_day" (SWAT+, with [rivers] exchange_in_stage = "today"): MODFLOW
+                                        #   6's exchange for a day into SWAT+'s channels that day, not the next
+                                        #   (coupling/sameday.py: SWAT+'s day run twice, a probe for MODFLOW 6 first)
 
     [transport.chloride]                # optional: a MODFLOW 6 transport model per species (coupling/transport.py),
     recharge = 0.02                     #   built by the example's builder (add_transport); kg m-3 of recharge [A]
     stream = 0.03                       #   kg m-3 of water a coupled river loses to the aquifer [A] (with [exchange])
     # model = "gwt_chloride"            #   the GWT model's name, if not gwt_<species>
+    # et_takes_mass = false             #   evapotranspiration from groundwater (every EVT package) leaves the species
+                                        #   in the aquifer (a zero concentration, MIXED, in SSM); true: EVT takes it
+                                        #   at the cell's concentration (nitrate taken up by riparian trees, say)
+
+    [transport.nitrate]                 # a species SWAT+ carries (coupling/surface_mass.py), stage 2:
+    surface = "no3"                     #   SWAT+'s species through swatplus-bmi: "no3" or "solp" (default the name)
+    recharge = "swatplus"               #   SWAT+'s leached mass, HRU by HRU with [recharge] source = "hru"
+    stream = "swatplus"                 #   gains, drains and the soil link carry the cells' concentrations into SWAT+,
+                                        #   losses SWAT+'s own (needs add_transport's stream_mass on rivers, drains)
+    point_sources = {quarry = 0.001}    #   kg m-3 SWAT+'s point source load takes for water no user or system
+                                        #   reports [A] (the systems' plants and reporting users load it themselves)
+    sources = [{name = "septic", rate = "septic_n.csv", by = "landuse", timing = "uniform"}]  # optional, with
+                                        #   recharge "swatplus": mass SWAT+ has no path for, kg m-2 of the HRU a
+                                        #   year in [salt]'s forms (uniform or 12 monthly weights), held below the roots
+                                        #   until the HRU recharges, then into its recharge [A]
+    multipliers = {septic = 1.0}        #   on each source group's mass (calibration: model transport, target
+                                        #   <species>:<group>)
+
+    [salt.chloride]                     # optional: a conservative species through the land, the aquifer's
+    precipitation = 0.0003              #   [transport.<species>] (its recharge and stream then come from here) and the
+                                        #   streams, each day (salt.py; needs SWAT+, MODFLOW 6 in meters, [recharge]
+                                        #   source = "hru" and the two-way [exchange]); kg m-3 in precipitation [A]
+    road_salt = {annual = "road_salt_hru.csv", repeat_last = 5, repeat_first = 1}  # kg m-2 of the HRU by calendar
+                                        #   year (hru, year, kg_m2) over the year's snow and ice days [A]; or rate and
+                                        #   share, or series and share
+    sources = [{name = "septic", rate = "septic.csv", timing = "uniform"},          # land sources, kg m-2 a year:
+               {name = "potash", rate = "potash.csv", timing = "fertilizer", group = "agricultural"}]  # a number,
+                                        #   hru, year, kg_m2, hru, kg_m2_yr or (by = "landuse") landuse, kg_m2_yr;
+                                        #   timing uniform, fertilizer or 12 monthly weights [A]; a source in
+                                        #   group septic beside septic water on ground: routes says
+                                        #   outside_routes = true (it covers only homes no route carries)
+    point_sources = {wwtp = 0.08}       # a point source's concentration, for water no user reports [A]
+    multipliers = {road_salt = 1.0, agricultural = 1.0}  # on each input group's mass (calibration: model salt,
+                                        #   target <species>:<group>)
+    surface_store = true                # a snowpack and road store in front of the soil's [A]
+    soil_start = 0.002                  # starting concentrations, kg m-3 [A]
+    stream_start = 0.002
+    [salt.weathering]                   # a second species: weathering's ions, from GWT's weathering source by zone
+    precipitation = 0.0
+    [salt.conductance]                  # specific conductance (uS/cm) from the species' mg/L, per study [A]
+    base = 20.0
+    slopes = {chloride = 3.0, weathering = 1.5}
+
+    [replay]                            # optional: record what transport and the salt balances read from the flow
+    record = "../../runs/flow-record"   #   side each day, so the salt can be run again from it without SWAT+ or
+    precision = "float32"               #   MODFLOW 6's flow (replay.py; Basin(cfg, replay=folder)). precision of
+    # mantissa_bits = 16                #   MODFLOW 6's flows in it: float32 (default) or float64 (bit for bit);
+                                        #   mantissa_bits rounds float32's 23 to fewer, for a smaller record [A]
+    # specific_discharge = false        # leave it out (dispersion's only use, 38% of a record): replays without
+                                        #   dispersion (add_transport's dispersivity None) only
 
     [rivers]                            # optional: MODFLOW 6 river cells by flowpath, for stage and base flow out
     package = "riv"
     map = "maps/river_cells.csv"        # object (flowpath or channel), layer, row, col (or layer, icell2d)
     stage = "nextgen_depth"             # or "fixed": the stage in MODFLOW 6's input
     bed_thickness = 1.0                 # m [A]: stage = RBOT + bed thickness + the day's depth
+    # stage_floor = "surface"           # optional: a column of the map, each cell's floor under the day's stage (m;
+                                        #   blank for none): stage = max(floor, RBOT + bed thickness + depth)
+    # exchange_in_stage = "yesterday"   # or "today" (SWAT+, the exchange's own RIV package): the depth in the stage
+                                        #   with today's exchange in it, not yesterday's (coupling/exchange.py,
+                                        #   depth_today), solved with the heads inside MODFLOW 6's day
+    # rating_exponent = 0.6             #   [A] with "today": depth ~ flow^b through SWAT+'s own depth and flow
 
     [[utilities]]                       # optional: a water system (see chain.py)
     name = "city"
-    sources = [{route = "well:pw1", share = 1.0}]
-    outfall = "swat:point_source:wwtp"
+    sources = [{route = "well:pw1", share = 1.0}]   # a route, "effluent:<system>" (reuse) or "utility:<system>"
+                                        #   (wholesale: bought from another system's tap)
+    outfall = "swat:point_source:wwtp"  # or "outfall:<name>"; or "user:<name>", a water user its plant's outflow
+                                        #   feeds (a lagoon: docs/design.md, A plant's outfall into a water user)
+    temperature = [9, 9, 10, 12, 15, 18, 20, 21, 19, 16, 13, 10]   # optional: the plant's outflow, C (or one value),
+                                        #   for an outfall to a SWAT+ point source; with stream temperature, state
+                                        #   it: unstated, it takes the ground's [A]
+    # component = "pkg.module:Town"    or the town's own demand, losses and returns from a component (chain.py, B3):
+    #   config, forcing, inputs, variables as a user's; ground_to = "ground:<name>", land_to = "land:<name>" (either may be "offsite:<name>": leaving the area);
+    #   customers_in_record = true (or a list of users): in-record users' water set on the component
+    # infiltration = [12 monthly m3 s-1]   inflow and infiltration into the sewer: a constant, 12 monthly values or
+    #                                   a dated CSV (date,m3_s, held to the next date)
+    effluent = {chloride = 0.1}         # with transport, kg m-3: the plant's outflow, and septic_effluent, what septic
+                                        #   water carries to the water table (chain.py; a constant, 12 monthly
+                                        #   values, a dated CSV, or "sewer" / "tap")
+
+    [[transfers]]                       # optional: water moved from an intake to a point source at the rate the
+    name = "fill"                       #   rules set (pumped storage, a release; operations.py): held overnight
+    from = "swat:place_of_use:pump"
+    to = "swat:point_source:into_res"
+    capacity = 0.5                      # m3 s-1
+    # concentration = {nitrate = 0.001}  # kg m-3 [A], over the intake's (a reservoir's nitrate and P must be stated)
 
     [[rules]]                           # optional: feedback rules (see rules.py)
     name = "low-flow cut"
@@ -118,6 +324,14 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     heads = [{name = "pw1", cell = [0, 20, 28]}]
     temperature = true                  # SWAT+ prints what the reach heat balance needs (temperature.py)
     balance = "cha01"                   # the outlet: SWAT+ prints what the whole-basin balance needs (balance.py)
+    recirculation = true                # each HRU's percolation, groundwater into the soil and where its soil water
+                                        #   went, summed over the run (balance.recirculation; reads only)
+
+    [checks]                            # optional: the models' own books, on by default (channels.py)
+    channel_water = "stop"              # each SWAT+ channel's day closes (in + rain = out + losses + withdrawals +
+                                        #   storage gain, floodplain included): "stop" (default), "warn" or "off"
+    channel_water_rtol = 1.2207e-4      # of each channel's gross (its terms and storages): 2,048 float32 roundoffs [A]
+    channel_water_atol = 1e-3           # m3
 
     [calibration]                       # optional: the example's calibration record
     record = "calibration/record.toml"  # without one, the example is a screening run
@@ -130,12 +344,77 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     component = "basinledger.testing:SyntheticUser"
     config = "user.toml"
     withdrawal = "well:pw1"             # source: a MODFLOW 6 well (later: a SWAT+ place of use, a utility)
-    return = "outfall:creek"            # sink: an outfall account (later: a SWAT+ point source, a sewer)
+    return = "outfall:creek"            # sink: an outfall account (later: a SWAT+ point source, a sewer); left out
+                                        #   for a user that returns nothing (B13: livestock, a reported irrigator),
+                                        #   whose return must then be nothing every day
     # variables = {withdrawal = "...", gain = "..."}   for components without the common names
     # forcing = {source = "nextgen", catchment = "cat-652059"}   hourly weather inputs (forcing.py)
     # forcing = {source = "swatplus", station = "sta035"}         or from a SWAT+ station's daily files
+    # forcing = {source = "forcing", place = "campus"}            or, with no surface model, a [forcing] place
+    #   reference_et = "weather/eto.csv"  with any of them, or alone: reference ET from a daily CSV (date, a column per
+    #                                     station, mm a day: the pack's gridMET ETo), {file, column} for another column
     # inputs = {water_user_intake_water_chloride__mass_concentration = 0.012}   constant inputs [A]
     # report = {unremoved_heat_MWh = "data_center__unremoved_heat_power"}      booked as user:<name>:<key> daily
+    # return_temperature = 14.0       its returned water, C (or 12 monthly), for a component that reports none and a
+    #                                   return to a SWAT+ point source; with stream temperature, unstated returned
+    #                                   water takes the ground's [A]
+    # phases = [{from = "2027-01-01", mw = 60}, {from = "2030-01-01", mw = 300}]  its size on a dated schedule, off
+    #                                   before the first: mw (CoolingWaterBmi's it_capacity_mw), config = {key = value}
+    #                                   (the component's config for the phase) or multiplier (phases.py)
+    # ground_return = "ground:pond"   returns by destination (design 0028, B1): the part of its return its
+    #                                   component reports going to the ground (water_user_water__ground_return_volume_
+    #                                   flux, a pond's seepage, a septic field) to a ground: route (or offsite:<name>,
+    #                                   leaving the area, as land_return may); the rest to return
+    # sewer_return = "utility:city"   the same for the sewer (water_user_water__sewer_return_volume_flux), to a
+    #                                   water system's sewer; stream_return = "swat:point_source:..." or "outfall:..."
+    #                                   (__stream_return_volume_flux); land_return = "land:..." (__land_return_
+    #                                   volume_flux), held overnight as a return to the land is. Each part carries the
+    #                                   mass its component reports in it (water_user_<dest>_return_water_<name>__
+    #                                   mass_flux)
+    # points = "homes_points.csv"     wells as arrays (design 0028, B7), for a component reporting each well's
+    #                                   withdrawal (water_user_well_water__withdrawal_volume_flux, one value a well,
+    #                                   HomeWellsBmi): each well's cell (layer,row,col or layer,icell2d; one of its
+    #                                   withdrawal's [[wells]] cells), optionally its home's septic cell (ground_layer,
+    #                                   ...; one of its ground route's cells) and id (the component's well_ids())
+
+    [[users]]                           # a user a water system's outfall feeds (outfall = "user:lagoon"): a lagoon
+    name = "lagoon"
+    component = "waterledger_models.ponds:WastewaterLagoonBmi"
+    config = "lagoon.yaml"              # no withdrawal: its inflow is the plant's outflow, set on its component's
+    return = "swat:point_source:lagoon" #   water_user_inflow_water__volume_flux and reported back as its inflow
+                                        #   (water_user_water__inflow_volume_flux); its evaporation is consumption
+    ground_return = "ground:lagoon"
+    # bus = "London"                    with a [grid]: a demand user's bus, where its hourly electricity is load
+    # generator = "Frankfurt Gas"       with a [grid]: a plant user's generator, whose dispatch sets its generation
+    #                                   (its roles: grid.PLANT and grid.HEAT, mapped under variables like the others)
+
+    [grid]                              # optional: a PyPSA network through pypsa-bmi (grid.py; basinledger[grid])
+    network = "grid/meshed.toml"        # pypsa-bmi's config (window_hours = 24), or a network file; first snapshot
+                                        #   the run's first day at 00:00
+    basin_buses = ["Frankfurt"]         # the buses inside the basin: each generator there maps to a plant user, or
+    without_water = ["Frankfurt Wind"]  #   is listed here as using no water
+
+    [[sites]]                           # optional: a nested SWMM site (coupling/swmm.py; needs basinledger[swmm]),
+                                        #   as many as a study has, each in a worker process (coupling/site_worker.py)
+    name = "campus"
+    inp = "site/campus.inp"             # starts on the run's first day at 00:00
+    outfalls = {OUT1 = "swat:point_source:campus"}   # every SWMM outfall, each to a route
+    flooding = "swat:point_source:campus"            # where flooded water goes, unless SWMM ponds it
+    recharge_map = "maps/campus.csv"    # subcatchments and storage units -> cells (area_m2), for MODFLOW 6; and
+                                        #   outfalls whose route is "recharge" (a creek bed's losses onto its cells)
+    aquifer_leakance = 1e-7             # optional: keep SWMM's aquifers beside MODFLOW 6, exchanging leakance (s-1)
+                                        #   x (SWMM's water table - MODFLOW 6's) both ways [A] (design.md, A site's
+                                        #   own aquifers)
+    rain = {RG1 = "forcing:campus"}     # each rain gage's rain: a [forcing] place, or "swatplus" (coupling/swmm.py)
+    loads = {NO3 = "no3"}               # optional: SWMM pollutant -> SWAT+ point-source constituent (no3, solp), or
+                                        #   {constituent = "solp", share = 0.4}, the share of its mass that is [A],
+                                        #   where no [transport] species carries the constituent
+    species = {nitrate = "NO3"}         # optional: the SWMM pollutant carrying each species, into point sources
+    recharge_concentration = {nitrate = 0.002}  # kg m-3 in its recharge [A]: every species, with transport
+    temperature = 18.0                  # optional: its outfalls' water, C (or 12 monthly); with stream temperature
+
+    [forcing]                           # optional: the run's hourly forcing, by place (forcing.py): for SWMM sites'
+    campus = "weather/campus.csv"       #   rain, and users' weather in a run without a surface model
 
 Routes also include ``offsite:<name>``: water from or to somewhere outside the basin (a Great Lakes intake, a plant on
 another river), entered in the ledger only.
@@ -146,10 +425,15 @@ or ``~/repos/nextgen-michigan``).
 
 from __future__ import annotations
 
+import csv
+import datetime as dt
+import math
 import os
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .temperature import stated_temperature
 
 
 def cache_dir() -> Path:
@@ -173,13 +457,31 @@ class UserConfig:
     name: str
     component: str
     config: Path | None
-    withdrawal: str
+    withdrawal: str | None   # None: a user a water system's outfall feeds, resolved to "plant:<system>" (fed_users)
     returns: str
     variables: dict = field(default_factory=dict)
     constituents: dict | None = None
     forcing: dict | None = None
     inputs: dict = field(default_factory=dict)   # constant inputs, e.g. intake concentrations [A]
     report: dict = field(default_factory=dict)   # other outputs booked each day (users.WaterUser)
+    phases: list | None = None                   # phases.Phase: its size on a dated schedule (phases.py)
+    return_temperature: list | None = None       # its returned water, C, 12 months, for a component that reports none
+    ground_return: str | None = None             # returns by destination (B1): a ground: route for the part of its
+                                                 #   return its component reports going to the ground (seepage);
+    sewer_return: str | None = None              #   a utility: route for its sewer part; a point source or outfall
+    stream_return: str | None = None             #   for its stream part; a land: route for its land part. The rest
+    land_return: str | None = None               #   goes to returns
+    points: tuple | None = None                  # B7: each well's cell, in its component's array order, its home's
+                                                 #   septic cell (or None) and its id (or None): ((cell, ground cell,
+                                                 #   id), ...)
+    soil: dict | None = None                     # B6: its fields' soil as inputs, {hrus = [...]} or {land = "<name>"}
+    bus: str | None = None                       # [grid]: a demand user's bus, where its electricity is load (grid.py)
+    generator: str | None = None                 # [grid]: a plant user's generator, whose dispatch sets its generation
+
+    @property
+    def parts(self) -> dict[str, str]:
+        """Its returns by destination with a route: destination (sewer, stream, ground, land) -> route."""
+        return {d: r for d in RETURN_PARTS if (r := getattr(self, f"{d}_return")) is not None}
 
 
 @dataclass
@@ -190,6 +492,16 @@ class WellConfig:
     add: bool = False       # a well the model doesn't have, in a WEL package Basin Ledger adds (existing.add_wells)
     model: str | None = None  # with several models coupled, the one it's in (the first if not given)
     well: int | None = None   # a multi-aquifer well (MAW): its number in the package, 1-based, in place of a cell
+    cells: tuple = ()         # several cells, in place of cell: ((cell, weight), ...), the weights summing to 1
+    # [[ground]]: kg m-3 by transport species for the water of users that report none of it [A]
+    concentration: dict = field(default_factory=dict)
+
+
+def _closure_rtol(path: Path, v) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v <= 1e-3:
+        raise ValueError(f"{path}: [modflow6] closure_rtol is a share of the gross flow, above 0 and at most 1e-3; "
+                         f"got {v!r}")
+    return float(v)
 
 
 def _flag(path: Path, where: str, v) -> bool:
@@ -208,6 +520,77 @@ def _pilot_points(path, base, pp) -> dict | None:
     return {"file": _path(base, pp["file"]), "range": float(pp["range"]), "nugget": float(pp.get("nugget", 0.0))}
 
 
+def _recharge_delay(path, base, d, c) -> dict | None:
+    """``[recharge.delay]``: a linear store between the soil's bottom and the water table (coupling/recharge.py's
+    ``RechargeDelay``). One of: ``tau_days`` (days, every cell); ``tau_days`` a table of zone -> days with ``zones``
+    (a CSV of cells and zone); ``map`` (a CSV of cells and tau_days). Off when the section is absent."""
+    if d is None:
+        return None
+    where = f"{path}: [recharge.delay]"
+    if c.get("salt"):
+        raise ValueError(f"{where} with [salt] isn't built: salt's land and stream terms would need the store's "
+                         "routing too ([transport] species go through a store of their own)")
+    if c.get("transport") and "replay" in c:
+        raise ValueError(f"{where} with [transport] and [replay] isn't built: a replay would need the store's mass "
+                         "recorded")
+    if not isinstance(d, dict) or set(d) - {"tau_days", "zones", "map"}:
+        raise ValueError(f"{where} takes tau_days (with zones, for a value per zone) or map; got {sorted(d)}")
+    if "map" in d:
+        if set(d) != {"map"}:
+            raise ValueError(f"{where}: map gives each cell's tau_days; tau_days and zones go without it")
+        return {"map": _path(base, d["map"])}
+    if "tau_days" not in d:
+        raise ValueError(f"{where}: give tau_days (days), or map")
+    tau = d["tau_days"]
+    days = lambda v: (isinstance(v, (int, float)) and not isinstance(v, bool)  # noqa: E731
+                      and math.isfinite(v) and v >= 0)
+    if "zones" in d:
+        if not isinstance(tau, dict) or not tau or not all(days(v) for v in tau.values()):
+            raise ValueError(f"{where}: with zones, tau_days is a table of zone = days (at least 0); got {tau!r}")
+        return {"zones": _path(base, d["zones"]), "tau_days": {str(k): float(v) for k, v in tau.items()}}
+    if not days(tau):
+        raise ValueError(f"{where}: tau_days is a number of days, at least 0 (or a table of zones, with zones); "
+                         f"got {tau!r}")
+    return {"tau_days": float(tau)}
+
+
+def _recharge_uzf(path, base, u, c) -> dict | None:
+    """``[recharge.uzf]``: SWAT+'s percolation as MODFLOW 6's UZF infiltration on the cells UZF has land entries on,
+    recharge on the rest (coupling/uzf.py). ``package`` (the UZF package, required); ``cells`` (a CSV of the cells
+    given UZF, checked against the model's land cells); ``sy_tolerance`` (how far SY may differ from thts - thtr,
+    1e-6); ``closure_rtol`` (UZF's own budget, held to this share of the larger of its day's gross flow and its
+    water, 1e-6); ``uzt`` (with [transport], the UZT package's name in each species' transport model, ``uzt``). Off
+    when absent."""
+    if u is None:
+        return None
+    where = f"{path}: [recharge.uzf]"
+    if not isinstance(u, dict) or set(u) - {"package", "cells", "sy_tolerance", "closure_rtol", "uzt"}:
+        raise ValueError(f"{where} takes package, cells, sy_tolerance, closure_rtol and uzt; got "
+                         f"{sorted(u) if isinstance(u, dict) else u!r}")
+    if not isinstance(u.get("package"), str) or not u["package"]:
+        raise ValueError(f"{where}: package names the model's UZF package")
+    if c.get("salt"):
+        raise ValueError(f"{where} with [salt] isn't built: salt's land and stream terms would need UZT's routing too "
+                         "([transport] species go through UZT)")
+    if "uzt" in u and (not isinstance(u["uzt"], str) or not u["uzt"]):
+        raise ValueError(f"{where}: uzt names the UZT package in each species' transport model")
+    if "replay" in c:
+        raise ValueError(f"{where} with [replay] isn't built: a replay's recorded recharge would need its UZF cells' "
+                         "share and UZF's waves recorded too")
+    if "swatplus" not in c:
+        raise ValueError(f"{where} takes SWAT+'s percolation; this run has no [swatplus]")
+    if c.get("modflow6", {}).get("steps", "daily") != "daily":
+        raise ValueError(f"{where} at MODFLOW 6's own steps isn't built; UZF steps daily with the run")
+    out = {"package": u["package"], "cells": _path(base, u["cells"]) if u.get("cells") else None,
+           "uzt": u.get("uzt", "uzt")}
+    for k, default in (("sy_tolerance", 1e-6), ("closure_rtol", 1e-6)):
+        v = u.get(k, default)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+            raise ValueError(f"{where}: {k} is a number, at least 0; got {v!r}")
+        out[k] = float(v)
+    return out
+
+
 def _well(path: Path, w: dict) -> WellConfig:
     """A [[wells]] entry: a cell for a WEL package, or ``well``, a multi-aquifer well's number in a MAW package."""
     where = f"well {w.get('name')!r}"
@@ -217,8 +600,303 @@ def _well(path: Path, w: dict) -> WellConfig:
         if not isinstance(w["well"], int) or isinstance(w["well"], bool) or w["well"] < 1:
             raise ValueError(f"{path}: {where}: well is the MAW well's number in its package, from 1; got {w['well']!r}")
         return WellConfig(w["name"], w.get("package", "maw"), None, False, w.get("model"), w["well"])
+    if "cells" in w:
+        if "cell" in w:
+            raise ValueError(f"{path}: {where}: cell or cells, not both")
+        return WellConfig(w["name"], w.get("package", "wel"), None, _flag(path, f"{where} add", w.get("add", False)),
+                          w.get("model"), cells=_cells(path, where, w["cells"]))
     return WellConfig(w["name"], w.get("package", "wel"), _cell(path, where, w.get("cell")),
                       _flag(path, f"{where} add", w.get("add", False)), w.get("model"))
+
+
+def _cells(path: Path, where: str, cells) -> tuple:
+    """``cells``: [[layer, row, col, weight], ...] (DIS) or [[layer, icell2d, weight], ...] (DISV), or a CSV of those
+    columns (layer, row, col, weight or layer, icell2d, weight). The weights are normalized to sum to 1. A route on
+    them splits each day's request by weight."""
+    if isinstance(cells, str):
+        with open(_path(path.parent, cells), newline="") as f:
+            rows = list(csv.DictReader(f))
+        keys = ["layer", "row", "col"] if rows and "row" in rows[0] else ["layer", "icell2d"]
+        cells = [[int(r[k]) for k in keys] + [float(r["weight"])] for r in rows]
+    if not isinstance(cells, (list, tuple)) or not cells:
+        raise ValueError(f"{path}: {where} cells must be a non-empty list of [cell..., weight] or a CSV file")
+    out = []
+    for c in cells:
+        if not isinstance(c, (list, tuple)) or len(c) not in (3, 4) or not isinstance(c[-1], (int, float)) \
+                or isinstance(c[-1], bool) or c[-1] <= 0:
+            raise ValueError(f"{path}: {where} cells: each is [layer, row, col, weight] or [layer, icell2d, weight] "
+                             f"with a positive weight; got {c!r}")
+        out.append((_cell(path, where, list(c[:-1])), float(c[-1])))
+    if len({c for c, _ in out}) != len(out):
+        raise ValueError(f"{path}: {where} cells: a cell is listed twice")
+    total = sum(w for _, w in out)
+    return tuple((c, w / total) for c, w in out)
+
+
+@dataclass
+class LandConfig:
+    """A ``[[land]]`` entry: water put on SWAT+'s fields (route ``land:<name>``), a reported irrigator's, over HRUs by
+    weight (normalized), the day after it was withdrawn (docs/design.md, Mass through the human-system routes, part
+    4). ``runoff``: the share of it that runs off the field [A]; ``concentration``: kg m-3 by transport species of
+    the withdrawal's water, for users that report none and a source Basin Ledger can't work out [A]."""
+    name: str
+    hrus: tuple                 # ((hru, weight), ...), the weights summing to 1
+    runoff: float = 0.0
+    concentration: dict = field(default_factory=dict)
+
+
+def _land(path: Path, x: dict) -> LandConfig:
+    where = f"[[land]] {x.get('name')!r}"
+    if not isinstance(x, dict) or "name" not in x or "hrus" not in x or \
+            set(x) - {"name", "hrus", "runoff", "concentration"}:
+        raise ValueError(f"{path}: {where} takes name and hrus, and may have runoff and concentration; got "
+                         f"{sorted(x) if isinstance(x, dict) else x!r}")
+    hrus = x["hrus"]
+    if isinstance(hrus, str):
+        with open(_path(path.parent, hrus), newline="") as f:
+            hrus = [{"hru": r["hru"], "weight": float(r["weight"])} for r in csv.DictReader(f)]
+    if not isinstance(hrus, list) or not hrus or any(
+            not isinstance(h, dict) or set(h) != {"hru", "weight"} or isinstance(h["weight"], bool)
+            or not isinstance(h["weight"], (int, float)) or h["weight"] <= 0 for h in hrus):
+        raise ValueError(f"{path}: {where} hrus is [{{hru, weight}}, ...] with positive weights, or a CSV of hru, "
+                         "weight")
+    names = [str(h["hru"]) for h in hrus]
+    if len(set(names)) != len(names):
+        raise ValueError(f"{path}: {where} hrus: an HRU is listed twice")
+    total = sum(float(h["weight"]) for h in hrus)
+    runoff = x.get("runoff", 0.0)
+    if isinstance(runoff, bool) or not isinstance(runoff, (int, float)) or not 0 <= runoff < 1:
+        raise ValueError(f"{path}: {where} runoff is a share from 0 up to (not including) 1; got {runoff!r}")
+    return LandConfig(x["name"], tuple((n, float(h["weight"]) / total) for n, h in zip(names, hrus)), float(runoff),
+                      _concentrations(path, f"{where} concentration", x.get("concentration", {})))
+
+
+def _ground(path: Path, g: dict) -> WellConfig:
+    """A [[ground]] entry: a return to the ground at an aquifer cell, as a WEL entry injecting it (``WellConfig``;
+    route ``ground:<name>``). Added by Basin Ledger in a package of its own unless ``add = false``."""
+    where = f"[[ground]] {g.get('name')!r}"
+    if "name" not in g or set(g) - {"name", "cell", "cells", "package", "add", "model", "concentration"}:
+        raise ValueError(f"{path}: {where} takes name and cell (or cells), and may have package, add, model and "
+                         f"concentration; got {sorted(g)}")
+    conc = _concentrations(path, f"{where} concentration", g.get("concentration", {}))
+    if "cells" in g:
+        if "cell" in g:
+            raise ValueError(f"{path}: {where}: cell or cells, not both")
+        return WellConfig(g["name"], g.get("package", "wel_ground"), None, _flag(path, f"{where} add",
+                          g.get("add", True)), g.get("model"), cells=_cells(path, where, g["cells"]),
+                          concentration=conc)
+    return WellConfig(g["name"], g.get("package", "wel_ground"), _cell(path, where, g.get("cell")),
+                      _flag(path, f"{where} add", g.get("add", True)), g.get("model"), concentration=conc)
+
+
+def _concentrations(path: Path, where: str, c) -> dict[str, float]:
+    """``{<species> = kg m-3}``: a stated concentration by transport species, none below zero."""
+    if not isinstance(c, dict) or any(isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0
+                                      for v in c.values()):
+        raise ValueError(f"{path}: {where} is {{<species> = kg m-3}}, none below zero; got {c!r}")
+    return {str(k): float(v) for k, v in c.items()}
+
+
+def _user(path: Path, base: Path, u: dict) -> UserConfig:
+    """A [[users]] table; its paths relative to ``base``. ``phases``: its size on a dated schedule (phases.py)."""
+    phases = None
+    if "phases" in u:
+        from .phases import parse
+        phases = parse(f"{path}: user {u.get('name')!r}", u["phases"])
+    return UserConfig(
+        name=u["name"], component=u["component"],
+        config=_path(base, u["config"]) if u.get("config") else None,
+        withdrawal=u.get("withdrawal"), returns=u.get("return") or f"none:{u['name']}",  # B13: none, consumed
+        variables=u.get("variables", {}), constituents=u.get("constituents"), forcing=_user_forcing(path, base, u),
+        inputs=u.get("inputs", {}), report=u.get("report", {}), phases=phases,
+        return_temperature=_return_temperature(path, u),
+        **{f"{d}_return": _return_part(path, u, d) for d in RETURN_PARTS},
+        points=_points(path, base, u), soil=_soil(path, u),
+        bus=_name(path, u, "bus"), generator=_name(path, u, "generator"))
+
+
+def _soil(path: Path, u: dict) -> dict | None:
+    """A user's ``soil`` (design 0028, B6): the HRUs whose soil its component takes as inputs, ``{hrus = [...]}``
+    (weighted alike) or ``{land = "<name>"}`` (a [[land]] entry's HRUs and weights: the fields it puts water on)."""
+    s = u.get("soil")
+    if s is None:
+        return None
+    ok = isinstance(s, dict) and (
+        (set(s) == {"hrus"} and isinstance(s["hrus"], list) and s["hrus"] and all(isinstance(h, str) for h in s["hrus"])
+         and len(set(s["hrus"])) == len(s["hrus"])) or (set(s) == {"land"} and isinstance(s["land"], str)))
+    if not ok:
+        raise ValueError(f"{path}: user {u.get('name')!r}: soil is {{hrus = [\"<hru>\", ...]}} or {{land = \"<name>\"}}; "
+                         f"got {s!r}")
+    return dict(s)
+
+
+def _user_forcing(path: Path, base: Path, u: dict) -> dict | None:
+    """A user's ``forcing``; its ``reference_et`` (a daily CSV, mm a day; forcing.reference_et) made
+    ``{file, column}`` with the file's path absolute. The column is the station, catchment or place by default."""
+    f = u.get("forcing")
+    if f is None:
+        return None
+    where = f"{path}: user {u.get('name')!r} forcing"
+    if not isinstance(f, dict):
+        raise ValueError(f"{where} is a table, {{source = ..., ...}}")
+    f = dict(f)
+    if "reference_et" in f:
+        r = f["reference_et"]
+        r = {"file": r} if isinstance(r, str) else r
+        if not isinstance(r, dict) or set(r) - {"file", "column"} or not isinstance(r.get("file"), str):
+            raise ValueError(f"{where}: reference_et is a daily CSV (mm a day), or {{file, column}}; got {r!r}")
+        column = r.get("column") or f.get("station") or f.get("catchment") or f.get("place")
+        if not column:
+            raise ValueError(f"{where}: reference_et needs its column (the file's station, cell or place)")
+        f["reference_et"] = {"file": _path(base, r["file"]), "column": str(column)}
+    elif "source" not in f:
+        raise ValueError(f"{where}: no source (swatplus, nextgen or forcing) and no reference_et")
+    return f
+
+
+# a return's parts by destination (design 0028, B1): each one's key, <dest>_return, and the routes it may take
+RETURN_PARTS = ("sewer", "stream", "ground", "land")
+PART_ROUTES = {"sewer": ("utility:",), "stream": ("swat:point_source:", "outfall:"), "ground": ("ground:", "offsite:"),
+               "land": ("land:", "offsite:")}  # offsite: leaves the area (a service area outside the models, or none)
+_PART_WHAT = {"sewer": "a water system's sewer (utility:)", "stream": "a SWAT+ point source or an outfall",
+              "ground": "a ground: route ([[ground]]) or offsite:", "land": "a land: route ([[land]]) or offsite:"}
+
+
+def _return_part(path: Path, u: dict, d: str) -> str | None:
+    """A user's return to destination ``d``: a route of that kind, apart from its return and its other parts."""
+    key = f"{d}_return"
+    g = u.get(key)
+    if g is None:
+        return None
+    others = [u.get("return")] + [u.get(f"{x}_return") for x in RETURN_PARTS if x != d]
+    if not isinstance(g, str) or not g.startswith(PART_ROUTES[d]) or g in others:
+        raise ValueError(f"{path}: user {u.get('name')!r} {key} is {_PART_WHAT[d]} apart from its return and its "
+                         f"other returns; got {g!r}")
+    return g
+
+
+def _points(path: Path, base: Path, u: dict) -> tuple | None:
+    """A user's ``points`` (B7): a CSV, one row a well: its cell (layer, row, col or layer, icell2d; 0-based, as
+    [[wells]] cells), optionally its home's septic cell (ground_layer, ground_row, ground_col or ground_layer,
+    ground_icell2d) and its id (``id``: the component's, for a component that names its wells, ``well_ids()``; the
+    rows then in any order), else in the component's array order. -> ((cell, ground cell or None, id or None), ...)."""
+    f = u.get("points")
+    if f is None:
+        return None
+    where = f"{path}: user {u.get('name')!r} points"
+    with open(_path(base, f), newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    if not rows:
+        raise ValueError(f"{where}: no wells")
+    cols = set(rows[0])
+    keys = ["layer", "row", "col"] if "row" in cols else ["layer", "icell2d"]
+    gkeys = ["ground_" + k for k in keys]
+    if not set(keys) <= cols or (cols & set(gkeys) and not set(gkeys) <= cols):
+        raise ValueError(f"{where}: columns {', '.join(keys)} (and {', '.join(gkeys)} for a septic cell); got "
+                         f"{sorted(cols)}")
+    try:
+        out = tuple((tuple(int(r[k]) for k in keys),
+                     tuple(int(r[k]) for k in gkeys) if set(gkeys) <= cols else None,
+                     str(r["id"]) if "id" in cols else None) for r in rows)
+    except (TypeError, ValueError):
+        raise ValueError(f"{where}: cells are whole numbers") from None
+    ids = [x for _, _, x in out if x is not None]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"{where}: a well id is listed twice")
+    return out
+
+
+def fed_users(utilities: list[dict], users: list[UserConfig], where: str = "") -> None:
+    """Each user a water system's outfall feeds (``outfall = "user:<name>"``): its withdrawal is that plant's outflow,
+    ``plant:<system>``; or another user's return does (``return = "user:<name>"``, design 0028, B2): its withdrawal is
+    ``user:<sender>``. Such a user states no withdrawal of its own; every other user states one. One sender a user,
+    and a fed user returns to the models. Checked again when a run starts, after scenarios have added their systems and
+    users."""
+    by_name = {u.name: u for u in users}
+    feeds: dict[str, str] = {}  # user -> plant:<system> or user:<sender>
+    senders = [(f"utility {x.get('name')!r}: outfall", str(x.get("outfall", "")), f"plant:{x.get('name')}")
+               for x in utilities]
+    senders += [(f"user {u.name!r}: return", u.returns, f"user:{u.name}") for u in users]
+    for what, out, src in senders:
+        if not out.startswith("user:"):
+            continue
+        n = out[len("user:"):]
+        if n not in by_name:
+            raise ValueError(f"{where}{what} {out}: no [[users]] {n!r}")
+        if n in feeds:
+            raise ValueError(f"{where}user {n!r} is fed by {feeds[n]} and {src}; one sender to a user (one "
+                             "system's plant or one user's return)")
+        feeds[n] = src
+    for u in users:
+        plant = feeds.get(u.name)
+        if plant is not None:
+            if u.withdrawal not in (None, plant):
+                raise ValueError(f"{where}user {u.name!r}: {plant} feeds it, so its inflow is that water; it takes "
+                                 f"no withdrawal ({u.withdrawal!r})")
+            if u.phases:
+                raise ValueError(f"{where}user {u.name!r}: a user a plant's outfall feeds takes all the plant "
+                                 "sends; it has no phases (to take it out of a scenario, send the system's outfall "
+                                 "elsewhere)")
+            for r in (u.returns, u.sewer_return):
+                if r is not None and r.startswith(("utility:", "user:")):
+                    raise ValueError(f"{where}user {u.name!r}: a user a plant's outfall or another user feeds "
+                                     f"returns to the models, not to a water system or a user ({r!r})")
+            u.withdrawal = plant
+        elif u.withdrawal is None:
+            raise ValueError(f"{where}user {u.name!r} has no withdrawal (no system's outfall feeds it)")
+        elif u.withdrawal.startswith("user:"):
+            raise ValueError(f"{where}user {u.name!r}: withdrawal {u.withdrawal!r}: that user doesn't return to it; "
+                             f"a user's return comes to another through return = \"user:{u.name}\"")
+        elif u.withdrawal.startswith("plant:"):
+            raise ValueError(f"{where}user {u.name!r}: withdrawal {u.withdrawal!r}: no system's outfall feeds it; a "
+                             f"plant's outflow comes to a user through the system's outfall = \"user:{u.name}\"")
+
+
+def _name(path: Path, u: dict, key: str) -> str | None:
+    v = u.get(key)
+    if v is not None and (not isinstance(v, str) or not v):
+        raise ValueError(f"{path}: user {u.get('name')!r} {key} is the network's name for it, a string; got {v!r}")
+    return v
+
+
+GRID_KEYS = {"network", "basin_buses", "without_water"}
+
+
+def _grid(path: Path, base: Path, c: dict, users: list) -> dict | None:
+    """``[grid]`` (grid.py; docs/power-and-grid.md): the network (pypsa-bmi's config, or a PyPSA network file), the
+    buses inside the basin, and the basin's generators that use no water."""
+    mapped = [u.name for u in users if u.bus is not None or u.generator is not None]
+    if "grid" not in c:
+        if mapped:
+            raise ValueError(f"{path}: users {mapped} name a bus or a generator, which needs a [grid]")
+        return None
+    g = c["grid"]
+    if not isinstance(g, dict) or set(g) - GRID_KEYS or "network" not in g:
+        raise ValueError(f"{path}: [grid] takes network (pypsa-bmi's config, or a PyPSA network file), basin_buses "
+                         f"and without_water; got {sorted(g) if isinstance(g, dict) else g!r}")
+    for k in ("basin_buses", "without_water"):
+        v = g.get(k, [])
+        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+            raise ValueError(f"{path}: [grid] {k} is a list of the network's names; got {v!r}")
+    if "basin_buses" not in g:
+        raise ValueError(f"{path}: [grid] basin_buses names the buses inside the basin (an empty list if none is), "
+                         "so every generator there is mapped to a plant user or said to use no water")
+    if "replay" in c:
+        raise ValueError(f"{path}: [grid] with [replay] isn't built")
+    return {"network": _path(base, g["network"]), "basin_buses": list(g["basin_buses"]),
+            "without_water": list(g.get("without_water", []))}
+
+
+def _return_temperature(path: Path, u: dict) -> list | None:
+    """A user's stated return temperature: only for a return to a SWAT+ point source, the one route whose heat reaches
+    a stream (a sewer's water leaves at its plant's temperature, a site's at the site's)."""
+    where = f"{path}: user {u.get('name')!r} return_temperature"
+    t = stated_temperature(where, u.get("return_temperature"))
+    if t is not None and not str(u.get("return", "")).startswith("swat:point_source:"):
+        raise ValueError(f"{where}: stated for a return to {u.get('return')!r}; only a return to a SWAT+ point source "
+                         "carries its heat to a stream (a sewer's water takes its plant's temperature, a utility's "
+                         "temperature)")
+    return t
 
 
 def _cell(path: Path, where: str, cell) -> tuple[int, ...]:
@@ -252,7 +930,11 @@ class ExampleConfig:
     calibration_zones: Path | None = None
     calibration_pilot_points: dict | None = None  # {file, range, nugget}: MODFLOW 6 parameters by pilot point
     places_of_use: list[tuple[str, str]] = field(default_factory=list)
-    point_sources: list[tuple[str, str]] = field(default_factory=list)
+    # a place of use over several channels (B14): its name -> ((each channel's intake, weight), ...), the weights
+    # summing to 1; each intake is one of places_of_use
+    place_groups: dict = field(default_factory=dict)
+    point_sources: list[tuple[str, str]] = field(default_factory=list)  # (name, channel or "res:<reservoir>")
+    transfers: list[dict] = field(default_factory=list)  # name, from, to, capacity (operations.py)
     exchange: dict | None = None
     utilities: list[dict] = field(default_factory=list)
     rules: list[dict] = field(default_factory=list)
@@ -261,20 +943,52 @@ class ExampleConfig:
     rivers: dict | None = None
     mf6_builder_args: dict = field(default_factory=dict)
     transport: dict[str, dict] = field(default_factory=dict)  # species -> recharge, stream (kg m-3) [A], model
+    salt: dict = field(default_factory=dict)  # species -> salt.Settings: chloride through land, aquifer and streams
+    salt_conductance: dict | None = None  # {base, slopes: {species: uS/cm per mg/L}} (salt.conductance)
     recharge_source: str = "aquifer"   # or "hru"
     recharge_add: bool = False          # a recharge package Basin Ledger adds, for a model without one
+    recharge_delay: dict | None = None  # [recharge.delay]: tau_days (one, or per zone with zones), or map; off if None
+    recharge_uzf: dict | None = None  # [recharge.uzf]: package, cells, sy_tolerance, closure_rtol, uzt; off if None
     weather: dict | None = None        # kind -> CSV path, and change (weather.py)
     groundwater_to_soil: dict | None = None  # rule, cap, package (coupling/gwsoil.py)
+    routing_fix: str | None = None     # [swatplus] routing_fix: swatplus-bmi's, into its start file; None unset
+    channel_surface: str | None = None  # [swatplus] channel_surface: swatplus-bmi's ("swat", "land"); None unset
+    soil_cover: object | None = None   # soilcover.Settings: the soil cover SWAT+'s soil evaporation sees
+    soil_hold: object | None = None    # soilhold.Settings: soil layers held above freezing under snow; off if None
     mf6_length_units: str | None = None  # the model's, where its DIS leaves them undefined (coupling/modflow6.py)
     mf6_time_units: str | None = None
     mf6_models: list[str] = field(default_factory=list)  # several groundwater models coupled together, the first first
     mf6_storage: dict | None = None  # sy, ss (per meter), iconvert: storage for a model handed over steady
     irrigation: dict[str, list[tuple[str, float]]] | None = None  # HRU -> its wells and shares (coupling/irrigation.py)
     lakes: list = field(default_factory=list)  # LakeConfig: a SWAT+ reservoir coupled to a LAK lake (coupling/lakes.py)
+    sites: list = field(default_factory=list)  # SiteConfig: a nested SWMM site (coupling/swmm.py)
+    forcing: dict = field(default_factory=dict)  # place -> an hourly CSV (forcing.py)
+    start: dt.date | None = None  # [run] start: the run's first day (the surface model's start if not given)
+    utc_offset: int | None = None  # [run] utc_offset: hours from UTC of the run's clock (its days), None if not stated
+    mf6_steps: str = "daily"   # "daily": cut into one-day steps; "own": MODFLOW 6 at its own steps (round D)
+    mf6_rules_on_step_heads: bool = False  # rules may read heads held from MODFLOW 6's last step (steps = "own")
+    mf6_closure_rtol: float = 1e-6  # MODFLOW 6's daily (or step's) closure, as a share of its gross flow
+    ground: list = field(default_factory=list)  # WellConfig: returns to the ground, into an aquifer cell (route ground:)
+    land: list = field(default_factory=list)    # LandConfig: water onto SWAT+'s fields, HRUs by weight (route land:)
+    replay_record: Path | None = None   # [replay] record: the folder a run records its flow side into (replay.py)
+    replay_precision: str = "float32"   # of MODFLOW 6's flows in the record: float32 or float64
+    replay_mantissa_bits: int | None = None  # float32's mantissa rounded to these bits (replay.Precision)
+    replay_specific_discharge: bool = True  # recorded, for dispersion
+    budget_areas: list = field(default_factory=list)  # [budget] areas: files of areas, a budget for each (budget.py)
+    riparian_et: dict | None = None  # [riparian_et]: cells (a path), width_m, extinction_depth, package, leaf_on (riparian.py)
+    kettles: dict | None = None  # [kettles]: depressions, map (paths), share by class (coupling/kettles.py)
+    grid: dict | None = None  # [grid]: network, basin_buses, without_water (grid.py)
+    # [checks]: SWAT+'s channels' own books (channels.py): "stop" (default), "warn" or "off", and their tolerance
+    channel_water: str = "stop"
+    channel_water_rtol: float = 2.0 ** -13   # channels.RTOL: 2,048 float32 roundoffs [A]
+    channel_water_atol: float = 1e-3
 
     @property
-    def surface(self) -> str:
-        return "nextgen" if self.nextgen_run else "swatplus"
+    def surface(self) -> str | None:
+        """The surface model, "swatplus" or "nextgen", or None for a run without one."""
+        if self.nextgen_run:
+            return "nextgen"
+        return "swatplus" if self.swat_project else None
 
     @property
     def has_modflow6(self) -> bool:
@@ -283,7 +997,7 @@ class ExampleConfig:
     @property
     def models(self) -> list[str]:
         """The hydrologic models a run of this example uses, for its calibration status."""
-        return [self.surface] + (["modflow6"] if self.has_modflow6 else [])
+        return ([self.surface] if self.surface else []) + (["modflow6"] if self.has_modflow6 else [])
 
     @property
     def folder(self) -> Path:
@@ -305,6 +1019,94 @@ def _path(base: Path, p: str) -> Path:
     return q if q.is_absolute() else (base / q).resolve()
 
 
+def _place_of_use(path: Path, x: dict) -> tuple[str, str]:
+    """``[swatplus] places_of_use``'s entry: {name, channel} or {name, reservoir}, as (name, source) with a reservoir
+    written "res:<reservoir>" (coupling/swatplus.py, ``place_source``)."""
+    if "name" not in x or ("channel" in x) == ("reservoir" in x):
+        raise ValueError(f"{path}: [swatplus] places_of_use: each needs a name and one of channel or reservoir; got "
+                         f"{x}")
+    return (x["name"], x["channel"]) if "channel" in x else (x["name"], "res:" + x["reservoir"])
+
+
+def _places_of_use(path: Path, xs: list) -> dict:
+    """``[swatplus] places_of_use``: each a place of its own, or one over several channels by weight (design 0028,
+    B14: a small user drawing on the streams it lies along, not all on one outlet), an intake ``<name>_<i>`` on each
+    channel, in the order given, and the place's route a group of them (``place_groups``)."""
+    places, groups = [], {}
+    for x in xs:
+        if not isinstance(x, dict) or "channels" not in x:
+            places.append(_place_of_use(path, x))
+            continue
+        where = f"{path}: [swatplus] places_of_use {x.get('name')!r}"
+        chans = x["channels"]
+        if set(x) - {"name", "channels"} or "name" not in x or not isinstance(chans, list) or not chans or any(
+                not isinstance(c, dict) or set(c) != {"channel", "weight"} or isinstance(c["weight"], bool)
+                or not isinstance(c["weight"], (int, float)) or c["weight"] <= 0 for c in chans):
+            raise ValueError(f"{where}: over several channels it is {{name, channels = [{{channel, weight}}, ...]}}, "
+                             "the weights above 0")
+        total = sum(float(c["weight"]) for c in chans)
+        subs = tuple((f"{x['name']}_{i}", float(c["weight"]) / total) for i, c in enumerate(chans, 1))
+        places += [(s, str(c["channel"])) for (s, _), c in zip(subs, chans)]
+        groups[x["name"]] = subs
+    names = [n for n, _ in places] + list(groups)
+    dup = sorted({n for n in names if names.count(n) > 1})
+    if dup:
+        raise ValueError(f"{path}: [swatplus] places_of_use: {dup} named twice (a place over several channels "
+                         "names its intakes <name>_1, <name>_2, ...)")
+    return {"places_of_use": places, "place_groups": groups}
+
+
+def _point_source(path: Path, x: dict) -> tuple[str, str]:
+    """``[swatplus] point_sources``' entry: {name, channel} or {name, reservoir}, as (name, destination) with a
+    reservoir written "res:<reservoir>" (as a place of use's source)."""
+    if not isinstance(x, dict) or "name" not in x or ("channel" in x) == ("reservoir" in x) or \
+            set(x) - {"name", "channel", "reservoir"}:
+        raise ValueError(f"{path}: [swatplus] point_sources: each needs a name and one of channel or reservoir; got "
+                         f"{x}")
+    return (x["name"], x["channel"]) if "channel" in x else (x["name"], "res:" + x["reservoir"])
+
+
+def _transfer(path: Path, x: dict) -> dict:
+    """A [[transfers]] table (operations.py)."""
+    if not isinstance(x, dict) or not {"name", "from", "to", "capacity"} <= set(x) or \
+            set(x) - {"name", "from", "to", "capacity", "concentration"}:
+        raise ValueError(f"{path}: [[transfers]]: each has name, from (a SWAT+ intake), to (a point source, outfall: "
+                         f"or offsite:) and capacity (m3 s-1), and may have concentration = {{<species> = kg m-3}}; got "
+                         f"{sorted(x) if isinstance(x, dict) else x!r}")
+    conc = x.get("concentration", {})
+    if not isinstance(conc, dict) or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+                                             for v in conc.values()):
+        raise ValueError(f"{path}: transfer {x['name']!r}: concentration is {{<species> = kg m-3 >= 0}}")
+    if not str(x["from"]).startswith(("swat:place_of_use:", "well:")):
+        raise ValueError(f"{path}: transfer {x['name']!r}: from is a SWAT+ intake (swat:place_of_use:<name>), on a "
+                         f"channel or a reservoir, or a well (well:<name>, B9); got {x['from']!r}")
+    if not str(x["to"]).startswith(("swat:point_source:", "outfall:", "offsite:")):
+        raise ValueError(f"{path}: transfer {x['name']!r}: to is a point source (swat:point_source:<name>), "
+                         f"outfall: or offsite:; got {x['to']!r}")
+    if isinstance(x["capacity"], bool) or not isinstance(x["capacity"], (int, float)) or x["capacity"] < 0:
+        raise ValueError(f"{path}: transfer {x['name']!r}: capacity is a rate, m3 s-1 >= 0")
+    return {"name": x["name"], "from": x["from"], "to": x["to"], "capacity": float(x["capacity"]),
+            "concentration": {k: float(v) for k, v in conc.items()}}
+
+
+def _checks(path: Path, ck: dict) -> dict:
+    """``[checks]``: SWAT+'s channels' own books (channels.py), on unless said otherwise."""
+    from .channels import ATOL, MODES, RTOL
+    if not isinstance(ck, dict) or set(ck) - {"channel_water", "channel_water_rtol", "channel_water_atol"}:
+        raise ValueError(f"{path}: [checks] takes channel_water, channel_water_rtol and channel_water_atol; got "
+                         f"{sorted(ck) if isinstance(ck, dict) else ck!r}")
+    mode = ck.get("channel_water", "stop")
+    if mode not in MODES:
+        raise ValueError(f"{path}: [checks] channel_water is one of {', '.join(repr(m) for m in MODES)}; got {mode!r}")
+    out = {"channel_water": mode}
+    for key, default in (("channel_water_rtol", RTOL), ("channel_water_atol", ATOL)):
+        v = ck.get(key, default)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not (v >= 0) or v == float("inf"):
+            raise ValueError(f"{path}: [checks] {key} is a number >= 0; got {v!r}")
+        out[key] = float(v)
+    return out
+
+
 def load(path: str | Path) -> ExampleConfig:
     path = Path(path).resolve()
     with open(path, "rb") as f:
@@ -312,7 +1114,8 @@ def load(path: str | Path) -> ExampleConfig:
     base = path.parent
     known = {"name", "description", "run", "swatplus", "modflow6", "recharge", "wells", "users", "calibration",
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
-             "groundwater_to_soil", "irrigation", "lakes"}
+             "groundwater_to_soil", "irrigation", "lakes", "salt", "replay", "ground", "transfers", "land",
+             "soil_cover", "soil_hold", "budget", "riparian_et", "sites", "forcing", "kettles", "grid", "checks"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
     mf = c.get("modflow6", {})
@@ -330,9 +1133,74 @@ def load(path: str | Path) -> ExampleConfig:
     for key, known in (("length_units", METERS), ("time_units", DAYS)):
         if key in mf and mf[key] not in known:
             raise ValueError(f"{path}: [modflow6] {key} = {mf[key]!r}; one of {', '.join(known)}")
-    if ("swatplus" in c) == ("nextgen" in c):
-        raise ValueError(f"{path}: needs one surface model, [swatplus] or [nextgen]")
+    steps = mf.get("steps", "daily")
+    if steps not in ("daily", "own"):
+        raise ValueError(f"{path}: [modflow6] steps is \"daily\" (cut into one-day steps) or \"own\" (the model's "
+                         f"own steps); got {steps!r}")
+    if steps == "own":
+        # links that feed back each day stay daily (docs/components-and-links.md, section 7)
+        daily_only = [s for s in ("exchange", "rivers", "transport", "groundwater_to_soil", "irrigation", "lakes",
+                                  "ground", "riparian_et", "budget", "salt", "replay") if s in c]
+        if daily_only:
+            raise ValueError(f"{path}: {', '.join(f'[{s}]' for s in daily_only)} exchange with MODFLOW 6 every day; "
+                             "with [modflow6] steps = \"own\" only one-way links (recharge, wells) step with it")
+        heads = [r.get("name", r.get("kind")) for r in c.get("rules", []) if r.get("kind") == "drawdown_limit"]
+        if heads and not mf.get("rules_on_step_heads", False):
+            raise ValueError(f"{path}: rules {heads} read heads, which with [modflow6] steps = \"own\" are held from "
+                             "the end of its last step; say so with [modflow6] rules_on_step_heads = true")
+    if "rules_on_step_heads" in mf and steps != "own":
+        raise ValueError(f"{path}: [modflow6] rules_on_step_heads is for steps = \"own\"")
+    if "swatplus" in c and "nextgen" in c:
+        raise ValueError(f"{path}: one surface model, [swatplus] or [nextgen], not both")
+    run = c.get("run", {})
+    # a misspelt setting would be ignored and the run go on without it (step = "own" running daily)
+    for section, keys, given in (("run", {"folder", "start", "days", "utc_offset"}, run),
+                                 ("modflow6", {"builder", "builder_args", "workspace", "model", "models", "storage",
+                                               "length_units", "time_units", "steps", "rules_on_step_heads",
+                                               "closure_rtol"}, mf)):
+        if set(given) - keys:
+            raise ValueError(f"{path}: [{section}] unknown settings {sorted(set(given) - keys)} (it takes "
+                             f"{', '.join(sorted(keys))})")
+    if "days" in run and (isinstance(run["days"], bool) or not isinstance(run["days"], int) or run["days"] < 1):
+        raise ValueError(f"{path}: [run] days is a whole number of days, 1 or more; got {run['days']!r}")
+    utc_offset = run.get("utc_offset")
+    if utc_offset is not None and (isinstance(utc_offset, bool) or not isinstance(utc_offset, int)
+                                   or not -12 <= utc_offset <= 14):
+        raise ValueError(f"{path}: [run] utc_offset is whole hours from UTC, -12 to 14 (-5: a Michigan gage's local "
+                         f"standard time); got {utc_offset!r}")
+    if "nextgen" in c and utc_offset is None:
+        raise ValueError(f"{path}: [run] utc_offset is needed with [nextgen]: its hours are UTC, and the run's days are "
+                         "the calibration observations' (USGS daily values: the gage's local standard time, -5 in "
+                         "Michigan, -6 in central Texas)")
+    start = run.get("start")
+    if start is not None:
+        if isinstance(start, dt.datetime) or not isinstance(start, dt.date):
+            raise ValueError(f"{path}: [run] start is a date (start = 2010-01-01); got {start!r}")
+    if "swatplus" not in c and "nextgen" not in c:
+        # no surface model: the run's clock is its own, and every link to a surface model is refused here
+        if start is None or not int(run.get("days", 0)) > 0:
+            raise ValueError(f"{path}: a run without a surface model gives [run] start and days")
+        needs = [s for s in ("exchange", "rivers", "transport", "weather", "groundwater_to_soil", "irrigation", "lakes",
+                             "salt", "transfers", "land", "soil_cover", "soil_hold", "riparian_et", "replay") if s in c]
+        if needs:
+            raise ValueError(f"{path}: {', '.join(f'[{s}]' for s in needs)} need a surface model ([swatplus] or "
+                             "[nextgen]); this run has none")
+        rch_left = set(c.get("recharge", {})) - {"package", "add"}
+        if rch_left:
+            raise ValueError(f"{path}: without a surface model, [recharge] names only the package the sites' recharge "
+                             f"goes to (package, add); {sorted(rch_left)} map a surface model's recharge")
+        if "recharge" in c and not c.get("sites"):
+            raise ValueError(f"{path}: [recharge] without a surface model is for [[sites]]' recharge; this run has none")
     sw = c.get("swatplus", {})
+    if "routing_fix" in sw:
+        from .coupling.swatplus import ROUTING_FIXES
+        if sw["routing_fix"] not in ROUTING_FIXES:
+            raise ValueError(f"{path}: [swatplus] routing_fix is one of {ROUTING_FIXES}; got {sw['routing_fix']!r}")
+    if "channel_surface" in sw:
+        from .coupling.swatplus import CHANNEL_SURFACES
+        if sw["channel_surface"] not in CHANNEL_SURFACES:
+            raise ValueError(f"{path}: [swatplus] channel_surface is one of {CHANNEL_SURFACES}; "
+                             f"got {sw['channel_surface']!r}")
     rch = c.get("recharge", {})
     if rch.get("source", "aquifer") not in ("aquifer", "hru"):
         raise ValueError(f"{path}: [recharge] source must be aquifer or hru")
@@ -357,23 +1225,164 @@ def load(path: str | Path) -> ExampleConfig:
         missing = [k for k in ("rule", "cap", "package") if k not in gs]
         if missing:
             raise ValueError(f"{path}: [groundwater_to_soil] needs {missing}: the rule and the cap have no default")
-        if set(gs) - {"rule", "cap", "package"}:
-            raise ValueError(f"{path}: [groundwater_to_soil] unknown settings {sorted(set(gs) - {'rule', 'cap', 'package'})}")
+        own = {"held_lateral", "top_tolerance", "land_surface", "cell_land_surface", "modflow6_top"}
+        piece = gs.get("drains", "cell") == "piece"  # a drain per HRU piece (docs/design.md, A soil drain per HRU piece)
+        known = ({"rule", "cap", "package", "drains"} | (own if gs.get("rule") == "water_table" else set())
+                 | ({"land_surface"} if piece else set()))
+        if set(gs) - known:
+            raise ValueError(f"{path}: [groundwater_to_soil] unknown settings {sorted(set(gs) - known)}"
+                             + (" (held_lateral, top_tolerance, land_surface, cell_land_surface and modflow6_top are "
+                                "water_table's)"
+                                if set(gs) & own else ""))
         if gs["rule"] not in RULES or gs["cap"] not in CAPS:
             raise ValueError(f"{path}: [groundwater_to_soil] rule is one of {RULES}, cap one of {CAPS}")
+        from .coupling.gwsoil import DRAINS
+        if gs.get("drains", "cell") not in DRAINS:
+            raise ValueError(f"{path}: [groundwater_to_soil] drains is one of {DRAINS}")
+        if piece:
+            if gs["rule"] == "gwflow" or (gs["rule"] == "water_table"
+                                          and gs.get("modflow6_top", "profile_bottom") != "land_surface"):
+                raise ValueError(f'{path}: [groundwater_to_soil] drains = "piece" is rule = "drain"\'s, or '
+                                 '"water_table"\'s with modflow6_top = "land_surface"')
+            if gs["rule"] == "drain" and gs["cap"] == "room":
+                raise ValueError(f'{path}: [groundwater_to_soil] drains = "piece" with rule = "drain" takes '
+                                 "cap = \"none\": the raised drain per piece isn't built")
+            if "land_surface" not in gs or "cell_land_surface" in gs:
+                raise ValueError(f'{path}: [groundwater_to_soil] drains = "piece" needs land_surface, a file of each '
+                                 "map row's land surface (object, the cell, land_m), and no cell_land_surface")
+            with_ = [k for k in ("transport", "salt", "replay") if k in c]
+            if with_:
+                raise ValueError(f'{path}: [groundwater_to_soil] drains = "piece" is not built with '
+                                 f"{', '.join('[' + k + ']' for k in with_)} yet")
+            if str(rch.get("map", "")).startswith("all:"):
+                raise ValueError(f'{path}: [groundwater_to_soil] drains = "piece" needs a recharge map of cells (a '
+                                 'CSV), not "all:"')
+            gs = dict(gs, land_surface=_path(base, gs["land_surface"]))
+        if gs["rule"] == "water_table":
+            from .coupling.gwsoil import HELD_LATERAL
+            if gs.get("held_lateral", "none") not in HELD_LATERAL:
+                raise ValueError(f"{path}: [groundwater_to_soil] held_lateral is one of {HELD_LATERAL}")
+            from .coupling.gwsoil import MODFLOW6_TOPS
+            top = gs.get("modflow6_top", "profile_bottom")
+            if top not in MODFLOW6_TOPS:
+                raise ValueError(f"{path}: [groundwater_to_soil] modflow6_top is one of {MODFLOW6_TOPS}")
+            profile = [k for k in ("top_tolerance", "land_surface", "cell_land_surface") if k in gs
+                       and not (piece and k == "land_surface")]
+            if top == "land_surface" and profile:
+                raise ValueError(f'{path}: [groundwater_to_soil] {", ".join(profile)} describe MODFLOW 6\'s top at the '
+                                 'profile\'s bottom; with modflow6_top = "land_surface" the top is the land surface')
+            tol = gs.get("top_tolerance", 1.0)
+            if isinstance(tol, bool) or not isinstance(tol, (int, float)) or not tol > 0:
+                raise ValueError(f"{path}: [groundwater_to_soil] top_tolerance is a positive number of metres")
+            if "cell_land_surface" in gs and "land_surface" not in gs:
+                raise ValueError(f"{path}: [groundwater_to_soil] cell_land_surface goes with a land_surface file "
+                                 "per map row")
+            for k in ("land_surface", "cell_land_surface"):
+                if k in gs and not (piece and k == "land_surface"):  # a piece's already resolved
+                    gs = dict(gs, **{k: _path(base, gs[k])})
+            with_ = [k for k in ("transport", "salt", "replay") if k in c]
+            if with_:
+                raise ValueError(f'{path}: [groundwater_to_soil] rule = "water_table" is not built with '
+                                 f"{', '.join('[' + k + ']' for k in with_)} yet: the water no layer takes goes back "
+                                 "as recharge, and its mass isn't carried")
         if rch.get("source") != "hru" or "exchange" not in c or "modflow6" not in c or "swatplus" not in c:
             raise ValueError(f"{path}: [groundwater_to_soil] needs SWAT+, MODFLOW 6, [recharge] source = \"hru\" (the "
                              "HRU map) and the two-way [exchange] (SWAT+'s aquifers passing recharge through)")
+    soil_cover = None
+    if "soil_cover" in c:
+        from .coupling.soilcover import settings
+        if "swatplus" not in c:
+            raise ValueError(f"{path}: [soil_cover] sets SWAT+'s soil cover; a replayed NextGen run has none")
+        soil_cover = settings(str(path), c["soil_cover"])
+    soil_hold = None
+    if "soil_hold" in c:
+        from .coupling.soilhold import settings as hold_settings
+        if "swatplus" not in c:
+            raise ValueError(f"{path}: [soil_hold] sets SWAT+'s soil temperature; a replayed NextGen run has none")
+        soil_hold = hold_settings(str(path), c["soil_hold"])
     transport = c.get("transport", {})
+    salt = {}
+    salt_conductance = None
+    for sp, st in c.get("salt", {}).items():
+        from .salt import Settings
+        if sp == "conductance":
+            salt_conductance = st
+            continue
+        if sp not in transport:
+            raise ValueError(f"{path}: [salt.{sp}] carries {sp} through the aquifer's transport model: it needs "
+                             f"[transport.{sp}]")
+        if set(transport[sp]) & {"recharge", "stream", "point_sources"}:
+            raise ValueError(f"{path}: [transport.{sp}]'s recharge, stream and point sources come from [salt.{sp}]; "
+                             "remove them")
+        if set(transport[sp]) - {"model", "et_takes_mass"}:
+            raise ValueError(f"{path}: [transport.{sp}] unknown settings "
+                             f"{sorted(set(transport[sp]) - {'model', 'et_takes_mass'})}")
+        if "swatplus" not in c or "modflow6" not in c or rch.get("source") != "hru" or "exchange" not in c:
+            raise ValueError(f"{path}: [salt.{sp}] needs SWAT+, MODFLOW 6, [recharge] source = \"hru\" (the "
+                             "recharge's mass is placed HRU by HRU) and the two-way [exchange]")
+        salt[sp] = Settings.from_config(sp, st, base)
+    if salt_conductance is not None:
+        if not isinstance(salt_conductance, dict) or set(salt_conductance) != {"base", "slopes"} \
+                or not isinstance(salt_conductance["slopes"], dict):
+            raise ValueError(f"{path}: [salt] conductance is {{base = uS/cm, slopes = {{<species> = uS/cm per mg/L}}}}")
+        unknown = sorted(set(salt_conductance["slopes"]) - set(salt))
+        if unknown or not salt_conductance["slopes"]:
+            raise ValueError(f"{path}: [salt] conductance slopes name species with no [salt.<species>]: {unknown}")
+        salt_conductance = {"base": float(salt_conductance["base"]),
+                            "slopes": {k: float(v) for k, v in salt_conductance["slopes"].items()}}
     for sp, t in transport.items():
+        if sp in salt:
+            continue
         if not isinstance(t, dict) or "recharge" not in t:
-            raise ValueError(f"{path}: [transport.{sp}] needs recharge (kg m-3)")
-        if set(t) - {"recharge", "stream", "model"}:
-            raise ValueError(f"{path}: [transport.{sp}] unknown settings {sorted(set(t) - {'recharge', 'stream'})}")
+            raise ValueError(f"{path}: [transport.{sp}] needs recharge (kg m-3, or \"swatplus\")")
+        known = {"recharge", "stream", "model", "surface", "point_sources", "et_takes_mass", "sources", "multipliers"}
+        if set(t) - known:
+            raise ValueError(f"{path}: [transport.{sp}] unknown settings {sorted(set(t) - known)}")
+        if "sources" in t or "multipliers" in t:  # land sources into the recharge (surface_mass.LandSources)
+            from .salt import _land_source
+            if t.get("recharge") != "swatplus" or rch.get("source") != "hru":
+                raise ValueError(f"{path}: [transport.{sp}] sources go into each HRU's recharge with SWAT+'s leached "
+                                 "mass: they need recharge = \"swatplus\" and [recharge] source = \"hru\"")
+            t["sources"] = [_land_source(sp, x, base) for x in t.get("sources", [])]
+            names = [x.name for x in t["sources"]]
+            if len(set(names)) != len(names):
+                raise ValueError(f"{path}: [transport.{sp}] sources: each needs a name of its own")
+            if any(x.timing == "fertilizer" for x in t["sources"]):
+                raise ValueError(f"{path}: [transport.{sp}] sources: timing is \"uniform\" or 12 monthly weights "
+                                 "(SWAT+ applies its own fertilizer)")
+            mult = t.get("multipliers", {})
+            groups = {x.group for x in t["sources"]}
+            if not isinstance(mult, dict) or set(mult) - groups:
+                raise ValueError(f"{path}: [transport.{sp}] multipliers: no source group "
+                                 f"{sorted(set(mult) - groups) if isinstance(mult, dict) else mult} "
+                                 f"(groups: {sorted(groups)})")
+            t["multipliers"] = {k: float(v) for k, v in mult.items()}
+        if "point_sources" in t:
+            t["point_sources"] = _concentrations(path, f"[transport.{sp}] point_sources", t["point_sources"])
         if "stream" in t and "exchange" not in c:
             raise ValueError(f"{path}: [transport.{sp}] stream needs the two-way [exchange]")
         if "exchange" in c and "stream" not in t:
-            raise ValueError(f"{path}: [transport.{sp}] needs stream (kg m-3): the coupled rivers' losses carry it")
+            raise ValueError(f"{path}: [transport.{sp}] needs stream (kg m-3, or \"swatplus\"): the coupled rivers' "
+                             "losses carry it")
+        for k in ("recharge", "stream"):
+            v = t.get(k)
+            if isinstance(v, str) and v != "swatplus" or isinstance(v, bool):
+                raise ValueError(f"{path}: [transport.{sp}] {k} is a concentration (kg m-3) or \"swatplus\"")
+        from_swat = "swatplus" in (t.get("recharge"), t.get("stream"))
+        if from_swat or "surface" in t:
+            t.setdefault("surface", sp)
+            from .coupling.surface_mass import SPECIES
+            if t["surface"] not in SPECIES:
+                raise ValueError(f"{path}: [transport.{sp}] surface is SWAT+'s species, one of {SPECIES} "
+                                 "(swatplus-bmi's names)")
+            if "swatplus" not in c:
+                raise ValueError(f"{path}: [transport.{sp}] carries SWAT+'s {t['surface']}: it needs [swatplus]")
+        if any(isinstance(x, dict) and x.get("surface") == t.get("surface") and o != sp and t.get("surface")
+               for o, x in transport.items()):
+            raise ValueError(f"{path}: [transport.{sp}]: two species carry SWAT+'s {t['surface']}")
+    for sp, t in transport.items():
+        if isinstance(t, dict) and not isinstance(t.get("et_takes_mass", False), bool):
+            raise ValueError(f"{path}: [transport.{sp}] et_takes_mass is true or false")
     irrigation = None
     if "irrigation" in c:
         from .coupling.irrigation import read_map
@@ -402,6 +1411,17 @@ def load(path: str | Path) -> ExampleConfig:
                 raise ValueError(f"{path}: [[lakes]] {lk['reservoir']}: form is one of {', '.join(FORMS)}")
             lakes.append(LakeConfig(lk["reservoir"], lk["package"], int(lk.get("lake", 1)), lk.get("form", "active"),
                                     lk.get("model")))
+    rp = c.get("replay", {})
+    if set(rp) - {"record", "precision", "mantissa_bits", "specific_discharge"} or ("replay" in c and "record" not in rp):
+        raise ValueError(f"{path}: [replay] takes record (a folder), precision (float32 or float64), mantissa_bits "
+                         "and specific_discharge")
+    if "mantissa_bits" in rp and (rp.get("precision", "float32") != "float32"
+                                  or not isinstance(rp["mantissa_bits"], int) or not 8 <= rp["mantissa_bits"] <= 23):
+        raise ValueError(f"{path}: [replay] mantissa_bits (8 to 23) rounds float32's mantissa")
+    if rp.get("precision", "float32") not in ("float32", "float64"):
+        raise ValueError(f"{path}: [replay] precision is \"float32\" or \"float64\"")
+    if rp and ("swatplus" not in c or "modflow6" not in c):
+        raise ValueError(f"{path}: [replay] records a coupled SWAT+ and MODFLOW 6 run; it needs both")
     ex_lakes = c.get("exchange", {}).get("lakes")
     if ex_lakes is not None and (not isinstance(ex_lakes, dict) or set(ex_lakes) != {"package", "map"}):
         raise ValueError(f"{path}: [exchange] lakes is {{package = \"<a RIV package>\", map = \"<a map>\"}}")
@@ -410,18 +1430,54 @@ def load(path: str | Path) -> ExampleConfig:
     for r in c.get("rules", []):
         if r.get("kind") == "drawdown_limit":
             _cell(path, f"rule {r.get('name', r['kind'])!r}", r.get("cell"))
-    users = []
-    for u in c.get("users", []):
-        users.append(UserConfig(
-            name=u["name"], component=u["component"],
-            config=_path(base, u["config"]) if u.get("config") else None,
-            withdrawal=u["withdrawal"], returns=u["return"],
-            variables=u.get("variables", {}), constituents=u.get("constituents"), forcing=u.get("forcing"),
-            inputs=u.get("inputs", {}), report=u.get("report", {})))
+    checks = _checks(path, c.get("checks", {}))
+    bd = c.get("budget", {})
+    if "budget" in c:
+        if set(bd) != {"areas"}:
+            raise ValueError(f"{path}: [budget] takes areas (a CSV of areas, or a list of them); got {sorted(bd)}")
+        if "modflow6" not in c:
+            raise ValueError(f"{path}: [budget] areas are budgets of MODFLOW 6's groundwater; they need [modflow6]")
+        if models and len(models) > 1:
+            raise ValueError(f"{path}: [budget] areas are built on one groundwater model, not several coupled "
+                             "together (yet)")
+        files = bd["areas"] if isinstance(bd["areas"], list) else [bd["areas"]]
+        if not files or not all(isinstance(x, str) for x in files):
+            raise ValueError(f"{path}: [budget] areas is a CSV file of areas, or a list of them")
+    riparian = _riparian(path, base, c)
+    kettles = _kettles(path, base, c)
+    users = [_user(path, base, u) for u in c.get("users", [])]
+    from .coupling.swmm import site_config
+    sites = [site_config(path, base, s, _path) for s in c.get("sites", [])]
+    if len({s.name for s in sites}) != len(sites):
+        raise ValueError(f"{path}: [[sites]] names must differ")
+    forcing = c.get("forcing", {})
+    if not isinstance(forcing, dict) or not all(isinstance(v, str) for v in forcing.values()):
+        raise ValueError(f"{path}: [forcing] is a table of place = an hourly CSV")
+    surface = "swatplus" in c or "nextgen" in c
+    for s in sites:
+        for g, src in s.rain.items():
+            if src.startswith("forcing:") and src[8:] not in forcing:
+                raise ValueError(f"{path}: site {s.name!r} gage {g}: no [forcing] place {src[8:]!r}")
+            if src == "swatplus" and "swatplus" not in c:
+                raise ValueError(f"{path}: site {s.name!r} gage {g}: rain from SWAT+ needs [swatplus]")
+    fed_users(c.get("utilities", []), users, f"{path}: ")
+    for u in users:
+        f = u.forcing or {}
+        if f.get("source") == "forcing":
+            if surface:
+                raise ValueError(f"{path}: user {u.name!r}: with a surface model a user takes its weather from it "
+                                 "(source = \"swatplus\" or \"nextgen\"), so the run has one forcing")
+            if f.get("place") not in forcing:
+                raise ValueError(f"{path}: user {u.name!r}: no [forcing] place {f.get('place')!r}")
     return ExampleConfig(
         path=path, name=c["name"], description=c.get("description", ""),
         run_folder=_path(base, c.get("run", {}).get("folder", f"runs/{c['name']}")),
         days=int(c.get("run", {}).get("days", 0)),
+        start=start,
+        utc_offset=utc_offset,
+        mf6_steps=steps,
+        mf6_rules_on_step_heads=_flag(path, "[modflow6] rules_on_step_heads", mf.get("rules_on_step_heads", False)),
+        mf6_closure_rtol=_closure_rtol(path, mf.get("closure_rtol", 1e-6)),
         swat_project=_path(base, sw["project"]) if sw else None,
         mf6_builder=mf.get("builder"),
         mf6_workspace=_path(base, mf["workspace"]) if mf.get("workspace") else None,
@@ -439,21 +1495,117 @@ def load(path: str | Path) -> ExampleConfig:
                                 if c.get("calibration", {}).get("parameters") else None),
         calibration_zones=_path(base, c["calibration"]["zones"]) if c.get("calibration", {}).get("zones") else None,
         calibration_pilot_points=_pilot_points(path, base, c.get("calibration", {}).get("pilot_points")),
-        places_of_use=[(x["name"], x["channel"]) for x in sw.get("places_of_use", [])],
-        point_sources=[(x["name"], x["channel"]) for x in sw.get("point_sources", [])],
+        **_places_of_use(path, sw.get("places_of_use", [])),
+        point_sources=[_point_source(path, x) for x in sw.get("point_sources", [])],
+        transfers=[_transfer(path, x) for x in c.get("transfers", [])],
         exchange=c.get("exchange"),
         utilities=c.get("utilities", []),
         rules=c.get("rules", []),
         outputs=c.get("outputs", {}),
+        **checks,
         nextgen_run=_path(base, c["nextgen"]["run"]) if "nextgen" in c else None,
         rivers=c.get("rivers"),
         mf6_builder_args=mf.get("builder_args", {}),
         mf6_length_units=mf.get("length_units"),
         mf6_time_units=mf.get("time_units"),
         transport={sp: dict(t) for sp, t in transport.items()},
+        salt=salt,
+        salt_conductance=salt_conductance,
         recharge_source=rch.get("source", "aquifer"),
+        recharge_delay=_recharge_delay(path, base, rch.get("delay"), c),
+        recharge_uzf=_recharge_uzf(path, base, rch.get("uzf"), c),
         weather=weather,
         groundwater_to_soil=dict(gs) if gs is not None else None,
+        routing_fix=sw.get("routing_fix"),
+        channel_surface=sw.get("channel_surface"),
+        soil_cover=soil_cover,
+        soil_hold=soil_hold,
         irrigation=irrigation,
         lakes=lakes,
+        ground=[_ground(path, g) for g in c.get("ground", [])],
+        land=[_land(path, x) for x in c.get("land", [])],
+        replay_record=_path(base, rp["record"]) if rp.get("record") else None,
+        replay_precision=rp.get("precision", "float32"),
+        replay_mantissa_bits=rp.get("mantissa_bits"),
+        replay_specific_discharge=_flag(path, "[replay] specific_discharge", rp.get("specific_discharge", True)),
+        budget_areas=[_path(base, x) for x in files] if "budget" in c else [],
+        riparian_et=riparian,
+        kettles=kettles,
+        sites=sites,
+        forcing={k: _path(base, v) for k, v in forcing.items()},
+        grid=_grid(path, base, c, users),
     )
+
+
+def _kettles(path: Path, base: Path, c: dict) -> dict | None:
+    """``[kettles]`` (coupling/kettles.py; docs/components-and-links.md, Closed depressions)."""
+    if "kettles" not in c:
+        return None
+    k = c["kettles"]
+    where = f"{path}: [kettles]"
+    known = {"depressions", "map", "share"}
+    if set(k) - known:
+        raise ValueError(f"{where} unknown settings {sorted(set(k) - known)} (it takes {sorted(known)})")
+    missing = [x for x in sorted(known) if x not in k]
+    if missing:
+        raise ValueError(f"{where} needs {missing}")
+    for x in ("depressions", "map"):
+        if not isinstance(k[x], str) or not k[x]:
+            raise ValueError(f"{where} {x} is a CSV file")
+    share = k["share"]
+    if not isinstance(share, dict) or not share:
+        raise ValueError(f"{where} share is {{<class> = 0 to 1}}, one per class")
+    for cl, v in share.items():
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0.0 <= v <= 1.0:
+            raise ValueError(f"{where} share of class {cl!r} is a fraction, 0 to 1; got {v!r}")
+    if "swatplus" not in c or "modflow6" not in c or "recharge" not in c:
+        raise ValueError(f"{where} needs SWAT+, MODFLOW 6 and [recharge]: the water goes from SWAT+'s channels into "
+                         "the recharge package")
+    with_ = [x for x in ("transport", "salt", "replay") if x in c]
+    if with_:
+        raise ValueError(f"{where} is not built with {', '.join('[' + x + ']' for x in with_)} yet: the water "
+                         "goes to the ground and the mass it carries isn't carried with it")
+    return {"depressions": _path(base, k["depressions"]), "map": _path(base, k["map"]),
+            "share": {str(cl): float(v) for cl, v in share.items()}}
+
+
+def _riparian(path: Path, base: Path, c: dict) -> dict | None:
+    """``[riparian_et]`` (coupling/riparian.py; docs/design.md, Riparian groundwater ET at stream cells)."""
+    if "riparian_et" not in c:
+        return None
+    r = c["riparian_et"]
+    where = f"{path}: [riparian_et]"
+    known = {"cells", "width_m", "extinction_depth", "package", "leaf_on"}
+    if set(r) - known:
+        raise ValueError(f"{where} unknown settings {sorted(set(r) - known)} (it takes {sorted(known)})")
+    missing = [k for k in ("cells", "width_m", "extinction_depth") if k not in r]
+    if missing:
+        raise ValueError(f"{where} needs {missing}: the cells, the strip's width and the extinction depth have no "
+                         "default")
+    if not isinstance(r["cells"], str):
+        raise ValueError(f"{where} cells is a CSV file of the stream cells")
+    for k, low in (("width_m", 0.0), ("extinction_depth", None)):
+        v = r[k]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not (v >= 0 if low is not None else v > 0):
+            raise ValueError(f"{where} {k} is a number of metres, {'0 or more' if low is not None else 'above 0'}; "
+                             f"got {v!r}")
+    leaf_on = r.get("leaf_on")
+    if leaf_on is not None and (not isinstance(leaf_on, list) or len(leaf_on) != 12 or not all(
+            not isinstance(v, bool) and isinstance(v, (int, float)) and 0 <= v <= 1 for v in leaf_on)):
+        raise ValueError(f"{where} leaf_on is twelve monthly factors, January first, each 0 to 1 (the share of the "
+                         "unmet demand the strip takes that month)")
+    package = r.get("package", "riparian")
+    if not isinstance(package, str) or not package or len(package) > 16 or " " in package:
+        raise ValueError(f"{where} package is a MODFLOW 6 package name (1 to 16 characters, no spaces)")
+    if "swatplus" not in c or "modflow6" not in c or c.get("recharge", {}).get("source") != "hru":
+        raise ValueError(f'{where} needs SWAT+, MODFLOW 6 and [recharge] source = "hru" (the HRU ground in each '
+                         "cell, for the unmet demand)")
+    if len(c["modflow6"].get("models", [])) > 1:
+        raise ValueError(f"{where} with several groundwater models coupled isn't built")
+    with_ = [k for k in ("transport", "salt", "replay") if k in c]
+    if with_:
+        raise ValueError(f"{where} is not built with {', '.join('[' + k + ']' for k in with_)} yet: EVT takes the "
+                         "water and leaves its mass, which the transport side doesn't carry")
+    return {"cells": _path(base, r["cells"]), "width_m": float(r["width_m"]),
+            "extinction_depth": float(r["extinction_depth"]), "package": package.lower(),
+            "leaf_on": None if leaf_on is None else [float(v) for v in leaf_on]}

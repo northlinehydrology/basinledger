@@ -37,8 +37,9 @@ another in a process (finalize, then a new Modflow6), but not overlap.
 a simulation covering only the days left (``remaining_simulation``: the periods over left out, the rest renumbered)
 and the saved heads put straight into memory (``set_heads``) after initialize and before the first step. MODFLOW 6
 takes the start of a step's heads as its old heads, so the restarted run continues exactly. Writing the heads to the
-IC file would round them. SFR without its storage option keeps no water from day to day; advanced packages with their
-own state (MAW, UZF, LAK, SFR with storage) will need their state saved too.
+IC file would round them. SFR without its storage option keeps no water from day to day; LAK's and MAW's state is saved
+beside the heads (``package_state``), and a UZF package coupled to SWAT+'s percolation saves its waves
+(coupling/uzf.py); CSUB and SFR with storage would need theirs saved too.
 """
 
 from __future__ import annotations
@@ -65,7 +66,7 @@ L, A, V, Q, LT, C, MT, ONE = (1, 0), (2, 0), (3, 0), (3, -1), (1, -1), (-3, 0), 
 # means different things in different packages, and ("gwt", name) in a transport model (mass taken as kg)
 DIMENSION = {
     "X": L, "TOP": L, "BOT": L, "AREA": A, "K": LT, "K22": LT, "K33": LT, "SY": ONE, "SS": (-1, 0),
-    "STRGSS": Q, "STRGSY": Q, "SIMVALS": Q, "Q": Q, "COND": (2, -1), "RECHARGE": LT,
+    "STRGSS": Q, "STRGSY": Q, "SIMVALS": Q, "FLOWJA": Q, "Q": Q, "COND": (2, -1), "RECHARGE": LT,
     "STAGE": L, "RBOT": L, "ELEV": L, "BHEAD": L, "HEAD": L, "SURFACE": L, "DEPTH": L,
     "INFLOW": Q, "RUNOFF": Q, "QOUTFLOW": Q, "QEXTOUTFLOW": Q, "QEXTINFLOW": Q, "QFROMMVR": Q, "QTOMVR": Q,
     "RAIN": LT, "EVAP": LT, "STRTOP": L, "SSTAGE": L, "LENGTH": L, "WIDTH": L, "USTRF": ONE, "SLOPE": ONE,
@@ -73,8 +74,14 @@ DIMENSION = {
     "RATESIM": Q, ("maw", "RATE"): Q, ("evt", "RATE"): LT,
     ("lak", "TELEV"): L, ("lak", "BELEV"): L, ("lak", "SAREA"): A, ("lak", "LAKEBOT"): L, ("lak", "LAKETOP"): L,
     ("lak", "STRT"): L, ("maw", "QSTO"): Q,
+    ("uzf", "APPLIEDINF"): Q, ("uzf", "QSTO"): Q, ("uzf", "REJINF"): Q, ("uzf", "UZFAREA"): A,
+    ("uzf", "CELTOP"): L, ("uzf", "CELBOT"): L, ("uzf", "WATAB"): L, ("uzf", "WATABOLD"): L, ("uzf", "THTS"): ONE,
+    ("uzf", "THTR"): ONE, ("uzf", "WCNEW"): ONE,
     ("gwt", "X"): C, ("gwt", "SIMVALS"): MT, ("gwt", "FLOW"): Q, ("gwt", "AUXVAR"): C,
-    ("gwt", "RATESTO"): MT, ("gwt", "RATESRB"): MT,
+    ("gwt", "RATESTO"): MT, ("gwt", "RATESRB"): MT, ("gwt", "RATEDCY"): MT, ("gwt", "RATEDCYS"): MT,
+    ("gwt", "SMASSRATE"): MT, ("gwt", "GWFFLOWJA"): Q, ("gwt", "GWFSAT"): ONE, ("gwt", "AREA"): A, ("gwt", "TOP"): L,
+    ("gwt", "BOT"): L, ("gwt", "POROSITY"): ONE, ("gwt", "BULK_DENSITY"): (-3, 0), ("gwt", "DISTCOEF"): (3, 0),
+    ("gwt", "DECAY"): (0, -1), ("gwt", "DECAY_SORBED"): (0, -1), ("gwt", "GWFHEAD"): L,
 }
 
 
@@ -96,6 +103,21 @@ def find_library(path: str | None = None) -> Path:
                             f"--subset {MF6},{LIBNAME}`")
 
 
+def entries_at(package: str, package_nodes: np.ndarray, nodes) -> np.ndarray:
+    """Each node's entry in a package whose entries are at ``package_nodes``; a node with none or several is refused,
+    as ``Modflow6.entry``."""
+    nodes = np.asarray(nodes, dtype=int)
+    order = np.argsort(package_nodes, kind="stable")
+    sorted_nodes = package_nodes[order]
+    lo = np.searchsorted(sorted_nodes, nodes, side="left")
+    hi = np.searchsorted(sorted_nodes, nodes, side="right")
+    bad = np.flatnonzero(hi - lo != 1)
+    if len(bad):
+        k = int(bad[0])
+        raise ValueError(f"{package}: {int(hi[k] - lo[k])} entries at node {int(nodes[k])}")
+    return order[lo].astype(int)
+
+
 class Modflow6:
     def __init__(self, workspace: str | Path, model: str = "gwf", library: str | None = None,
                  length_units: str | None = None, time_units: str | None = None):
@@ -106,6 +128,9 @@ class Modflow6:
         self.api = ModflowApi(str(find_library(library)), working_directory=str(self.ws))
         self.api.initialize()
         self.day = 0
+        # the step just solved, days: 1 when every step is a day; at its own steps (round D) what simvals and the
+        # exchanges' flows are multiplied by, so they read as the step's volumes
+        self.step_days = 1.0
         self.meters = self.days = 1.0  # nothing converted while the units are read
         self._types: dict[tuple[str, str], str] = {}
         try:
@@ -131,7 +156,10 @@ class Modflow6:
         reduced = self._try("NODEREDUCED", self.model, "DIS")
         # NODEREDUCED is only allocated (to the user node count) when IDOMAIN removes cells
         nuser = int(np.prod(self.shape))
-        self._reduced = reduced.astype(int) if reduced is not None and len(reduced) == nuser else None
+        # (on a one-cell grid it is allocated to 1 either way: as many nodes as cells removes none, the numbering the
+        # identity)
+        self._reduced = (reduced.astype(int) if reduced is not None and len(reduced) == nuser and self.nodes < nuser
+                         else None)
         self._rows: dict[str, np.ndarray] = {}
 
     def view(self, model: str) -> Modflow6:
@@ -279,6 +307,39 @@ class Modflow6:
             raise ValueError(f"cell {cell} is inactive")
         return n - 1
 
+    def user_nodes(self) -> np.ndarray:
+        """Each reduced node's user node (0-based, the cell numbered across the whole grid, IDOMAIN's removed cells
+        too)."""
+        if self._reduced is None:
+            return np.arange(self.nodes)
+        user = np.flatnonzero(self._reduced > 0)
+        return user[np.argsort(self._reduced[user])]
+
+    def columns(self) -> tuple[np.ndarray, np.ndarray]:
+        """Each reduced node's layer and column (0-based): its cell in the layer, ``row * ncol + col`` on a DIS grid,
+        ``icell2d`` on a DISV grid. An unstructured grid (DISU) has no layers, and is refused."""
+        if self.grid == "disu":
+            raise ValueError("an unstructured grid (DISU) has no layers, so no columns of cells")
+        ncpl = int(np.prod(self.shape[1:]))
+        user = self.user_nodes()
+        return user // ncpl, user % ncpl
+
+    def connections(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The grid's connections as MODFLOW 6 holds them (its CON, compressed rows): ``ia`` (nodes + 1), ``ja`` (the
+        node at each position, the row's own node first), 0-based, and whether each position's face is horizontal
+        (IHC > 0) or vertical (IHC 0), from IHC per connection through JAS. FLOWJA has a value at each position."""
+        ia = self.get_model_units("IA", self.model, "CON").astype(int) - 1
+        ja = self.get_model_units("JA", self.model, "CON").astype(int) - 1
+        jas = self.get_model_units("JAS", self.model, "CON").astype(int) - 1
+        ihc = self.get_model_units("IHC", self.model, "CON").astype(int)
+        return ia, ja, ihc[jas] > 0
+
+    def flowja(self) -> np.ndarray:
+        """The day's flow at each connection position (FLOWJA, m3 d-1): at a row's own node's position the cell's
+        residual, at each other the flow across the face into the row's node, so a face's two positions are equal and
+        opposite."""
+        return self.get("FLOWJA", self.model, "").astype(float)
+
     def package_nodes(self, package: str) -> np.ndarray:
         """0-based reduced node of each entry in a boundary package, in its order."""
         return self.get("NODELIST", self.model, package.upper()).astype(int)[: self.nbound(package)] - 1
@@ -344,6 +405,10 @@ class Modflow6:
             raise ValueError(f"{package}: {len(idx)} entries at node {node}")
         return int(idx[0])
 
+    def entries(self, package: str, nodes) -> np.ndarray:
+        """Each node's entry in a package (as ``entry``, at once: one read of the package's nodes)."""
+        return entries_at(package, self.package_nodes(package), nodes)
+
     # ---------- the day ----------
     def prepare_day(self):
         # MODFLOW 6 takes its step length from TDIS (known only once the step is prepared), so it is checked after
@@ -353,6 +418,12 @@ class Modflow6:
             raise ValueError(f"MODFLOW 6 time step is {dt} days; Basin Ledger steps one day at a time (a run "
                              f"rewrites the model's time discretization to daily steps: timesteps.daily_steps)")
 
+    def prepare_step(self) -> float:
+        """Prepare MODFLOW 6's own next time step, as its TDIS gives it, and return its length in days."""
+        self.api.prepare_time_step(0.0)
+        self.step_days = float(self.api.get_time_step() * self.days)
+        return self.step_days
+
     def set_recharge(self, package: str, rate_per_node: np.ndarray):
         """Recharge as a depth rate per node (m d-1); entries of the package take their node's rate."""
         nodes = self.package_nodes(package)
@@ -360,8 +431,17 @@ class Modflow6:
 
     def set_well(self, package: str, entry: int, q: float):
         """A well's rate, m3 d-1 (negative pumps out)."""
+        self.set_wells(package, [entry], [q])
+
+    def set_wells(self, package: str, entries, q):
+        """Many wells' rates in one package, m3 d-1, in one read and one write of its Q (design 0028, B12: a write per
+        entry costs the square of the entries). Entries not given keep their rate; an entry given twice takes its
+        last rate."""
+        entries = np.asarray(entries, dtype=int)
+        if not len(entries):
+            return
         qq = self.get("Q", self.model, package.upper())
-        qq[entry] = q
+        qq[entries] = np.asarray(q, dtype=float)
         self.set("Q", package, qq)
 
     def set_stage(self, package: str, stage: np.ndarray):
@@ -375,44 +455,81 @@ class Modflow6:
         within the day: moving the boundary with the iterations, rather than after each convergence, takes about
         half as many iterations.
 
+        MODFLOW 6 keeps a record of each outer iteration up to its solver's ``outer_maximum`` (IMS) and fails past it
+        (a segmentation fault, not an error), so the day's outer iterations stay within it: the callback moves the
+        boundary for at most half of them (or ``max_rounds`` rounds after convergence), and the rest solve the
+        boundary as it then stands, so a day never ends on a moved, unsolved boundary (which wouldn't close).
+
         A simulation with transport models (``coupling/transport.py``) has a solution for each, solved after the
         flow's: ``do_time_step`` solves them all, and with a callback they are solved here once the flow is done."""
         if callback is None:
             self.api.do_time_step()
+            self._check_finite("the day's solve")
         else:
+            mx = self.outer_maximum(1)
             self.api.prepare_solve(1)
-            iterations, rounds = 0, 0
+            iterations, rounds, moving = 0, 0, True
             while True:
+                if iterations >= mx:
+                    raise RuntimeError(f"MODFLOW 6 didn't converge on day {self.day} within its solver's "
+                                       f"outer_maximum ({mx} outer iterations)")
                 converged = self.api.solve(1)
                 iterations += 1
-                changed = callback()
+                self._check_finite(f"outer iteration {iterations}")
+                changed = moving and callback()
                 if converged and not changed:
                     break
                 if converged:
                     rounds += 1
-                    if rounds >= max_rounds:
-                        break
-                if iterations >= 2000:
-                    raise RuntimeError(f"MODFLOW 6 didn't converge on day {self.day}")
+                if moving and (rounds >= max_rounds or iterations >= mx // 2):
+                    moving = False  # the boundary as it stands is solved; the rest of the day's iterations leave it
             self.api.finalize_solve(1)
             for sol in range(2, self.api.get_subcomponent_count() + 1):
                 self._solve(sol)
         self.api.finalize_time_step()
         self.day += 1
 
-    def _solve(self, sol: int, max_iterations: int = 2000):
+    def _check_finite(self, where: str):
+        """Stop at the first non-finite head. A linear solver that breaks down (a modified ILU preconditioner, IMS
+        RELAXATION_FACTOR near 1, on a stiff matrix) can return NaN for every head and still report the iteration as
+        converged, and the NaN would otherwise surface later in whatever link reads the heads."""
+        h = self.head()
+        if not np.isfinite(h).all():
+            raise FloatingPointError(
+                f"MODFLOW 6 returned {int((~np.isfinite(h)).sum()):,} non-finite heads on day {self.day} ({where}): "
+                "its linear solver broke down. A modified ILU (IMS RELAXATION_FACTOR near 1, as COMPLEXITY MODERATE "
+                "sets) can do this on a stiff matrix; RELAXATION_FACTOR 0 or COMPLEXITY COMPLEX usually solves it")
+
+    def outer_maximum(self, sol: int) -> int:
+        """Solution ``sol``'s outer_maximum (IMS), the most outer iterations MODFLOW 6 takes in a time step."""
+        try:
+            return int(self.api.get_value(f"SLN_{sol}/MXITER")[0])
+        except Exception:  # a build that doesn't expose it: the most this code asked for before 0.10.1
+            return 2000
+
+    def _solve(self, sol: int):
         """One solution's outer iterations to convergence (as modflowapi's ``do_time_step`` does for each)."""
         self.api.prepare_solve(sol)
-        for _ in range(max_iterations):
+        for _ in range(self.outer_maximum(sol)):
             if self.api.solve(sol):
                 break
         else:
             raise RuntimeError(f"MODFLOW 6 solution {sol} didn't converge on day {self.day}")
         self.api.finalize_solve(sol)
 
+    def flow_reduced(self, package: str) -> bool:
+        """Whether a WEL package reduces its wells' rates as the head nears a cell's bottom (``AUTO_FLOW_REDUCE``,
+        IFLOWRED), so a well may pump less than its rate."""
+        try:
+            return bool(np.asarray(self.api.get_value(self.address("IFLOWRED", self.model, package.upper()))).ravel()[0])
+        except Exception:
+            return False
+
     def simvals(self, package: str) -> np.ndarray:
-        """Each entry's simulated flow for the last day, m3 d-1, positive into the aquifer."""
-        return self.get("SIMVALS", self.model, package.upper())[: self.nbound(package)].astype(float)
+        """Each entry's simulated flow for the last day, m3 d-1, positive into the aquifer; at its own steps, for the
+        last step, m3 over the step (``step_days``)."""
+        q = self.get("SIMVALS", self.model, package.upper())[: self.nbound(package)].astype(float)
+        return q * self.step_days if self.step_days != 1.0 else q
 
     # what an advanced package carries from day to day, by its type, for a restart: a lake's stage; a multi-aquifer
     # well's head and its wellbore's storage head
@@ -472,7 +589,8 @@ class Modflow6:
     def exchange_flow(self, name: str, sign: int) -> np.ndarray:
         """A GWF-GWF exchange's flow for the last day across each of its connections, m3 d-1, positive into the
         coupled model (libmf6's SIMVALS are positive into the exchange's first model)."""
-        return sign * self.api.get_value(f"{name}/SIMVALS").astype(float) * self.factor(Q)
+        q = sign * self.api.get_value(f"{name}/SIMVALS").astype(float) * self.factor(Q)
+        return q * self.step_days if self.step_days != 1.0 else q
 
     @property
     def period(self) -> int:
@@ -514,6 +632,14 @@ class Models:
         if name == "first":
             raise AttributeError(name)
         return getattr(self.first, name)
+
+    def prepare_step(self) -> float:
+        """The simulation's next own step (the first model's), its length on every view, so each reads its flows as
+        the step's volumes."""
+        dt = self.first.prepare_step()
+        for v in self.views[1:]:
+            v.step_days = dt
+        return dt
 
     @property
     def names(self) -> list[str]:
@@ -571,6 +697,10 @@ class Models:
         """A per-entry variable of a package named alike in several models, their entries one after the other."""
         return np.concatenate([v.entry_values(var, package) for v, _ in self._parts(package)])
 
+    def entry_multipliers(self, package: str) -> np.ndarray:
+        """Each entry's multiplier, the models' entries one after the other."""
+        return np.concatenate([v.entry_multipliers(package) for v, _ in self._parts(package)])
+
     def set_entries(self, var: str, package: str, values: np.ndarray):
         """A per-entry variable of a package named alike in several models, split back to each."""
         values = np.asarray(values, float)
@@ -604,8 +734,26 @@ class Models:
         v, i = self._entry_of(package, entry)
         v.set_well(package, i, q)
 
+    def set_wells(self, package: str, entries, q):
+        """Many wells' rates, each model's part of the package in one write (``Modflow6.set_wells``)."""
+        entries, q = np.asarray(entries, dtype=int), np.asarray(q, dtype=float)
+        start = 0
+        for v, _ in self._parts(package):
+            n = v.nbound(package)
+            here = (entries >= start) & (entries < start + n)
+            v.set_wells(package, entries[here] - start, q[here])
+            start += n
+        if len(entries) and (entries.min() < 0 or entries.max() >= start):
+            raise IndexError(f"{package}: entries outside its {start}")
+
+    def entries(self, package: str, nodes) -> np.ndarray:
+        return entries_at(package, self.package_nodes(package), nodes)
+
     def simvals(self, package: str) -> np.ndarray:
         return np.concatenate([v.simvals(package) for v, _ in self._parts(package)])
+
+    def flow_reduced(self, package: str) -> bool:
+        return any(v.flow_reduced(package) for v, _ in self._parts(package))
 
     def head(self) -> np.ndarray:
         return np.concatenate([v.head() for v in self.views])

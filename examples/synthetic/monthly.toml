@@ -1,0 +1,39 @@
+name = "synthetic-monthly"
+description = """basin.toml with MODFLOW 6 at its own steps: a stress period of one step per calendar month, as a
+study's groundwater model often is. SWAT+ runs daily; each day its recharge and the user's pumping are booked and
+held, and at each month's end MODFLOW 6 takes the month's volumes as the month's mean rates and solves the month.
+For the engine's tests only: the places and numbers mean nothing."""
+
+[run]
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
+folder = "../../runs/synthetic-monthly"
+days = 90                 # January to March 2010: three monthly steps
+
+[swatplus]
+project = "{swatplus_refdata}/Osu_1hru"
+
+[modflow6]
+builder = "model:build"
+builder_args = {monthly = true}
+model = "gwf"
+steps = "own"
+
+[recharge]
+package = "rch"
+map = "all:aqu001"
+area_check = false        # as in basin.toml
+
+[[wells]]
+name = "pw1"
+package = "wel"
+cell = [0, 20, 28]
+
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticUser"
+config = "user.toml"
+withdrawal = "well:pw1"
+return = "outfall:creek"
+
+[outputs]
+heads = [{name = "pw1", cell = [0, 20, 28]}]

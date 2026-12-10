@@ -1,0 +1,19 @@
+name = "central-sands-pleasant"
+description = """Pleasant Lake (Fienen, Haserodt and Leaf, 2021, doi:10.5066/P9BVFSGJ), a published MODFLOW 6 model taken
+as given and run at its own steps: a steady first day, then monthly stress periods of five steps growing by 1.2, the
+parent model and its LGR inset coupled together. There's no surface model: the model's own recharge (SWB), streams
+(SFR), lake, irrigation wells and mover stay its own, booked as water from or to outside. Basin Ledger adds the run's
+clock, the ledger and its daily checks. Fetch it first: uv run python examples/central-sands/fetch.py"""
+
+[run]
+folder = "../../runs/central-sands"
+start = 2012-01-01
+days = 92                 # the steady day and January to March 2012: four stress periods
+
+[modflow6]
+workspace = "{cache}/central-sands/pleasant/final_model_files"
+models = ["plsnt_lgr_parent", "plsnt_lgr_inset"]
+steps = "own"
+# the model as published closes its heads to 1 cm (IMS OUTER_DVCLOSE 0.01), so its budget closes to its solver's
+# settings: the inset's first day leaves 0.137 m3 of about 9,000 m3 (1.5e-5), as MODFLOW 6's own listing shows
+closure_rtol = 1e-4

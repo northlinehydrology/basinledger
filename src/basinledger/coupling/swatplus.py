@@ -23,54 +23,191 @@ DEPTH = "channel_water__depth"                                   # m, swatplus-b
 GW_EXCHANGE = "channel_water__groundwater_volume_exchange_rate"  # m3 s-1, positive into the channel, 0.2.0
 
 
+def _swatplus_bmi_version() -> tuple[int, int]:
+    from importlib.metadata import version
+    major, minor = (int(x) for x in version("swatplus-bmi").split(".")[:2])
+    return major, minor
+
+
 def has_groundwater_exchange() -> bool:
     """Whether the installed swatplus-bmi sets a channel's groundwater exchange directly (0.2.0 and later). Earlier
     versions route the exchange through a point source and a water allocation place of use per channel."""
-    from importlib.metadata import version
-    major, minor = (int(x) for x in version("swatplus-bmi").split(".")[:2])
-    return (major, minor) >= (0, 2)
+    return _swatplus_bmi_version() >= (0, 2)
+
+
+def places_of_use_fixed() -> bool:
+    """Whether the installed swatplus-bmi patches SWAT+'s place of use (0.14.0 and later). SWAT+ 62.0.1's
+    wallo_withdraw.f90 sizes a withdrawal from ``pou(ipou)%pod(ipod)%duty``, with ``ipou`` the place's position in
+    its point of diversion's list and ``ipod`` the point of diversion's number. So a place of use on any channel but
+    the first takes nothing, or a stray value past the end of an array, and places sharing a channel take each other's
+    demands. Found on the Rappahannock study's intakes (Nov 24, 2026)."""
+    return _swatplus_bmi_version() >= (0, 14)
+
+
+ROUTING_FIXES = ("none", "muskingum_daily")  # swatplus-bmi 0.18.0's routing_fix, given to SWAT+ at its start
+
+
+def has_routing_fix() -> bool:
+    """Whether the installed swatplus-bmi takes ``routing_fix`` in its start file (0.18.0 and later):
+    ``"muskingum_daily"`` fixes SWAT+ 62.0.1's daily Muskingum routing (``rte_cha`` 1), which resets the stability
+    substeps so every reach delays about 0.6 day whatever its K. It touches daily Muskingum only."""
+    return _swatplus_bmi_version() >= (0, 18)
+
+
+CHANNEL_SURFACES = ("swat", "land")  # swatplus-bmi's channel_surface (its patch 0006), given to SWAT+ at its start
+
+
+def has_channel_surface() -> bool:
+    """Whether the installed swatplus-bmi takes ``channel_surface`` in its start file: ``"land"`` puts no rain or
+    evaporation on a channel, whose footprint SWAT+ 62.0.1 also counts as its HRUs' land (swatplus-bmi's patch 0006).
+    Released in 0.23.0, Basin Ledger's floor; a checkout of its branch from before the release still says 0.22.0,
+    so the start file's reader is asked too."""
+    if _swatplus_bmi_version() >= (0, 23):
+        return True
+    try:
+        import inspect
+
+        from swatplus_bmi import SwatPlusBmi
+        return '"channel_surface"' in inspect.getsource(SwatPlusBmi.initialize)
+    except (ImportError, OSError, TypeError):
+        return False
+
+
+def has_warm_start() -> bool:
+    """Whether the installed swatplus-bmi's ``load_state`` takes ``parameters="own"``: a warm start that keeps a saved
+    state's storages and this run's parameters (swatplus-bmi PR 22, after 0.18.0). Read from the signature, not the
+    version, so an unreleased build that has it is found."""
+    import inspect
+    from swatplus_bmi import SwatPlusBmi
+    return "parameters" in inspect.signature(SwatPlusBmi.load_state).parameters
+
+
+def write_start_file(path: Path, project: Path, **options: str) -> Path:
+    """swatplus-bmi's start file (0.17.0 and later), a TOML file given to ``initialize`` in place of the project
+    folder: the project, then each option given, in order (``held_lateral``, ``routing_fix``,
+    ``channel_surface``). Paths written
+    POSIX-style, so Windows' backslashes aren't read as TOML escapes."""
+    path = Path(path)
+    path.write_text(f'project = "{Path(project).resolve().as_posix()}"\n'
+                    + "".join(f'{k} = "{v}"\n' for k, v in options.items()))
+    return path
+
+
+RESERVOIR = "res:"  # a place of use's source written "res:<reservoir>" draws from that reservoir, else a channel
+
+
+def place_source(source: str) -> tuple[str, str]:
+    """A place of use's source as SWAT+'s point of diversion type and the object's name: ("cha", "cha01") or
+    ("res", "res01") for "res:res01"."""
+    return ("res", source[len(RESERVOIR):]) if source.startswith(RESERVOIR) else ("cha", source)
+
+
+def ponded_hrus(project: Path) -> set[str]:
+    """The HRUs ``hru-data.hru`` gives a surface storage (``surf_stor`` not null): wetlands and paddies, whose
+    irrigation SWAT+ puts into the ponded water (swatplus-bmi 0.15.0 refuses irrigation set on them)."""
+    f = Path(project) / "hru-data.hru"
+    lines = [x.split() for x in f.read_text().splitlines()[1:] if x.strip()] if f.exists() else []
+    if not lines or "surf_stor" not in lines[0]:
+        return set()
+    i, n = lines[0].index("surf_stor"), lines[0].index("name")
+    return {r[n] for r in lines[1:] if len(r) > i and r[i].lower() != "null"}
+
+
+def septic_land_uses(project: Path) -> list[str]:
+    """The land uses in ``landuse.lum`` with a septic system (its ``sep`` column not null)."""
+    f = Path(project) / "landuse.lum"
+    if not f.exists():
+        return []
+    lines = [x.split() for x in f.read_text().splitlines()[1:] if x.strip()]
+    if not lines or "sep" not in lines[0]:
+        return []
+    i = lines[0].index("sep")
+    return [r[0] for r in lines[1:] if len(r) > i and r[i].lower() != "null"]
+
+
+def places_of_use_problems(uses: list[tuple[str, str]]) -> list[str]:
+    """What an older SWAT+ would get wrong in places of use [(name, source), ...]: with swatplus-bmi before 0.14.0,
+    only places of use on one channel or reservoir take their own demands (``places_of_use_fixed``)."""
+    sources = list(dict.fromkeys(src for _, src in uses))
+    if len(sources) <= 1 or places_of_use_fixed():
+        return []
+    major, minor = _swatplus_bmi_version()
+    names = [place_source(x)[1] for x in sources]
+    named = ", ".join(names[:5]) + (", ..." if len(names) > 5 else "")
+    return [(f"places of use on {len(sources)} channels or reservoirs ({named}) need swatplus-bmi 0.14.0 or later "
+             f"(installed: {major}.{minor}): SWAT+ 62.0.1 gives a place of use on any point of diversion but the "
+             "first another's demand or none (wallo_withdraw.f90), which 0.14.0 patches")]
 
 
 def add_places_of_use(project: Path, uses: list[tuple[str, str]], rate_max: float = 100.0):
-    """Water allocation places of use, each taking from one channel: [(name, channel), ...]."""
+    """Water allocation places of use, each taking from one channel or reservoir: [(name, source), ...], the source a
+    channel's name or "res:<reservoir>" (``place_source``).
+
+    Several places of use on one channel or reservoir share its point of diversion, which lists them in the order
+    given here, and SWAT+ serves them in that order: the first takes its demand, the next what it asks of what is
+    left, and so on, so the first listed is the senior (wallo_control.f90). Each gets its own demand only with
+    swatplus-bmi 0.14.0 or later (``places_of_use_fixed``). A channel's places of use take from its outflow after
+    routing (sd_channel_control3.f90); a reservoir's from its storage after the day's inflow and before its release
+    (res_control.f90), nothing left below the reservoir's minimum (``const_min``, 0 here)."""
     project = Path(project)
     cio = (project / "file.cio").read_text().splitlines()
     cio = ["water_rights      place_of_use.wro  point_of_diver.wro  null" if l.startswith("water_rights") else l
            for l in cio]
     (project / "file.cio").write_text("\n".join(cio) + "\n")
-    chans = _channels(project)
+    objects = {"cha": _channels(project), "res": _reservoirs(project)}
+    for name, src in uses:
+        typ, obj = place_source(src)
+        if obj not in objects[typ]:
+            raise ValueError(f"place of use {name}: no {'channel' if typ == 'cha' else 'reservoir'} {obj!r} in the "
+                             f"SWAT+ project ({'chandeg.con' if typ == 'cha' else 'reservoir.con'})")
     pou = [f"place_of_use.wro: {len(uses)} places of use (Basin Ledger)", str(len(uses)),
            "num name typ typ_num pods pors dtbl_mx rate_max dtbl_pod_fr dtbl_por_fr"]
-    # SWAT+ keeps one point of diversion per channel (sd_ch%wallo_pod), so the places of use on a channel share it
-    order = list(dict.fromkeys(ch for _, ch in uses))
-    for i, (name, ch) in enumerate(uses, 1):
+    # SWAT+ keeps one point of diversion per channel or reservoir (sd_ch%wallo_pod, res_ob%wallo_pod), so the places
+    # of use on one share it
+    order = list(dict.fromkeys(src for _, src in uses))
+
+    def where(src):
+        typ, obj = place_source(src)
+        return obj, typ, objects[typ].index(obj) + 1
+
+    for i, (name, src) in enumerate(uses, 1):
+        obj, typ, num = where(src)
         pou.append(f"{i} {name} out {i} 1 0 null {rate_max} null null")
-        pou.append(f"1 {order.index(ch) + 1} {ch} cha {chans.index(ch) + 1} null 0 null 0.0 null 1000000. 1.0 n")
-    pod = [f"point_of_diver.wro: one per channel (Basin Ledger)", str(len(order)),
+        pou.append(f"1 {order.index(src) + 1} {obj} {typ} {num} null 0 null 0.0 null 1000000. 1.0 n")
+    pod = ["point_of_diver.wro: one per channel or reservoir (Basin Ledger)", str(len(order)),
            "num name typ typ_num pous pou_num pou_name pod_num typ typ_num right"]
-    for k, ch in enumerate(order, 1):
-        mine = [(i, name) for i, (name, c) in enumerate(uses, 1) if c == ch]
-        pod.append(f"{k} {ch} cha {chans.index(ch) + 1} {len(mine)} "
+    for k, src in enumerate(order, 1):
+        obj, typ, num = where(src)
+        mine = [(i, name) for i, (name, s) in enumerate(uses, 1) if s == src]
+        pod.append(f"{k} {obj} {typ} {num} {len(mine)} "
                    + " ".join(f"{i} {name} 1 out {i} senior" for i, name in mine))
     (project / "place_of_use.wro").write_text("\n".join(pou) + "\n")
     (project / "point_of_diver.wro").write_text("\n".join(pod) + "\n")
 
 
 def add_point_sources(project: Path, sources: list[tuple[str, str]]):
-    """Daily point sources (recall objects) into channels, zero flow in the files: [(name, channel), ...]."""
+    """Daily point sources (recall objects), zero flow in the files: [(name, destination), ...], the destination a
+    channel or "res:<reservoir>" (``place_source``): SWAT+ routes the recall object's water to it, and a reservoir
+    takes it with its other inflow (command.f90)."""
     project = Path(project)
     start, end = _period(project)
+    objects = {"cha": _channels(project), "res": _reservoirs(project)}
+    for name, dest in sources:
+        typ, obj = place_source(dest)
+        if obj not in objects[typ]:
+            raise ValueError(f"point source {name}: no {'channel' if typ == 'cha' else 'reservoir'} {obj!r} in the "
+                             f"SWAT+ project ({'chandeg.con' if typ == 'cha' else 'reservoir.con'})")
     if not (project / "recall.con").exists():
-        _no_recalls_yet(project, sources[0][1])
+        _no_recalls_yet(project, next((d for _, d in sources if place_source(d)[0] == "cha"), objects["cha"][0]))
     con = (project / "recall.con").read_text().splitlines()
     hdr = con[:2]
     template = con[2].split()
     rows = []
-    for i, (name, ch) in enumerate(sources, 1):
+    for i, (name, dest) in enumerate(sources, 1):
         f = list(template)
-        c = _channels(project).index(ch) + 1
+        typ, obj = place_source(dest)
         f[0], f[1], f[2], f[7] = str(i), name, str(i), str(i)
-        f[13], f[14] = "sdc", str(c)
+        f[13], f[14] = ("sdc" if typ == "cha" else "res"), str(objects[typ].index(obj) + 1)
         rows.append("  ".join(f))
     (project / "recall.con").write_text("\n".join(hdr + rows) + "\n")
     cnt = (project / "object.cnt").read_text().splitlines()
@@ -81,14 +218,16 @@ def add_point_sources(project: Path, sources: list[tuple[str, str]]):
     cnt[2] = "  ".join(f)
     (project / "object.cnt").write_text("\n".join(cnt) + "\n")
     rec = ["recall.rec: daily point sources (Basin Ledger)", "NUM     NAME    TYPE     FNAME"]
-    for i, (name, ch) in enumerate(sources, 1):
+    for i, (name, dest) in enumerate(sources, 1):
+        typ, ch = place_source(dest)
+        typ = "sdc" if typ == "cha" else "res"
         rec.append(f"   {i}    {name}      1    {name}.rec")
         lines = [f"{name}.rec: daily point source, zero in the file; set daily through BMI", "14",
                  "jday mo day_mo yr ob_typ ob_name flo sed orgn sedp no3 solp chla nh3 no2 "
                  "cbod dox san sil cla sag lag grv temp"]
         d = start
         while d <= end:
-            lines.append(f"{d.timetuple().tm_yday} {d.month} {d.day} {d.year} sdc {ch} 0 " + " ".join(["0"] * 17))
+            lines.append(f"{d.timetuple().tm_yday} {d.month} {d.day} {d.year} {typ} {ch} 0 " + " ".join(["0"] * 17))
             d += dt.timedelta(days=1)
         (project / f"{name}.rec").write_text("\n".join(lines) + "\n")
     (project / "recall.rec").write_text("\n".join(rec) + "\n")
@@ -125,11 +264,19 @@ def aquifer_pass_through(project: Path):
     """SWAT+'s aquifers keep the recharge they get and return none of it (no return flow, revap or deep recharge),
     for two-way coupling, where MODFLOW 6 handles groundwater. SWAT+ 62.0.1 (aqu_1d_control.f90) returns flow when
     the depth to water is at or above flo_min (m) and allows revap above revap_min (m), so both are set to a depth the
-    water table can't reach (-1e6 m); rchg_dp is zero."""
+    water table can't reach (-1e6 m); rchg_dp is zero.
+
+    Their soluble P too: SWAT+ 62.0.1 sends an aquifer's channels soluble P of the day's recharge volume times the
+    aquifer's concentration (``aqu_d%minp = hin%flo * aqu_dat%minp / 1000``, ``hd(1)%solp``), whether or not any
+    water flows out, so with return flow off a project with ``sol_p`` above zero (aquifer.aqu, ``aqu_dat%minp``) put
+    phosphorus in its channels with no water, and in two-way mode MODFLOW 6's base flow is where groundwater P comes
+    from. ``sol_p`` is set to zero. Its nitrate leaves only with return flow and seepage (``conc_no3 * flo``), so with
+    both off its recharge nitrate stays in the aquifer's store, as its water does."""
     path = Path(project) / "aquifer.aqu"
     lines = path.read_text().splitlines()
     cols = lines[1].split()
     i_flo, i_rev, i_dp = cols.index("flo_min"), cols.index("revap_min"), cols.index("rchg_dp")
+    i_p = AQUIFER_SOLP_COLUMN if len(cols) > AQUIFER_SOLP_COLUMN else None
     out = lines[:2]
     for l in lines[2:]:
         f = l.split()
@@ -137,12 +284,18 @@ def aquifer_pass_through(project: Path):
             continue
         f[i_flo] = f[i_rev] = "-1000000.0"
         f[i_dp] = "0.0"
+        if i_p is not None:
+            f[i_p] = "0.0"
         out.append("  ".join(f))
     path.write_text("\n".join(out) + "\n")
 
 
+# aquifer.aqu's soluble P column, by position as SWAT+ 62.0.1 reads it (aqu_read.f90 into aquifer_database: id,
+# name, init, flo, dep_bot, dep_wt, no3, minp...), whatever the header calls it (the editor writes sol_p)
+AQUIFER_SOLP_COLUMN = 7
+
 # calibration.cal parameters that would undo aquifer_pass_through once SWAT+ applies them
-PASS_THROUGH_UNDONE = ("flo_min", "revap_min", "rchg_dp", "chk")
+PASS_THROUGH_UNDONE = ("flo_min", "revap_min", "rchg_dp", "chk", "minp_init")
 
 
 def coupling_problems(project: Path, two_way: bool) -> list[str]:
@@ -168,6 +321,11 @@ def coupling_problems(project: Path, two_way: bool) -> list[str]:
         if f and (float(f[cols.index("flo_min")]) > -1e5 or float(f[cols.index("revap_min")]) > -1e5
                   or float(f[cols.index("rchg_dp")]) != 0.0):
             out.append(f"aquifer.aqu: {f[1]} doesn't pass recharge through (flo_min, revap_min, rchg_dp)")
+            break
+        if f and len(f) > AQUIFER_SOLP_COLUMN and float(f[AQUIFER_SOLP_COLUMN]) != 0.0:
+            out.append(f"aquifer.aqu: {f[1]} has soluble P ({cols[AQUIFER_SOLP_COLUMN]} "
+                       f"{f[AQUIFER_SOLP_COLUMN]}), which SWAT+ sends its channels with the recharge's volume and no "
+                       "water; in two-way mode groundwater P is MODFLOW 6's, so set it to 0")
             break
     cio = (project / "file.cio").read_text().split()
     if "calibration.cal" in cio and (project / "calibration.cal").exists():
@@ -217,6 +375,19 @@ def start_warnings(project: Path) -> list[str]:
             "start the soils wetter"]
 
 
+def records_every_year(project: Path):
+    """SWAT+ makes its daily output records from the first year: ``nyskip`` (print.prt's years not summarized) set to
+    0. swatplus-bmi's reads of those records (``hru_pw:percn``, ``hru_ls:lchlabp``, ``aquifer:minp``) are NaN in the
+    years SWAT+ skips (command.f90 summarizes only after nyskip), and the transport's links read them every day. Only
+    what SWAT+ prints and sums changes (its average-annual files cover the skipped years too), not what it simulates."""
+    path = Path(project) / "print.prt"
+    lines = path.read_text().splitlines()
+    f = lines[2].split()
+    if f and f[0] != "0":
+        lines[2] = "  ".join(["0"] + f[1:])
+        path.write_text("\n".join(lines) + "\n")
+
+
 def no_transmission_loss(project: Path):
     """No channel transmission loss (``k`` = 0 in hyd-sed-lte.cha), for two-way coupling. SWAT+ 62.0.1
     (ch_rtmusk.f90) takes the loss out of the channel, records it as ``seep`` and sends it nowhere, so in two-way mode
@@ -249,6 +420,14 @@ def hru_areas(project: Path) -> dict[str, float]:
     cols = lines[1].split()
     i, a = cols.index("name"), cols.index("area")
     return {f[i]: float(f[a]) * 1e4 for f in (l.split() for l in lines[2:]) if f}
+
+
+def hru_elevations(project: Path) -> dict[str, float]:
+    """Each HRU's land surface elevation in m, from hru.con's ``elev``."""
+    lines = (Path(project) / "hru.con").read_text().splitlines()
+    cols = lines[1].split()
+    i, e = cols.index("name"), cols.index("elev")
+    return {f[i]: float(f[e]) for f in (l.split() for l in lines[2:]) if f}
 
 
 def aquifer_withdrawals(project: Path) -> list[str]:
@@ -329,6 +508,16 @@ def _channels(project: Path) -> list[str]:
     return [l.split()[1] for l in lines[2:] if l.split()]
 
 
+def _reservoirs(project: Path) -> list[str]:
+    """The reservoirs in reservoir.con's order, as SWAT+ numbers them (none without one)."""
+    path = Path(project) / "reservoir.con"
+    if not path.exists():
+        return []
+    lines = path.read_text().splitlines()
+    i = lines[1].split().index("name")
+    return [f[i] for f in (ln.split() for ln in lines[2:]) if len(f) > i]
+
+
 def _period(project: Path) -> tuple[dt.date, dt.date]:
     f = (Path(project) / "time.sim").read_text().splitlines()[2].split()
     d0, y0, d1, y1 = (int(x) for x in f[:4])
@@ -358,3 +547,228 @@ class Swat:
 
     def set(self, var, values: np.ndarray):
         self.bmi.set_value(var, np.asarray(values, np.float32))
+
+
+# ---------- a nested site's land, handed from SWAT+ to SWMM (coupling/swmm.py, footprint) ----------
+def _table(path: Path) -> tuple[list[str], list[str], int]:
+    """A SWAT+ table's lines, its header's words, and the header's line number."""
+    lines = path.read_text().splitlines()
+    for k, ln in enumerate(lines[:3]):
+        w = ln.split()
+        if w and w[0] == "id":
+            return lines, w, k
+    raise ValueError(f"{path.name}: no header line")
+
+
+def _set_word(line: str, k: int, value: str) -> str:
+    """The line with its k-th word replaced, the columns around it kept where the value fits."""
+    import re
+    a, b = [m.span() for m in re.finditer(r"\S+", line)][k]
+    return line[:a] + value.rjust(b - a) + line[b:]
+
+
+def _elements(project: Path) -> dict[int, str]:
+    """rout_unit.def: each element id -> its routing unit's name (a negative id closes a range)."""
+    lines = (Path(project) / "rout_unit.def").read_text().splitlines()
+    out: dict[int, str] = {}
+    for ln in lines[2:]:
+        w = ln.split()
+        if len(w) < 4:
+            continue
+        name, ids, prev = w[1], [int(x) for x in w[3:]], None
+        for x in ids:
+            if x < 0 and prev is not None:
+                for e in range(prev + 1, -x + 1):
+                    out[e] = name
+            else:
+                out[x] = name
+            prev = abs(x)
+    return out
+
+
+def replace_land(project: Path, land: dict[str, float]) -> tuple[dict[str, float], dict[str, float], list[str]]:
+    """Hand ``land`` (HRU name -> m2 under a nested site) from SWAT+ to the site, in a run's copy of the project.
+
+    Each HRU keeps its area, its parameters and its day: SWAT+ computes it per area as before. What changes is how
+    much of it its routing unit takes. A routing unit adds up an HRU's output times ``frac * unit area / HRU area``
+    (``ru_control.f90``; with frac 1 or more, the HRU's whole output), so each of the HRU's elements gets the frac
+    that makes that factor the kept share of before, ``1 - land / HRU area``. Each aquifer the routing unit recharges
+    loses the land routed to it (its area times the unit's recharge fraction to it), so the aquifer's recharge falls
+    by the site's percolation and is spread over the ground still feeding it (per area as before where the unit is
+    one HRU; the rest of the unit's average where it has several).
+
+    Refused: an HRU SWAT+ doesn't have, land over the HRU's area, an HRU connected other than through a routing unit
+    (its own outflows in hru.con), and an aquifer left with no area. Returns (HRU -> kept share, aquifer -> m2 taken,
+    notes)."""
+    project = Path(project)
+    lines, head, k = _table(project / "hru.con")
+    rows = [ln.split() for ln in lines[k + 1:] if ln.split()]
+    hrus = {r[head.index("name")]: (int(r[head.index("id")]), float(r[head.index("area")]) * 1e4,
+                                    int(r[head.index("out_tot")])) for r in rows}
+    unknown = sorted(set(land) - set(hrus))
+    if unknown:
+        raise ValueError(f"footprint: SWAT+ has no HRU {', '.join(unknown)}")
+    kept = {}
+    for h, a in land.items():
+        hid, area, out_tot = hrus[h]
+        if a > area * (1 + 1e-9):
+            raise ValueError(f"footprint: {h} is {area:,.1f} m2; the site's land on it is {a:,.1f} m2")
+        if out_tot:
+            raise ValueError(f"footprint: {h} has outflows of its own in hru.con; only HRUs routed through a routing "
+                             "unit are handed to a site")
+        kept[h] = max(1.0 - a / area, 0.0)
+    by_id = {hrus[h][0]: h for h in land}
+
+    ru_lines, ru_head, rk = _table(project / "rout_unit.con")
+    ru = {}
+    for i in range(rk + 1, len(ru_lines)):
+        w = ru_lines[i].split()
+        if not w:
+            continue
+        n = int(w[ru_head.index("out_tot")])
+        base = ru_head.index("obj_typ")
+        outs = [(w[base + 4 * j], int(w[base + 4 * j + 1]), w[base + 4 * j + 2], float(w[base + 4 * j + 3]))
+                for j in range(n)]
+        ru[w[ru_head.index("name")]] = (float(w[ru_head.index("area")]) * 1e4, outs)
+    owner = _elements(project)
+
+    el_lines, el_head, ek = _table(project / "rout_unit.ele")
+    taken_aqu: dict[int, float] = {}
+    seen = set()
+    for i in range(ek + 1, len(el_lines)):
+        w = el_lines[i].split()
+        if not w or w[el_head.index("obj_typ")] != "hru" or int(w[el_head.index("obj_id")]) not in by_id:
+            continue
+        h = by_id[int(w[el_head.index("obj_id")])]
+        unit = owner.get(int(w[el_head.index("id")]))
+        if unit is None:
+            raise ValueError(f"footprint: {h}'s element {w[0]} isn't in any routing unit (rout_unit.def)")
+        ru_area, outs = ru[unit]
+        area = hrus[h][1]
+        frac = float(w[el_head.index("frac")])
+        ef = frac if frac >= 0.99999 else frac * ru_area / area      # ru_control.f90's expansion factor
+        ef_new = ef * kept[h]
+        frac_new = ef_new if ef_new >= 0.99999 else ef_new * area / ru_area
+        el_lines[i] = _set_word(el_lines[i], el_head.index("frac"), f"{frac_new:.9g}")
+        for typ, oid, hyd, f in outs:                                # the land's recharge, to each aquifer
+            if typ == "aqu" and hyd == "rhg":
+                taken_aqu[oid] = taken_aqu.get(oid, 0.0) + land[h] * ef / max(1.0, ef) * f
+        seen.add(h)
+    missing = sorted(set(land) - seen)
+    if missing:
+        raise ValueError(f"footprint: {', '.join(missing)} in no routing unit (rout_unit.ele)")
+    (project / "rout_unit.ele").write_text("\n".join(el_lines) + "\n")
+
+    aq_lines, aq_head, ak = _table(project / "aquifer.con")
+    taken = {}
+    for i in range(ak + 1, len(aq_lines)):
+        w = aq_lines[i].split()
+        if not w or int(w[aq_head.index("id")]) not in taken_aqu:
+            continue
+        name, area = w[aq_head.index("name")], float(w[aq_head.index("area")]) * 1e4
+        new = area - taken_aqu[int(w[0])]
+        if new <= 0:
+            raise ValueError(f"footprint: aquifer {name} ({area:,.1f} m2) would be left with {new:,.1f} m2")
+        aq_lines[i] = _set_word(aq_lines[i], aq_head.index("area"), f"{new / 1e4:.9g}")
+        taken[name] = taken_aqu[int(w[0])]
+    (project / "aquifer.con").write_text("\n".join(aq_lines) + "\n")
+    notes = [f"site land taken from SWAT+ in the run's copy: {sum(land.values()):,.0f} m2 of {len(land)} HRUs "
+             f"(their routing shares lowered), {sum(taken.values()):,.0f} m2 of {len(taken)} aquifers"]
+    return kept, taken, notes
+
+
+# ---------- a site's land handed over on a date by the study's own scenario table (docs/design.md, A dated handover) --
+LAND_AREA = "land_surface__area"   # each HRU's area as SWAT+ holds it now, m2 (swatplus-bmi 0.22.0)
+
+
+def area_updates(project: Path) -> list[tuple[str, str]]:
+    """The ``hru_fr_update`` actions of the project's scenario decision tables (file.cio's ``decision_table`` line,
+    its third file, ``scen_lu.dtl`` by default): each as (its ``ls_unit.ele`` file, its ``rout_unit.ele`` file), the
+    action's OPTION and FILE_POINTER (``hru_fr_change.f90``)."""
+    project = Path(project)
+    name = None
+    for ln in (project / "file.cio").read_text().splitlines():
+        w = ln.split()
+        if w and w[0] == "decision_table" and len(w) > 3:
+            name = w[3]
+    if name is None or name == "null" or not (project / name).is_file():
+        return []
+    out = []
+    for ln in (project / name).read_text().splitlines():
+        w = ln.split()
+        if w and w[0] == "hru_fr_update" and len(w) >= 8:
+            out.append((w[4], w[7]))
+    return out
+
+
+def _hru_rows(path: Path, frac_col: str, id_col: str) -> dict[int, list[str]]:
+    """An element file's rows for HRUs: the HRU's id -> each of its elements' value in ``frac_col``, as written."""
+    lines = Path(path).read_text().splitlines()
+    head = lines[1].split()
+    t, n, f = head.index("obj_typ"), head.index(id_col), head.index(frac_col)
+    out: dict[int, list[str]] = {}
+    for ln in lines[2:]:
+        w = ln.split()
+        if len(w) > max(t, n, f) and w[t] == "hru":
+            out.setdefault(int(w[n]), []).append(w[f])
+    return out
+
+
+def handover_problems(project: Path, land: dict[str, float]) -> list[str]:
+    """What stops the study's own scenario tables from handing ``land`` (HRU -> m2 under dated sites) over cleanly: an
+    HRU no ``hru_fr_update`` lowers, and a routing unit element of the HRU that would still route the land after it.
+    An element taking the HRU's whole output (frac 1 or more, ``ru_control.f90``) follows the HRU's area; one taking a
+    share (frac below 1, a factor ``frac x unit area / HRU area`` that doesn't fall with the area) must fall with the
+    HRU's basin fraction, or SWAT+ routes the land's water after SWMM has it."""
+    project = Path(project)
+    lines, head, k = _table(project / "hru.con")
+    ids = {r[head.index("name")]: int(r[head.index("id")]) for r in (ln.split() for ln in lines[k + 1:]) if r}
+    updates = area_updates(project)
+    if not updates:
+        return [f"sites handed over on a date need the study's SWAT+ to take their land out of HRUs "
+                f"{', '.join(sorted(land))} on that day: a scenario decision table (file.cio's decision_table, "
+                "scen_lu.dtl) with hru_fr_update, listed in scen_dtl.upd; the project has none"]
+    files = {w[0]: w[1:] for w in (ln.split() for ln in (project / "file.cio").read_text().splitlines()) if w}
+    lsu = files.get("regions", ["ls_unit.ele"])[0]
+    rue = (files.get("routing_unit", ["", "rout_unit.ele"]) + ["rout_unit.ele"])[1]
+    bsn0 = _hru_rows(project / lsu, "bsn_frac", "obj_typ_no")
+    ru0 = _hru_rows(project / rue, "frac", "obj_id")
+    out, lowered = [], set()
+    for ls, ru in updates:
+        for f in (ls, ru):
+            if not (project / f).is_file():
+                out.append(f"hru_fr_update reads {f}, which the project doesn't have")
+        if out:
+            continue
+        bsn1 = _hru_rows(project / ls, "bsn_frac", "obj_typ_no")
+        ru1 = _hru_rows(project / ru, "frac", "obj_id")
+        for h in sorted(land):
+            i = ids.get(h)
+            if i is None or i not in bsn0 or i not in bsn1:
+                continue
+            b0, b1 = float(bsn0[i][0]), float(bsn1[i][0])
+            if b0 <= 0 or b1 >= b0:
+                continue
+            lowered.add(h)
+            r = b1 / b0
+            if len(ru0.get(i, [])) != len(ru1.get(i, [])):
+                out.append(f"{ru}: {h} has {len(ru1.get(i, []))} routing unit elements; rout_unit.ele has "
+                           f"{len(ru0.get(i, []))}")
+                continue
+            for e, (f0, f1) in enumerate(zip(ru0.get(i, []), ru1.get(i, []))):
+                v0, v1 = float(f0), float(f1)
+                if v0 >= 0.99999:
+                    if v1 < 0.99999:
+                        out.append(f"{ru}: {h}'s element {e + 1} takes its whole output in rout_unit.ele (frac {f0}) "
+                                   f"and {f1} after the handover; keep it whole, so it follows the HRU's area")
+                    continue
+                want = v0 * r
+                tol = _half_ulp(f1) + r * _half_ulp(f0) + 1e-7 * want
+                if abs(v1 - want) > tol:
+                    out.append(f"{ru}: {h}'s element {e + 1} takes a share of its output (frac {f0}), which doesn't "
+                               f"fall with its area: with its basin fraction {b0:g} -> {b1:g} it must be {want:.9g}, "
+                               f"not {f1}, or SWAT+ routes the land's water after SWMM has it")
+    for h in sorted(set(land) - lowered):
+        out.append(f"no hru_fr_update in the project's scenario tables lowers {h}'s area (its basin fraction in "
+                   "ls_unit.ele): the study's SWAT+ must take the site's land out on the handover day")
+    return out

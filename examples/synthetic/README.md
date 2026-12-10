@@ -31,6 +31,9 @@ Two more configs use the same SWAT+ project:
     point source where the river gains and as a water allocation demand where it loses.
   - A small user pumps a well near the river (`small_user.toml`).
 - **`transport.toml`:** `two_way.toml` with chloride through the aquifer (MODFLOW 6 transport, `coupling/transport.py`).
+- **`nitrate.toml`:** `two_way.toml` with nitrate (decaying) and soluble phosphorus (sorbing) through every link
+  between SWAT+ and MODFLOW 6: HRU recharge, the river's gains and losses, drains and the soil link
+  (`coupling/surface_mass.py`).
   - Porosity 0.25, longitudinal dispersivity 5 m, a start of 0.01 kg/m³, all [A].
   - Recharge carries 0.03 kg/m³ and the river's losses 0.02 kg/m³ [A], so the aquifer's chloride rises.
   - The user (`intake_user.toml`) takes in the aquifer's chloride at its well, a day late, and returns all of it.
@@ -55,6 +58,24 @@ Two more configs use the same SWAT+ project:
   - Basin Ledger takes over the recharge (`rch_swb`), the creek's entries cha01 reaches and one city well; the rest
     stays the model's (`basinledger check` lists it). Its maps (`maps/existing_*.csv`) are written by `gridmaps.py`
     from an aquifer polygon and the creek's line (`existing.write_maps`).
+
+- **`site.toml`** and **`campuses.toml`:** nested SWMM sites (`coupling/swmm.py`). `site.toml` puts a small campus
+  (`site/campus.inp`, three subcatchments and a pond) on 3.25 of Osu_1hru's 10 ha, its outfall into cha01 as a point
+  source, its infiltration and seepage onto the aquifer's cells under it. `campuses.toml` adds a second campus
+  (`site/campus_east.inp`, the same land with nitrate and phosphorus), each in a worker process of its own, each on its
+  own point source and cells. `site_alone.toml`, `site_groundwater.toml`, `site_user.toml` and `site_reuse.toml` run a
+  campus without SWAT+.
+- **`grid_alone.toml`** and **`grid.toml`:** the grid slot (`[grid]`, `basinledger[grid]`; docs/power-and-grid.md).
+  PyPSA's own `ac_dc_meshed` example network, its capacities fixed and its 10 hours tiled to 60 days from the run's
+  first day (`grid/build_network.py`, written to `grid/meshed.nc`), dispatched a day at a time. The synthetic user is
+  a campus at the London bus; the synthetic plant (`SyntheticPlant`, a stand-in with ThermalPlantBmi's names) is the
+  Frankfurt Gas generator, mostly air-cooled, 60 % available from day 8. `grid_alone.toml` books its water to ledger
+  accounts; `grid.toml` takes it from Osu_1hru's channel and returns its blowdown, warmer, to it.
+- **`campus_handover.toml`:** the east campus's land handed from SWAT+ to SWMM on Feb 1, 2010 (`[[sites]] from`;
+  docs/design.md, A dated handover of a site's land). Its SWAT+ project is Osu_1hru with a scenario table taking the
+  3.25 ha out of the HRU that morning: `uv run python examples/synthetic/handover.py` writes it to
+  `runs/swatplus-projects/`. From then the campus's TSS goes into SWAT+ as sediment, silt and clay, and its nitrate
+  as nitrate (swatplus-bmi 0.22.0).
 
 Run it:
 

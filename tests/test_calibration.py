@@ -312,7 +312,7 @@ def test_parameters_for_a_model_not_run_are_refused():
     cfg.mf6_builder = cfg.mf6_workspace = None
     with pytest.raises(ValueError, match="parameters for modflow6, which this example doesn't run"):
         Basin(cfg, run="no-mf6", days=1, parameters=[par("k", "modflow6", "npf.k:all", 2.0)])
-    with pytest.raises(NotImplementedError, match="set them in the user's config"):
+    with pytest.raises(NotImplementedError, match="set by the driver"):  # (design 0028, B8: as each user starts)
         K.apply_parameters("user", RUNS, [par("c", "user", "cycles", 4.0)])
 
 

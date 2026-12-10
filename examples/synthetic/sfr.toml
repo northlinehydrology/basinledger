@@ -4,6 +4,7 @@ in at the top reach each day, SFR computes the stages and the leakage, and the c
 SWAT+'s channel the next day. For the engine's tests only."""
 
 [run]
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
 folder = "../../runs/synthetic-sfr"
 
 [swatplus]

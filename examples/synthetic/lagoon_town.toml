@@ -1,0 +1,57 @@
+name = "synthetic-lagoon-town"
+description = """The two-way example with a lagoon town: a town on a well whose sewer goes to a wastewater
+stabilization lagoon, which holds it, loses evaporation and seepage to the water table, and discharges to the
+channel through a SWAT+ point source in its permit's months. The lagoon is a stub (basinledger.testing:StubLagoon)
+until waterledger-models' lagoon lands. For the engine's tests only."""
+
+[run]
+folder = "../../runs/synthetic-lagoon-town"
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
+
+[swatplus]
+project = "{swatplus_refdata}/Osu_1hru"
+point_sources = [{name = "lagoon", channel = "cha01"}]
+
+[modflow6]
+builder = "model:build_small"
+
+[recharge]
+map = "all:aqu001"
+area_rtol = 1e-6
+
+[exchange]
+package = "riv"
+map = "all:cha01"
+
+[[wells]]
+name = "pw2"
+cell = [0, 2, 8]
+package = "wel_town"
+add = true
+
+[[ground]]
+name = "lagoon"
+cell = [0, 6, 7]
+
+[[ground]]
+name = "edge"
+cell = [0, 8, 5]
+
+[[utilities]]
+name = "town"
+sources = [{route = "well:pw2", share = 1.0}]
+losses = 0.1
+customers = [{name = "homes", demand = 0.0006, sewered = 0.85, consumed = 0.15},
+             {name = "edge", demand = 0.0001, septic = 0.9, septic_to = "ground:edge", consumed = 0.1}]
+outfall = "user:lagoon"             # the plant's outflow into the lagoon, not the stream
+
+[[users]]
+name = "lagoon"
+component = "basinledger.testing:StubLagoon"
+config = "lagoon.toml"
+return = "swat:point_source:lagoon"   # its discharge, in the permit's months
+ground_return = "ground:lagoon"       # its seepage, to the water table
+                                      # (no withdrawal: the town's plant feeds it; evaporation is its consumption)
+
+[outputs]
+heads = [{name = "lagoon", cell = [0, 6, 7]}]

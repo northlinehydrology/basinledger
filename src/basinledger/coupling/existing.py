@@ -5,6 +5,8 @@ A model someone else built comes with its own boundaries: recharge from its own 
 and fixed heads, its wells, evapotranspiration. Basin Ledger sets only what it couples:
 
 - recharge, in the package ``[recharge] package`` names (every entry, from SWAT+);
+- the unsaturated zone, a UZF package ``[recharge.uzf] package`` names (SWAT+'s percolation as its infiltration on its
+  land cells; coupling/uzf.py);
 - the stream exchange, on the entries of ``[exchange] package`` (and its drains) that the map gives a SWAT+ channel;
 - groundwater up into the soil, in ``[groundwater_to_soil] package``;
 - users' wells, the entries ``[[wells]]`` names.
@@ -15,7 +17,8 @@ it was taken over for and how many of its entries, so a reviewer sees what the c
 what would count water twice:
 
 - another recharge package left as the model's (RCH): the model's own recharge would be added to SWAT+'s;
-- a UZF package: it takes infiltration of its own, which is recharge again (coupling UZF is not built);
+- a UZF package left as the model's: it takes infiltration of its own, which is recharge again (name it in
+  ``[recharge.uzf]`` to give it SWAT+'s percolation instead);
 - an EVT package with groundwater up into the soil: SWAT+'s plants then take groundwater from the soil, and EVT
   would take it a second time.
 
@@ -114,16 +117,39 @@ def recharge_cover(share: np.ndarray, nodes: np.ndarray, mult: np.ndarray,
 
 
 def problems(rows: list[PackageRole], groundwater_to_soil: bool,
-             cover: dict[str, tuple[int, int, int]] | None = None) -> tuple[list[str], list[str]]:
+             cover: dict[str, tuple[int, int, int]] | None = None, surface: bool = True,
+             linked: bool = True) -> tuple[list[str], list[str]]:
     """What the model's own packages would count twice (problems), and what a reviewer should know (notes).
     ``cover``: for each recharge package left as the model's, ``recharge_cover``'s (entries, cells over, cells
     shared, area recharged twice). On ground SWAT+'s recharge doesn't cover (a catchment outside SWAT+'s project) the
     package's recharge is the model's, booked as water from outside, and on a cell SWAT+ covers in part it may stand
     for the rest (its auxiliary multiplier the rest's share); where SWAT+'s share and its own add up to more than the
     cell, that ground is recharged twice, which is refused. Without ``cover`` (no recharge link) a recharge package
-    left as the model's is refused, as SWAT+'s recharge can't be told apart."""
+    left as the model's is refused, as SWAT+'s recharge can't be told apart.
+
+    A run without a surface model (``surface=False``, docs/components-and-links.md): its recharge link, if any, is the
+    SWMM sites' (``cover`` against their maps), and with none (``linked=False``) the model's own recharge and UZF are
+    simply the model's, booked as water from outside."""
     bad, notes = [], []
     cover = cover or {}
+    if not surface:
+        src = "the sites' recharge"
+        for r in rows:
+            if r.taken:
+                continue
+            if r.type in ("rch", "uzf") and r.package in cover and cover[r.package][1] > 0:
+                _, over, _, twice = cover[r.package]
+                bad.append(f"{r.package}: the model's own recharge on {over} cells {src} also covers "
+                           f"({twice:.0f} m2 recharged twice); leave it off the sites' cells in the run's copy")
+            elif r.type == "uzf" and linked:
+                bad.append(f"{r.package}: UZF takes infiltration of its own, and {src} is added to it; leave UZF off "
+                           "the sites' cells")
+            elif r.type in ("rch", "uzf"):
+                notes.append(f"{r.package}: recharge left as the model's"
+                             f"{' off ' + src if linked else ''}, booked as water from outside")
+            elif r.type == "evt":
+                notes.append(f"{r.package}: groundwater ET stays the model's (EVT)")
+        return bad, notes
     for r in rows:
         if r.taken:
             continue
@@ -144,17 +170,35 @@ def problems(rows: list[PackageRole], groundwater_to_soil: bool,
                        "Name it in [recharge] package if it is the one SWAT+'s recharge replaces, or leave it out of "
                        "the run's copy of the model")
         elif r.type == "uzf":
-            bad.append(f"{r.package}: UZF takes infiltration of its own, which is recharge again; coupling UZF to "
-                       "SWAT+'s percolation isn't built")
+            bad.append(f"{r.package}: UZF takes infiltration of its own, which is recharge again; name it in "
+                       "[recharge.uzf] to give it SWAT+'s percolation as its infiltration (coupling/uzf.py), or leave "
+                       "it out of the run's copy of the model")
         elif r.type == "evt" and groundwater_to_soil:
             bad.append(f"{r.package}: EVT takes groundwater ET, and with [groundwater_to_soil] SWAT+'s plants take it "
-                       "from the soil too; leave EVT out of the run's copy of the model")
+                       "from the soil too; leave EVT out of the run's copy of the model ([riparian_et] takes "
+                       "groundwater ET at stream cells beside the link, its rate the demand SWAT+ left)")
         elif r.type == "evt":
             notes.append(f"{r.package}: groundwater ET stays the model's (EVT), apart from SWAT+'s ET from the soil")
         elif r.type in ("sfr", "lak"):
             notes.append(f"{r.package}: the model's {r.type.upper()} carries water SWAT+ doesn't see; if it stands for "
                          "the same streams or lakes as SWAT+'s channels, that water is carried twice")
     return bad, notes
+
+
+def riparian_problems(rows: list[PackageRole], mf6, nodes, package: str) -> list[str]:
+    """A model's own EVT left as the model's on a cell ``[riparian_et]``'s package (``package``) has (``nodes``):
+    the cell would have two rules for its groundwater ET, and the model's rate doesn't know SWAT+'s. Refused."""
+    bad = []
+    mine = set(np.asarray(nodes, int).tolist())
+    for r in rows:
+        if r.type != "evt" or r.taken or r.package.lower() == package.lower():
+            continue
+        on = [int(n) for n in mf6.package_nodes(r.package) if int(n) in mine]
+        if on:
+            bad.append(f"{r.package}: the model's own EVT on {len(on)} of [riparian_et]'s cells (node {on[0]}, ...), "
+                       "which would take groundwater ET there twice; leave it off those cells, or out of the run's "
+                       "copy of the model")
+    return bad
 
 
 def table(rows: list[PackageRole]) -> str:
@@ -189,13 +233,16 @@ def _model_nam(ws, model: str):
     return nam, have, grid
 
 
-def _add_package(ws, model: str, nam, ftype: str, package: str, cells: list[tuple[int, ...]], what: str):
+def _add_package(ws, model: str, nam, ftype: str, package: str, cells: list[tuple[int, ...]], what: str,
+                 aux: list[str] = ()):
     """A list package of Basin Ledger's own, one entry per cell with a value of 0 (set every day), and its line in the
-    model's name file."""
+    model's name file. ``aux``: auxiliary variables, a zero column each (a transport species' concentration)."""
     f = f"{model.lower()}.{package}.{ftype.lower()}"
-    rows = "\n".join("  " + " ".join(str(i + 1) for i in c) + "  0.0" for c in cells)
+    zeros = "  0.0" * (1 + len(aux))
+    rows = "\n".join("  " + " ".join(str(i + 1) for i in c) + zeros for c in cells)
+    options = f"  AUXILIARY {' '.join(aux)}\n" if aux else ""
     (ws / f).write_text(f"# Basin Ledger: {what} (coupling/existing.py); each value set every day\n"
-                        "BEGIN options\nEND options\n\nBEGIN dimensions\n"
+                        f"BEGIN options\n{options}END options\n\nBEGIN dimensions\n"
                         f"  MAXBOUND  {len(cells)}\nEND dimensions\n\nBEGIN period  1\n{rows}\nEND period  1\n")
     text = nam.read_text().splitlines()
     end = next(i for i, x in enumerate(text) if [w.upper() for w in x.split()[:2]] == ["END", "PACKAGES"])
@@ -223,12 +270,14 @@ def add_recharge(ws, model: str, package: str, cells: list[tuple[int, ...]]) -> 
              f"{len(cells)} cells of the recharge map")]
 
 
-def add_wells(ws, model: str, wells: list[tuple[str, str, tuple[int, ...]]]) -> list[str]:
+def add_wells(ws, model: str, wells: list[tuple[str, str, tuple[int, ...]]],
+              aux: dict[str, list[str]] | None = None) -> list[str]:
     """Wells a model doesn't have, added to a run's copy (``[[wells]] add = true``): for each package named, a WEL
     package of Basin Ledger's own, one entry per well at its cell (0-based, in the grid's form), its rate 0 in the
     file and set every day by the users' routes, and its line in the model's name file. ``wells``: (name, package,
-    cell). A package name the model already has, a cell in the wrong form for the grid and two wells at one cell in
-    a package are refused. Returns the start-up's notes."""
+    cell). ``aux``: package -> auxiliary variables it gets (a return to the ground's concentration by transport
+    species, set every day). A package name the model already has, a cell in the wrong form for the grid and two
+    wells at one cell in a package are refused. Returns the start-up's notes."""
     from pathlib import Path
     ws = Path(ws)
     nam, have, grid = _model_nam(ws, model)
@@ -246,9 +295,140 @@ def add_wells(ws, model: str, wells: list[tuple[str, str, tuple[int, ...]]]) -> 
         cells = [c for _, c in added]
         if len(set(cells)) != len(cells):
             raise ValueError(f"{package}: two wells Basin Ledger adds share a cell; give them one well")
-        _add_package(ws, model, nam, "wel", package, cells, "wells the model doesn't have")
+        _add_package(ws, model, nam, "wel", package, cells, "wells the model doesn't have",
+                     (aux or {}).get(package, ()))
         notes.append(f"{package}: a well package Basin Ledger adds to the run's copy for wells the model doesn't have: "
                      + ", ".join(f"{w} at {list(c)}" for w, c in added))
+    return notes
+
+
+def add_ssm_sources(ws, model: str, package: str, aux: str) -> list[str]:
+    """A transport model's SSM, in a run's copy, given a flow package as an AUX source: ``<package> AUX <aux>`` in its
+    SOURCES block (the block added if it has none), so the package's inflow carries the concentration Basin Ledger
+    sets on that auxiliary each day. A package the SSM already lists is left as it is. Returns the start-up's
+    notes."""
+    from pathlib import Path
+    ws = Path(ws)
+    nam, _, _ = _model_nam(ws, model)
+    ssm, _ = _package_file(ws, nam, ("SSM6",))
+    if ssm is None:
+        raise ValueError(f"{model}: the transport model has no SSM package to take {package}'s concentration")
+    lines = ssm.read_text().splitlines()
+    up = [x.split()[:2] for x in lines]
+    up = [[w.upper() for w in x] for x in up]
+    begin = next((i for i, x in enumerate(up) if x == ["BEGIN", "SOURCES"]), None)
+    if begin is not None:
+        end = next(i for i in range(begin, len(lines)) if up[i] == ["END", "SOURCES"])
+        if any(lines[i].split()[:1] and lines[i].split()[0].lower() == package.lower() for i in range(begin + 1, end)):
+            return []
+        lines = lines[:end] + [f"  {package}  AUX  {aux}"] + lines[end:]
+    else:
+        lines += ["", "BEGIN sources", f"  {package}  AUX  {aux}", "END sources"]
+    ssm.write_text("\n".join(lines) + "\n")
+    return [f"{model}: {package}'s inflow carries the concentration on its auxiliary {aux} (an SSM source Basin "
+            "Ledger adds to the run's copy)"]
+
+
+ET_SPC = "et"  # an EVT package's zero-concentration file: <transport model>.<package>.et.spc
+
+
+def _evt_head(path) -> tuple[bool, int | None]:
+    """An EVT file's READASARRAYS option and its MAXBOUND, read only as far as its DIMENSIONS block (a package file
+    can be large)."""
+    arrays, maxbound, block = False, None, None
+    with open(path, errors="replace") as f:
+        for line in f:
+            w = line.split()
+            if not w or w[0].startswith(("#", "!", "//")):
+                continue
+            key = w[0].upper()
+            if key == "BEGIN":
+                block = w[1].upper() if len(w) > 1 else None
+                if block == "PERIOD":
+                    break
+            elif key == "END":
+                if block == "DIMENSIONS":
+                    break
+                block = None
+            elif block == "OPTIONS" and key == "READASARRAYS":
+                arrays = True
+            elif block == "DIMENSIONS" and key == "MAXBOUND" and len(w) > 1:
+                maxbound = int(w[1])
+    return arrays, maxbound
+
+
+def add_et_leaves_mass(ws, flow_model: str, model: str) -> list[str]:
+    """Every EVT package of the flow model, in a run's copy, given a zero concentration in the transport model
+    ``model``'s SSM with the MIXED condition: an SPC file of zeros (``<model>.<package>.et.spc``) and ``<package> SPC6
+    FILEIN <file> MIXED`` in SSM's FILEINPUT block. MODFLOW 6 then takes water out through EVT at the lesser of the
+    cell's concentration and zero, so evapotranspiration from groundwater removes water and leaves the solute in the
+    cell (docs/design.md, Evapotranspiration leaves solutes in the aquifer). The flow model's files aren't touched, so
+    a replay record's identity is the same with it or without. A package SSM already lists is left as it is, with a
+    note. Returns the start-up's notes."""
+    from pathlib import Path
+
+    from .mover import _blocks
+    ws = Path(ws)
+    nam, _, _ = _model_nam(ws, flow_model)
+    evts = []
+    for name, _, lines in _blocks(nam, ws):
+        if name == "PACKAGES":
+            for words in lines:
+                if words[0].upper() == "EVT6":
+                    if len(words) < 3:
+                        raise ValueError(f"{flow_model}: an EVT package ({words[1]}) has no name in the name file; "
+                                         "transport needs it named to give its outflow a concentration")
+                    evts.append((words[2].lower(), ws / words[1].strip("'\"")))
+    if not evts:
+        return []
+    tnam, _, _ = _model_nam(ws, model)
+    ssm, _ = _package_file(ws, tnam, ("SSM6",))
+    if ssm is None:
+        raise ValueError(f"{model}: the transport model has no SSM package")
+    lines = ssm.read_text().splitlines()
+    listed = set()
+    block = None
+    for x in lines:
+        w = x.split()
+        if not w or w[0].startswith(("#", "!", "//")):
+            continue
+        if w[0].upper() == "BEGIN":
+            block = w[1].upper() if len(w) > 1 else None
+        elif w[0].upper() == "END":
+            block = None
+        elif block in ("SOURCES", "FILEINPUT"):
+            listed.add(w[0].lower())
+    notes, add = [], []
+    for pname, path in evts:
+        if pname in listed:
+            notes.append(f"{model}: SSM already lists EVT package {pname}; left as it is (outflow at the cell's "
+                         "concentration unless it sets a mixed condition)")
+            continue
+        arrays, maxbound = _evt_head(path)
+        spc = f"{model}.{pname}.{ET_SPC}.spc"
+        if arrays:
+            body = ["BEGIN options", "  READASARRAYS", "END options", "", "BEGIN period 1", "  CONCENTRATION",
+                    "    CONSTANT 0.0", "END period"]
+        else:
+            if not maxbound:
+                raise ValueError(f"{flow_model}: EVT package {pname} ({path.name}) has no MAXBOUND")
+            body = ["BEGIN options", "END options", "", "BEGIN dimensions", f"  MAXBOUND {maxbound}",
+                    "END dimensions", "", "BEGIN period 1", *(f"  {i} CONCENTRATION 0.0" for i in
+                                                              range(1, maxbound + 1)), "END period"]
+        (ws / spc).write_text(f"# {pname}'s outflow at no concentration, MIXED in SSM (Basin Ledger)\n"
+                              + "\n".join(body) + "\n")
+        add.append(f"  {pname}  SPC6  FILEIN  {spc}  MIXED")
+        notes.append(f"{model}: evapotranspiration through {pname} leaves the solute in the aquifer (a zero "
+                     f"concentration, MIXED, in SSM: {spc})")
+    if add:
+        up = [[w.upper() for w in x.split()[:2]] for x in lines]
+        begin = next((i for i, x in enumerate(up) if x == ["BEGIN", "FILEINPUT"]), None)
+        if begin is not None:
+            end = next(i for i in range(begin, len(lines)) if up[i] == ["END", "FILEINPUT"])
+            lines = lines[:end] + add + lines[end:]
+        else:
+            lines += ["", "BEGIN fileinput", *add, "END fileinput"]
+        ssm.write_text("\n".join(lines) + "\n")
     return notes
 
 

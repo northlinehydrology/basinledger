@@ -19,6 +19,10 @@ import numpy as np
 FLOAT32 = 1e-6
 
 
+class LinkNotClosed(AssertionError):
+    """A link that balanced every day but not over the run: water one model took that the other never gave."""
+
+
 class Ledger:
     def __init__(self, rtol: float = 1e-9, atol: float = 1e-6):
         self.rtol, self.atol = rtol, atol
@@ -47,9 +51,17 @@ class Ledger:
         else:
             col.append(float(value))
 
-    def today(self, account: str) -> float:
+    def replace(self, account: str, value: float):
+        """Today's entry of an account that has one, set again (a model's day read again: coupling/sameday.py)."""
         col = self.rows.get(account, [])
-        return col[-1] if len(col) > self.days else 0.0
+        if len(col) <= self.days:
+            raise KeyError(f"{account} has no entry today to replace")
+        col[-1] = float(value)
+
+    def today(self, account: str, default: float = 0.0) -> float:
+        """The account's entry today, or ``default`` if it has none yet."""
+        col = self.rows.get(account, [])
+        return col[-1] if len(col) > self.days else default
 
     def close_day(self):
         bad = []

@@ -1,5 +1,6 @@
 # Build SWAT+ with the exchange mode (swatplus-bmi build), fetch MODFLOW 6's shared library (get-modflow) and run the
-# tests. The Plaster Creek tests need nextgen-michigan's NextGen run and are skipped here.
+# tests, on every push and pull request. The Plaster Creek tests need nextgen-michigan's NextGen run and are skipped
+# here. The nightly checks are in nightly.yml.
 
 name: test
 
@@ -7,6 +8,7 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  workflow_call:                  # nightly.yml runs these again each night
 
 jobs:
   test:

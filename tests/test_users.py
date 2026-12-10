@@ -167,3 +167,40 @@ def test_synthetic_user_returns_the_mass_it_takes_in(tmp_path):
     use = wu.advance_day(0)
     assert use.constituents["chloride"] == pytest.approx(0.012 * use.withdrawal, rel=1e-12)
     assert var not in SyntheticUser().get_input_var_names()  # only when asked for
+
+
+# ---------- what the grid slot tracks (WaterUser.track; grid.py) ----------
+def test_a_users_hours_add_up_to_its_day():
+    """The hourly electricity the grid slot puts at a bus sums to the day's MWh."""
+    wu = WaterUser("u", SyntheticUser())
+    wu.track(hourly={"power": ("water_user__electric_power", 1.0)})
+    for d in range(2):
+        use = wu.advance_day(d)
+        assert use.hourly["power"].shape == (24,)
+        assert use.hourly["power"].sum() == pytest.approx(use.energy, rel=1e-12)
+
+
+def test_steps_across_the_hour_split_by_time(tmp_path):
+    (tmp_path / "u.toml").write_text("time_step = 5400\n")
+    wu = WaterUser("u", SyntheticUser(), str(tmp_path / "u.toml"))
+    wu.track(hourly={"power": ("water_user__electric_power", 1.0)})
+    use = wu.advance_day(0)
+    assert np.allclose(use.hourly["power"], 50.0)  # 90-minute steps at 50 MW: 50 MWh in every hour
+    plain = WaterUser("u", SyntheticUser()).advance_day(0)
+    assert plain.hourly == {} and plain.integrals == {} and plain.heat_above_intake is None
+
+
+def test_a_components_calendar_is_held_to_the_runs_clock():
+    import datetime as dt
+
+    from basinledger.driver import user_start_problem
+    start = dt.date(2010, 1, 1)
+    assert user_start_problem("s", start, None) is None                                    # no calendar
+    assert user_start_problem("s since 2010-01-01T00:00:00", start, None) is None
+    assert "2010-10-01" in user_start_problem("s since 2010-10-01T00:00:00", start, -5)    # a start_date off the run's
+    assert user_start_problem("s since 2010-01-01T05:00:00+00:00", start, -5) is None       # a grid's UTC start
+    assert "2009-12-31 19:00" in user_start_problem("s since 2010-01-01T00:00:00+00:00", start, -5)  # UTC midnight: 5 h early
+    assert "utc_offset" in user_start_problem("s since 2010-01-01T05:00:00+00:00", start, None)
+    # a weather file on local solar time, UTC-6, against a run on the gage's UTC-5: an hour off, refused
+    assert "01:00" in user_start_problem("s since 2010-01-01T00:00:00-06:00", start, -5)
+    assert "ISO" in user_start_problem("s since yesterday", start, -5)

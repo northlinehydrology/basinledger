@@ -23,15 +23,30 @@ Built:
   past a bound put on it (``on_bounds``);
 - each iteration's ensemble read for the signs of a build or structure error (``diagnose``): parameters pinned at a
   bound, spreads collapsed against the prior's, an ensemble collapsed onto one point.
+- water users' parameters (design 0028, B8; ``user_parameters``, ``calibrated_config``, ``calibrated_system``): a
+  multiplier on a setting of a user's component config, a system's component config, or a system's own table,
+  written into the run's copy before the user or system starts.
 
 Not built yet (docs/design.md, Calibration):
-- water users' parameters (set from the applicant's data in each user's config, not calibrated);
 - fetching USGS groundwater levels, matched to MODFLOW 6 cells.
 
 Tables:
 
     parameters.csv    name, model, target, value, lower, upper, transform
-                      model: swatplus | modflow6 | user; transform: none | log; target: what the value changes
+                      model: swatplus | modflow6 | user | salt | transport | kettles | recharge;
+                      transform: none | log;
+                      target: what the value changes
+                      user: <user>:<setting> or utility:<system>:<setting>, a multiplier on that setting (design
+                        0028, B8): a key of the user's (or the system's) component config, dotted into its tables
+                        (classes.indoor.per_capita); a system without a component, a key of its own [[utilities]]
+                        table, a customer class by its name (customers.homes.demand, losses). A number, or each
+                        number of a list (12 monthly values), is multiplied; e.g. plant:withdrawal
+                      kettles: <class>, the share of that class's kettle channels' outflow taken into the ground
+                        ([kettles] share, coupling/kettles.py), 0 (filled) to 1 (closed); lower and upper within 0-1
+                      recharge: delay.tau:all or delay.tau:zone=<id>, a multiplier on [recharge.delay]'s tau
+                        (its zones' ids, with zones), set by the driver as the run starts
+                      salt: <species>:<group>, a multiplier on that input group's mass (salt.Settings), e.g.
+                        chloride:road_salt
                       swatplus: <calibration.cal name>:<change>[:objects=1,2,...][:layers=1-2][:<condition>=<value>]
                         change absval | abschg | pctchg | relchg; conditions hsg, texture, landuse (HRUs only);
                         e.g. cn2:pctchg, awc:absval:layers=1-2, cn2:pctchg:hsg=D
@@ -55,6 +70,8 @@ Tables:
                                    (groundwater discharge to every coupled stream; base_flow_series)
                         et         mm, a calendar year (YYYY), the year's total; object = ``basin`` (SWAT+'s ET over
                                    its land and lakes; swatplus_et)
+                        <species>_mg_l, conductance_us_cm
+                                   salt, a day; object = an output channel
                       source: e.g. "USGS 04119055 dv"
 """
 
@@ -124,8 +141,9 @@ class Parameter:
     transform: str = "none"
 
     def __post_init__(self):
-        if self.model not in ("swatplus", "modflow6", "user"):
-            raise ValueError(f"parameter {self.name}: model must be swatplus, modflow6 or user")
+        if self.model not in ("swatplus", "modflow6", "user", "salt", "transport", "kettles", "recharge"):
+            raise ValueError(f"parameter {self.name}: model must be swatplus, modflow6, user, salt, transport, "
+                             "kettles or recharge")
         if not self.lower <= self.value <= self.upper:
             raise ValueError(f"parameter {self.name}: {self.value} outside [{self.lower}, {self.upper}]")
 
@@ -139,7 +157,7 @@ LOG_FLOW_FLOOR = 1e-3  # m3 s-1: a day below it counts as it [A]; no flow has no
 @dataclass
 class Observation:
     name: str
-    kind: str       # one of KINDS (module docstring)
+    kind: str       # one of KINDS, or salt's <species>_mg_l | conductance_us_cm (module docstring)
     object: str     # channel (or hydrofabric id) for flow; named head output for head; channel or all; basin
     date: str
     value: float
@@ -168,11 +186,20 @@ def read_observations(path: Path) -> list[Observation]:
     return obs
 
 
+def kind_of(o: Observation) -> tuple:
+    """The observation's entry in KINDS; salt's (``<species>_mg_l``, ``conductance_us_cm``) are its own series, by
+    day."""
+    if o.kind in KINDS:
+        return KINDS[o.kind]
+    if o.kind == "conductance_us_cm" or o.kind.endswith("_mg_l"):
+        return (o.kind, 10, None)
+    raise ValueError(f"observation {o.name}: kind must be one of {', '.join(KINDS)}, <species>_mg_l or "
+                     f"conductance_us_cm, not {o.kind!r}")
+
+
 def check_observation(o: Observation):
     """A known kind, with a date of the length the kind takes (a day, a month or a year)."""
-    if o.kind not in KINDS:
-        raise ValueError(f"observation {o.name}: kind must be one of {', '.join(KINDS)}, not {o.kind!r}")
-    n = KINDS[o.kind][1]
+    n = kind_of(o)[1]
     form = {10: "YYYY-MM-DD", 7: "YYYY-MM", 4: "YYYY"}[n]
     if len(o.date) != n or not o.date.replace("-", "").isdigit() or o.date.count("-") != {10: 2, 7: 1, 4: 0}[n]:
         raise ValueError(f"observation {o.name}: a {o.kind} observation's date is {form}, not {o.date!r}")
@@ -188,7 +215,7 @@ def apply_parameters(model: str, folder: Path, params: list[Parameter], zones: P
                      gwf: str = "gwf", pilot_points: dict | None = None):
     """Write a parameter set into a run's copy of one model's inputs, before it starts (the driver's ``prepare``
     hook): ``swatplus`` into the run's ``calibration.cal``, ``modflow6`` into the packages of model ``gwf``.
-    Water users' parameters aren't built."""
+    Water users' parameters are the driver's, as each user starts (``user_parameters``)."""
     mine = [p for p in params if p.model == model]
     if not mine:
         return
@@ -198,8 +225,95 @@ def apply_parameters(model: str, folder: Path, params: list[Parameter], zones: P
     elif model == "modflow6":
         apply_modflow6(Path(folder), mine, zones, gwf, pilot_points)
     else:
-        raise NotImplementedError(f"{model} parameters: set them in the user's config (from the applicant's data); "
-                                  "calibrating them isn't built")
+        raise NotImplementedError(f"{model} parameters are set by the driver, not in a model's files")
+
+
+# ---------- water users' parameters (design 0028, B8) ----------
+
+def user_parameters(params: list[Parameter], users: list[str], systems: list[str]) -> dict[str, list]:
+    """Each ``user`` parameter by what it changes: ``"<user>"`` or ``"utility:<system>"`` -> [(setting path, multiplier,
+    parameter name)]. Refused: a name the run doesn't have, a target with no setting, a setting given twice."""
+    out: dict[str, list] = {}
+    seen: dict[tuple, str] = {}
+    for p in params:
+        if p.model != "user":
+            continue
+        if p.target.startswith("utility:"):
+            name, _, setting = p.target[len("utility:"):].partition(":")
+            who, known = f"utility:{name}", systems
+        else:
+            name, _, setting = p.target.partition(":")
+            who, known = name, users
+        if not name or not setting:
+            raise ValueError(f"parameter {p.name}: a user parameter's target is <user>:<setting> or "
+                             f"utility:<system>:<setting>, not {p.target!r}")
+        if name not in known:
+            raise ValueError(f"parameter {p.name}: no {'[[utilities]]' if who != name else '[[users]]'} {name!r} "
+                             f"(the run's: {sorted(known)[:5]})")
+        path = tuple(setting.split("."))
+        if (who, path) in seen:
+            raise ValueError(f"parameter {p.name}: {p.target} is also parameter {seen[(who, path)]}'s")
+        seen[(who, path)] = p.name
+        out.setdefault(who, []).append((path, p.value, p.name))
+    return out
+
+
+def _multiply(table: dict, path: tuple, m: float, where: str):
+    """The setting at ``path`` in a config table, times ``m``: a number, or each number of a list. A step into a list
+    of tables picks the one whose ``name`` is the step (a system's customer class)."""
+    node = table
+    for i, key in enumerate(path):
+        last = i == len(path) - 1
+        if isinstance(node, list):
+            hit = [x for x in node if isinstance(x, dict) and x.get("name") == key]
+            if len(hit) != 1:
+                raise ValueError(f"{where}: no table named {key!r} in {'.'.join(path[:i]) or 'the config'}")
+            if last:
+                raise ValueError(f"{where}: {'.'.join(path)} is a table, not a number")
+            node = hit[0]
+            continue
+        if not isinstance(node, dict) or key not in node:
+            raise ValueError(f"{where}: the config has no {'.'.join(path[:i + 1])}")
+        if last:
+            v = node[key]
+            if isinstance(v, bool) or not (isinstance(v, (int, float)) or (
+                    isinstance(v, list) and v and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                                                      for x in v))):
+                raise ValueError(f"{where}: {'.'.join(path)} is {v!r}; a multiplier changes a number or a list of "
+                                 "numbers")
+            node[key] = [x * m for x in v] if isinstance(v, list) else v * m
+        else:
+            node = node[key]
+
+
+def calibrated_config(changes: list, config: Path | None, folder: Path, who: str) -> Path | None:
+    """A component's config with the user parameters' multipliers put in, written to ``folder`` in its own format
+    (relative paths in it made absolute), or the config as it is with none."""
+    if not changes:
+        return config
+    if config is None:
+        raise ValueError(f"parameter {changes[0][2]}: {who} has no config file to set {'.'.join(changes[0][0])} in")
+    import copy
+
+    from .phases import _absolute, read_config, write_config
+    config = Path(config)
+    cfg = copy.deepcopy(read_config(config))
+    for path, m, name in changes:
+        _multiply(cfg, path, m, f"parameter {name} ({who})")
+    _absolute(cfg, config.parent)
+    folder.mkdir(parents=True, exist_ok=True)
+    return write_config(folder / "calibrated", cfg, config)
+
+
+def calibrated_system(changes: list, table: dict) -> dict:
+    """A system's own [[utilities]] table with the user parameters' multipliers put in (a copy)."""
+    if not changes:
+        return table
+    import copy
+    out = copy.deepcopy(table)
+    for path, m, name in changes:
+        _multiply(out, path, m, f"parameter {name} (utility {table.get('name')})")
+    return out
 
 
 def swatplus_change(p: Parameter):
@@ -406,7 +520,7 @@ def simulated(series: dict[str, list[float]], dates: list[str], observations: li
     out = np.empty(len(observations))
     for j, o in enumerate(observations):
         check_observation(o)
-        prefix, _, how = KINDS[o.kind]
+        prefix, _, how = kind_of(o)
         key = f"{prefix}:{o.object}"
         if key not in series:
             where = {"baseflow": "base_flow_series", "et": "swatplus_et"}.get(prefix, "add it under [outputs]")
@@ -633,17 +747,22 @@ def write_observations(path: Path, observations: list[Observation]) -> Path:
 
 
 def run_forward_model(config: str | Path, parameters: Path | None, observations: Path, out: Path,
-                      run: str = "calibration", run_folder: str | Path | None = None) -> Path:
+                      run: str = "calibration", run_folder: str | Path | None = None,
+                      replay: str | Path | None = None) -> Path:
     """The forward model PEST++ calls: apply a parameter set (the example's own, with these values in place of any
     it names), run the example, and write the simulated value at every observation (name, simulated) to ``out``.
     ``run_folder``: where the run's files go, instead of the example's, so parallel workers don't share one.
     Base flow comes from the ledger or the rivers (``base_flow_series``); ET from SWAT+'s daily files, which the run
-    is asked to print when an observation needs them (``swatplus_et``)."""
+    is asked to print when an observation needs them (``swatplus_et``).
+    ``replay``: a record of the flow (replay.py), to run only the salt from it; the parameters may then be salt's
+    only. A forward run never records ([replay] record is for ``basinledger run``): its workers would overwrite one
+    record."""
     from . import config as C
     from .driver import Basin
     from .temperature import print_daily
 
     cfg = C.load(config)
+    cfg.replay_record = None
     if run_folder is not None:
         cfg.run_folder = Path(run_folder).resolve()
     obs = read_observations(observations)
@@ -656,7 +775,8 @@ def run_forward_model(config: str | Path, parameters: Path | None, observations:
         if model == "swatplus" and "et" in kinds:
             print_daily(folder, ["basin_wb", "reservoir"])
 
-    b = Basin(cfg, run=run, parameters=params, prepare=prepare)
+    b = Basin(cfg, run=run, parameters=params, prepare=prepare,
+              **({"replay": replay} if replay is not None else {}))
     try:
         b.run()
         series, dates = dict(b.series), b.dates()

@@ -50,7 +50,7 @@ what, why, and how Basin Ledger copes until then. Written Nov 4, 2026.
 
 ## swatplus-bmi
 
-*Status: in swatplus-bmi 0.2.0: request 2, channel depth (`channel_water__depth`), and request 4, a channel's groundwater exchange set directly (`channel_water__groundwater_volume_exchange_rate`). Basin Ledger uses both. In swatplus-bmi 0.6.0: request 1, HRU percolation (`soil_water__percolation_rate`), which Basin Ledger's `[recharge] source = "hru"` uses. In swatplus-bmi 0.11.0 (on its branch `lakes-irrigation`, not yet released): reservoirs (6) and HRU irrigation (7), which `[irrigation]` and the lakes use. Still to come: point source loads (3).*
+*Status: in swatplus-bmi 0.2.0: request 2, channel depth (`channel_water__depth`), and request 4, a channel's groundwater exchange set directly (`channel_water__groundwater_volume_exchange_rate`). Basin Ledger uses both. In swatplus-bmi 0.6.0: request 1, HRU percolation (`soil_water__percolation_rate`), which Basin Ledger's `[recharge] source = "hru"` uses. In swatplus-bmi 0.11.0 (on its branch `lakes-irrigation`, not yet released): reservoirs (6) and HRU irrigation (7), which `[irrigation]` and the lakes use. In swatplus-bmi 0.14.0: the place-of-use fix (5) and the irrigation withdrawal reads (8), with a channel's irrigation taken out of the channel. Still to come: point source loads (3).*
 
 1. **HRU percolation (recharge) per HRU**, for mapping recharge to cells by HRU area as Bailey et al. (2025) do. Today
    only aquifer recharge is exposed, and SWAT+'s aquifers are lumped per subbasin.
@@ -61,11 +61,17 @@ what, why, and how Basin Ledger copes until then. Written Nov 4, 2026.
    two-way exchange takes water from losing reaches. Today each such reach needs a water allocation place of use set
    up in the SWAT+ project.
 
-5. **To check in SWAT+ 62.0.1's water allocation:** `wallo_withdraw.f90` reads a place of use's duty as
-   `pou(ipou)%pod(ipod)%duty`, with `ipod` the point of diversion's global number, though `pou(ipou)%pod` is the
-   place of use's own list. With one point of diversion per place of use, as Basin Ledger writes them, the two agree
-   for the first channel. A place of use on a second channel may read the wrong entry. Basin Ledger's tests use one
-   channel. A test on a two-channel project would settle it.
+5. **SWAT+ 62.0.1's water allocation reads a place of use's duty with the wrong indices (confirmed Nov 24, 2026).**
+   `wallo_withdraw.f90` reads `pou(ipou)%pod(ipod)%duty`, where `ipou` is the place's position in its point of
+   diversion's list and `ipod` is the point of diversion's number. The right entry is
+   `pou(pou_num)%pod(pod_num)%duty`, which the routine computes a few lines later.
+   - On any channel but the first, the read runs past the place of use's own list and withdraws 0 or a stray value.
+     The Rappahannock study's intakes got nothing past the first channel, cha1031 included, which carried 2.8 m3/s.
+   - On a shared channel, each place gets another's demand.
+
+   The fix is four lines, tested on a scratch build. The write-up, its reproduction on Osu_1hru and the study's
+   project, and the diff are with the swatplus-bmi hand-over. Basin Ledger's side, after the release: refuse places
+   of use past the first channel on older swatplus-bmi, and add a two-channel test.
 
 6. **Reservoirs (lakes), for coupling a model's lakes the way its streams are (Nov 14, 2026).** Per reservoir: its
    water level (stage, m) and volume after the day; its groundwater exchange set for the next day, positive into the
@@ -79,6 +85,73 @@ what, why, and how Basin Ledger copes until then. Written Nov 4, 2026.
    once, from the model that owns groundwater, and lands on SWAT+'s fields (docs/design.md, "Large users and
    irrigation, MODFLOW first"). Optionally, the HRU's irrigation demand set from outside, for a study that keeps a
    model's own pumping and applies it to the fields.
+8. **Irrigation from SWAT+'s channels and reservoirs, booked (Nov 24, 2026).** Read only, for the day just run:
+   - by channel, `channel_water__irrigation_withdrawal_volume_flow_rate` (m3 s-1): the water SWAT+'s `irrigate`
+     actions took from the channel's storage (actions.f90, case `cha`/`sdc`: `rto * ch_stor%flo`, 0 when the channel
+     held too little);
+   - by reservoir, `reservoir_water__irrigation_withdrawal_volume_flow_rate`, the same for case `res`;
+   - by HRU, `land_irrigation_water__withdrawal_volume_flow_rate`: what the HRU's irrigation took from a SWAT+
+     channel or reservoir.
+
+   With request 7's irrigation that reached the soil and ran off, the HRU's application loss follows (it leaves SWAT+
+   with no account). SWAT+ doesn't tag `irrig(j)%demand` with its source, so the patch adds the volume up where
+   actions.f90 removes it, zeroed at the day's start like the other daily records. It is a diagnostic, with no
+   change to what SWAT+ does. The aquifer case isn't needed, since Basin Ledger refuses it in two-way mode, and
+   62.0.1 computes its delivery from the storage already reduced. Basin Ledger then books SWAT+'s own surface
+   irrigation by source and closes the whole-basin balance (docs/design.md, "Irrigation from surface water").
+
+9. **Irrigation applied to HRUs from outside SWAT+ (Nov 25, 2026; for the Virginia study's reported irrigators; done in swatplus-bmi 0.15.0, used by the `land:` route in Basin Ledger 0.18.0).**
+   Settable, per HRU, for the coming day; swatplus-bmi adds them inside the HRU's day:
+   - `land_irrigation_water__infiltration_volume_flow_rate` (m3 s-1): water onto the field that enters the soil.
+     Its depth (mm = m3 / (area_ha x 10)) is added to `irrig(j)%applied` in hru_control.f90, after `mgt_operatn`
+     (whose `irrigate` actions assign `irrig(j)%applied` with `=`), so a decision table's irrigation the same day
+     adds rather than overwrites. It counts where SWAT+ counts irrigation: `hwb_d(j)%irr`, `hru(j)%irr_yr` and the
+     0.14.0 read `land_irrigation_water__volume_flow_rate`;
+   - `land_irrigation_water__runoff_volume_flow_rate` (m3 s-1): water onto the field that runs off, added to
+     `irrig(j)%runoff` at the same place, before `surface` adds it to `surfq`;
+   - `land_irrigation_water_no3__mass_flow_rate` and `land_irrigation_water_solp__mass_flow_rate` (kg s-1): the
+     water's nitrate and soluble P, added to the top layer (`soil1(j)%mn(1)%no3`, `soil1(j)%mp(1)%lab`) that day,
+     before the soil routines. SWAT+ 62.0.1 adds upland irrigation's nitrate to no soil; only a paddy's
+     (wetland_control.f90).
+
+   Each, read after the day, gives what was added (zero for an HRU with no area), so Basin Ledger pairs what it set
+   with what SWAT+ took. Each is zeroed after the day, saved and loaded with the state. With nothing set, SWAT+ is
+   unchanged. Basin Ledger then applies a reported irrigator's withdrawal on its fields, the day after it is
+   withdrawn (docs/design.md, Mass through the human-system routes, part 4).
+
+10. **A channel's whole day, for its own books (Dec 6, 2026; Andrew: "It is paramount").** Basin Ledger closes each
+    channel's day (docs/design.md, "SWAT+'s channels' own books"; `channels.py`):
+    inflow + rain = outflow + evaporation + transmission loss + groundwater loss + outflow taken + diversions +
+    irrigation + the gain in channel and floodplain storage. swatplus-bmi reports the inflow, outflow, channel
+    storage, exchange, outflow taken and irrigation already, and its reads of the daily channel record give the rain
+    (`channel_sd:precip`, m3: `ch_wat_d%precip`, which `sd_channel_sediment3` adds to the inflow after `ch_in_d` is
+    set, and only on a day the channel has some inflow) and the evaporation (`channel_sd:evap`, m3). Three more, read
+    only, per SWAT-deg channel in `channel_water__volume`'s order, for the day just done, zeroed at the day's start,
+    saved and loaded with the state:
+    - `channel_water__transmission_loss_volume_flow_rate` (m3 s-1): `ch_rtmusk`'s own `trans_loss` /86400 (in
+      `ch_fp_wb%tl`), apart from what the exchange's loss and share take: `exch_channel` adds those to
+      `ch_wat_d%seep` (`channel_sd:seep`), and with SWAT+'s gwflow on `ch_wat_d%seep` is 0 while `trans_loss` still
+      leaves storage;
+    - `channel_water__floodplain_volume` (m3): `fp_stor(ich)%flo` at the day's end (`channel_water__volume` is
+      `ch_stor` only, so a reach over bankfull would show its floodplain's water as made or lost);
+    - `channel_water__diversion_volume_flow_rate` (m3 s-1): what SWAT+'s water allocation took from the channel for
+      its places of use, `ht2%flo` before `wallo_control` less after (`wallo_withdraw.f90`, case `cha`, takes it
+      from the routed outflow), so the project's own `water_allocation` objects count as Basin Ledger's places of
+      use do.
+
+    Floodplain wetlands (`wet_stor`) aren't needed: SWAT+ 62.0.1's routing doesn't move water into or out of them.
+    Until all three are there, Basin Ledger warns at start-up, naming what's missing, and keeps no channel books.
+    *Dec 6: the session fixing the channels' first-fill water (swatplus-bmi branch `channel-dry-onset-balance`)
+    asked that these be added on a branch from its own once it is committed, since it changes the exchange module's
+    variable list, options and saved-state layout. (Its `object.prt` row of type `cha_fp` prints `ch_fp_wb`, the
+    whole budget, but as a file, not a read.)*
+    *Status: built Dec 6 on swatplus-bmi's branch `channel-books-reads` (off `channel-dry-onset-balance`; commits
+    371cc44 and 422c390, not yet pushed or released): the three reads, patch 0007 around `wallo_control`, and the
+    day's diversion saved last in `SWXSTATE-14`. On `Osu_1hru` with the floodplain wet 55 days and a place of use,
+    every day closes to 6e-8 of its gross with either routing; with nothing set the exchange build is stock to the
+    byte. Basin Ledger's suite passes on it, the coupled books test included (every day closes).*
+    *Status (Dec 9): released in swatplus-bmi 0.23.0 (its PR 31, the same reads ported onto its saved-settings
+    record), Basin Ledger's floor since the channel books reached main.*
 
 A note for the swatplus-bmi docs: SWAT+ keeps one point of diversion per channel (`sd_ch%wallo_pod`), so several
 places of use on one channel must share one `point_of_diver.wro` row listing them all. Separate rows for the same

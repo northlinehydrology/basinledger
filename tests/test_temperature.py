@@ -71,6 +71,30 @@ def test_on_a_coupled_run(swatplus):
     months = np.array([int(d[5:7]) for d in r["dates"]])
     assert np.isfinite(t).all()
     assert t[np.isin(months, (7, 8))].mean() > t[np.isin(months, (1, 2))].mean()
-    cold = stream_temperature(run, Coefficients(gw_temperature=2.0))["temperature"][:, 0]
-    summer = np.isin(months, (7, 8))
-    assert cold[summer].mean() <= t[summer].mean()
+    # the land's runoff and lateral flow reach the channel (cha01's routing unit is rtu001: before Dec 2, 2026 the
+    # name rule looked for rtu01 and the land's water never arrived)
+    assert r["sources"]["surface"][:, 0].sum() > 0 and r["sources"]["lateral"][:, 0].sum() > 0
+    # colder groundwater cools the mixed inflow on every day groundwater flows in. With the exchange on, the summer
+    # outflow can come out a little warmer: ch_temp's exchange coefficient rises with the inflow's temperature, so a
+    # colder inflow lowers it and raises the equilibrium temperature, which wins where groundwater is a small share
+    # of the flow (about 5% of the synthetic channel's summer inflow once the land's water is counted)
+    mixed = stream_temperature(run, Coefficients(heat_exchange=False))
+    cold = stream_temperature(run, Coefficients(heat_exchange=False, gw_temperature=2.0))
+    gw = mixed["sources"]["groundwater"][:, 0] > 0
+    assert gw.any()
+    assert (cold["temperature"][gw, 0] < mixed["temperature"][gw, 0]).all()
+
+
+def test_the_stepper_needs_swatplus_bmi_020(tmp_path):
+    """Stream temperature during the run reads swatplus-bmi 0.20.0's HRU runoff, lateral flow and snowmelt; an older
+    swatplus-bmi is refused at start-up, naming what's missing."""
+    import datetime as dt
+
+    from basinledger.temperature import Stepper
+
+    class Old:
+        def has(self, var):
+            return var not in ("land_surface_water__runoff_rate", "soil_water__lateral_flow_rate", "snowpack__melt_rate")
+    with pytest.raises(ValueError, match="swatplus-bmi 0.20.0") as e:
+        Stepper(tmp_path, Old(), dt.date(2010, 1, 1))
+    assert "snowpack__melt_rate" in str(e.value)
