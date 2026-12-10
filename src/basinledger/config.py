@@ -849,7 +849,7 @@ def _name(path: Path, u: dict, key: str) -> str | None:
     return v
 
 
-GRID_KEYS = {"network", "basin_buses", "without_water", "emission_rates"}
+GRID_KEYS = {"network", "basin_buses", "without_water", "emission_rates", "electric_carriers", "fuel_carriers"}
 
 
 def _grid(path: Path, base: Path, c: dict, users: list) -> dict | None:
@@ -863,8 +863,9 @@ def _grid(path: Path, base: Path, c: dict, users: list) -> dict | None:
     g = c["grid"]
     if not isinstance(g, dict) or set(g) - GRID_KEYS or "network" not in g:
         raise ValueError(f"{path}: [grid] takes network (pypsa-bmi's config, or a PyPSA network file), basin_buses, "
-                         f"without_water and emission_rates; got {sorted(g) if isinstance(g, dict) else g!r}")
-    for k in ("basin_buses", "without_water"):
+                         f"without_water, emission_rates, electric_carriers and fuel_carriers; got "
+                         f"{sorted(g) if isinstance(g, dict) else g!r}")
+    for k in ("basin_buses", "without_water", "electric_carriers", "fuel_carriers"):
         v = g.get(k, [])
         if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
             raise ValueError(f"{path}: [grid] {k} is a list of the network's names; got {v!r}")
@@ -877,6 +878,9 @@ def _grid(path: Path, base: Path, c: dict, users: list) -> dict | None:
            "without_water": list(g.get("without_water", []))}
     if "emission_rates" in g:
         out["emission_rates"] = _path(base, g["emission_rates"])
+    for k in ("electric_carriers", "fuel_carriers"):
+        if k in g:
+            out[k] = list(g[k])
     return out
 
 
