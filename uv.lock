@@ -138,7 +138,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.26" },
     { name = "pyproj", marker = "extra == 'checks'", specifier = ">=3.6" },
     { name = "pyproj", marker = "extra == 'gis'", specifier = ">=3.6" },
-    { name = "pypsa-bmi", marker = "extra == 'grid'", specifier = ">=0.1.2" },
+    { name = "pypsa-bmi", marker = "extra == 'grid'", specifier = ">=0.2" },
     { name = "pyyaml", marker = "extra == 'users'", specifier = ">=6" },
     { name = "rasterio", marker = "extra == 'checks'", specifier = ">=1.3" },
     { name = "shapely", marker = "extra == 'checks'", specifier = ">=2" },
@@ -154,7 +154,7 @@ dev = [
     { name = "epaswmm-bmi", specifier = ">=0.4" },
     { name = "netcdf4", specifier = ">=1.6,<1.7.5" },
     { name = "pyproj", specifier = ">=3.6" },
-    { name = "pypsa-bmi", specifier = ">=0.1.2" },
+    { name = "pypsa-bmi", specifier = ">=0.2" },
     { name = "pytest", specifier = ">=8" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "shapely", specifier = ">=2" },
@@ -2679,7 +2679,7 @@ wheels = [
 
 [[package]]
 name = "pypsa-bmi"
-version = "0.1.2"
+version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bmipy" },
@@ -2689,9 +2689,9 @@ dependencies = [
     { name = "pandas" },
     { name = "pypsa" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b0/10/164b3f12318bee1e4bf7feb413ac79e116f9d8f9fc9d968b832f8fb79e11/pypsa_bmi-0.1.2.tar.gz", hash = "sha256:961cee7f462658e9a408e938783da5bb82d5b85b92596dca607ae64166d44cf0", size = 218408, upload-time = "2026-12-05T19:15:30.54Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/95/c9/aed5e61ddfa26a4546695c4ff78c39168969581f6298b2f139a8533d2750/pypsa_bmi-0.2.0.tar.gz", hash = "sha256:e5d999c6a6e0ad9c108d565d2c54bea68a32cbfbaefc8d6b30ca96ed01e4bd2a", size = 226120, upload-time = "2026-12-10T15:13:33Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/43/15/5bf89459963df87946097e88d98fde855cb3462cad97ede10b1c42b72f92/pypsa_bmi-0.1.2-py3-none-any.whl", hash = "sha256:53c68df0a921fddefcf0daf498be3b0b5fb75888dc68d76796a6cbfc9db0095e", size = 20401, upload-time = "2026-12-05T19:15:28.904Z" },
+    { url = "https://files.pythonhosted.org/packages/0d/32/b1a27a1cb883e4b388cff0dd5bd21a320a8d6386b64da6b23eb7935e5c67/pypsa_bmi-0.2.0-py3-none-any.whl", hash = "sha256:5e6614c96a8a795f25822585ff1e00c5a5949f81609403c9fa2189ac611851ac", size = 22935, upload-time = "2026-12-10T15:13:31.547Z" },
 ]
 
 [[package]]
