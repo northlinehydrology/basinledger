@@ -163,3 +163,31 @@ one object's daily output by editing its row does nothing unless labels are on. 
 on, which hides this. (An earlier version of this file reported daily outputs missing after an early stop. That was
 this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.1:
 `swatplus_bmi.project.set_print` turns labels on and edits rows by name, and Basin Ledger's tests use it.*
+
+## hechms-bmi (asked Dec 10, 2026, by the HEC slots: docs/design/hec-slots.md)
+
+1. **The land column's terms, so HEC-HMS's own balance closes each day in the ledger.** HEC-HMS 4.14 writes
+   `OUTFLOW-GW-1`, `OUTFLOW-GW-2`, `PERC-GW-1`, `PERC-GW-2` and `EXCESS-CANOPY` for soil moisture accounting
+   (Tifton), which hechms-bmi reads but doesn't expose; and Tifton's run writes no `ET-SOIL`, though the wrapper maps
+   it. With soil ET and the layers' flows, each subbasin's soil and groundwater layers close each day; with the water
+   held in the transform and the baseflow reservoirs (or their inflows and outflows), the column closes whole. Until
+   then the slot books the reported terms and the remainder (`hms:land:remainder`), not checked.
+2. **Faster windows.** A day costs 6 to 11 s on Tifton (one subbasin), nearly all of it HEC-HMS starting a compute,
+   and `initialize` about 100 s. Wanted: several days in one compute where nothing set changes between them (a run
+   whose routes are scheduled ahead), and the probe at start-up made cheaper. Until then a coupled year is about an
+   hour.
+3. **A public helper for writing a gage's series** (the slot writes the run's forcing into each precipitation gage
+   with `engine.Engine.write` and `project.edit_file`, and would rather call one documented function, which would
+   also handle a gage's `Variant` block of start and end times).
+
+## hecras-bmi (asked Dec 10, 2026, by the HEC slots)
+
+1. **HEC-RAS's own volume accounting per window** (the plan HDF's summary of volume in, out and error), so RAS's own
+   closure is booked each day as SWMM's continuity error is. Until then the reaches' change in storage is the
+   remainder of what the boundaries, outlets, interflows and storage areas report (`ras:reaches:remainder`), not
+   checked.
+2. **A flow boundary set as a series over a window**, not one value: HEC-HMS's hourly hydrograph at RAS's door for
+   the same day (one-way inside the day), so a storm's peak reaches RAS (design note, decision 3).
+3. **The reaches' downstream ends** (which cross sections leave the model), so the slot can check that every one has
+   a route, as it checks HEC-HMS's outlets.
+
