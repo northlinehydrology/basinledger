@@ -295,6 +295,8 @@ class Basin:
                 S.records_every_year(swat_dir)  # the leached mass is read from SWAT+'s daily records
             if cfg.outputs.get("recirculation"):
                 S.records_every_year(swat_dir)  # each HRU's day, read from SWAT+'s daily records (balance.HruWater)
+            if cfg.channel_water != "off":
+                S.records_every_year(swat_dir)  # rain and evaporation on the channels, from SWAT+'s daily records
             problems = S.coupling_problems(swat_dir, two_way=bool(ex))
             if problems:
                 self._problem(ValueError("SWAT+ isn't set up to be coupled:\n- " + "\n- ".join(problems)))
@@ -315,6 +317,19 @@ class Basin:
                                              f"{'.'.join(map(str, S._swatplus_bmi_version()))})"))
                 else:
                     options["routing_fix"] = cfg.routing_fix
+            if cfg.channel_surface is not None:  # swatplus-bmi's too (its patch 0006); unset, the start is as before
+                if not S.has_channel_surface():
+                    self._problem(ValueError(f"[swatplus] channel_surface needs a swatplus-bmi with its patch 0006 "
+                                             f"(0.23.0 or later; this is "
+                                             f"{'.'.join(map(str, S._swatplus_bmi_version()))})"))
+                else:
+                    options["channel_surface"] = cfg.channel_surface
+            if saved is not None and saved.get("channel_surface", "swat") != (cfg.channel_surface or "swat"):
+                self._problem(ValueError(
+                    f"[swatplus] channel_surface is {cfg.channel_surface or 'swat'!r} but the saved state in {restart} "
+                    f"was run with {saved.get('channel_surface', 'swat')!r}: swatplus-bmi keeps the setting a state "
+                    f"was saved with, so this restart would run as that. Restart from a state saved with the same "
+                    f"setting"))
             if saved is not None and saved.get("routing_fix", "none") != (cfg.routing_fix or "none"):
                 # swatplus-bmi's saved state carries the setting and a load takes it (one saved before 0.18.0 routes
                 # as stock), whatever the start file says
@@ -809,6 +824,10 @@ class Basin:
         self._load_pairs = {site.name: load_pairs(site.cfg.loads) for site in self.sites if site.cfg.loads}
         if any(site.cfg.loads for site in self.sites):
             self._part("the sites' loads into SWAT+", lambda: self._sites_loads(L))
+        # SWAT+'s channels' own books: each channel's day closed, on unless [checks] says otherwise (channels.py)
+        self.channel_water = None
+        if cfg.surface == "swatplus" and self.sw is not None:
+            self._part("[checks] channel_water", lambda: self._channel_water(cfg, saved))
         if self._land_cfg and self.transport:
             self._part("[[land]]", self._land_users_check)
             for sp in self.transport:
@@ -897,6 +916,26 @@ class Basin:
         self.stream_temperature = Stepper(swat_dir, self.sw, self.start,
                                           saved=saved.get("temperature") if saved else None)
         self.stream_temperature.declare(self.ledger)
+
+    def _channel_water(self, cfg, saved):
+        """``[checks] channel_water``: each SWAT+ channel's day closed from what swatplus-bmi reports of it
+        (channels.py). Off only when said; a swatplus-bmi that doesn't report all of a channel's day is a warning
+        naming what it lacks, and the run goes on without the books."""
+        from . import channels as CH
+        if cfg.channel_water == "off":
+            warnings.warn("[checks] channel_water = \"off\": SWAT+'s channels keep no books, so water made or lost "
+                          "inside its channel routing isn't caught", CH.ChannelWaterWarning, stacklevel=3)
+            return
+        if self.sw.has(CH.STORAGE[0][1]) and not len(self.sw.names(CH.STORAGE[0][1])):
+            return  # a project of HRUs only
+        gone = CH.missing(self.sw)
+        if gone:
+            warnings.warn(f"[checks] channel_water: the installed swatplus-bmi doesn't report all of a channel's day "
+                          f"(no {', '.join(gone)}), so SWAT+'s channels keep no books and water made or lost inside "
+                          "its channel routing isn't caught", CH.ChannelWaterWarning, stacklevel=3)
+            return
+        self.channel_water = CH.ChannelWater(self.sw, cfg.channel_water, cfg.channel_water_rtol,
+                                             cfg.channel_water_atol, saved.get("channel_water") if saved else None)
 
     def _hru_water(self, cfg, swat_dir, saved):
         """``[outputs] recirculation = true``: each HRU's percolation, groundwater into the soil and where the soil's
@@ -4217,6 +4256,8 @@ class Basin:
             L.enter("kettles:due", self.kettles.due)
             for c, v in self.kettles.by_class().items():
                 L.enter(f"kettles:{c}:taken", v)
+        if getattr(self, "channel_water", None) is not None:  # each channel's day closed (channels.py)
+            self.channel_water.day(L, (self.start + dt.timedelta(days=d)).isoformat())
         if self._site_loads:
             self._site_point_received(L)
         if getattr(self, "_sed_channels", None):
@@ -4295,7 +4336,7 @@ class Basin:
         rp = cfg.riparian_et
         cells = getattr(self, "_riparian_cells", None) or RP.read_cells(rp["cells"])
         self.riparian = RP.RiparianET(self.sw, self.ground_map, cells, rp["width_m"], rp["extinction_depth"],
-                                      rp["package"])
+                                      rp["package"], rp.get("leaf_on"))
         # EVT takes at most its rate times the cell's area, which is the day's demand: a day above it stops the run
         self.ledger.zero("riparian_et:above_demand_share", atol=RP.ABOVE_ATOL)
 
@@ -4400,7 +4441,8 @@ class Basin:
                     warnings.warn(f"[groundwater_to_soil] {note}", EX.TakeoverNote, stacklevel=2)
             self.gw_soil.before_solve()
         if self.riparian is not None:  # the strip's share of the unmet demand SWAT+'s day just run left
-            L.enter("riparian_et:demand", self.riparian.before_solve())
+            L.enter("riparian_et:demand",
+                    self.riparian.before_solve((self.start + dt.timedelta(days=self.day)).month))
         self.mf6.solve_day(limit)
         if limit is not None:
             if self.stage_today and self.exchange.depth_today is not None:  # m, each channel's depth in its stage
@@ -5033,9 +5075,12 @@ class Basin:
             "utilities_held": {n: c.held for n, c in self.utilities.items()},
             "transfers_held": {n: tr.state() for n, tr in self.transfers.items()},
             **({"routing_fix": self.cfg.routing_fix} if self.cfg.routing_fix is not None else {}),
+            **({"channel_surface": self.cfg.channel_surface} if self.cfg.channel_surface is not None else {}),
             **({"sites": sites} if sites else {}),
             **({"hru_area_prev": self._hru_area_prev.tolist()} if getattr(self, "_area_index", None) else {}),
             **({"hru_water": self.hru_water.state()} if getattr(self, "hru_water", None) is not None else {}),
+            **({"channel_water": self.channel_water.state()}
+               if getattr(self, "channel_water", None) is not None else {}),
             **({"temperature": self.stream_temperature.state()} if self.stream_temperature is not None else {}),
             **({"grid": self.grid.state(folder)} if getattr(self, "grid", None) is not None else {}),
         }))
@@ -5078,6 +5123,8 @@ class Basin:
         }
         if self.cfg.routing_fix is not None:
             summary["routing_fix"] = self.cfg.routing_fix
+        if self.cfg.channel_surface is not None:
+            summary["channel_surface"] = self.cfg.channel_surface
         if self.weather:
             summary["weather"] = {k: {"from": w["from"].isoformat(), "to": w["to"].isoformat(), "gages": w["series"].gages}
                                   for k, w in self.weather.items()}
@@ -5177,6 +5224,10 @@ class Basin:
         if getattr(self, "hru_water", None) is not None:
             from .balance import HRU_FILE
             self.hru_water.write(out / HRU_FILE)
+        if getattr(self, "channel_water", None) is not None:  # each channel's run, and the network's (channels.py)
+            from .channels import FILE
+            self.channel_water.write(out / FILE)
+            summary["channel_water"] = self.channel_water.summary()
         if getattr(self, "river_floors", None):
             self._write_stage_floors(out / "stage_floor.csv")
         if self.stream_temperature is not None:  # every channel's outflow temperature, each day (temperature.py)

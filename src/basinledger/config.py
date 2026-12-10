@@ -30,6 +30,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # routing_fix = "muskingum_daily"   # optional, swatplus-bmi 0.18.0: SWAT+ 62.0.1's daily Muskingum routing
                                         #   (rte_cha 1) fixed; "none" or unset routes as stock. Given to swatplus-bmi
                                         #   in its start file; a restart keeps the setting it was saved with
+    # channel_surface = "land"          # optional, swatplus-bmi's patch 0006: no rain or evaporation on the channels,
+                                        #   whose footprint the HRUs already cover (SWAT+ 62.0.1 counts it twice);
+                                        #   "swat" or unset is stock. Given and kept as routing_fix is
 
     # or [nextgen]                      # the surface model: a finished NGIAB run, replayed (coupling/nextgen.py)
     # run = "{nextgen_michigan}/runs/scenarios/baseline"
@@ -141,6 +144,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   unmet demand SWAT+'s HRUs left, max(0, PET - ET). Needs SWAT+, MODFLOW 6
                                         #   and [recharge] source = "hru"; with [groundwater_to_soil] too. One model;
                                         #   not with transport, salt or a replay record (yet)
+    # leaf_on = [0, 0, 0, 0.5, 1, 1, 1, 1, 1, 1, 0.5, 0]  # optional: twelve monthly factors, 0 to 1, January
+                                        #   first, on the day's rate (a dormant HRU's unmet demand isn't the trees');
+                                        #   unset, 1 every month
 
     [kettles]                           # optional: closed depressions whose inflow recharges MODFLOW 6 under them
     depressions = "kettles.csv"         #   (coupling/kettles.py): channel (the SWAT+ channel a depression's
@@ -320,6 +326,12 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     balance = "cha01"                   # the outlet: SWAT+ prints what the whole-basin balance needs (balance.py)
     recirculation = true                # each HRU's percolation, groundwater into the soil and where its soil water
                                         #   went, summed over the run (balance.recirculation; reads only)
+
+    [checks]                            # optional: the models' own books, on by default (channels.py)
+    channel_water = "stop"              # each SWAT+ channel's day closes (in + rain = out + losses + withdrawals +
+                                        #   storage gain, floodplain included): "stop" (default), "warn" or "off"
+    channel_water_rtol = 1.2207e-4      # of each channel's gross (its terms and storages): 2,048 float32 roundoffs [A]
+    channel_water_atol = 1e-3           # m3
 
     [calibration]                       # optional: the example's calibration record
     record = "calibration/record.toml"  # without one, the example is a screening run
@@ -945,6 +957,7 @@ class ExampleConfig:
     weather: dict | None = None        # kind -> CSV path, and change (weather.py)
     groundwater_to_soil: dict | None = None  # rule, cap, package (coupling/gwsoil.py)
     routing_fix: str | None = None     # [swatplus] routing_fix: swatplus-bmi's, into its start file; None unset
+    channel_surface: str | None = None  # [swatplus] channel_surface: swatplus-bmi's ("swat", "land"); None unset
     soil_cover: object | None = None   # soilcover.Settings: the soil cover SWAT+'s soil evaporation sees
     soil_hold: object | None = None    # soilhold.Settings: soil layers held above freezing under snow; off if None
     mf6_length_units: str | None = None  # the model's, where its DIS leaves them undefined (coupling/modflow6.py)
@@ -967,9 +980,13 @@ class ExampleConfig:
     replay_mantissa_bits: int | None = None  # float32's mantissa rounded to these bits (replay.Precision)
     replay_specific_discharge: bool = True  # recorded, for dispersion
     budget_areas: list = field(default_factory=list)  # [budget] areas: files of areas, a budget for each (budget.py)
-    riparian_et: dict | None = None  # [riparian_et]: cells (a path), width_m, extinction_depth, package (riparian.py)
+    riparian_et: dict | None = None  # [riparian_et]: cells (a path), width_m, extinction_depth, package, leaf_on (riparian.py)
     kettles: dict | None = None  # [kettles]: depressions, map (paths), share by class (coupling/kettles.py)
     grid: dict | None = None  # [grid]: network, basin_buses, without_water (grid.py)
+    # [checks]: SWAT+'s channels' own books (channels.py): "stop" (default), "warn" or "off", and their tolerance
+    channel_water: str = "stop"
+    channel_water_rtol: float = 2.0 ** -13   # channels.RTOL: 2,048 float32 roundoffs [A]
+    channel_water_atol: float = 1e-3
 
     @property
     def surface(self) -> str | None:
@@ -1077,6 +1094,24 @@ def _transfer(path: Path, x: dict) -> dict:
             "concentration": {k: float(v) for k, v in conc.items()}}
 
 
+def _checks(path: Path, ck: dict) -> dict:
+    """``[checks]``: SWAT+'s channels' own books (channels.py), on unless said otherwise."""
+    from .channels import ATOL, MODES, RTOL
+    if not isinstance(ck, dict) or set(ck) - {"channel_water", "channel_water_rtol", "channel_water_atol"}:
+        raise ValueError(f"{path}: [checks] takes channel_water, channel_water_rtol and channel_water_atol; got "
+                         f"{sorted(ck) if isinstance(ck, dict) else ck!r}")
+    mode = ck.get("channel_water", "stop")
+    if mode not in MODES:
+        raise ValueError(f"{path}: [checks] channel_water is one of {', '.join(repr(m) for m in MODES)}; got {mode!r}")
+    out = {"channel_water": mode}
+    for key, default in (("channel_water_rtol", RTOL), ("channel_water_atol", ATOL)):
+        v = ck.get(key, default)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not (v >= 0) or v == float("inf"):
+            raise ValueError(f"{path}: [checks] {key} is a number >= 0; got {v!r}")
+        out[key] = float(v)
+    return out
+
+
 def load(path: str | Path) -> ExampleConfig:
     path = Path(path).resolve()
     with open(path, "rb") as f:
@@ -1085,7 +1120,7 @@ def load(path: str | Path) -> ExampleConfig:
     known = {"name", "description", "run", "swatplus", "modflow6", "recharge", "wells", "users", "calibration",
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
              "groundwater_to_soil", "irrigation", "lakes", "salt", "replay", "ground", "transfers", "land",
-             "soil_cover", "soil_hold", "budget", "riparian_et", "sites", "forcing", "kettles", "grid"}
+             "soil_cover", "soil_hold", "budget", "riparian_et", "sites", "forcing", "kettles", "grid", "checks"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
     mf = c.get("modflow6", {})
@@ -1166,6 +1201,11 @@ def load(path: str | Path) -> ExampleConfig:
         from .coupling.swatplus import ROUTING_FIXES
         if sw["routing_fix"] not in ROUTING_FIXES:
             raise ValueError(f"{path}: [swatplus] routing_fix is one of {ROUTING_FIXES}; got {sw['routing_fix']!r}")
+    if "channel_surface" in sw:
+        from .coupling.swatplus import CHANNEL_SURFACES
+        if sw["channel_surface"] not in CHANNEL_SURFACES:
+            raise ValueError(f"{path}: [swatplus] channel_surface is one of {CHANNEL_SURFACES}; "
+                             f"got {sw['channel_surface']!r}")
     rch = c.get("recharge", {})
     if rch.get("source", "aquifer") not in ("aquifer", "hru"):
         raise ValueError(f"{path}: [recharge] source must be aquifer or hru")
@@ -1395,6 +1435,7 @@ def load(path: str | Path) -> ExampleConfig:
     for r in c.get("rules", []):
         if r.get("kind") == "drawdown_limit":
             _cell(path, f"rule {r.get('name', r['kind'])!r}", r.get("cell"))
+    checks = _checks(path, c.get("checks", {}))
     bd = c.get("budget", {})
     if "budget" in c:
         if set(bd) != {"areas"}:
@@ -1466,6 +1507,7 @@ def load(path: str | Path) -> ExampleConfig:
         utilities=c.get("utilities", []),
         rules=c.get("rules", []),
         outputs=c.get("outputs", {}),
+        **checks,
         nextgen_run=_path(base, c["nextgen"]["run"]) if "nextgen" in c else None,
         rivers=c.get("rivers"),
         mf6_builder_args=mf.get("builder_args", {}),
@@ -1480,6 +1522,7 @@ def load(path: str | Path) -> ExampleConfig:
         weather=weather,
         groundwater_to_soil=dict(gs) if gs is not None else None,
         routing_fix=sw.get("routing_fix"),
+        channel_surface=sw.get("channel_surface"),
         soil_cover=soil_cover,
         soil_hold=soil_hold,
         irrigation=irrigation,
@@ -1537,7 +1580,7 @@ def _riparian(path: Path, base: Path, c: dict) -> dict | None:
         return None
     r = c["riparian_et"]
     where = f"{path}: [riparian_et]"
-    known = {"cells", "width_m", "extinction_depth", "package"}
+    known = {"cells", "width_m", "extinction_depth", "package", "leaf_on"}
     if set(r) - known:
         raise ValueError(f"{where} unknown settings {sorted(set(r) - known)} (it takes {sorted(known)})")
     missing = [k for k in ("cells", "width_m", "extinction_depth") if k not in r]
@@ -1551,6 +1594,11 @@ def _riparian(path: Path, base: Path, c: dict) -> dict | None:
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not (v >= 0 if low is not None else v > 0):
             raise ValueError(f"{where} {k} is a number of metres, {'0 or more' if low is not None else 'above 0'}; "
                              f"got {v!r}")
+    leaf_on = r.get("leaf_on")
+    if leaf_on is not None and (not isinstance(leaf_on, list) or len(leaf_on) != 12 or not all(
+            not isinstance(v, bool) and isinstance(v, (int, float)) and 0 <= v <= 1 for v in leaf_on)):
+        raise ValueError(f"{where} leaf_on is twelve monthly factors, January first, each 0 to 1 (the share of the "
+                         "unmet demand the strip takes that month)")
     package = r.get("package", "riparian")
     if not isinstance(package, str) or not package or len(package) > 16 or " " in package:
         raise ValueError(f"{where} package is a MODFLOW 6 package name (1 to 16 characters, no spaces)")
@@ -1564,4 +1612,5 @@ def _riparian(path: Path, base: Path, c: dict) -> dict | None:
         raise ValueError(f"{where} is not built with {', '.join('[' + k + ']' for k in with_)} yet: EVT takes the "
                          "water and leaves its mass, which the transport side doesn't carry")
     return {"cells": _path(base, r["cells"]), "width_m": float(r["width_m"]),
-            "extinction_depth": float(r["extinction_depth"]), "package": package.lower()}
+            "extinction_depth": float(r["extinction_depth"]), "package": package.lower(),
+            "leaf_on": None if leaf_on is None else [float(v) for v in leaf_on]}
