@@ -142,7 +142,7 @@ requires-dist = [
     { name = "epaswmm-bmi", marker = "extra == 'swmm'", specifier = ">=0.4" },
     { name = "flopy", specifier = ">=3.9" },
     { name = "hechms-bmi", marker = "extra == 'hechms'", specifier = ">=0.1" },
-    { name = "hecras-bmi", marker = "extra == 'hecras'", specifier = ">=0.1" },
+    { name = "hecras-bmi", marker = "extra == 'hecras'", specifier = ">=0.1.1" },
     { name = "modflowapi", specifier = ">=0.2" },
     { name = "netcdf4", marker = "extra == 'nextgen'", specifier = ">=1.6,<1.7.5" },
     { name = "numpy", specifier = ">=1.26" },
@@ -163,7 +163,7 @@ dev = [
     { name = "bmi-tester", specifier = ">=0.5.10" },
     { name = "epaswmm-bmi", specifier = ">=0.4" },
     { name = "hechms-bmi", specifier = ">=0.1" },
-    { name = "hecras-bmi", specifier = ">=0.1" },
+    { name = "hecras-bmi", specifier = ">=0.1.1" },
     { name = "netcdf4", specifier = ">=1.6,<1.7.5" },
     { name = "pyproj", specifier = ">=3.6" },
     { name = "pypsa-bmi", specifier = ">=0.2" },
@@ -996,7 +996,7 @@ wheels = [
 
 [[package]]
 name = "hecras-bmi"
-version = "0.1.0"
+version = "0.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bmipy" },
@@ -1004,9 +1004,9 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/bb/a7/9b51adfc38d21e0815b023efab672291f0dd83b04b93bec8c2c329a675ea/hecras_bmi-0.1.0.tar.gz", hash = "sha256:5fb742e2dc0a4f12fe4f721fe6d4b91d97e91fc70aefdf3d0cd42b84937520f9", size = 121784, upload-time = "2026-12-10T05:25:24.082Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f0/eb/22f0205c6a8b38f887eaff41163d1645419290de82e3e372b5098ec229df/hecras_bmi-0.1.1.tar.gz", hash = "sha256:762df31f177696ab715caff68acc0140d03dc20b8d03f7667ab00c307a9d86e0", size = 127198, upload-time = "2026-12-11T01:02:52.025Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5f/c2/bf791aa70e44b53f719ed7b13d093c933b14137636d0f137ab7f362f7907/hecras_bmi-0.1.0-py3-none-any.whl", hash = "sha256:02f1114c88d30133c8dc566c8991b24a1a8280941815bf34c3476d97920ce6da", size = 30338, upload-time = "2026-12-10T05:25:22.707Z" },
+    { url = "https://files.pythonhosted.org/packages/ae/60/f660b905b8b1d71a42c23b5f4235d0fb9cf1f9191806a2e031de032afabe/hecras_bmi-0.1.1-py3-none-any.whl", hash = "sha256:d64de768110f417dd512e8165324477a816a38dca6ca054461c44a7a189443e5", size = 31572, upload-time = "2026-12-11T01:02:50.932Z" },
 ]
 
 [[package]]

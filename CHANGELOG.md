@@ -3,8 +3,8 @@
 ## Unreleased
 
 - The HEC slots, a minimal path for review (docs/design/hec-slots.md): HEC-HMS through hechms-bmi (`[hechms]`,
-  extra `hechms`) and HEC-RAS through hecras-bmi (`[hecras]`, extra `hecras`), each a day at a time, in the surface
-  model's place. Routes `hms:<source or diversion>` and `ras:<flow boundary>`; HEC-HMS's outlets onto routes, into
+  extra `hechms`) and HEC-RAS through hecras-bmi 0.1.1 or later (`[hecras]`, extra `hecras`), each a day at a
+  time, in the surface model's place. Routes `hms:<source or diversion>` and `ras:<flow boundary>`; HEC-HMS's outlets onto routes, into
   HEC-RAS the same day; the run's forcing written hourly into HEC-HMS's gages; HEC-RAS's rounding booked and bounded.
   Not yet: MODFLOW 6 beside them, withdrawals from HEC-RAS, restarts. Example `examples/hec/` from HEC's samples.
 

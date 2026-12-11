@@ -7,7 +7,7 @@ Andrew decides the numbered decisions before anything is built beyond it.
 
 A study of a large water user and the power plants that serve it asked to run on the models consultants and
 reviewers use: HEC-HMS for the land (continuous, soil moisture accounting, snow), HEC-RAS for the rivers (1D, and 2D
-where floods matter), beside SWMM, MODFLOW 6, PyPSA and Water Ledger's users. Basin Ledger had no slot for either. The wrappers exist: hechms-bmi 0.1.0 and hecras-bmi 0.1.0, each stepping
+where floods matter), beside SWMM, MODFLOW 6, PyPSA and Water Ledger's users. Basin Ledger had no slot for either. The wrappers exist: hechms-bmi 0.1.0 and hecras-bmi 0.1.1, each stepping
 HEC's unchanged program one window at a time through its own saved states.
 
 ## What a run looks like
@@ -154,10 +154,6 @@ the study wrote it in; the study states it.
 - Tests (`tests/test_hec.py`, skipped without HEC-HMS, HEC-RAS's Linux engine and Docker, marked slow).
 
 ## Flagged, not built
-
-- Pin hecras-bmi to its restart fix (branch `rain-step-rule`, likely 0.1.1) once released: with 0.1.0 a restarted
-  window can take a rain series point from the wrong interval, so 2D runs with rain don't yet match an unbroken run.
-  The example here is 1D without rain on a 2D area, so it isn't touched.
 
 - Sub-daily HMS to RAS (decision 3), withdrawals from RAS (5), MODFLOW 6 (6), restarts, rules reading HMS's stores or
   RAS's stages, water temperature through RAS 1D (hecras-bmi's work in progress) and HMS's snow and temperature
