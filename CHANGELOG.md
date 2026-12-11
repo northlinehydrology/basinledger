@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.37.0 (2026-12-11)
+## Unreleased
 
 - **HEC-HMS's snow and air temperature from the run's forcing** (`[hechms] temperature`; hechms-bmi 0.2 or later;
   docs/design/hec-slots.md, Dec 11). A met model reading air temperature from gages gets the run's hourly temperature
@@ -9,6 +9,8 @@
   in its stores, and the pack closes every day on its own (`hms:snow:<subbasin>:change` = throughfall less the
   liquid water reaching the ground). Outputs `air:hms:<subbasin>`, `snow:hms:<subbasin>`. Example
   `examples/hec/hms_snow.toml`.
+
+## 0.37.0 (2026-12-11)
 
 - The HEC slots, a minimal path for review (docs/design/hec-slots.md): HEC-HMS through hechms-bmi (`[hechms]`,
   extra `hechms`) and HEC-RAS through hecras-bmi 0.1.1 or later (`[hecras]`, extra `hecras`), each a day at a
