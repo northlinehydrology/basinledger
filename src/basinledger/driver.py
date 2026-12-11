@@ -87,6 +87,7 @@ from .ledger import FLOAT32, Ledger, LinkNotClosed
 from .mapping import AreaMap
 from .routes import Router, kind
 from .units import DAY
+from .users import CONTROLS as _USER_CONTROLS
 from .users import (INFLOW, INFLOW_CONCENTRATION, OUTDOOR_WITHDRAWAL, SOIL_FC, SOIL_INPUTS, SOIL_TEMPERATURE,
                     SOIL_WATER, WELL_COUNTS, WELL_GROUND, WELL_HEAD, WELL_Q, WaterUser, load_component)
 
@@ -279,6 +280,7 @@ class Basin:
             self.direct_exchange = bool(ex) and S.has_groundwater_exchange()
             via_routes = [] if self.direct_exchange else ex_channels  # before 0.2.0: a point source and a seep per channel
             places = list(cfg.places_of_use) + [(f"seep_{c}", c) for c in via_routes]
+            self._place_source = dict(places)  # place of use -> its channel, or "res:<reservoir>"
             points = list(cfg.point_sources) + [(f"gw_{c}", c) for c in via_routes]
             if places:
                 for problem in S.places_of_use_problems(places):
@@ -698,6 +700,11 @@ class Basin:
         for u in self.utilities.values():
             if u.component is not None:
                 self._part(f"utility {u.name}", lambda u=u: self._system_component(u, L))
+        from .operations import flowby_routes
+        self._flowby_routes = flowby_routes(cfg.rules)  # route -> the flow_by rule capping it
+        for u in self.utilities.values():  # a system whose sources an operating rule caps books what it held back
+            u.tracked = any(x.route in self._flowby_routes or x.fallback is not None or x.floor is not None
+                            for x in u.sources)
         for u in self.utilities.values():
             u.declare(L, rtol=FLOAT32)
             if u.name in held:
@@ -809,8 +816,10 @@ class Basin:
         if cfg.outputs.get("temperature"):
             self._part("[outputs] temperature", lambda: self._stream_temperature(swat_dir, saved))
         self.rules = []
+        self._flowbys = {}  # flow_by rule name -> {settings, parties} (docs/design/flow-by-and-storage.md)
         for r in cfg.rules:
             self._part(f"rule {r.get('name', r['kind'])}", lambda r=r: self._add_rule(r, users, users_by_name))
+        self._part("the operating rules' links", self._link_operations)
         self.rule_memory = {}
 
         # salt: chloride through the land, the aquifer and the streams (salt.py)
@@ -1933,6 +1942,8 @@ class Basin:
         if target is not None:  # an operating rule: on a transfer, or a system's classes
             where = f"rule {r.get('name', r['kind'])}"
             R.check(r["kind"], settings, where)
+            if target == "route":
+                return self._add_flow_by(r.get("name", r["kind"]), fn, settings, where, users_by_name)
             if target == "plant":
                 if self.aermod is None:
                     raise KeyError(f"{where}: reads AERMOD's fence concentration; the run has no [aermod]")
@@ -1990,6 +2001,90 @@ class Basin:
             self.mf6.node(*settings["cell"])  # the cell is checked now, not on the first day it's read
         self.rules.append(R.Rule(r.get("name", r["kind"]), fn, settings))
 
+    def _add_flow_by(self, name: str, fn, settings: dict, where: str, users_by_name: dict):
+        """A flow_by rule (docs/design/flow-by-and-storage.md, part 1): its routes, places of use on one channel, and
+        the one party drawing through each (a user, a system's source, or a transfer)."""
+        if name in self._flowbys:
+            raise KeyError(f"{where}: two flow_by rules named {name!r}")
+        places = getattr(self, "_place_source", {})
+        channels = set()
+        for x in settings["routes"]:
+            route = x["route"]
+            src = places.get(kind(route)[1])
+            if src is None:
+                raise KeyError(f"{where}: {route!r} isn't a SWAT+ place of use ([swatplus] places_of_use)")
+            if src.startswith("res:"):
+                raise ValueError(f"{where}: {route!r} takes from a reservoir; a flow-by is on a channel's intake (a "
+                                 "reservoir's intake has a floor)")
+            channels.add(src)
+            for other, fb in self._flowbys.items():
+                if route in fb["routes"]:
+                    raise ValueError(f"{where}: {route!r} is under flow_by {other!r} already; list every intake under "
+                                     "one permit in one rule")
+        if len(channels) != 1:
+            raise ValueError(f"{where}: its routes take from channels {sorted(channels)}; a flow-by's routes are on "
+                             "one channel")
+        party = {}
+        for x in settings["routes"]:
+            route = x["route"]
+            found = [("user", u, wu) for u, wu in self.users if u.withdrawal == route]
+            found += [("system", c, None) for c in self.utilities.values() if route in {s.route for s in c.sources}]
+            found += [("transfer", t, None) for t in self.transfers.values() if t.frm == route]
+            if len(found) > 1:
+                raise NotImplementedError(f"{where}: {len(found)} draw through {route} ("
+                                          + ", ".join(f"{k} {o.name}" for k, o, _ in found)
+                                          + "); several parties sharing a route under a flow-by isn't built")
+            if found and found[0][0] == "user":
+                u, wu = found[0][1], found[0][2]
+                if "limit" not in wu.control_vars:
+                    raise KeyError(f"{where}: user {u.name} draws through {route} and takes no withdrawal limit "
+                                   f"({_USER_CONTROLS['limit']}); a flow-by caps it through one")
+                if "unmet" not in wu.var:
+                    warnings.warn(f"{where}: user {u.name} reports no unmet demand "
+                                  "(water_user_water__unmet_demand_volume_flux), so what the flow-by holds back of it "
+                                  "isn't known: booked as 0", EX.TakeoverNote, stacklevel=2)
+            party[route] = found[0] if found else None
+            self.router.check(route)
+        (channel,) = channels
+        settings.update(channel=channel, name=name, supported_by=[])
+        k = f"flowby:{name}:"
+        for x in settings["routes"]:  # what a party wanted is what it drew, what the cap held back, and what SWAT+ lacked
+            r = x["route"]
+            self.ledger.pair(k + f"wanted:{r}", [k + f"drawn:{r}", k + f"held_back:{r}", k + f"short:{r}"],
+                             rtol=FLOAT32)
+        self._flowbys[name] = {"settings": settings, "routes": [x["route"] for x in settings["routes"]],
+                               "channel": channel, "party": party}
+        self.rules.append(R.Rule(name, fn, settings))
+
+    def _link_operations(self):
+        """After every rule is in: each supporting release on its flow_by, and each system source's floor on its
+        reservoir."""
+        for rule in self.rules:
+            sup = rule.settings.get("support") if rule.fn is R.release else None
+            if sup is None:
+                continue
+            if sup not in self._flowbys:
+                raise KeyError(f"rule {rule.name}: supports {sup!r}, which isn't a flow_by rule "
+                               f"({', '.join(self._flowbys) or 'none'})")
+            self._flowbys[sup]["settings"]["supported_by"].append(rule.settings["transfer"])
+        self._floors = []  # (system, source route, reservoir, floor)
+        for c in self.utilities.values():
+            for x in c.sources:
+                if x.floor is None:
+                    continue
+                src = getattr(self, "_place_source", {}).get(kind(x.route)[1], "")
+                if not src.startswith("res:"):
+                    raise ValueError(f"utility {c.name}: source {x.route} has a floor and isn't a SWAT+ reservoir's "
+                                     "intake")
+                res = src[len("res:"):]
+                if self.sw is None or not self.sw.has(LK.VOLUME):
+                    raise ValueError(f"utility {c.name}: source {x.route}'s floor reads the reservoir's volume "
+                                     "(reservoir_water__volume, swatplus-bmi 0.11.0)")
+                if not isinstance(x.floor, dict) and res not in self.pools:
+                    raise KeyError(f"utility {c.name}: source {x.route}: no pool for reservoir {res!r} (reservoir.res); "
+                                   "give floor = {m3 = ...}")
+                self._floors.append((c, x.route, res, x.floor))
+
     def _add_transfer(self, x: dict, held: float, L):
         from .operations import Transfer
         if x["from"] in self.router.groups and not x["from"].startswith("well:"):
@@ -2006,7 +2101,21 @@ class Basin:
                                           "well's water's mass into the lake)")
         for route in (x["from"], x["to"]):
             self.router.check(route)
-        t = Transfer(x["name"], x["from"], x["to"], x["capacity"], held, x.get("concentration"))
+        timing = x.get("timing", "next_day")
+        if timing == "same_day":  # from a reservoir's intake, which has the day's release (flow-by-and-storage.md)
+            src = getattr(self, "_place_source", {}).get(kind(x["from"])[1], "") if x["from"].startswith(
+                "swat:place_of_use:") else ""
+            if not src.startswith("res:"):
+                raise ValueError(f"transfer {x['name']}: timing = \"same_day\" takes from a SWAT+ reservoir's intake "
+                                 f"(a place of use with reservoir = ...); {x['from']} isn't one")
+            if self.transport or self.cfg.salt:
+                raise NotImplementedError(f"transfer {x['name']}: a same-day transfer with transport or salt isn't "
+                                          "built (its point source's load would need the reservoir's concentration "
+                                          "before its day)")
+        from .operations import OWED_TOLERANCE
+        t = Transfer(x["name"], x["from"], x["to"], x["capacity"], held, x.get("concentration"), timing=timing,
+                     capped=x["from"] in getattr(self, "_flowby_routes", {}),
+                     owed_tolerance=x.get("owed_tolerance", OWED_TOLERANCE))
         t.declare(L)
         self.transfers[t.name] = t
 
@@ -3722,13 +3831,148 @@ class Basin:
         sites = {f"{name}:{k}": v for name, st in getattr(self, "_site_state", {}).items() for k, v in st.items()}
         temps = dict(self.stream_temperature.temperature) if self.stream_temperature is not None else None
         stages = self.lakes.stages() if getattr(self, "lakes", None) is not None else {}
-        return R.State(day=self.day, flows=flows, head_at=head_at,
+        flow_above, sent, wanted, views = self._operations_state(flows)
+        return R.State(day=self.day, flows=flows, head_at=head_at, flow_above=flow_above, sent=sent, wanted=wanted,
+                       flowby=views,
                        memory=self.rule_memory, volumes=volumes, pools=self.pools,
                        capacities={n: t.capacity for n, t in self.transfers.items()}, sites=sites,
                        temperatures=temps, stages=stages,
                        soil_at=self._soil_at if self.swat is not None else None,
                        date=self.start + dt.timedelta(days=self.day),
                        air={f"{self.aermod.sp}:fence": self.aermod.fence_max} if self.aermod is not None else {})
+
+    def _last(self, account: str) -> float | None:
+        """An account's entry on the last day closed, or None (none yet, or not entered that day)."""
+        L = self.ledger
+        col = L.rows.get(account)
+        if not col or len(col) < L.days or L.days == 0:
+            return None
+        v = col[L.days - 1]
+        return None if v != v else float(v)
+
+    def _operations_state(self, flows: dict) -> tuple[dict, dict, dict, dict]:
+        """What the operating rules read at the pause (docs/design/flow-by-and-storage.md): each channel's flow above
+        its intakes yesterday (its outflow and what its places of use took, m3 s-1), what each transfer put into its
+        ``to`` yesterday (m3), what each flow_by route's party asked yesterday before the cap (m3 s-1), and each
+        flow_by's view for a release supporting it (its minimum today, its senior route's wanted draw and its natural
+        flow yesterday, m3 s-1)."""
+        took: dict[str, float] = {}
+        for place, src in getattr(self, "_place_source", {}).items():
+            if not src.startswith("res:"):
+                v = self._last(f"route:swat:place_of_use:{place}:delivered")
+                if v:
+                    took[src] = took.get(src, 0.0) + v / DAY
+        flow_above = {c: q + took.get(c, 0.0) for c, q in flows.items()}
+        sent = {n: self._last(f"transfer:{n}:sent") or 0.0 for n in self.transfers}
+        wanted, views = {}, {}
+        date = self.start + dt.timedelta(days=self.day)
+        for name, fb in self._flowbys.items():
+            st = fb["settings"]
+            for r in fb["routes"]:
+                w = self._last(f"flowby:{name}:wanted:{r}")
+                if w is not None:
+                    wanted[f"{name}:{r}"] = w / DAY
+            if fb["channel"] in flow_above:
+                views[name] = {"minimum": R.minimum_on(st["minimum"], date, st.get("variances")),
+                               "wanted": wanted.get(f"{name}:{fb['routes'][0]}", 0.0),
+                               "natural": flow_above[fb["channel"]]
+                               - sum(sent.get(t, 0.0) for t in st["supported_by"]) / DAY}
+        return flow_above, sent, wanted, views
+
+    def _book_flowby_pause(self, L, state):
+        """What each flow_by decided at the pause, m3 for the day (the flows as m3 s-1 x a day)."""
+        for name, fb in self._flowbys.items():
+            note = state.notes.get(name)
+            if note is None:  # the first day: nothing to decide from, no cap
+                continue
+            k = f"flowby:{name}:"
+            L.enter(k + "flow_above", state.flow_above[fb["channel"]] * DAY)
+            for a in ("natural", "forecast", "released", "minimum"):
+                L.enter(k + a, note[a] * DAY)
+            for r, a in note["allowance"].items():
+                L.enter(k + f"allowance:{r}", a * DAY)
+
+    def _source_caps(self, L, controls: dict):
+        """The day's caps on the systems' sources: a flow-by's on a route, and a reservoir intake's floor (what the
+        reservoir holds above it at the end of yesterday, over a day)."""
+        for c in self.utilities.values():
+            if c.tracked:
+                c.caps = {x.route: controls[f"route:{x.route}"]["limit"] for x in c.sources
+                          if "limit" in controls.get(f"route:{x.route}", {})}
+        if not getattr(self, "_floors", None):
+            return
+        vols = dict(zip(self.sw.names(LK.VOLUME), self.sw.get(LK.VOLUME)))
+        for c, route, res, floor in self._floors:
+            low = float(floor["m3"]) if isinstance(floor, dict) else float(floor) * self.pools[res]
+            above = max(float(vols[res]) - low, 0.0)
+            L.enter(f"utility:{c.name}:source:{route}:above_floor", above)
+            c.caps[route] = min(c.caps.get(route, math.inf), above / DAY)
+
+    def _flowby_after(self, L):
+        """After the day: each flow_by route's party's wanted draw, what was held back, drawn and short, and how far
+        the draws took the channel below each route's minimum (the forecast's error; docs/design/flow-by-and-
+        storage.md, The ledger)."""
+        q = dict(zip(self.sw.names(S.QOUT), self.sw.get(S.QOUT)))
+        date = self.start + dt.timedelta(days=self.day)
+        for name, fb in self._flowbys.items():
+            k = f"flowby:{name}:"
+            st, c = fb["settings"], fb["channel"]
+            left = float(q[c]) * DAY
+            above = left + sum(L.today(f"route:swat:place_of_use:{p}:delivered")
+                               for p, src in self._place_source.items() if src == c)
+            m0 = R.minimum_on(st["minimum"], date, st.get("variances"))
+            drawn_so_far, below_total, active = 0.0, 0.0, False
+            for x in st["routes"]:
+                r = x["route"]
+                req, got = L.today(f"route:{r}:requested"), L.today(f"route:{r}:delivered")
+                wanted, held = self._party_wanted(L, fb["party"][r], r, req)
+                L.enter(k + f"wanted:{r}", wanted)
+                L.enter(k + f"held_back:{r}", held)
+                L.enter(k + f"drawn:{r}", got)
+                L.enter(k + f"short:{r}", L.today(f"route:{r}:shortfall"))
+                drawn_so_far += got
+                m = max(m0, float(x.get("minimum", m0))) * DAY
+                below = min(got, max(m - (above - drawn_so_far), 0.0))
+                L.enter(k + f"below_minimum:{r}", below)
+                below_total += below
+                active = active or held > 1e-9 * max(wanted, 1.0)
+            L.enter(k + "flow_left", left)
+            L.enter(k + "below_minimum", below_total)
+            L.enter(f"rule:{name}:active", 1.0 if active else 0.0)
+
+    def _party_wanted(self, L, party, route: str, requested: float) -> tuple[float, float]:
+        """What a flow_by route's party wanted to draw today before the cap, and what the cap held back, m3."""
+        if party is None:
+            return requested, 0.0
+        what, obj, _ = party
+        if what == "user":
+            use = self._uses.get(obj.name)
+            unmet = (use.unmet or 0.0) if use is not None else 0.0
+            L.enter(f"user:{obj.name}:unmet", unmet)
+            return requested + unmet, unmet
+        if what == "system":
+            k = f"utility:{obj.name}:source:{route}:"
+            return L.today(k + "wanted"), L.today(k + "held_back")
+        k = f"transfer:{obj.name}:"
+        return L.today(k + "wanted"), L.today(k + "held_back")
+
+    def check_transfers(self):
+        """A same-day transfer conserves water over the run: what it still owes its intake at the end, beyond its
+        largest day's send, is no more than its owed_tolerance (default 1%) of what it sent over the run. Raises
+        ``LinkNotClosed`` otherwise."""
+        t = self.ledger.table()
+        bad = []
+        for n, tr in self.transfers.items():
+            if not tr.same_day or f"transfer:{n}:sent" not in t:
+                continue
+            sent = np.nan_to_num(t[f"transfer:{n}:sent"])
+            beyond = max(tr.owed - float(sent.max(initial=0.0)), 0.0)
+            if beyond > 1.0 + tr.owed_tolerance * float(sent.sum()):
+                bad.append(f"transfer {n} owes its intake {tr.owed:.6g} m3 at the run's end, {beyond:.6g} beyond its "
+                           f"largest day's send: more than {tr.owed_tolerance:g} of the {sent.sum():.6g} m3 it sent "
+                           "(its reservoir ran out under the release)")
+        if bad:
+            raise LinkNotClosed("; ".join(bad))
 
     def _soil_at(self, hru: str, what: str, layer: int = 1) -> float:
         """An HRU's soil at the end of yesterday (B6), read from SWAT+ once a day: ``water`` (m above the wilting
@@ -3776,15 +4020,28 @@ class Basin:
         if self.rules:
             state = self._state()
             decisions = []
-            for rule in self.rules:
+            for rule in self.rules:  # the flow_by rules after the rest: they count today's supporting releases
+                if rule.fn is R.flow_by:
+                    continue
                 dec = rule(state)
                 L.enter(f"rule:{rule.name}:active", 1.0 if dec else 0.0)
                 decisions.append(dec)
+            if self._flowbys:
+                so_far = R.combine(decisions)
+                state.sending = {n: tr.sending(so_far.get(f"transfer:{n}", {}).get("rate", 0.0))
+                                 for n, tr in self.transfers.items()}
+                decisions += [rule(state) for rule in self.rules if rule.fn is R.flow_by]
+                self._book_flowby_pause(L, state)
             controls = R.combine(decisions)
-            for u, wu in self.users:
-                wu.set_controls(**controls.get(u.name, {}))
+            for u, wu in self.users:  # its own controls, and a flow-by's cap on the route it draws through
+                c = dict(controls.get(u.name, {}))
+                cap = controls.get(f"route:{u.withdrawal}", {}).get("limit")
+                if cap is not None:
+                    c["limit"] = min(c.get("limit", math.inf), cap)
+                wu.set_controls(**c)
         else:
             controls = {}
+        self._source_caps(L, controls)
         self._controls = controls  # the day's, for a replay record (the restrictions' cuts)
         if self.grid is not None:  # the day's caps on plants' availability, none if no rule acts (an air rule)
             self.grid.caps = {k[len("plant:"):]: v["cap"] for k, v in controls.items()
@@ -3833,7 +4090,8 @@ class Basin:
                 self._fed_before(L, u)
                 self._user_day(L, rt, u, wu, d, month)
         for n, tr in self.transfers.items():  # the day's transfers at the rules' rates, and yesterday's in
-            tr.before(L, rt, controls.get(f"transfer:{n}", {}).get("rate", 0.0))
+            tr.before(L, rt, controls.get(f"transfer:{n}", {}).get("rate", 0.0),
+                      controls.get(f"route:{tr.frm}", {}).get("limit"))
             if tr.species and kind(tr.to)[0] == "swat:point_source":  # its mass, a load SWAT+ carries
                 kgs = tr.mass_before(L)
                 for sp in self._ps_species:
@@ -3881,6 +4139,8 @@ class Basin:
         if self._land_cfg and self.transport:
             self._land_hold(L)
         self._delivered_back(L)
+        if self._flowbys:
+            self._flowby_after(L)
 
         # 6. stream temperature, after MODFLOW 6: the day's reach heat balance from the values in memory
         if self.stream_temperature is not None:
@@ -5049,6 +5309,7 @@ class Basin:
             self.step()
         if n > 0 and self.day >= self.days:
             self.check_link()
+            self.check_transfers()
         return self
 
     def link_report(self) -> dict | None:

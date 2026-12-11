@@ -7,6 +7,8 @@
 and optionally ``source`` (declared, permit, reported or range) on each row, carried as provenance. It models no
 process: each day it reports that day's volumes as steady rates. Days before or after the series are zero. Return is
 taken as given, and the balance (withdrawal = consumption + return) must hold on every row, or the file is refused.
+A limit (``water_user_water__withdrawal_volume_flux_limit``, a curtailment or a flow-by) scales the day down to it,
+keeping its shares; what it held back is reported as unmet (``water_user_water__unmet_demand_volume_flux``).
 
 This is evidence level 1 of docs/ideas.md (a generic user): existing users from reported data, a proposal with almost
 no detail, or the pumping of a modeled user replayed without its model.
@@ -28,6 +30,7 @@ import numpy as np
 from .testing import SyntheticUser
 
 DAY = 86400.0
+UNMET = "water_user_water__unmet_demand_volume_flux"  # the reported day a limit held back (a flow-by), m3 s-1
 
 
 class ReportedUser(SyntheticUser):
@@ -55,14 +58,19 @@ class ReportedUser(SyntheticUser):
         self._t = 0.0
         self._dt = DAY
         self._v["water_user_water__withdrawal_volume_flux_limit"][:] = np.inf
+        self._outputs[UNMET] = "m3 s-1"
+        self._v[UNMET] = np.zeros(1)
 
     def update(self):
         d = int(round(self._t / DAY))
         self._t += self._dt
         w, c, r = self.days.get(d, (0.0, 0.0, 0.0))
         cap = float(self._v["water_user_water__withdrawal_volume_flux_limit"][0]) * DAY
-        if w > cap:  # a limit scales the day down, keeping its shares
+        unmet = 0.0
+        if w > cap:  # a limit scales the day down, keeping its shares; what it held back is unmet
+            unmet = w - cap
             c, r, w = c * cap / w, r * cap / w, cap
+        self._v[UNMET][0] = unmet / DAY
         self._v["water_user_water__withdrawal_volume_flux"][0] = w / DAY
         self._v["water_user_water__gain_volume_flux"][0] = 0.0
         self._v["water_user_water__consumption_volume_flux"][0] = c / DAY
@@ -73,7 +81,7 @@ class ReportedUser(SyntheticUser):
 
     def get_output_var_names(self):
         return ("water_user_water__withdrawal_volume_flux", "water_user_water__gain_volume_flux",
-                "water_user_water__consumption_volume_flux", "water_user_water__return_volume_flux")
+                "water_user_water__consumption_volume_flux", "water_user_water__return_volume_flux", UNMET)
 
 
 def write_series(path: Path, dates: list[str], withdrawal, consumption, source: str = "reported"):

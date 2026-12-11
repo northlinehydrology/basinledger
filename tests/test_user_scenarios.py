@@ -311,7 +311,7 @@ def test_the_set_runs_compares_and_resumes(swatplus, tmp_path):
 def test_operating_rules_by_construction():
     from basinledger import rules as R
     st = R.State(day=3, flows={"river": 5.0, "town": 0.4}, head_at=None, volumes={"res": 6e5}, pools={"res": 1e6},
-                 capacities={"fill": 2.0, "back": 1.0})
+                 capacities={"fill": 2.0, "back": 1.0}, flow_above={"river": 5.0, "town": 0.4})
     # pumped storage: the least of the capacity, the flow above the threshold and the room over a day
     assert R.pumped_storage(st, transfer="fill", channel="river", above=4.0, reservoir="res") == \
         {"transfer:fill": {"rate": 1.0}}
@@ -417,10 +417,13 @@ def test_pumped_storage_a_release_and_restrictions(swatplus, tmp_path):
     f, r = "transfer:fill:", "transfer:release:"
 
     # the pump: only on days after the river was above the threshold and the reservoir below its target, at the
-    # least of capacity, flow above the threshold and room; what it got goes into the reservoir the next day
+    # least of capacity, flow above the threshold and room; what it got goes into the reservoir the next day. The
+    # river it reads is the flow above its intake (the channel's outflow and what the pump took), not what it left
     rate = t[f + "rate"]
     assert (rate > 0).sum() > 20 and (rate == 0).sum() > 20
-    expect = np.r_[0.0, np.clip(np.minimum(np.minimum(0.002, q[:-1] - 0.001), (1.2e4 - vol[:-1]) / 86400), 0, None)]
+    above = q + t["route:swat:place_of_use:pump:delivered"] / 86400
+    expect = np.r_[0.0, np.clip(np.minimum(np.minimum(0.002, above[:-1] - 0.001), (1.2e4 - vol[:-1]) / 86400), 0,
+                                None)]
     np.testing.assert_allclose(rate, expect, rtol=1e-6, atol=1e-12)
     for k in (f, r):
         assert np.array_equal(t[k + "sent"][1:], t[k + "delivered"][:-1])
@@ -430,7 +433,7 @@ def test_pumped_storage_a_release_and_restrictions(swatplus, tmp_path):
     # the release: only on days after low flow, never taking the reservoir below its keep
     rel = t[r + "rate"]
     assert (rel > 0).sum() > 5
-    assert (rel[1:][q[:-1] >= 0.01] == 0).all()
+    assert (rel[1:][above[:-1] >= 0.01] == 0).all()
     assert (rel[1:] * 86400 <= np.clip(vol[:-1] - 0.3e4, 0, None) * (1 + 1e-6)).all()
     assert t["route:swat:point_source:back:delivered"].sum() == pytest.approx(t[r + "sent"].sum(), rel=1e-6)
 

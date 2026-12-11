@@ -32,7 +32,16 @@ rule sets it, and a reservoir's pool is its normal volume (``pool`` m3, or SWAT+
     kind = "release"          transfer, channel, below (m3 s-1), reservoir and keep (share of the pool, optional),
                               pool (optional)
                               release the channel's deficit below ``below``: the least of the capacity, the deficit and
-                              what the reservoir holds above ``keep`` x pool over a day
+                              what the reservoir holds above ``keep`` x pool over a day; or, with support = a flow_by
+                              rule's name (and margin, a share, default 0) in place of channel and below, the
+                              supported intake's minimum and wanted draw over its natural flow, times 1 + margin
+                              (docs/design/flow-by-and-storage.md, part 3)
+    kind = "flow_by"          routes = [{route}, {route, minimum}, ...] (SWAT+ places of use on one channel, the senior
+                              first), minimum (m3 s-1: a number, 12 monthly values or {share, of}), forecast
+                              ("recession" or "persistence"), variances = [{from, to, minimum}] (optional)
+                              (docs/design/flow-by-and-storage.md, part 1) each route takes only the flow above its
+                              minimum, forecast for the day from the flow above the intake, less what the routes before
+                              it are expected to take; a limit on whatever draws through the route
     kind = "restriction"      utility, stages = [{when = {channel, below} or {reservoir, below (share)}, cut =
                               {class = share}}, ...]
                               cut the system's customer classes by the last stage whose trigger held yesterday
@@ -50,6 +59,9 @@ An air rule, with ``[aermod]`` (coupling/aermod.py; docs/design/aermod-slot.md, 
                               hold the plant's availability at or below ``cap`` the day after any hour's concentration
                               at the fence was above ``above``; the grid dispatches around it, and the water the plant
                               would have drawn follows its generation
+
+``pumped_storage``, ``release`` and ``flow_by`` read the flow above an intake (``state.above``): yesterday's outflow
+plus what that day's places of use took from the channel, so a pump doesn't see its own draw as less river.
 
 A study can add its own: ``kind = "rules:my_rule"`` names a function in the example folder,
 ``my_rule(state, **settings) -> {user: {control: value}}``.
@@ -88,6 +100,16 @@ class State:
     date: object = None     # the coming day's date
     air: dict[str, float] = field(default_factory=dict)  # "<species>:fence" -> yesterday's highest hourly
     #                                                       concentration at the fence ([aermod]); empty without it
+    flow_above: dict[str, float] = field(default_factory=dict)  # channel -> yesterday's outflow plus what its places
+    #                                                             of use took that day, m3 s-1 (the flow above them)
+    sent: dict[str, float] = field(default_factory=dict)     # transfer -> m3 it put into ``to`` yesterday
+    sending: dict[str, float] = field(default_factory=dict)  # transfer -> m3 it puts into ``to`` today (filled once
+    #                                                          the rules other than flow_by have decided)
+    wanted: dict[str, float] = field(default_factory=dict)   # "<flow_by>:<route>" -> what the route's party asked
+    #                                                          yesterday before the cap, m3 s-1
+    flowby: dict[str, dict] = field(default_factory=dict)    # flow_by -> {minimum (today), wanted (its senior route,
+    #                                                          yesterday), natural (yesterday)}, m3 s-1, for support
+    notes: dict[str, dict] = field(default_factory=dict)     # what a flow_by decided today, for the ledger
 
     def fence(self, species: str, rule: str) -> float:
         """Yesterday's highest hourly concentration of a species at the fence ([aermod]); NaN before the first day."""
@@ -96,6 +118,12 @@ class State:
             raise KeyError(f"{rule}: reads AERMOD's fence concentration of {species!r}, and the run has "
                            + (f"[aermod] for {sorted(x.split(':')[0] for x in self.air)}" if self.air else "no [aermod]"))
         return self.air[k]
+
+    def above(self, channel: str, rule: str) -> float:
+        """The flow above the channel's intakes yesterday, m3 s-1: its outflow and what its places of use took."""
+        if channel not in self.flow_above:
+            raise KeyError(f"{rule}: channel {channel!r} not in SWAT+")
+        return self.flow_above[channel]
 
     def flow(self, channel: str, rule: str) -> float:
         if channel not in self.flows:
@@ -189,20 +217,77 @@ def pumped_storage(state: State, *, transfer: str, channel: str, above: float, r
                    below: float = 1.0, pool: float | None = None):
     if state.day == 0:
         return {}
-    q = state.flow(channel, "pumped_storage")
+    q = state.above(channel, "pumped_storage")
     room = below * state.pool(reservoir, pool) - state.volume(reservoir, "pumped_storage")
     rate = min(state.capacities[transfer], q - above, room / DAY)
     return {f"transfer:{transfer}": {"rate": rate if rate > 0 else 0.0}}
 
 
-def release(state: State, *, transfer: str, channel: str, below: float, reservoir: str | None = None,
-            keep: float = 0.0, pool: float | None = None):
+def release(state: State, *, transfer: str, channel: str | None = None, below: float | None = None,
+            reservoir: str | None = None, keep: float = 0.0, pool: float | None = None, support: str | None = None,
+            margin: float = 0.0):
     if state.day == 0:
         return {}
-    rate = min(state.capacities[transfer], below - state.flow(channel, "release"))
+    if support is not None:  # the supported intake's minimum and wanted draw over its natural flow (part 3)
+        v = state.flowby[support]
+        need = (1.0 + margin) * max(v["minimum"] + v["wanted"] - v["natural"], 0.0)
+        rate = min(state.capacities[transfer], need)
+    else:
+        rate = min(state.capacities[transfer], below - state.above(channel, "release"))
     if reservoir is not None:
         rate = min(rate, (state.volume(reservoir, "release") - keep * state.pool(reservoir, pool)) / DAY)
     return {f"transfer:{transfer}": {"rate": rate if rate > 0 else 0.0}}
+
+
+def _day(x):
+    import datetime as _dt
+    return x if isinstance(x, _dt.date) else _dt.date.fromisoformat(str(x))
+
+
+def minimum_on(minimum, date, variances=None) -> float:
+    """A flow-by's minimum on a date, m3 s-1: a variance's whose dates hold it (both days in), else the minimum's (a
+    number, 12 monthly values, or {share, of}: a share of a stated mean annual flow)."""
+    for v in variances or ():
+        if date is not None and _day(v["from"]) <= date <= _day(v["to"]):
+            return float(v["minimum"])
+    if isinstance(minimum, dict):
+        return float(minimum["share"]) * float(minimum["of"])
+    if isinstance(minimum, list):
+        return float(minimum[date.month - 1])
+    return float(minimum)
+
+
+def flow_by(state: State, *, routes: list, minimum, channel: str, name: str, forecast: str = "recession",
+            variances: list | None = None, supported_by: tuple = ()):
+    """Each route's allowance for the day (docs/design/flow-by-and-storage.md, part 1). The natural flow above the
+    intake yesterday is its flow above less what supporting releases put into the river that day; today's is
+    forecast from it (``recession``: on at yesterday's rate of fall, never rising; ``persistence``: as yesterday),
+    and today's supporting releases added. Route i may take that less its minimum (the rule's, or its own if higher)
+    less what the routes before it are expected to take (the least of their allowance and what they asked
+    yesterday). ``channel``, ``name`` and ``supported_by`` are set by the driver."""
+    if state.day == 0:
+        return {}
+    natural = state.above(channel, name) - sum(state.sent.get(t, 0.0) for t in supported_by) / DAY
+    key = f"flow_by:{name}"
+    before = state.memory.get(key, {}).get("natural")
+    f = max(natural, 0.0)
+    if forecast == "recession" and before is not None and before > 0 and natural > 0:
+        f = natural * min(natural / before, 1.0)
+    state.memory[key] = {"natural": natural}
+    released = sum(state.sending.get(t, 0.0) for t in supported_by) / DAY
+    total = f + released
+    m0 = minimum_on(minimum, state.date, variances)
+    out, allowance, taken = {}, {}, 0.0
+    for r in routes:
+        m = max(m0, float(r.get("minimum", m0)))
+        a = max(total - m - taken, 0.0)
+        allowance[r["route"]] = a
+        w = state.wanted.get(f"{name}:{r['route']}")
+        taken += a if w is None else min(a, w)
+        out[f"route:{r['route']}"] = {"limit": a}
+    state.notes[name] = {"natural": natural, "forecast": f, "released": released, "minimum": m0,
+                         "allowance": allowance}
+    return out
 
 
 def _triggered(state: State, when: dict, where: str) -> bool:
@@ -257,14 +342,71 @@ def air_quality(state: State, *, plant: str, species: str, above: float, cap: fl
 BUILT_IN = {"curtailment": curtailment, "dry_mode": dry_mode, "drawdown_limit": drawdown_limit,
             "temperature_dry_mode": temperature_dry_mode, "temperature_curtailment": temperature_curtailment,
             "pumped_storage": pumped_storage, "release": release, "restriction": restriction,
-            "lake_level": lake_level, "air_quality": air_quality}
+            "lake_level": lake_level, "air_quality": air_quality, "flow_by": flow_by}
 READS_TEMPERATURE = {"temperature_dry_mode", "temperature_curtailment"}  # need the reach heat balance in the run
 TARGET = {"pumped_storage": "transfer", "release": "transfer", "restriction": "utility",  # what else a rule acts on
-          "lake_level": "transfer", "air_quality": "plant"}
+          "lake_level": "transfer", "air_quality": "plant", "flow_by": "route"}
+FORECASTS = ("recession", "persistence")
+
+
+def _check_minimum(m, where: str, what: str = "minimum"):
+    ok = (isinstance(m, (int, float)) and not isinstance(m, bool) and m >= 0) or (
+        isinstance(m, list) and len(m) == 12 and all(isinstance(x, (int, float)) and x >= 0 for x in m)) or (
+        isinstance(m, dict) and set(m) == {"share", "of"} and all(
+            isinstance(m[k], (int, float)) and m[k] >= 0 for k in m))
+    if not ok:
+        raise ValueError(f"{where}: {what} is m3 s-1 (a number 0 or more), 12 monthly values, or {{share, of}} (a "
+                         f"share of a stated mean annual flow, m3 s-1); got {m!r}")
 
 
 def check(kind: str, settings: dict, where: str):
     """An operating rule's settings, at the start."""
+    if kind == "flow_by":
+        known = {"routes", "minimum", "forecast", "variances"}
+        if not {"routes", "minimum"} <= set(settings) or set(settings) - known:
+            raise ValueError(f"{where}: flow_by takes routes and minimum, and may have forecast and variances; got "
+                             f"{sorted(settings)}")
+        _check_minimum(settings["minimum"], where)
+        routes = settings["routes"]
+        if not isinstance(routes, list) or not routes or not all(
+                isinstance(r, dict) and "route" in r and set(r) <= {"route", "minimum"} for r in routes):
+            raise ValueError(f"{where}: routes is a list of {{route}} or {{route, minimum}}, the senior first; got "
+                             f"{routes!r}")
+        for r in routes:
+            if not str(r["route"]).startswith("swat:place_of_use:"):
+                raise ValueError(f"{where}: {r['route']!r}: a flow-by is on SWAT+ places of use (swat:place_of_use:)")
+            if "minimum" in r and (isinstance(r["minimum"], bool) or not isinstance(r["minimum"], (int, float))
+                                   or r["minimum"] < 0):
+                raise ValueError(f"{where}: route {r['route']}'s own minimum is m3 s-1, 0 or more; got "
+                                 f"{r['minimum']!r}")
+        if len({r["route"] for r in routes}) != len(routes):
+            raise ValueError(f"{where}: a route listed twice")
+        if settings.get("forecast", "recession") not in FORECASTS:
+            raise ValueError(f"{where}: forecast is {' or '.join(FORECASTS)}; got {settings['forecast']!r}")
+        for v in settings.get("variances", []):
+            if not isinstance(v, dict) or set(v) != {"from", "to", "minimum"}:
+                raise ValueError(f"{where}: a variance is {{from, to, minimum}}; got {v!r}")
+            try:
+                a, b = _day(v["from"]), _day(v["to"])
+            except ValueError as e:
+                raise ValueError(f"{where}: a variance's from and to are dates; got {v!r}") from e
+            if b < a:
+                raise ValueError(f"{where}: a variance ends ({b}) before it starts ({a})")
+            if isinstance(v["minimum"], bool) or not isinstance(v["minimum"], (int, float)) or v["minimum"] < 0:
+                raise ValueError(f"{where}: a variance's minimum is m3 s-1, 0 or more; got {v['minimum']!r}")
+    if kind == "release":
+        known = {"transfer", "channel", "below", "reservoir", "keep", "pool", "support", "margin"}
+        if set(settings) - known:
+            raise ValueError(f"{where}: release takes {sorted(known)}; got {sorted(settings)}")
+        if "support" in settings:
+            if "channel" in settings or "below" in settings:
+                raise ValueError(f"{where}: a release with support sizes itself to the flow_by it supports; it takes "
+                                 "no channel or below")
+            m = settings.get("margin", 0.0)
+            if isinstance(m, bool) or not isinstance(m, (int, float)) or m < 0:
+                raise ValueError(f"{where}: margin is a share, 0 or more; got {m!r}")
+        elif not {"channel", "below"} <= set(settings) or "margin" in settings:
+            raise ValueError(f"{where}: release takes channel and below, or support (and margin)")
     if kind == "lake_level":
         known = {"transfer", "lake", "on_below", "off_above", "rate", "season", "vetoes"}
         if not {"transfer", "lake", "on_below"} <= set(settings) or set(settings) - known:

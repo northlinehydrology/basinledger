@@ -311,6 +311,8 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     to = "swat:point_source:into_res"
     capacity = 0.5                      # m3 s-1
     # concentration = {nitrate = 0.001}  # kg m-3 [A], over the intake's (a reservoir's nitrate and P must be stated)
+    # timing = "same_day"               # from a reservoir's intake: into the point source the day it is taken, what
+                                        #   the intake didn't give owed to the next day (docs/design/flow-by-and-storage.md)
 
     [[rules]]                           # optional: feedback rules (see rules.py)
     name = "low-flow cut"
@@ -1105,10 +1107,16 @@ def _point_source(path: Path, x: dict) -> tuple[str, str]:
 def _transfer(path: Path, x: dict) -> dict:
     """A [[transfers]] table (operations.py)."""
     if not isinstance(x, dict) or not {"name", "from", "to", "capacity"} <= set(x) or \
-            set(x) - {"name", "from", "to", "capacity", "concentration"}:
+            set(x) - {"name", "from", "to", "capacity", "concentration", "timing", "owed_tolerance"}:
         raise ValueError(f"{path}: [[transfers]]: each has name, from (a SWAT+ intake), to (a point source, outfall: "
-                         f"or offsite:) and capacity (m3 s-1), and may have concentration = {{<species> = kg m-3}}; got "
+                         f"or offsite:) and capacity (m3 s-1), and may have concentration = {{<species> = kg m-3}}, "
+                         f"timing (next_day or same_day) and owed_tolerance; got "
                          f"{sorted(x) if isinstance(x, dict) else x!r}")
+    if x.get("timing", "next_day") not in ("next_day", "same_day"):
+        raise ValueError(f"{path}: transfer {x['name']!r}: timing is next_day or same_day; got {x['timing']!r}")
+    tol = x.get("owed_tolerance", 0.01)
+    if isinstance(tol, bool) or not isinstance(tol, (int, float)) or tol < 0:
+        raise ValueError(f"{path}: transfer {x['name']!r}: owed_tolerance is a share, 0 or more; got {tol!r}")
     conc = x.get("concentration", {})
     if not isinstance(conc, dict) or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
                                              for v in conc.values()):
@@ -1122,7 +1130,9 @@ def _transfer(path: Path, x: dict) -> dict:
     if isinstance(x["capacity"], bool) or not isinstance(x["capacity"], (int, float)) or x["capacity"] < 0:
         raise ValueError(f"{path}: transfer {x['name']!r}: capacity is a rate, m3 s-1 >= 0")
     return {"name": x["name"], "from": x["from"], "to": x["to"], "capacity": float(x["capacity"]),
-            "concentration": {k: float(v) for k, v in conc.items()}}
+            "concentration": {k: float(v) for k, v in conc.items()},
+            **({"timing": x["timing"]} if "timing" in x else {}),
+            **({"owed_tolerance": float(x["owed_tolerance"])} if "owed_tolerance" in x else {})}
 
 
 def _checks(path: Path, ck: dict) -> dict:
