@@ -185,6 +185,8 @@ class Source:
     priority: int | None = None
     capacity: float | None = None              # m3 s-1, with priority
     concentration: dict = field(default_factory=dict)  # species -> kg m-3 of its water, stated [A]
+    fallback: str | None = None   # another source's route: what a flow-by held back of this one is asked of it
+    floor: float | dict | None = None  # on a reservoir's intake: a share of its pool (or {m3 = ...}) it never draws below
 
     @property
     def effluent(self) -> str | None:
@@ -413,6 +415,10 @@ class UtilityChain:
     component_classes: list = field(default_factory=list, repr=False)  # its classes, set when it starts
     in_record: list = field(default_factory=list, repr=False)  # the users on its tap inside its component's record
     _planned: bool = field(default=False, repr=False)
+    # operating rules on its sources (docs/design/flow-by-and-storage.md): the day's caps on source routes (m3 s-1,
+    # a flow-by's and a floor's, set by the driver before the plan), and whether it books what they held back
+    caps: dict = field(default_factory=dict, repr=False)
+    tracked: bool = field(default=False, repr=False)
 
     def __post_init__(self):
         if not self.outfalls:
@@ -448,6 +454,26 @@ class UtilityChain:
             raise ValueError(f"utility {self.name}: losses must be in [0, 1), sewered and leaks in [0, 1]")
         if self.leaks > 0 and not str(self.leaks_to or "").startswith("ground:"):
             raise ValueError(f"utility {self.name}: leaks need to, a ground: route")
+        routes = [s.route for s in self.sources]
+        for s in self.sources:
+            if s.fallback is not None:
+                if s.fallback not in routes or s.fallback == s.route:
+                    raise ValueError(f"utility {self.name}: source {s.route}'s fallback {s.fallback!r} isn't another "
+                                     f"of its sources ({', '.join(routes)})")
+                if s.priority is not None:
+                    raise ValueError(f"utility {self.name}: priority sources switch by themselves once a flow-by caps "
+                                     f"one; {s.route} takes no fallback")
+            if s.floor is not None:
+                if not s.route.startswith("swat:place_of_use:"):
+                    raise ValueError(f"utility {self.name}: source {s.route}: a floor is on a SWAT+ reservoir's intake "
+                                     "(swat:place_of_use:)")
+                f = s.floor
+                if not ((isinstance(f, (int, float)) and not isinstance(f, bool) and 0 <= f <= 1) or (
+                        isinstance(f, dict) and set(f) == {"m3"} and isinstance(f["m3"], (int, float)) and f["m3"] >= 0)):
+                    raise ValueError(f"utility {self.name}: source {s.route}: floor is a share of the pool, 0 to 1, or "
+                                     f"{{m3 = ...}}; got {f!r}")
+        if len(set(routes)) != len(routes) and any(s.fallback or s.floor is not None for s in self.sources):
+            raise ValueError(f"utility {self.name}: a route listed twice among sources with a fallback or floor")
         for s in self.sources:
             if s.seller == self.name:
                 raise ValueError(f"utility {self.name}: a system can't buy from its own tap")
@@ -465,14 +491,15 @@ class UtilityChain:
                 raise ValueError(f"utility {name}: source {s['route']} concentration is {{<species> = kg m-3}}, none "
                                  f"below zero; got {conc!r}")
             conc = {k: float(v) for k, v in conc.items()}
+            ops = {"fallback": s.get("fallback"), "floor": s.get("floor")}
             if "priority" in s:
                 sources.append(Source(s["route"], None, int(s["priority"]),
-                                      float(s["capacity"]) if "capacity" in s else None, conc))
+                                      float(s["capacity"]) if "capacity" in s else None, conc, **ops))
             elif "share" in s:
                 sources.append(Source(s["route"], s["share"] if isinstance(s["share"], list) else float(s["share"]),
-                                      concentration=conc))
+                                      concentration=conc, **ops))
             else:
-                sources.append(Source(s["route"], concentration=conc))
+                sources.append(Source(s["route"], concentration=conc, **ops))
         shares = []
         if c.get("shares"):  # a table of dated shares: date, then a column per source's route
             path = Path(c["shares"])
@@ -606,6 +633,9 @@ class UtilityChain:
         ledger.enter(k + "demand", demand)
         ledger.enter(k + "asked", asked)
         requests: dict[str, float] = {}
+        wanted: dict[str, float] = {}    # each source's request before the day's caps (operating rules)
+        fallback: dict[str, float] = {}  # what each source's fallback took on of what its cap held back
+        held: dict[str, float] = {}      # what the day's cap held back of each source
         if self.shares:  # the last row dated on or before the day
             i = bisect.bisect_right([d for d, _ in self.shares], day) - 1
             if i < 0:
@@ -619,9 +649,34 @@ class UtilityChain:
         else:
             left = asked
             for s in sorted(self.sources, key=lambda s: s.priority):
-                r = left if s.capacity is None else min(left, s.capacity * DAY)
+                want = left if s.capacity is None else min(left, s.capacity * DAY)
+                r = min(want, self.caps[s.route] * DAY) if s.route in self.caps else want
+                wanted[s.route] = wanted.get(s.route, 0.0) + want
+                held[s.route] = held.get(s.route, 0.0) + want - r
                 requests[s.route] = requests.get(s.route, 0.0) + r
                 left -= r
+        if self.sources[0].priority is None:  # by share: a source's cap holds back the rest; its fallback asked for it
+            wanted = dict(requests)
+            for route in list(requests):
+                if route in self.caps and requests[route] > self.caps[route] * DAY:
+                    held[route] = requests[route] - self.caps[route] * DAY
+                    requests[route] = self.caps[route] * DAY
+            for s in self.sources:
+                if s.fallback is not None and held.get(s.route, 0.0) > 0:
+                    room = (self.caps[s.fallback] * DAY if s.fallback in self.caps else float("inf")) \
+                        - requests.get(s.fallback, 0.0)
+                    moved = min(held[s.route], max(room, 0.0))
+                    requests[s.fallback] = requests.get(s.fallback, 0.0) + moved
+                    fallback[s.route] = moved
+        if self.tracked:  # what the caps held back of each source, what its fallback took on, and what no source asked
+            for s in self.sources:
+                ledger.enter(k + f"source:{s.route}:wanted", wanted.get(s.route, 0.0))
+                h = held.get(s.route, 0.0)
+                ledger.enter(k + f"source:{s.route}:held_back", h)
+                if s.fallback is not None:
+                    ledger.enter(k + f"source:{s.route}:fallback", fallback.get(s.route, 0.0))
+                    ledger.enter(k + f"source:{s.route}:not_moved", h - fallback.get(s.route, 0.0))
+            ledger.enter(k + "unasked", max(asked - sum(requests.values()), 0.0))
         for route, v in requests.items():
             ledger.enter(k + f"source:{route}:requested", v)
             src = route[len(EFFLUENT):] if route.startswith(EFFLUENT) else None
@@ -633,7 +688,7 @@ class UtilityChain:
                     raise RuntimeError(f"utility {self.name}: its seller {seller} planned its day first")
                 systems[seller]._sales_asked[self.name] = v
         self._day = {"classes": classes, "demand": demand, "asked": asked, "requests": requests, "sales": sales,
-                     "date": day}
+                     "date": day, "wanted": wanted}
         self._planned = True
         return {r: v for r, v in requests.items() if not r.startswith((EFFLUENT, TAP_OF))}
 
@@ -724,6 +779,8 @@ class UtilityChain:
         share = min(produced / asked, 1.0) if asked > 0 else 1.0
         ledger.enter(k + "produced", produced)
         ledger.enter(k + "shortfall", asked - produced)
+        if self.tracked:  # what the sources asked didn't give (the rest of the shortfall is unasked)
+            ledger.enter(k + "sources_short", sum(self._day["requests"].values()) - produced)
         ledger.enter(k + "share", share)
         self._day.update(produced=produced, share=share)
         return share
@@ -996,6 +1053,12 @@ class UtilityChain:
     def declare(self, ledger, rtol: float | None = None):
         k = f"utility:{self.name}:"
         ledger.pair(k + "asked", [k + "produced", k + "shortfall"], rtol=rtol)
+        if self.tracked:
+            ledger.pair(k + "shortfall", [k + "unasked", k + "sources_short"], rtol=rtol)
+            for s in self.sources:
+                if s.fallback is not None:  # what a fallback took on is part of what its cap held back
+                    ledger.pair(k + f"source:{s.route}:held_back", [k + f"source:{s.route}:fallback",
+                                                                     k + f"source:{s.route}:not_moved"])
         ledger.pair(k + "produced", [k + f"source:{r}:delivered" for r in dict.fromkeys(s.route for s in self.sources)],
                     rtol=rtol)
         ledger.pair(k + "produced", [k + "delivered", k + "losses"], rtol=rtol)
