@@ -11,6 +11,7 @@ The config::
     run = "1970 simulation"                  # its simulation run: basin, met model and control
     hms = "/Applications/HEC-HMS-4.14.app"   # HEC-HMS's install; default $HECHMS_HOME
     rain = {"Gage 38" = "forcing:tifton"}    # every precipitation gage the met model reads, from a [forcing] place
+    temperature = {"Thermo" = "forcing:tifton"}  # every air temperature gage it reads (snow, Hamon ET), likewise
     outlets = {"Station I" = "ras:butte"}    # every element with nothing downstream, to a route
     recharge = "offsite:deep"                # its aquifer recharge, where the run has no MODFLOW 6 link for it
 
@@ -20,6 +21,20 @@ The config::
 written into a DSS file in the run's copy (``basinledger_forcing.dss``) before HEC-HMS starts, so HEC-HMS takes a
 storm hour by hour (SWMM's way, swmm.write_rain). Every gage the met model reads must be given; each subbasin reads one
 gage (Specified Average). Each day each subbasin's ``PRECIP-INC`` is held to its gage's day total.
+
+**Air temperature** is the run's too. Where the met model reads air temperature from gages (``Air Temperature
+Method: Gage``, which temperature-index snow and Hamon ET need), every one it reads is given in ``temperature`` and
+gets its place's hourly temperature, written the same way as an instantaneous series at each hour's start, with the
+hour after the run's last (held from the last hour where the forcing ends there). HEC-HMS's mean air temperature in
+each subbasin is kept in the run's series (``air:hms:<subbasin>``). ET comes from what needs nothing the forcing
+lacks: none, monthly evaporation, or Hamon (from that temperature). ET gages and the other met inputs (pressure, dew
+point, wind, radiation) aren't the run's forcing, so a met model reading them is refused.
+
+**Snow.** A subbasin with temperature-index snow keeps water in its pack: its water equivalent and the liquid water
+it holds are among the stores whose change is booked (``hms:stores_change``). The pack closes on its own every day:
+its change (from the basin file's bands at the start) is the canopy's throughfall less the liquid water reaching the
+ground (``hms:snow:<subbasin>:change`` and ``:in_less_out``). Its water is kept in the run's series
+(``snow:hms:<subbasin>``, m).
 
 **Routes.** ``hms:<source>`` puts water in through a source whose flow is read from a gage that it alone reads;
 ``hms:<diversion>`` takes water through a specified-flow diversion with nothing to divert to (the water leaves HEC-HMS),
@@ -56,7 +71,12 @@ RECHARGE = "aquifer_water__recharge_depth_last_update"         # m per subbasin,
 ET = ("canopy_water__evaporation_depth_last_update", "land_surface_depression_water__evaporation_depth_last_update",
       "soil_water__evapotranspiration_depth_last_update")
 STORES = ("canopy_water__depth", "land_surface_depression_water__depth", "soil_water__depth",
-          "groundwater_layer_1_water__depth", "groundwater_layer_2_water__depth")
+          "groundwater_layer_1_water__depth", "groundwater_layer_2_water__depth",
+          "snowpack__liquid-equivalent_depth", "snowpack_liquid_water__depth")   # the pack: frozen, and liquid held
+AIR = "land_surface_air__temperature"                 # degC per subbasin, the update's mean
+SNOWPACK = ("snowpack__liquid-equivalent_depth", "snowpack_liquid_water__depth")   # m per subbasin
+THROUGHFALL = "canopy_water__throughfall_depth_last_update"            # m per subbasin over the update: onto the pack
+DRAINAGE = "land_surface_water__rain_and_snowmelt_depth_last_update"   # m, likewise: the liquid reaching the ground
 RESERVOIR = "reservoir_water__volume"
 FORCING_DSS = "basinledger_forcing.dss"
 SQ_MILE = 2589988.110336  # m2
@@ -71,6 +91,7 @@ class Element:
     area: float = 0.0              # m2, subbasins
     gage: str | None = None        # a source's or diversion's flow gage, when gage-driven
     divert_to: str | None = None   # a diversion's
+    snow: float | None = None      # a subbasin's snowpack at the start (temperature-index snow), m over it
     upstream: list[str] = field(default_factory=list)
 
 
@@ -88,6 +109,7 @@ def read_basin(path: Path) -> tuple[dict[str, Element], str]:
         e = Element(b.kind, b.name, get_prop(lines, b, "Downstream") or None)
         if b.kind == "Subbasin":
             e.area = float(get_prop(lines, b, "Area") or "nan") * area_m2
+            e.snow = _start_pack(lines[b.start + 1: b.end], 0.001 if units == "metric" else 0.0254)
         if b.kind in ("Source", "Diversion"):
             method = get_prop(lines, b, "Flow Method") or get_prop(lines, b, "Flow Diverter") or ""
             if method in ("GAGE_FLOW", "Specified"):
@@ -103,21 +125,110 @@ def read_basin(path: Path) -> tuple[dict[str, Element], str]:
     return out, units
 
 
-def read_met_gages(path: Path) -> dict[str, list[str]]:
-    """Each subbasin's precipitation gages in the met model (Specified Average: one each)."""
+def _start_pack(body: list[str], depth_m: float) -> float | None:
+    """A subbasin's snowpack at the start from its temperature-index bands: each band's water equivalent and liquid
+    water, weighted by its share of the subbasin, m; None without snow."""
+    body = [ln.strip() for ln in body]
+    if not any(ln.startswith("Begin Snow:") for ln in body):
+        return None
+    if "Begin Snow: Temperature Index" not in body:
+        kind = next(ln for ln in body if ln.startswith("Begin Snow:")).split(":", 1)[1].strip()
+        raise ValueError(f"HEC-HMS snow method {kind!r}: temperature-index snow is the one hechms-bmi steps")
+    total, band = 0.0, {}
+    for ln in body:
+        k, _, v = ln.partition(":")
+        if k == "Elevation Band":
+            band = {}
+        elif k in ("Percent of Subbasin", "Snow Water Equivalent", "Liquid Water Content"):
+            band[k] = float(v)
+        elif k == "End Elevation Band":
+            share = band.get("Percent of Subbasin", 0.0) / 100.0
+            total += share * (band.get("Snow Water Equivalent", 0.0) + band.get("Liquid Water Content", 0.0))
+    return total * depth_m
+
+
+# the met model's inputs the run's forcing can't give: each must be off
+NOT_FORCED = ("Atmospheric Pressure Method", "Dew Point Method", "Wind Speed Method", "Shortwave Radiation Method",
+              "Longwave Radiation Method", "Snowmelt Method")
+ET_METHODS = ("None", "No Evapotranspiration", "Monthly Evaporation", "Hamon")   # need no gage the forcing lacks
+
+
+@dataclass
+class Met:
+    rain: dict[str, list[str]]           # subbasin -> its precipitation gages
+    temperature: dict[str, str]          # subbasin -> its air temperature gage (Air Temperature Method: Gage)
+    et: str                              # the ET method
+
+
+def read_met(path: Path) -> Met:
+    """The met model's gages, each subbasin's, and its methods, refusing what the run's forcing can't drive."""
     from hechms_bmi.project import blocks, find_block, get_prop
 
     lines = path.read_text(errors="replace").splitlines()
-    method = get_prop(lines, find_block(lines, "Meteorology"), "Precipitation Method") or ""
+    head = find_block(lines, "Meteorology")
+    method = get_prop(lines, head, "Precipitation Method") or ""
     if method != "Specified Average":
         raise ValueError(f"the met model's precipitation method is {method!r}; the run's forcing goes into a met "
                          "model where each subbasin reads one gage (Specified Average) (docs/design/hec-slots.md)")
-    out = {}
+    air = get_prop(lines, head, "Air Temperature Method") or "None"
+    if air not in ("None", "Gage"):
+        raise ValueError(f"the met model's air temperature method is {air!r}; the run's forcing goes into gages "
+                         "(Air Temperature Method: Gage) or none")
+    et = get_prop(lines, head, "Evapotranspiration Method") or "None"
+    if et not in ET_METHODS:
+        raise ValueError(f"the met model's evapotranspiration method is {et!r}; with the run's forcing it is one of "
+                         f"{', '.join(ET_METHODS)} (an ET gage or radiation isn't in the forcing; not built)")
+    if et == "Hamon" and air != "Gage":
+        raise ValueError("the met model computes Hamon ET with no air temperature gage; Hamon takes the run's "
+                         "temperature through a gage (Air Temperature Method: Gage)")
+    for k in NOT_FORCED:
+        v = get_prop(lines, head, k) or "None"
+        if v != "None":
+            raise ValueError(f"the met model's {k.lower()} is {v!r}; the run's forcing has no such input, so it is "
+                             "None (not built)")
+    rain, temperature = {}, {}
     for b in blocks(lines):
         if b.kind == "Subbasin":
-            out[b.name] = [ln.split(":", 1)[1].strip() for ln in lines[b.start + 1: b.end]
-                           if ln.strip().startswith("Gage:")]
-    return out
+            body = [ln.strip() for ln in lines[b.start + 1: b.end]]
+            rain[b.name] = [ln.split(":", 1)[1].strip() for ln in body if ln.startswith("Gage:")]
+            t = [ln.split(":", 1)[1].strip() for ln in body if ln.startswith("Temperature Gage Name:")]
+            if air == "Gage":
+                if len(t) != 1:
+                    raise ValueError(f"the met model's subbasin {b.name!r} names {len(t)} air temperature gages; "
+                                     "one each")
+                temperature[b.name] = t[0]
+    return Met(rain, temperature, et)
+
+
+def _label(gage: str) -> str:
+    return "".join(ch if ch.isalnum() else "_" for ch in gage).upper()
+
+
+def write_temperature(prj, gages: dict[str, np.ndarray], start: dt.date, engine) -> None:
+    """Each gage's hourly air temperature (degC at each hour's start, the run's hours and the one after) as an
+    instantaneous series in the run's copy's FORCING_DSS, the gage pointed there. HEC-HMS takes each hour's mean
+    between the stamps at its ends."""
+    from hechms_bmi.project import edit_file, hec_minutes
+
+    t0 = dt.datetime.combine(start, dt.time())
+    dss = prj.folder / FORCING_DSS
+    for g, c in gages.items():
+        path = f"/BASINLEDGER/{_label(g)}/TEMPERATURE//1HOUR/FORCING/"
+        v = np.asarray(c, np.float64).ravel()
+        times = [hec_minutes(t0 + dt.timedelta(hours=i)) for i in range(v.size)]
+        engine.write(dss, path, times, [float(x) for x in v], "DEG C", "INST-VAL")
+        edit_file(prj.gage_file, "Gage", g, {"Data Source Type": "External DSS", "Filename": FORCING_DSS,
+                                             "Pathname": path})
+
+
+def forcing_temperature(table, start: dt.date, days: int) -> np.ndarray:
+    """A place's air temperature at each of the run's hours' starts and at the end of its last (held from its last
+    hour where the forcing stops at the run's end), degC: 24 * days + 1 values."""
+    t = table.hours("temperature", start, days).ravel()
+    end = dt.datetime.combine(start, dt.time()) + dt.timedelta(days=days)
+    k = (end - table.times[0]) // dt.timedelta(hours=1)
+    after = float(table.columns["temperature"][k]) if k < len(table.times) else float(t[-1])
+    return np.append(t, after)
 
 
 def write_rain(prj, gages: dict[str, np.ndarray], start: dt.date, engine) -> None:
@@ -128,8 +239,7 @@ def write_rain(prj, gages: dict[str, np.ndarray], start: dt.date, engine) -> Non
     t0 = dt.datetime.combine(start, dt.time())
     dss = prj.folder / FORCING_DSS
     for g, mm in gages.items():
-        label = "".join(ch if ch.isalnum() else "_" for ch in g).upper()
-        path = f"/BASINLEDGER/{label}/PRECIP-INC//1HOUR/FORCING/"
+        path = f"/BASINLEDGER/{_label(g)}/PRECIP-INC//1HOUR/FORCING/"
         v = np.asarray(mm, np.float64).ravel()
         times = [hec_minutes(t0 + dt.timedelta(hours=i + 1)) for i in range(v.size)]
         engine.write(dss, path, times, [float(x) for x in v], "MM", "PER-CUM")
@@ -174,8 +284,9 @@ class HmsSlot:
                              + " (nothing leaves HEC-HMS silently: docs/design/hec-slots.md, decision 2)")
         self.outlets = dict(cfg["outlets"])
 
-        # the rain: every gage the met model's subbasins read, from the run's forcing
-        self.met = read_met_gages(prj.met_file(run))
+        # the rain and air temperature: every gage the met model's subbasins read, from the run's forcing
+        met = read_met(prj.met_file(run))
+        self.met = met.rain
         read = sorted({g for gs in self.met.values() for g in gs})
         given = set(cfg["rain"])
         if given != set(read):
@@ -184,12 +295,22 @@ class HmsSlot:
         several = {s: gs for s, gs in self.met.items() if len(gs) != 1}
         if several:
             raise ValueError(f"[hechms] subbasins {several} read other than one gage; not built")
+        self.thermo = met.temperature
+        read = sorted(set(self.thermo.values()))
+        given = set(cfg.get("temperature") or {})
+        if given != set(read):
+            raise ValueError(f"[hechms] temperature gives gages {sorted(given)}; the met model's subbasins read "
+                             f"{read or 'none'} (Air Temperature Method: {'Gage' if read else 'None'}): every gage "
+                             "from the run's one forcing")
         self.rain_mm = {g: hourly(v[len("forcing:"):]).hours("precipitation", start, days)
                         for g, v in cfg["rain"].items()}
-        if self.rain_mm:
+        self.temp_c = {g: forcing_temperature(hourly(v[len("forcing:"):]), start, days)
+                       for g, v in (cfg.get("temperature") or {}).items()}
+        if self.rain_mm or self.temp_c:
             eng = Engine(cfg["hms"], cfg.get("runner", "auto"), mounts=[copy], heap=cfg.get("heap", "2g"))
             try:
                 write_rain(prj, self.rain_mm, start, eng)
+                write_temperature(prj, self.temp_c, start, eng)
             finally:
                 eng.close()
 
@@ -211,6 +332,7 @@ class HmsSlot:
         # day's change and remainder are NaN, and every day's after
         self._stores: float | None = None
         self._reservoirs: float | None = None
+        self._pack = {s: self.elements[s].snow for s in self.snowy}   # m, from the basin file's bands at the start
 
     # ---------- routes ----------
     def check_route(self, route: str) -> Element:
@@ -297,6 +419,14 @@ class HmsSlot:
             L.enter(f"hms:rain:{s}:taken", p[i] * self.area[i])
         rain = float((p * self.area).sum())
 
+        # each snowpack: its change is what fell through the canopy onto it less the liquid water it let go
+        for s in self.snowy:
+            a = self.elements[s].area
+            now = self.snow(s)
+            L.enter(f"hms:snow:{s}:change", (now - self._pack[s]) * a)
+            L.enter(f"hms:snow:{s}:in_less_out", (self._depth(THROUGHFALL, s) - self._depth(DRAINAGE, s)) * a)
+            self._pack[s] = now
+
         # the outlets, onto their routes
         out = {}
         for e, route in self.outlets.items():
@@ -329,6 +459,26 @@ class HmsSlot:
         self._stores, self._reservoirs = stores, res
         return out
 
+    def air(self, subbasin: str) -> float:
+        """A subbasin's mean air temperature over the day, degC (NaN where it has none)."""
+        b = self.bmi
+        if AIR not in b.get_output_var_names():
+            return math.nan
+        return float(b.get_value_ptr(AIR)[b.object_ids(b.get_var_grid(AIR)).index(subbasin)])
+
+    @property
+    def snowy(self) -> list[str]:
+        """The subbasins with a snowpack (temperature-index snow)."""
+        return [s for s in self.subbasins if self.elements[s].snow is not None]
+
+    def _depth(self, var: str, subbasin: str) -> float:
+        b = self.bmi
+        return float(b.get_value_ptr(var)[b.object_ids(b.get_var_grid(var)).index(subbasin)])
+
+    def snow(self, subbasin: str) -> float:
+        """A subbasin's snowpack at the day's end, the water it holds, frozen and liquid, m over the subbasin."""
+        return sum(self._depth(v, subbasin) for v in SNOWPACK)
+
     def flow(self, element: str) -> float:
         """An element's outflow at the day's end, m3 s-1."""
         return float(self.bmi.get_value_ptr(RATE)[self.index[element]])
@@ -341,6 +491,8 @@ class HmsSlot:
         L.zero("hms:junctions:residual", atol=1e-6)
         for s in self.subbasins:
             L.pair(f"hms:rain:{s}:set", f"hms:rain:{s}:taken", rtol=1e-9)
+        for s in self.snowy:
+            L.pair(f"hms:snow:{s}:change", f"hms:snow:{s}:in_less_out", rtol=1e-9)
         if not self.cfg.get("recharge"):
             L.zero("hms:recharge", atol=1e-6)
 

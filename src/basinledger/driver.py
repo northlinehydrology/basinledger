@@ -875,6 +875,8 @@ class Basin:
             self.series.update({f"conductance_us_cm:{c}": [] for c in self.out_channels})
         if self.hms is not None:  # each outlet's flow at the day's end, m3 s-1
             self.series.update({f"flow:hms:{e}": [] for e in self.hms.outlets})
+            self.series.update({f"air:hms:{s}": [] for s in self.hms.thermo})
+            self.series.update({f"snow:hms:{s}": [] for s in self.hms.snowy})
         if self.ras is not None:  # each outlet section's flow and stage at the day's end, m3 s-1 and m
             for x in self.ras.outlets:
                 self.series.update({f"flow:ras:{x}": [], f"stage:ras:{x}": []})
@@ -1401,6 +1403,10 @@ class Basin:
                 self._held_returns(L, rt, ("hms",))
             for e in self.hms.outlets:
                 self.series[f"flow:hms:{e}"].append(self.hms.flow(e))
+            for s in self.hms.thermo:   # its mean air temperature, from the run's forcing
+                self.series[f"air:hms:{s}"].append(self.hms.air(s))
+            for s in self.hms.snowy:    # its snowpack's water, frozen and liquid, m
+                self.series[f"snow:hms:{s}"].append(self.hms.snow(s))
         if self.ras is not None:
             self.ras.day(L, rt, d)
             for x in self.ras.outlets:

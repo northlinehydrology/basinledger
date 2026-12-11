@@ -167,8 +167,8 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
 ## hechms-bmi (asked Dec 10, 2026, by the HEC slots: docs/design/hec-slots.md)
 
 1. **The land column's terms, so HEC-HMS's own balance closes each day in the ledger.** HEC-HMS 4.14 writes
-   `OUTFLOW-GW-1`, `OUTFLOW-GW-2`, `PERC-GW-1`, `PERC-GW-2` and `EXCESS-CANOPY` for soil moisture accounting
-   (Tifton), which hechms-bmi reads but doesn't expose; and Tifton's run writes no `ET-SOIL`, though the wrapper maps
+   `OUTFLOW-GW-1`, `OUTFLOW-GW-2`, `PERC-GW-1` and `PERC-GW-2` for soil moisture accounting (Tifton), which
+   hechms-bmi doesn't expose (0.2.0 added `EXCESS-CANOPY`, which closes the snowpack); and Tifton's run writes no `ET-SOIL`, though the wrapper maps
    it. With soil ET and the layers' flows, each subbasin's soil and groundwater layers close each day; with the water
    held in the transform and the baseflow reservoirs (or their inflows and outflows), the column closes whole. Until
    then the slot books the reported terms and the remainder (`hms:land:remainder`), not checked.
@@ -176,7 +176,8 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
    and `initialize` about 100 s. Wanted: several days in one compute where nothing set changes between them (a run
    whose routes are scheduled ahead), and the probe at start-up made cheaper. Until then a coupled year is about an
    hour.
-3. **A public helper for writing a gage's series** (the slot writes the run's forcing into each precipitation gage
+3. **A public helper for writing a gage's series** (the slot writes the run's forcing into each precipitation and
+   air temperature gage
    with `engine.Engine.write` and `project.edit_file`, and would rather call one documented function, which would
    also handle a gage's `Variant` block of start and end times).
 

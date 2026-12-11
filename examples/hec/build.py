@@ -12,6 +12,10 @@ What it builds, as a study would build its own models before a run (Basin Ledger
 - ``hec/tifton_user``: HEC's Tifton project, its control moved to Sep 3 to 6, 1998 (the days of HEC-RAS's
   groundwater example), with a source ``In`` and a specified-flow diversion ``Dv`` added at its outlet, each read from
   a gage of its own (hechms-bmi's own test layout). Their gages read zeros from ``users.dss`` until a route sets them.
+- ``hec/tifton_snow``: HEC's Tifton project with temperature-index snow in two elevation bands, air temperature from
+  a gage and Hamon ET, its control moved to Jan 5 to 11, 1998, the way hechms-bmi's own snow sample is built
+  (hechms-bmi's scripts/snow_sample.py; HEC-HMS 4.14's spellings in its docs/hechms-notes.md). The temperature gage
+  ``Thermo`` points nowhere until a run writes the run's own temperature into it.
 - ``hec/ras/groundwater``: HEC-RAS's groundwater interflow example (Fall River and Butte Creek), preprocessed.
 """
 
@@ -19,6 +23,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -88,6 +93,91 @@ def tifton_user(samples: Path, hms: Path, out: Path) -> Path:
     return prj.hms
 
 
+SNOW_START, SNOW_DAYS = dt.datetime(1998, 1, 5), 6
+
+# temperature-index snow on the subbasin (basin model), two elevation bands; English units (F, in, ft)
+SNOW = """     Begin Snow: Temperature Index
+     Base Temperature: 32
+     Snow vs Rain Temperature: 34
+     Dry Melt Rain Rate Limit: 0.1
+     Cold Content ATI Snow Rate Limit: 0.2
+     Cold Content ATI Decay Factor: 0.5
+     Melt Rate ATI Decay Factor: 0.98
+     Liquid Water Holding Capacity: 4
+     Ground Melt Method: Fixed Value
+     Ground Melt Rate: 0.0
+     Dry Melt Rate Method: Fixed Value
+     Dry Melt Rate: 0.08
+     Wet Melt Method: Fixed Value
+     Rain Melt Rate: 0.12
+     Lapse Rate: 0
+     Elevation Band: Band 1
+     Band Elevation: 300
+     Percent of Subbasin: 60
+     Snow Water Equivalent: 0
+     Initial Cold Content: 0
+     Liquid Water Content: 0
+     Cold Content ATI: 32
+     Melt Rate ATI: 0
+     End Elevation Band:
+     Elevation Band: Band 2
+     Band Elevation: 500
+     Percent of Subbasin: 40
+     Snow Water Equivalent: 0.5
+     Initial Cold Content: 0
+     Liquid Water Content: 0
+     Cold Content ATI: 32
+     Melt Rate ATI: 0
+     End Elevation Band:
+     End Snow:
+
+"""
+THERMO = """
+Gage: Thermo
+     Gage: Thermo
+     Gage Type: Temperature
+     Reference Height Units: Feet
+     Reference Height: 32808
+     Data Source Type: External DSS
+     Filename: basinledger_forcing.dss
+     Pathname: /BASINLEDGER/THERMO/TEMPERATURE//1HOUR/FORCING/
+End:
+"""
+AIR_TEMPERATURE = """
+     Begin Air Temperature: Gage
+     Lapse Rate Method: None
+     End Lapse Rate Method:
+     Temperature Gage Name: Thermo
+     End Air Temperature:
+"""
+
+
+def tifton_snow(samples: Path, out: Path) -> Path:
+    """Tifton with snow, a temperature gage and Hamon ET (hechms-bmi's snow sample's spellings), on a winter week."""
+    from hechms_bmi.project import Project, edit_file
+
+    if out.exists():
+        shutil.rmtree(out)
+    shutil.copytree(samples / "tifton", out)
+    prj = Project.find(out)
+    (prj.folder / prj.run(RUN)["DSS File"]).unlink(missing_ok=True)
+    prj.set_window(RUN, SNOW_START, SNOW_START + dt.timedelta(days=SNOW_DAYS))
+    prj.gage_file.write_text(prj.gage_file.read_text() + THERMO)
+    basin = prj.basin_file(RUN)
+    basin.write_text(basin.read_text().replace("     Surface: Simple", SNOW + "     Surface: Simple", 1))
+    edit_file(basin, "Subbasin", "74006", {"Latitude Degrees": "31.5", "Longitude Degrees": "-83.6"})  # for Hamon
+    met = prj.met_file(RUN)
+    m = met.read_text().replace("     Air Temperature Method: None", "     Air Temperature Method: Gage", 1)
+    m = re.sub(r"(?m)^     Evapotranspiration Method: .*$", "     Evapotranspiration Method: Hamon", m, count=1)
+    m = re.sub(r"Evapotranspiration Method Parameters: .*\n(?:.*\n)*?End:\n",
+               "Evapotranspiration Method Parameters: Hamon\nHamon Coefficient: 0.0065\nEnd:\n\n"
+               "Air Temperature Method Parameters: Gage\nEnd:\n", m, count=1)
+    m = re.sub(r"     Begin Et: .*\n(?:.*\n)*?     End Et:\n",
+               "     Begin ET: Hamon\n     Hamon Coefficient: 0.0065\n     End ET:\n" + AIR_TEMPERATURE, m, count=1)
+    met.write_text(m)
+    return prj.hms
+
+
 def ras_groundwater(models: Path, out: Path) -> Path:
     if out.exists():
         shutil.rmtree(out)
@@ -102,6 +192,7 @@ def main():
     hms = Path(os.environ.get("HECHMS_HOME", "/Applications/HEC-HMS-4.14.app"))
     root = cache_dir() / "hec"
     print(tifton_user(samples, hms, root / "tifton_user"))
+    print(tifton_snow(samples, root / "tifton_snow"))
     print(ras_groundwater(models, root / "ras" / "groundwater"))
 
 

@@ -402,6 +402,7 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     project = "hms/x/x.hms"             #   (coupling/hechms.py; basinledger[hechms]; docs/design/hec-slots.md); its
     run = "Simulation 1"                #   control starts on the run's first midnight
     rain = {"Gage 1" = "forcing:campus"}  # every precipitation gage the met model reads, from a [forcing] place
+    temperature = {"Thermo" = "forcing:campus"}  # with snow or Hamon ET: every air temperature gage it reads
     outlets = {"Outlet" = "ras:upper"}  # every element with nothing downstream, to a route
     recharge = "offsite:deep"           # its aquifer recharge (outfall: or offsite:, until MODFLOW 6 is linked)
 
@@ -1592,7 +1593,7 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
     if "hechms" not in c:
         return None
     h = c["hechms"]
-    keys = {"project", "run", "hms", "runner", "heap", "rain", "outlets", "recharge"}
+    keys = {"project", "run", "hms", "runner", "heap", "rain", "temperature", "outlets", "recharge"}
     where = f"{path}: [hechms]"
     if set(h) - keys:
         raise ValueError(f"{where} unknown settings {sorted(set(h) - keys)} (it takes {', '.join(sorted(keys))})")
@@ -1602,13 +1603,16 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
     hms = h.get("hms") or os.environ.get("HECHMS_HOME")
     if not hms:
         raise ValueError(f"{where}: no HEC-HMS: give hms (its install) or set HECHMS_HOME")
-    rain = h.get("rain", {})
-    if not isinstance(rain, dict) or not all(isinstance(v, str) and v.startswith("forcing:") for v in rain.values()):
-        raise ValueError(f"{where} rain maps each precipitation gage to a [forcing] place, "
-                         '{"Gage 38" = "forcing:<place>"}; got ' + repr(rain))
-    for g, v in rain.items():
-        if v[len("forcing:"):] not in c.get("forcing", {}):
-            raise ValueError(f"{where} rain: gage {g!r} takes {v!r}, which isn't a [forcing] place")
+    gages = {}
+    for k, what in (("rain", "precipitation"), ("temperature", "air temperature")):
+        m = h.get(k, {})
+        if not isinstance(m, dict) or not all(isinstance(v, str) and v.startswith("forcing:") for v in m.values()):
+            raise ValueError(f"{where} {k} maps each {what} gage to a [forcing] place, "
+                             '{"<gage>" = "forcing:<place>"}; got ' + repr(m))
+        for g, v in m.items():
+            if v[len("forcing:"):] not in c.get("forcing", {}):
+                raise ValueError(f"{where} {k}: gage {g!r} takes {v!r}, which isn't a [forcing] place")
+        gages[k] = dict(m)
     outlets = h.get("outlets", {})
     if not isinstance(outlets, dict):
         raise ValueError(f"{where} outlets maps each element with nothing downstream to a route")
@@ -1622,7 +1626,8 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
             raise ValueError(f"{where} recharge: HEC-HMS's aquifer recharge goes to an outfall: or offsite: route until "
                              "the MODFLOW 6 link is built (docs/design/hec-slots.md, decision 6)")
     return {"project": _path(base, h["project"]), "run": h["run"], "hms": _path(base, hms),
-            "runner": h.get("runner", "auto"), "heap": h.get("heap", "2g"), "rain": dict(rain), "outlets": outlets,
+            "runner": h.get("runner", "auto"), "heap": h.get("heap", "2g"), "rain": gages["rain"],
+            "temperature": gages["temperature"], "outlets": outlets,
             "recharge": recharge}
 
 
