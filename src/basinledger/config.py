@@ -406,6 +406,13 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     outlets = {"Outlet" = "ras:upper"}  # every element with nothing downstream, to a route
     recharge = "offsite:deep"           # its aquifer recharge (outfall: or offsite:, until MODFLOW 6 is linked)
 
+    [aermod]                            # optional, with [grid]: AERMOD through aermod-bmi (coupling/aermod.py;
+    input = "air/nox.inp"               #   basinledger[aermod]; docs/design/aermod-slot.md); the study's input
+    species = "nox"                     # the plant users' species it carries
+    sources = {ENG1 = "plant"}          # every AERMOD source to the plant user it emits for (or {user, share})
+    receptors = "air/receptors.csv"     # x, y, area_m2 in the basin, subbasin, fence (0 or 1)
+    forcing = "forcing:campus"          # the place AERMOD's weather was made from, checked hour by hour
+
     [hecras]                            # optional: HEC-RAS through hecras-bmi (coupling/hecras.py; basinledger[hecras])
     plan = "ras/x.p01.tmp.hdf"          #   the preprocessed plan, starting on the run's first midnight
     boundaries = {upper = "River: A  Reach: B  RS: 10.4"}   # flow boundaries' short names, for ras:<name> routes
@@ -1005,6 +1012,7 @@ class ExampleConfig:
     grid: dict | None = None  # [grid]: network, basin_buses, without_water (grid.py)
     hechms: dict | None = None  # [hechms]: HEC-HMS through hechms-bmi (coupling/hechms.py)
     hecras: dict | None = None  # [hecras]: HEC-RAS through hecras-bmi (coupling/hecras.py)
+    aermod: dict | None = None  # [aermod]: AERMOD through aermod-bmi (coupling/aermod.py)
     # [checks]: SWAT+'s channels' own books (channels.py): "stop" (default), "warn" or "off", and their tolerance
     channel_water: str = "stop"
     channel_water_rtol: float = 2.0 ** -13   # channels.RTOL: 2,048 float32 roundoffs [A]
@@ -1143,7 +1151,8 @@ def load(path: str | Path) -> ExampleConfig:
     known = {"name", "description", "run", "swatplus", "modflow6", "recharge", "wells", "users", "calibration",
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
              "groundwater_to_soil", "irrigation", "lakes", "salt", "replay", "ground", "transfers", "land",
-             "soil_cover", "soil_hold", "budget", "riparian_et", "sites", "forcing", "kettles", "grid", "checks", "hechms", "hecras"}
+             "soil_cover", "soil_hold", "budget", "riparian_et", "sites", "forcing", "kettles", "grid", "checks", "hechms", "hecras",
+             "aermod"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
     mf = c.get("modflow6", {})
@@ -1571,7 +1580,45 @@ def load(path: str | Path) -> ExampleConfig:
         grid=_grid(path, base, c, users),
         hechms=_hechms(path, base, c),
         hecras=_hecras(path, base, c),
+        aermod=_aermod(path, base, c),
     )
+
+
+def _aermod(path: Path, base: Path, c: dict) -> dict | None:
+    """``[aermod]``: AERMOD through aermod-bmi (coupling/aermod.py; docs/design/aermod-slot.md)."""
+    if "aermod" not in c:
+        return None
+    a = c["aermod"]
+    where = f"{path}: [aermod]"
+    if not isinstance(a, dict):
+        raise ValueError(f"{where} is one table (one pollutant a run; more are a later round)")
+    keys = {"input", "species", "sources", "receptors", "forcing", "group", "executable"}
+    if set(a) - keys:
+        raise ValueError(f"{where} unknown settings {sorted(set(a) - keys)} (it takes {', '.join(sorted(keys))})")
+    for k in ("input", "species", "receptors", "forcing"):
+        if not isinstance(a.get(k), str) or not a[k]:
+            raise ValueError(f"{where} needs {k}")
+    if "grid" not in c:
+        raise ValueError(f"{where} takes the plants' emissions from [grid]; the example has none")
+    if not a["forcing"].startswith("forcing:") or a["forcing"][len("forcing:"):] not in c.get("forcing", {}):
+        raise ValueError(f"{where} forcing is the [forcing] place AERMOD's weather was made from, "
+                         f"\"forcing:<place>\"; got {a['forcing']!r}")
+    src = a.get("sources")
+    if not isinstance(src, dict) or not src:
+        raise ValueError(f"{where} sources maps every AERMOD source to the plant user it emits for")
+    sources = {}
+    for s, v in src.items():
+        if isinstance(v, str):
+            sources[s] = (v, 1.0)
+        elif isinstance(v, dict) and set(v) == {"user", "share"} and isinstance(v["share"], (int, float)) \
+                and 0 < v["share"] <= 1:
+            sources[s] = (str(v["user"]), float(v["share"]))
+        else:
+            raise ValueError(f"{where} sources: {s!r} takes a plant user, or {{user = \"...\", share = 0 to 1}}; "
+                             f"got {v!r}")
+    return {"input": _path(base, a["input"]), "species": a["species"], "sources": sources,
+            "receptors": _path(base, a["receptors"]), "forcing": a["forcing"], "group": a.get("group", "ALL"),
+            "executable": _path(base, a["executable"]) if a.get("executable") else None}
 
 
 def _hec_route(path: Path, where: str, route) -> str:

@@ -197,6 +197,10 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   campus's own) as links from the state's gas bus, each gas bus booked and closed every day; a campus's externality
   as a set of scenarios, its own units against what the rest of the grid and its gas did because it was there
   (`[grid] onsite` keeps its plant off in the baseline); restarts to the byte;
+- AERMOD in the run (`[aermod]`; docs/design/aermod-slot.md): aermod-bmi steps AERMOD's hours each day on the plant
+  users' hourly emissions, books what it was given against what the grid booked and the deposition onto the basin
+  by subbasin, checks its weather against the run's forcing, and gives the fence's highest hour to a rule
+  (`air_quality`) that holds a plant the next day;
 - any of these models alone or with the others, the surface model optional (`[run] start` and `days` give the
   run's clock without one; `[run] utc_offset` states its days against UTC, and NextGen's hours and SWAT+'s days made
   hourly are put on it): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone (their weather
@@ -312,6 +316,8 @@ The extras:
 - **`nextgen`:** netCDF4, for reading NextGen runs;
 - **`gis`:** shapely, for building SFR's reaches from channel lines (`coupling/sfr.py`);
 - **`grid`:** pypsa-bmi (0.1.2 or later), for the grid slot (`[grid]`): a PyPSA network dispatched a day at a time.
+- **`aermod`:** aermod-bmi (0.2 or later), for AERMOD in the run (`[aermod]`), with its AERMOD and AERMET builds
+  (`aermod-bmi build --aermet`, gfortran).
 
 Elsewhere (macOS 14 or older, an Intel Mac, Linux on ARM or with an older glibc), pip installs the packages without
 the models, and they come separately, once:

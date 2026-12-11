@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **AERMOD in the run** (`[aermod]`; docs/design/aermod-slot.md, the minimal path; waterledger design 0029, tier 3):
+  aermod-bmi 0.2 steps AERMOD's 24 hours each day after the grid, on the plant users' hourly emissions (the grid
+  slot now keeps them by the hour), every AERMOD source mapped to a plant user by shares. The air balance each day:
+  what AERMOD was given paired with what the grid booked, deposition onto the basin by subbasin from a receptor table,
+  and never more than was emitted. AERMOD's surface file is checked against the run's `[forcing]` hour by hour (one
+  weather). The fence's daily highest hour is a series, and a new rule, `air_quality`, holds a plant's availability
+  the day after the fence was over a threshold. Stepped AERMOD gives the concentrations AERMOD alone gives on the same
+  hourly emissions. Not yet: deposition into SWAT+, several pollutants, restarts. Example
+  `examples/synthetic/grid_air.toml`.
+
 - **HEC-HMS's snow and air temperature from the run's forcing** (`[hechms] temperature`; hechms-bmi 0.2 or later;
   docs/design/hec-slots.md, Dec 11). A met model reading air temperature from gages gets the run's hourly temperature
   in each, as it gets the rain, so temperature-index snow and Hamon ET run on the study's one weather; ET gages and

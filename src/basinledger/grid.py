@@ -279,6 +279,8 @@ class GridSlot:
         self.day = day
         self.dispatch: dict[str, list[np.ndarray]] = {p.name: [] for p in self.plants}
         self.available: dict[str, np.ndarray] = {}
+        self.hourly_emission: dict[str, dict[str, np.ndarray]] = {}   # plant -> species -> kg s-1 by hour, today
+        self.caps: dict[str, float] = {}      # plant -> its availability's cap for the coming day, set by a rule
         self.by_generator = {k: [] for k in ("dispatched", "electricity", "fuel", *(f"t_{sp}" for sp in self.species))}
         self.unserved_days: list[int] = []
         if saved is not None:
@@ -402,10 +404,12 @@ class GridSlot:
                              f"follows the grid's hours; its step is {step:g} s")
         self._ties(u, wu, m)
         mw = {k: m.roles[k] for k in ("output", "fuel", *SHORT) if k in m.roles} | m.heat
-        wu.track(hourly={"available": (m.roles["available"], 1.0)} if "available" in m.roles else {},
+        emission = {f"emission:{sp}": (v, U.factor(U.MASS_FLUX, wu.bmi.get_var_units(v), v))
+                    for sp, v in m.emissions.items()}   # kg s-1: the day's integral, and each hour's mean (aermod.py)
+        wu.track(hourly={**({"available": (m.roles["available"], 1.0)} if "available" in m.roles else {}),
+                         **emission},
                  integrals={**{k: (v, self._mw(wu, v) / 3600.0) for k, v in mw.items()},
-                            **{f"emission:{sp}": (v, U.factor(U.MASS_FLUX, wu.bmi.get_var_units(v), v))
-                               for sp, v in m.emissions.items()},
+                            **emission,
                             **({"evaporation": (m.evaporation, self._m3(wu, m.evaporation))} if m.evaporation
                                else {})},
                  intake_temperature=m.intake_temperature)
@@ -488,8 +492,10 @@ class GridSlot:
     def availability(self, m: Mapped) -> np.ndarray:
         """A plant's availability for today's window, by hour: its own ``available`` output, hour by hour yesterday
         (the one-day lag [A]); 1 on the first day and for a plant that reports none. Round P4 derates it from the
-        reach's flow and temperature here."""
-        return self.available.get(m.name, np.ones(24))
+        reach's flow and temperature here. A rule's cap for the day (``caps``: an air rule, aermod.py) holds it at
+        or below the cap."""
+        own = self.available.get(m.name, np.ones(24))
+        return np.minimum(own, self.caps[m.name]) if m.name in self.caps else own
 
     def window(self, d: int, uses: dict, L):
         """The grid's day: the demand users' hourly MW at their buses, the plants' availability, one window
@@ -689,6 +695,8 @@ class GridSlot:
             electricity[m.index] = e["output"]   # a mapped plant's own electricity and fuel, not the network's
             fuel[m.index] = e["fuel"]
             own[m.index] = {sp: e[f"emission:{sp}"] / 1000.0 for sp in m.emissions}   # kg to t
+            # each hour's mean emission rate (kg s-1), scaled with its water as the day's total is (aermod.py)
+            self.hourly_emission[m.name] = {sp: use.hourly[f"emission:{sp}"] * f for sp in m.emissions}
             if "available" in use.hourly:
                 self.available[m.name] = use.hourly["available"].copy()
         L.enter("grid:not_made", not_made)

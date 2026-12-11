@@ -1,0 +1,42 @@
+name = "synthetic-grid-air"
+description = """The AERMOD slot on the grid example (grid_alone.toml): the thermal plant at Frankfurt Gas reports its
+own NOx and CO2 (the synthetic plant with air), and AERMOD (air/nox.inp, made by air/make.py) carries its NOx from
+two stacks, hour by hour, to a fence ring and a basin grid of receptors, with gas dry and wet deposition. AERMOD's
+weather was made from the run's own forcing (weather/campus.csv) and is checked against it. For the engine's tests
+only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/synthetic-grid-air"
+start = 2010-01-01
+days = 15
+
+[grid]
+network = "grid/meshed.toml"
+basin_buses = ["Frankfurt"]
+without_water = ["Frankfurt Wind"]
+
+[forcing]
+campus = "weather/campus.csv"
+
+[aermod]
+input = "air/nox.inp"
+species = "nox"
+sources = {STK1 = {user = "plant", share = 0.6}, STK2 = {user = "plant", share = 0.4}}
+receptors = "air/receptors.csv"
+forcing = "forcing:campus"
+
+[[users]]
+name = "campus"
+component = "basinledger.testing:SyntheticUser"
+config = "user.toml"
+withdrawal = "offsite:supply"
+return = "outfall:creek"
+bus = "London"
+
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticPlantWithAir"
+config = "grid/plant.toml"
+withdrawal = "offsite:river"
+return = "outfall:river"
+generator = "Frankfurt Gas"

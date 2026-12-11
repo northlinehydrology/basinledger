@@ -43,6 +43,14 @@ rule sets it, and a reservoir's pool is its normal volume (``pool`` m3, or SWAT+
                               its stage falls below on_below, until it is back at off_above (a band, kept between
                               days), in the season, and not the day after any veto's channel was below its flow
 
+An air rule, with ``[aermod]`` (coupling/aermod.py; docs/design/aermod-slot.md, decision 5):
+
+    kind = "air_quality"      plant (a [grid] plant user), above (AERMOD's concentration units, ug m-3 by default),
+                              cap (share of its capacity, 0 to 1, default 0)
+                              hold the plant's availability at or below ``cap`` the day after any hour's concentration
+                              at the fence was above ``above``; the grid dispatches around it, and the water the plant
+                              would have drawn follows its generation
+
 A study can add its own: ``kind = "rules:my_rule"`` names a function in the example folder,
 ``my_rule(state, **settings) -> {user: {control: value}}``.
 
@@ -78,6 +86,16 @@ class State:
     #                         the wilting point, the profile), "field_capacity" (m, the same) or "temperature" (C,
     #                         the layer's, from 1 at the top); None without SWAT+
     date: object = None     # the coming day's date
+    air: dict[str, float] = field(default_factory=dict)  # "<species>:fence" -> yesterday's highest hourly
+    #                                                       concentration at the fence ([aermod]); empty without it
+
+    def fence(self, species: str, rule: str) -> float:
+        """Yesterday's highest hourly concentration of a species at the fence ([aermod]); NaN before the first day."""
+        k = f"{species}:fence"
+        if k not in self.air:
+            raise KeyError(f"{rule}: reads AERMOD's fence concentration of {species!r}, and the run has "
+                           + (f"[aermod] for {sorted(x.split(':')[0] for x in self.air)}" if self.air else "no [aermod]"))
+        return self.air[k]
 
     def flow(self, channel: str, rule: str) -> float:
         if channel not in self.flows:
@@ -231,13 +249,18 @@ def lake_level(state: State, *, transfer: str, lake: str, on_below: float, off_a
     return {f"transfer:{transfer}": {"rate": min(cap, cap if rate is None else float(rate)) if run else 0.0}}
 
 
+def air_quality(state: State, *, plant: str, species: str, above: float, cap: float = 0.0):
+    c = state.fence(species, "air_quality")
+    return {f"plant:{plant}": {"cap": float(cap)}} if (state.day > 0 and c > above) else {}
+
+
 BUILT_IN = {"curtailment": curtailment, "dry_mode": dry_mode, "drawdown_limit": drawdown_limit,
             "temperature_dry_mode": temperature_dry_mode, "temperature_curtailment": temperature_curtailment,
             "pumped_storage": pumped_storage, "release": release, "restriction": restriction,
-            "lake_level": lake_level}
+            "lake_level": lake_level, "air_quality": air_quality}
 READS_TEMPERATURE = {"temperature_dry_mode", "temperature_curtailment"}  # need the reach heat balance in the run
 TARGET = {"pumped_storage": "transfer", "release": "transfer", "restriction": "utility",  # what else a rule acts on
-          "lake_level": "transfer"}
+          "lake_level": "transfer", "air_quality": "plant"}
 
 
 def check(kind: str, settings: dict, where: str):
@@ -257,6 +280,16 @@ def check(kind: str, settings: dict, where: str):
         for v in settings.get("vetoes", []):
             if not isinstance(v, dict) or set(v) != {"channel", "below"}:
                 raise ValueError(f"{where}: a veto is {{channel, below}} (m3 s-1); got {v!r}")
+    if kind == "air_quality":
+        known = {"plant", "species", "above", "cap"}
+        if not {"plant", "species", "above"} <= set(settings) or set(settings) - known:
+            raise ValueError(f"{where}: air_quality takes plant, species and above, and may have cap; got "
+                             f"{sorted(settings)}")
+        cap = settings.get("cap", 0.0)
+        if not isinstance(cap, (int, float)) or not 0 <= cap <= 1:
+            raise ValueError(f"{where}: cap is a share of the plant's capacity, 0 to 1; got {cap!r}")
+        if not isinstance(settings["above"], (int, float)) or settings["above"] < 0:
+            raise ValueError(f"{where}: above is a concentration, 0 or more; got {settings['above']!r}")
     if kind == "restriction":
         stages = settings.get("stages")
         if not isinstance(stages, list) or not stages:
@@ -283,7 +316,8 @@ class Rule:
 
 
 def combine(decisions: list[dict]) -> dict[str, dict[str, float]]:
-    """The strictest control per user: the smallest limit, and dry if any rule says dry."""
+    """The strictest control per user: the smallest limit, and dry if any rule says dry; the smallest rate for a
+    transfer and cap for a plant, the largest cut for a system's class."""
     out: dict[str, dict[str, float]] = {}
     for d in decisions:
         for user, controls in d.items():
@@ -293,7 +327,7 @@ def combine(decisions: list[dict]) -> dict[str, dict[str, float]]:
                     c[k] = min(c.get(k, math.inf), v)
                 elif k == "dry_mode" or k.startswith("cut:"):
                     c[k] = max(c.get(k, 0.0), v)
-                elif k == "rate":
+                elif k in ("rate", "cap"):
                     c[k] = min(c.get(k, math.inf), v)
                 else:
                     raise KeyError(f"unknown control {k!r}")
