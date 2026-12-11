@@ -420,7 +420,29 @@ Every term in that chain is booked, and each model computes only what it was bui
     electric port; its CO2 is its fuel at the port's rate; the campus's plant draws on the UK gas bus (5,250 to 14,400
     MWh a day, all it can on the cold day, when storage gives 55,000 MWh and the grid sheds 15,000 MWh of
     electricity); without it, the gas it burned stays with the bus's other uses, MWh for MWh; restarts are byte for
-    byte (stores carried by pypsa-bmi). The with-and-without comparison as a study's result is round 3.
+    byte (stores carried by pypsa-bmi).
+  - **The campus's externality** (round 3, Dec 10, 2026) is a set of scenarios of water users (docs/design.md,
+    Scenarios of water users). The baseline is the grid as it is. A case adds the campus: its load at its bus and,
+    for on-site power, its plant user at its own unit. That unit is listed under `[grid] onsite`, which holds it at
+    zero in any run with no plant user on it, so the baseline has no campus plant running for the grid. The set's
+    tables compare each case with the baseline. `grid.csv` covers every `grid:` and `fuel:` account. `generators.csv`
+    covers each unit's electricity, fuel, CO2 and other species, with the campus's own units marked. `externality.csv`
+    and the `tables.md` section split the change in two:
+    - the campus's own units;
+    - the rest of the grid, as plants run more or less because the campus is there.
+    They also list the lines that moved: the users' load, electricity and gas not served, storage drawn, and what
+    each fuel bus's links brought in and took out. The grid's plant users' water (the basin's thermal plants) is in
+    the use table in every case.
+    The parts close (`tests/test_campus_gas.py`):
+    - own plus the rest is every unit;
+    - the own units' fuel is what their gas bus sent them;
+    - the rest's gas plants' fuel is what the gas buses sent their links, to the plant users' own heat rates;
+    - every unit's electricity is the grid's generation change.
+    In the synthetic set (`scenarios/campus_gas.toml`, every number [A]), the 300 MW on-site plant runs well above
+    the 50 MW campus, because it is cheap to dispatch. It sells to the grid, so the rest of the grid burns less gas
+    and sheds less electricity, and its own gas comes mostly through the pipeline from the DE gas bus. On the grid
+    alone, the same campus adds electricity the grid doesn't serve. Those numbers mean nothing outside the test. A
+    study's onsite plant would carry its real dispatch cost, and its own limits once tier 1b sets them.
   - Not yet: freeze-offs from EIA daily production as link availability, heating from the study's own weather, a
     campus lateral.
 - **Pipeline limits** are a cap on fuel to the gas generators at a bus, per window [A], from tier 0 and 1 data.

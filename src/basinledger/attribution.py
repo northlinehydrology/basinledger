@@ -8,6 +8,13 @@ nQT by log-Pearson type III), the heads at the cells compared, the capture of it
 (``analysis.capture``), and the water of each user and system it changes. For a combination, the interaction is its
 effect less the sum of its scenarios' effects alone.
 
+With a ``[grid]`` (grid.py), each case is also set against the baseline on the grid and its fuel: every ``grid:`` and
+``fuel:`` account, each unit's electricity, fuel and emissions (``grid_generators.csv``), and the grid's plant users'
+water, whether the case changes them or not. A campus added with its own plant (an ``[grid] onsite`` unit, held at zero
+in the baseline) then shows its externality as two parts: what its own units made, burned and emitted, and what the
+rest of the grid and the gas system did differently because it was there (other plants run more or less, electricity
+or gas not served, storage drawn) (design 0029, "Gas supply: no free lunch for on-site power").
+
 ``write_tables(set)`` writes the CSVs and ``tables.md`` to the set's ``tables/``; the functions it uses work on plain
 arrays and are tested on their own.
 """
@@ -200,6 +207,44 @@ def _user_use(t: dict, u: str, p: slice) -> dict:
     return out
 
 
+def _grid_accounts(t: dict, p: slice) -> dict[str, float]:
+    """Every ``grid:`` and ``fuel:`` account's total over the period (MWh, or tonnes for what is emitted)."""
+    return {k: _total(t, k, p) for k in t if k.startswith(("grid:", "fuel:"))}
+
+
+def _plant_users(t: dict) -> list[str]:
+    """The grid's plant users, from their dispatch accounts (``grid:plant:<p>:generation``)."""
+    return [k.split(":")[2] for k in t if k.startswith("grid:plant:") and k.endswith(":generation")]
+
+
+GEN_FIXED = ("day", "date", "generator", "carrier", "bus", "basin", "plant_user", "dispatched_MWh")
+
+
+def read_generators(path: Path, dates: list[dt.date]) -> dict[str, dict] | None:
+    """Each unit's totals over ``dates`` from a case's ``grid_generators.csv`` (grid.GridSlot.write_generators):
+    {generator: {carrier, bus, plant_user, values: {electricity_MWh, fuel_MWh, fuel_mmbtu, co2_t, <species>_t}}};
+    None without the file."""
+    if not path.exists():
+        return None
+    keep = {d.isoformat() for d in dates}
+    out: dict[str, dict] = {}
+    with open(path, newline="") as f:
+        for r in csv.DictReader(f):
+            if r["date"] not in keep:
+                continue
+            g = out.setdefault(r["generator"], {"carrier": r["carrier"], "bus": r["bus"], "plant_user": "",
+                                                "values": {}})
+            g["plant_user"] = g["plant_user"] or r["plant_user"]
+            for k, v in r.items():
+                if k not in GEN_FIXED:
+                    g["values"][k] = g["values"].get(k, 0.0) + float(v)
+    return out
+
+
+def _gen_units(q: str) -> str:
+    return q.rsplit("_", 1)[1]
+
+
 def _systems(t: dict, p: slice) -> dict[str, dict[str, float]]:
     out: dict[str, dict[str, float]] = {}
     for k in t:
@@ -210,6 +255,60 @@ def _systems(t: dict, p: slice) -> dict[str, dict[str, float]]:
                 (acct.startswith("source:") and acct.endswith(":delivered")):
             out.setdefault(name, {})[acct] = _total(t, k, p)
     return out
+
+
+def _grid_rows(rows: dict, c: str, mt: dict, bm: dict, gens: dict, base_gens: dict, added: set):
+    """One case's grid tables against the baseline: ``grid`` (every grid: and fuel: account), ``generators`` (each
+    unit's electricity, fuel and emissions; ``own`` where a plant user the case added runs it) and ``externality``
+    (the case's units in two parts, the case's own and the rest of the grid, then the grid's and each fuel bus's
+    lines that moved). A unit the baseline didn't run (an on-site unit held at zero) is zero there, every species."""
+    species = {_q.rsplit("_", 1)[0] for g in (gens, base_gens) for x in g.values() for _q in x["values"]
+               if _q.endswith("_t")}
+    for key in sorted({k for (kind, k, _) in mt if kind == "grid"} | {k for (kind, k, _) in bm if kind == "grid"}):
+        v, b = mt.get(("grid", key, "total"), 0.0), bm.get(("grid", key, "total"), 0.0)
+        rows["grid"].append({"case": c, "account": key, "units": "t" if key.split(":")[1] in species else "MWh",
+                             "baseline": b, "value": v, "change": v - b})
+    parts: dict[str, dict[str, float]] = {"own units": {}, "rest of the grid": {}}
+    for g in sorted(set(gens) | set(base_gens)):
+        x, bx = gens.get(g), base_gens.get(g)
+        info = x or bx
+        own = bool(x and x["plant_user"] in added)
+        idle = bx is None or not (bx["values"].get("fuel_MWh") or bx["values"].get("electricity_MWh"))
+        for q in dict.fromkeys([*(x or {"values": {}})["values"], *(bx or {"values": {}})["values"]]):
+            v = mt.get(("generator", g, q), 0.0 if x is None else float("nan"))
+            b = bm.get(("generator", g, q), 0.0 if idle else float("nan"))
+            if not (v or b):
+                continue
+            rows["generators"].append({"case": c, "generator": g, "carrier": info["carrier"], "bus": info["bus"],
+                                       "plant_user": (x or bx)["plant_user"], "own": own, "quantity": q,
+                                       "units": _gen_units(q), "baseline": b, "value": v, "change": v - b})
+            part = parts["own units" if own else "rest of the grid"]
+            part[q] = part.get(q, 0.0) + (v - b)
+    for part, qs in parts.items():
+        for q, ch in qs.items():
+            rows["externality"].append({"case": c, "part": part, "line": q, "units": _gen_units(q), "change": ch})
+    for q in set(parts["own units"]) | set(parts["rest of the grid"]):
+        rows["externality"].append({"case": c, "part": "all units", "line": q, "units": _gen_units(q),
+                                    "change": parts["own units"].get(q, 0.0) + parts["rest of the grid"].get(q, 0.0)})
+
+    def ch(key):
+        return mt.get(("grid", key, "total"), 0.0) - bm.get(("grid", key, "total"), 0.0)
+
+    grid = [("users' load", ["grid:load:users"], []), ("electricity not served", ["grid:unserved"], []),
+            ("storage drawn", ["grid:storage:discharging"], ["grid:storage:charging"])]
+    fuels = sorted({k.split(":")[1] for (kind, k, _) in bm if kind == "grid" and k.startswith("fuel:")})
+    for f in fuels:
+        k = f"fuel:{f}:"
+        grid += [(f"{f}: not served", [k + "unserved"], []),
+                 (f"{f}: stores drawn", [k + "stores:discharging"], [k + "stores:charging"])]
+        links = sorted({key[len(k):] for (kind, key, _) in bm if kind == "grid" and
+                        key.startswith((k + "in:", k + "out:"))})
+        grid += [(f"{f}: {key.replace(':', ' ', 1)}", [k + key], []) for key in links]
+    for line, plus, minus in grid:
+        v = sum(ch(x) for x in plus) - sum(ch(x) for x in minus)
+        if v or line == "users' load":
+            rows["externality"].append({"case": c, "part": "grid" if ":" not in line else "fuel",
+                                        "line": line, "units": "MWh", "change": v})
 
 
 def compare(s) -> dict:
@@ -244,8 +343,11 @@ def compare(s) -> dict:
 
     metrics: dict[str, dict] = {}   # case -> {(kind, point, statistic): value}, for the interaction
     daily: dict[str, dict] = {}     # case -> {(kind, point): daily values}
-    rows = {k: [] for k in ("flow", "heads", "capture", "use", "systems", "flow_duration")}
+    rows = {k: [] for k in ("flow", "heads", "capture", "use", "systems", "flow_duration", "grid", "generators",
+                            "externality")}
     notes = {}
+    plants = _plant_users(base["ledger"])   # the grid's plant users: their water in every case
+    gens = {c: read_generators(s.folder / "cases" / c / "outputs" / "grid_generators.csv", dates) for c in cases}
     for c, r in cases.items():
         if r["dates"][p] != dates:
             raise ValueError(f"case {c} covers other days than the baseline")
@@ -262,12 +364,17 @@ def compare(s) -> dict:
             for k, v in head_stats(x).items():
                 mt[("head", h, k)] = v
             dl[("head", h)] = x
-        for u in {u for cc in s.cases if cc in cases for u in _changed_users(s, cc)}:
+        for u in {u for cc in s.cases if cc in cases for u in _changed_users(s, cc)} | set(plants):
             for k, v in _user_use(r["ledger"], u, p).items():
                 mt[("use", u, k)] = v
         for name, accts in _systems(r["ledger"], p).items():
             for k, v in accts.items():
                 mt[("system", name, k)] = v
+        for k, v in _grid_accounts(r["ledger"], p).items():
+            mt[("grid", k, "total")] = v
+        for g, x in (gens[c] or {}).items():
+            for q, v in x["values"].items():
+                mt[("generator", g, q)] = v
         metrics[c], daily[c] = mt, dl
     bm, bd = metrics[BASELINE], daily[BASELINE]
 
@@ -297,7 +404,7 @@ def compare(s) -> dict:
                 metrics[c][("capture", part, "total")] = v
                 rows["capture"].append({"case": c, "part": part, "m3": v,
                                         "share": cap["share"].get(part, float("nan"))})
-        for u in _changed_users(s, c) if c != BASELINE else []:
+        for u in list(dict.fromkeys(_changed_users(s, c) + plants)) if c != BASELINE else []:
             for k, v in _user_use(cases[c]["ledger"], u, p).items():
                 b = bm.get(("use", u, k), 0.0)
                 rows["use"].append({"case": c, "user": u, "account": k, "baseline": b, "value": v, "change": v - b,
@@ -310,6 +417,8 @@ def compare(s) -> dict:
                 if v != b:
                     rows["systems"].append({"case": c, "system": name, "account": k, "baseline": b, "value": v,
                                             "change": v - b, "days": len(dates)})
+        if c != BASELINE and gens[c] is not None:
+            _grid_rows(rows, c, metrics[c], bm, gens[c], gens[BASELINE] or {}, set(_changed_users(s, c)))
     for ch in channels:
         grid = np.arange(1, 100) / 100
         for e in grid:
@@ -409,6 +518,9 @@ def write_tables(s) -> Path:
             rows.append(y)
         _write_csv(out / f"{name}.csv", rows)
     _write_csv(out / "interaction.csv", r["interaction"])
+    for name in ("grid", "generators", "externality"):
+        if r[name]:
+            _write_csv(out / f"{name}.csv", r[name])
     dates, series = r["daily"]["dates"], r["daily"]["series"]
     for kind, label, f, fname in (("flow", fl, fq, "daily_flow.csv"), ("head", hl, hq, "daily_heads.csv")):
         keys = [k for k in series[BASELINE] if k[0] == kind]
@@ -470,12 +582,12 @@ def _markdown(s, r, u, dates) -> str:
                  heads[(c, h, "largest drawdown")]["note"], _g(heads[(c, h, "last day")]["change"] * hq)]
                 for c in cases if c != BASELINE]
         md.append(_md(["case", "mean change", "largest drawdown", "on", "last day change"], rows))
-    if r["capture"]:
-        cap = {(x["case"], x["part"]): x for x in r["capture"]}
-        parts = [p for p in dict.fromkeys(x["part"] for x in r["capture"]) if p != "pumping"]
-        md.append(f"## Capture of the extra pumping\n")
-        rows = [[c, _g(cap[(c, "pumping")]["m3"] * vq)] + [_pct(100 * cap[(c, p)]["share"]).lstrip("+") for p in parts]
-                for c in cases if (c, "pumping") in cap]
+    cap = {(x["case"], x["part"]): x for x in r["capture"]}
+    parts = [p for p in dict.fromkeys(x["part"] for x in r["capture"]) if p != "pumping"]
+    rows = [[c, _g(cap[(c, "pumping")]["m3"] * vq)] + [_pct(100 * cap[(c, p)]["share"]).lstrip("+") for p in parts]
+            for c in cases if (c, "pumping") in cap]
+    if rows:
+        md.append("## Capture of the extra pumping\n")
         md.append(_md(["case", f"extra pumping ({vl})"] + [p.replace("_", " ") for p in parts], rows))
     if r["use"]:
         md.append(f"## Water of the users added or changed (totals, {vl}; energy MWh)\n")
@@ -491,13 +603,16 @@ def _markdown(s, r, u, dates) -> str:
         rows = [[x["case"], x["system"], x["account"], _g(x["baseline"] * vq), _g(x["change"] * vq)]
                 for x in r["systems"]]
         md.append(_md(["case", "system", "account", "baseline", "change"], rows))
+    if r["externality"]:
+        md.append(_grid_markdown(r))
     if r["interaction"]:
         md.append("## Do the effects add up?\n")
         md.append("Interaction = the effect together less the sum of the effects alone. Daily: the share of the "
                   "combination's day-by-day change that isn't the sum of its parts', and the largest on a day.\n")
         rows = []
         for x in r["interaction"]:
-            f = {"flow": fq, "head": hq, "capture": vq, "use": vq, "system": vq}[x["kind"]]
+            f = {"flow": fq, "head": hq, "capture": vq, "use": vq, "system": vq, "grid": 1.0,
+                 "generator": 1.0}[x["kind"]]
             if x["statistic"] == "daily":
                 rows.append([x["combination"], x["kind"], x["point"], "daily", "–", "–", _g(x["interaction"] * f),
                              _pct(100 * x["interaction_share"]).lstrip("+")])
@@ -506,4 +621,29 @@ def _markdown(s, r, u, dates) -> str:
                              _g(x["together"] * f), _g(x["interaction"] * f), _pct(100 * x["interaction_share"])])
         md.append(_md(["combination", "kind", "point", "statistic", "sum alone", "together", "interaction",
                        "share"], rows))
+    return "\n".join(md)
+
+
+def _grid_markdown(r) -> str:
+    """The grid and its fuel, each case against the baseline: its units in two parts, then the lines that moved."""
+    ext = r["externality"]
+    md = ["## The grid and its fuel: what each case moves\n",
+          ("Each case's change from the baseline over the compared days. **Own units** are the plants run by users the "
+           "case adds (a campus's on-site plant); **rest of the grid** is every other unit, run more or less because "
+           "the case is there. Electricity and fuel in MWh (fuel as heat), emissions in tonnes. Below, the grid's "
+           "load, what went unserved and storage drawn, and each fuel bus's lines that moved: what links brought in "
+           "(in) and took out (out), by their carrier.\n")]
+    qs = list(dict.fromkeys(x["line"] for x in ext if x["part"] in ("own units", "rest of the grid", "all units")))
+    first = [q for q in ("electricity_MWh", "fuel_MWh", "co2_t") if q in qs]
+    qs = first + [q for q in qs if q not in first and q != "fuel_mmbtu"]
+    label = {"electricity_MWh": "electricity (MWh)", "fuel_MWh": "fuel (MWh)"}
+    rows = []
+    for c in dict.fromkeys(x["case"] for x in ext):
+        by = {(x["part"], x["line"]): x["change"] for x in ext if x["case"] == c}
+        for part in ("own units", "rest of the grid", "all units"):
+            if any((part, q) in by for q in qs):
+                rows.append([c, part] + [_g(by.get((part, q), 0.0)) for q in qs])
+    md.append(_md(["case", "units"] + [label.get(q, q.rsplit("_", 1)[0].upper() + " (t)") for q in qs], rows))
+    rows = [[x["case"], x["line"], _g(x["change"])] for x in ext if x["part"] in ("grid", "fuel")]
+    md.append(_md(["case", "line", "change (MWh)"], rows))
     return "\n".join(md)

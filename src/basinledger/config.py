@@ -395,6 +395,8 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     without_water = ["Frankfurt Wind"]  #   is listed here as using no water
     emission_rates = "grid/rates.csv"   # optional: kg per MWh of fuel by generator or carrier and species (NOx, SO2,
                                         #   ...; grid.read_rates), for the generators without a plant user's own
+    # onsite = ["London Gas"]           optional: units on a campus's own site, which run only when a plant user maps
+                                        #   to them (held at zero otherwise), so a case without the campus has none
 
     [hechms]                            # optional, in the surface model's place: HEC-HMS through hechms-bmi
     project = "hms/x/x.hms"             #   (coupling/hechms.py; basinledger[hechms]; docs/design/hec-slots.md); its
@@ -873,7 +875,8 @@ def _name(path: Path, u: dict, key: str) -> str | None:
     return v
 
 
-GRID_KEYS = {"network", "basin_buses", "without_water", "emission_rates", "electric_carriers", "fuel_carriers"}
+GRID_KEYS = {"network", "basin_buses", "without_water", "emission_rates", "electric_carriers", "fuel_carriers",
+             "onsite"}
 
 
 def _grid(path: Path, base: Path, c: dict, users: list) -> dict | None:
@@ -887,9 +890,9 @@ def _grid(path: Path, base: Path, c: dict, users: list) -> dict | None:
     g = c["grid"]
     if not isinstance(g, dict) or set(g) - GRID_KEYS or "network" not in g:
         raise ValueError(f"{path}: [grid] takes network (pypsa-bmi's config, or a PyPSA network file), basin_buses, "
-                         f"without_water, emission_rates, electric_carriers and fuel_carriers; got "
+                         f"without_water, emission_rates, electric_carriers, fuel_carriers and onsite; got "
                          f"{sorted(g) if isinstance(g, dict) else g!r}")
-    for k in ("basin_buses", "without_water", "electric_carriers", "fuel_carriers"):
+    for k in ("basin_buses", "without_water", "electric_carriers", "fuel_carriers", "onsite"):
         v = g.get(k, [])
         if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
             raise ValueError(f"{path}: [grid] {k} is a list of the network's names; got {v!r}")
@@ -902,7 +905,7 @@ def _grid(path: Path, base: Path, c: dict, users: list) -> dict | None:
            "without_water": list(g.get("without_water", []))}
     if "emission_rates" in g:
         out["emission_rates"] = _path(base, g["emission_rates"])
-    for k in ("electric_carriers", "fuel_carriers"):
+    for k in ("electric_carriers", "fuel_carriers", "onsite"):
         if k in g:
             out[k] = list(g[k])
     return out

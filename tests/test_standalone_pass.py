@@ -121,7 +121,8 @@ def test_waterledger_models_supply_system(tmp_path):
         pytest.skip("needs SupplySystemBmi with water_user_outdoor_water__withdrawal_volume_flux")
     (tmp_path / "record.csv").write_text("date,withdrawal_m3\n2010-01,30000\n2010-02,28000\n")
     (tmp_path / "town.toml").write_text('start_date = 2010-01-01\nmode = "constrained"\n'
-                                        f'record = "{tmp_path / "record.csv"}"\nrecord_granularity = "month"\npeople = 1000\nsewered_share = 0.9\n'
+                                        f'record = "{(tmp_path / "record.csv").as_posix()}"\n'
+                                        'record_granularity = "month"\npeople = 1000\nsewered_share = 0.9\n'
                                         'latitude = 42.0\nelevation_m = 250\n')
     cfg = C.load(EX / "users_alone.toml")
     cfg.run_folder = RUNS
