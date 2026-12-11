@@ -202,5 +202,5 @@ SWAT+ (4), the fence reading and an availability rule (5), stacks and ozone from
   never more than emitted; the fence series; the rule acting the day after the fence was over and letting go once the
   cap brought it down; the weather and mapping refusals.
 - **Not yet**: deposition into SWAT+ (a swatplus-bmi request), several pollutants, grid generators as sources, stack
-  exit by load, ozone from the run, hourly feedback, restarts. **The `aermod` extra** (`aermod-bmi>=0.2`) and the dev
-  pin wait for aermod-bmi 0.2.0 on PyPI (tagged; PyPI has 0.1.0 only on Dec 11), with a relock.
+  exit by load, ozone from the run, hourly feedback, restarts.
+- **The `aermod` extra** (`aermod-bmi>=0.2`) and the dev pin, with aermod-bmi 0.2.0 from PyPI in uv.lock.
