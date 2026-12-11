@@ -8,7 +8,12 @@ nothing: they show the links running and balancing.
 - `hms_ras.toml`: the same HEC-HMS project draining into Butte Creek in HEC-RAS's groundwater interflow example
   (Fall River, 1D, with storage areas and groundwater interflows); the user returns to Butte Creek.
 
-Both take three days of made-up hourly rain (`weather/tifton.csv`, from `weather/make.py`).
+- `hms_snow.toml`: HEC-HMS alone with temperature-index snow in two elevation bands, a temperature gage and Hamon ET
+  (Tifton, built the way hechms-bmi builds its snow sample), on a made-up winter week: snow on two cold days, then a
+  thaw with rain. The run's forcing gives both the rain and the air temperature.
+
+The first two take three days of made-up hourly rain (`weather/tifton.csv`); the snow run a week of made-up rain and
+temperature (`weather/tifton_winter.csv`), both from `weather/make.py`.
 
 ## Running
 

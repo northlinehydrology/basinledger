@@ -92,6 +92,99 @@ def test_refusals(tmp_path, change, match):
         C.load(_write(tmp_path, BASE.replace(*change)))
 
 
+def test_temperature_gages_come_from_the_forcing(tmp_path):
+    cfg = C.load(_write(tmp_path, BASE + 'temperature = {"Thermo" = "forcing:tifton"}\n'))
+    assert cfg.hechms["temperature"] == {"Thermo": "forcing:tifton"}
+    with pytest.raises(ValueError, match=r"temperature: gage 'Thermo' takes 'forcing:nowhere'"):
+        C.load(_write(tmp_path, BASE + 'temperature = {"Thermo" = "forcing:nowhere"}\n'))
+
+
+# ---------- the met model and the snowpack, read from HEC-HMS's files ----------
+MET = """Meteorology: M
+     Unit System: English
+     Precipitation Method: Specified Average
+     Air Temperature Method: {air}
+     Atmospheric Pressure Method: None
+     Dew Point Method: None
+     Wind Speed Method: None
+     Shortwave Radiation Method: {shortwave}
+     Longwave Radiation Method: None
+     Snowmelt Method: None
+     Evapotranspiration Method: {et}
+End:
+
+Subbasin: A
+     Gage: Rain A
+     Begin Air Temperature: Gage
+     Temperature Gage Name: Thermo
+     End Air Temperature:
+End:
+"""
+
+
+def _met(tmp_path, air="Gage", et="Hamon", shortwave="None"):
+    p = tmp_path / "m.met"
+    p.write_text(MET.format(air=air, et=et, shortwave=shortwave))
+    return p
+
+
+def test_met_model_gages(tmp_path):
+    pytest.importorskip("hechms_bmi")
+    from basinledger.coupling.hechms import read_met
+    m = read_met(_met(tmp_path))
+    assert m.rain == {"A": ["Rain A"]} and m.temperature == {"A": "Thermo"} and m.et == "Hamon"
+    assert read_met(_met(tmp_path, air="None", et="Monthly Evaporation")).temperature == {}
+
+
+@pytest.mark.parametrize("kw, match", [
+    ({"et": "Specified ET"}, "an ET gage or radiation isn't in the forcing"),
+    ({"et": "Priestley Taylor"}, "an ET gage or radiation isn't in the forcing"),
+    ({"air": "None"}, "Hamon takes the run's temperature through a gage"),
+    ({"air": "Gridded"}, "air temperature method is 'Gridded'"),
+    ({"shortwave": "Gage"}, "shortwave radiation method is 'Gage'"),
+])
+def test_met_model_refusals(tmp_path, kw, match):
+    pytest.importorskip("hechms_bmi")
+    from basinledger.coupling.hechms import read_met
+    with pytest.raises(ValueError, match=match):
+        read_met(_met(tmp_path, **kw))
+
+
+def test_start_pack_from_the_bands():
+    """A subbasin's snowpack at the start: each band's water equivalent and liquid water, by its share."""
+    from basinledger.coupling.hechms import _start_pack
+    body = """     Begin Snow: Temperature Index
+     Elevation Band: Band 1
+     Percent of Subbasin: 60
+     Snow Water Equivalent: 1.0
+     Liquid Water Content: 0.5
+     End Elevation Band:
+     Elevation Band: Band 2
+     Percent of Subbasin: 40
+     Snow Water Equivalent: 2.0
+     Liquid Water Content: 0
+     End Elevation Band:
+     End Snow:""".splitlines()
+    assert _start_pack(body, 0.0254) == pytest.approx((0.6 * 1.5 + 0.4 * 2.0) * 0.0254, rel=1e-15)
+    assert _start_pack(["     Surface: Simple"], 0.0254) is None
+    with pytest.raises(ValueError, match="temperature-index snow is the one"):
+        _start_pack(["     Begin Snow: Gridded Temperature Index", "     End Snow:"], 0.0254)
+
+
+def test_forcing_temperature_ends_on_the_hour_after(tmp_path):
+    """The run's hours' starts and the run's end: the forcing's hour after, or its last hour held."""
+    import datetime as dt
+    from basinledger.coupling.hechms import forcing_temperature
+    from basinledger.forcing import Hourly
+    rows = ["time,temperature"] + [f"2000-01-01T{h:02d}:00,{h}" for h in range(24)]
+    (tmp_path / "a.csv").write_text("\n".join(rows + ["2000-01-02T00:00,99"]) + "\n")
+    (tmp_path / "b.csv").write_text("\n".join(rows) + "\n")
+    a = forcing_temperature(Hourly(tmp_path / "a.csv"), dt.date(2000, 1, 1), 1)
+    b = forcing_temperature(Hourly(tmp_path / "b.csv"), dt.date(2000, 1, 1), 1)
+    assert a.size == b.size == 25
+    assert a[-1] == 99 and b[-1] == 23 and np.array_equal(a[:24], np.arange(24))
+
+
 def test_ras_outflow_goes_somewhere(tmp_path):
     with pytest.raises(ValueError, match="nothing leaves silently"):
         C.load(_write(tmp_path, BASE + '[hecras]\nplan = "p.tmp.hdf"\nengine = "/e"\n'))
@@ -135,6 +228,15 @@ def hms_alone():
     pytest.importorskip("hechms_bmi")
     _need_hms()
     return _run(EX / "hms_alone.toml", "hec-hms-alone")
+
+
+@pytest.fixture(scope="module")
+def hms_snow():
+    pytest.importorskip("hechms_bmi")
+    _need_hms()
+    if not (STAGED / "tifton_snow" / "tifton.hms").exists():
+        pytest.skip(f"HEC's samples aren't staged in {STAGED}: uv run python examples/hec/build.py")
+    return _run(EX / "hms_snow.toml", "hec-hms-snow")
 
 
 @pytest.fixture(scope="module")
@@ -183,6 +285,52 @@ def test_hms_outlet_leaves_by_its_route(hms_alone):
     assert np.array_equal(out, _t(b, "route:outfall:creek:delivered"))
     assert out.min() > 0
     assert len(b.series["flow:hms:Station I"]) == b.days
+
+
+@pytest.mark.slow
+def test_hms_air_temperature_is_the_forcing(hms_snow):
+    """The place's hourly temperature, written into the gage, is what the subbasin's day averages: each hour the mean
+    of the stamps at its ends."""
+    from basinledger.forcing import Hourly
+    b = hms_snow
+    t = Hourly(EX / "weather" / "tifton_winter.csv").columns["temperature"][:24 * b.days + 1]
+    hours = (t[:-1] + t[1:]) / 2
+    want = hours.reshape(b.days, 24).mean(axis=1)
+    assert np.allclose(b.series["air:hms:74006"], want, rtol=0, atol=1e-9)
+
+
+@pytest.mark.slow
+def test_hms_snowpack_closes(hms_snow):
+    """The pack builds on the cold days and melts in the thaw; every day its change is what fell onto it less the
+    liquid water it let go, from the bands' water at the start."""
+    b = hms_snow
+    change, net = _t(b, "hms:snow:74006:change"), _t(b, "hms:snow:74006:in_less_out")
+    assert np.allclose(change, net, rtol=1e-9, atol=1e-6)
+    pack = np.asarray(b.series["snow:hms:74006"])
+    assert pack[1] > pack[0] > b.hms.elements["74006"].snow > 0   # snowfall on the first two days
+    assert pack[4] == 0 and change[3] < 0                         # gone in the thaw
+    assert np.allclose(np.cumsum(change), (pack - b.hms.elements["74006"].snow) * b.hms.area[0], rtol=1e-9)
+
+
+@pytest.mark.slow
+def test_hms_snow_refused_without_its_temperature(tmp_path):
+    """A met model that reads a temperature gage needs it from the run's forcing."""
+    pytest.importorskip("hechms_bmi")
+    _need_hms()
+    if not (STAGED / "tifton_snow" / "tifton.hms").exists():
+        pytest.skip(f"HEC's samples aren't staged in {STAGED}: uv run python examples/hec/build.py")
+    from basinledger.driver import Basin
+    os.environ.setdefault("HECHMS_HOME", str(HMS_HOME))
+    text = (EX / "hms_snow.toml").read_text().replace('temperature = {"Thermo" = "forcing:tifton"}\n', "")
+    shutil.copytree(EX / "weather", tmp_path / "weather")
+    p = tmp_path / "hms_snow.toml"
+    p.write_text(text)
+    cfg = C.load(p)
+    cfg.run_folder = tmp_path / "runs"
+    with pytest.raises(ValueError, match=r"temperature gives gages \[\]; the met model's subbasins read \['Thermo'\]"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            Basin(cfg, run="refused")
 
 
 @pytest.mark.slow

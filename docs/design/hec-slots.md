@@ -153,8 +153,26 @@ the study wrote it in; the study states it.
   example (Fall River and Butte Creek), on Sep 3 to 6, 1998, with Tifton's outlet as Butte Creek's upstream inflow.
 - Tests (`tests/test_hec.py`, skipped without HEC-HMS, HEC-RAS's Linux engine and Docker, marked slow).
 
+## As built (Dec 11): snow and air temperature (hechms-bmi 0.2)
+
+- **Air temperature is the run's forcing, as the rain is.** Where the met model reads air temperature from gages
+  (which temperature-index snow and Hamon ET need), `[hechms] temperature` gives every one it reads from a `[forcing]`
+  place's `temperature` column. Each gets the place's hourly temperature as an instantaneous series at each hour's
+  start, with the hour after the run's last (held from the last hour where the forcing ends there). HEC-HMS takes each
+  hour as the mean of the stamps at its ends, so its daily mean is the forcing's to 4e-15 degC on the example.
+- **ET from what the forcing gives.** None, monthly evaporation or Hamon (from that temperature). An ET gage, and the
+  met inputs the forcing has no column for (pressure, dew point, wind, radiation), are refused: not built.
+- **The snowpack in the balance.** A subbasin's pack holds its water equivalent and its liquid water; both are in
+  `hms:stores_change`. The pack closes on its own every day (`hms:snow:<subbasin>:change` against
+  `:in_less_out`, the canopy's throughfall less the liquid water reaching the ground), from the basin file's bands at
+  the start: 2e-10 m3 on the example. Outputs `air:hms:<subbasin>` and `snow:hms:<subbasin>` (m).
+- Example `hms_snow.toml`: Tifton with snow in two bands, a temperature gage and Hamon ET (hechms-bmi's snow
+  sample's spellings), on a made-up winter week that snows, holds and thaws.
+
 ## Flagged, not built
 
 - Sub-daily HMS to RAS (decision 3), withdrawals from RAS (5), MODFLOW 6 (6), restarts, rules reading HMS's stores or
-  RAS's stages, water temperature through RAS 1D (hecras-bmi's work in progress) and HMS's snow and temperature
-  gages (hechms-bmi's work in progress), AERMOD (its own slot, apart from these).
+  RAS's stages, water temperature through RAS 1D (hecras-bmi's, merged and not yet released), AERMOD (its own
+  slot, apart from these).
+- HEC-HMS: ET gages and the other met inputs (no forcing column for them), lapse rates between a gage and the snow
+  bands, gridded snow and temperature (hechms-bmi doesn't step them yet), and setting the snowpack.
