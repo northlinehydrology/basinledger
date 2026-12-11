@@ -1,6 +1,7 @@
 # AERMOD in the run, through aermod-bmi (proposed Dec 11, 2026)
 
-Status: **proposed, for Andrew's review; nothing built.** This is waterledger design 0029's tier 3 (dispersion stepped
+Status: **the minimal path built (Dec 11), on the recommended answer to each of the six decisions below, for
+Andrew's review in #94; see "As built (Dec 11)" at the end.** This is waterledger design 0029's tier 3 (dispersion stepped
 in the run) as a Basin Ledger slot, on aermod-bmi 0.2 (AERMOD 26135 one hour at a time; AERMET from a study's own
 weather). It sets out what the slot would do, what it needs that Basin Ledger doesn't have yet, and the decisions to
 take before a minimal path is built.
@@ -151,3 +152,55 @@ HEC-HMS) and MODFLOW 6. It needs a `[grid]` with plant users that report the spe
   link into SWAT+.
 - **waterledger-models:** flue gas exit temperature and flow from the plant components by load, for plume rise.
 - **aermod-bmi:** nothing for the first build.
+
+## As built (Dec 11)
+
+Andrew asked for the work on Dec 11, for 0.38.0. Built on the recommended answers: daily after the grid (1), the
+study's AERMET checked against the forcing (2), plant users as sources (3), deposition booked and bounded, not into
+SWAT+ (4), the fence reading and an availability rule (5), stacks and ozone from the input (6).
+
+- **`[aermod]`** (coupling/aermod.py), one table, one pollutant a run (the array in 3 is later):
+
+  ```toml
+  [aermod]
+  input = "air/nox.inp"
+  species = "nox"
+  sources = {STK1 = {user = "plant", share = 0.6}, STK2 = {user = "plant", share = 0.4}}
+  receptors = "air/receptors.csv"    # x, y, area_m2 in the basin, subbasin, fence (0 or 1)
+  forcing = "forcing:campus"         # the place AERMOD's weather was made from
+  group = "ALL"                      # optional, the source group read
+  ```
+
+  The proposal's `basin` table and `fence` group became one receptor table with a fence column, each row matched to
+  AERMOD's receptor at its x and y (to 1 cm). `forcing` names the place the check reads. Refused: an AERMOD source
+  not mapped, a plant user reporting the species with no source, a user's shares not summing to 1, a source mapped
+  to a user that isn't a plant or doesn't report the species, emission units other than g s-1 (EMISUNIT),
+  deposition units other than g m-2 (DEPOUNIT), no fence receptor, a run without `[grid]`, restarts and saves.
+- **Hourly emissions (4)**: the grid slot tracks each plant user's `emission:<species>` by the hour beside the day's
+  integral (grid.py, `hourly_emission`, scaled by its water share as the day's total is). AERMOD steps its 24 hours
+  after `GridSlot.close_day`, before the ledger closes the day.
+- **The weather (6, 7)**: the surface file's first record must be the run's first day, hour 1, and its temperature
+  and precipitation must be the forcing place's hour by hour to the file's precision (0.06 K, 0.006 mm): AERMOD's hour
+  ending k is the forcing's row for the hour starting k - 1, on the run's clock (AERMET's local standard time).
+- **The balance (8)**: `air:<sp>:emitted` paired with `air:<sp>:booked` (the grid's tonnes for the mapped plants,
+  rtol 1e-9); `air:<sp>:deposited` and `:deposited:<subbasin>` (each receptor's dry plus wet, or total, deposition
+  times its area); `air:<sp>:leaving`; `air:<sp>:over` (deposited beyond emitted) held to zero. Series
+  `conc:aermod:<sp>:fence` (the day's highest hourly concentration at the fence) and `deposited:aermod:<sp>` (kg);
+  every hour's emitted and deposited kg and fence maximum in `aermod_hourly.csv`.
+- **The rule (10)**: `kind = "air_quality"` (plant, species, above, cap = 0): the day after any hour at the fence was
+  above `above`, the plant's availability is held at or below `cap`; the grid dispatches around it. A new control,
+  `cap` on `plant:<name>` (the smallest wins), and `State.fence(species)` for a study's own rule. Its numbers in a
+  study are Andrew's (0029 decision 8).
+- **Example** `examples/synthetic/grid_air.toml`, with `air/make.py`: the grid example's dates (2010), so not one of
+  EPA's cases (their weather is 1988, and the grid network starts 2010-01-01). AERMET makes the surface and profile
+  files from the synthetic campus's own forcing (`weather/campus.csv`), with made-up wind, humidity, pressure, cloud
+  and mixing heights; two stacks, a fence ring at 300 m, a 20 x 20 basin grid of 500 m cells in two subbasins; gas
+  dry and wet deposition with EPA's testgas.inp (benzene) parameters, which exercise the coupling and aren't NOx's.
+- **Tests** (tests/test_aermod.py, 21): emitted equals booked each day; the hours add to the day; each stack gets its
+  share each hour; AERMOD stepped by the slot gives every receptor's hourly concentration as AERMOD run alone on an
+  hourly emissions file (SO HOUREMIS) of the same rates, to the POSTFILE's precision; deposition by subbasin, and
+  never more than emitted; the fence series; the rule acting the day after the fence was over and letting go once the
+  cap brought it down; the weather and mapping refusals.
+- **Not yet**: deposition into SWAT+ (a swatplus-bmi request), several pollutants, grid generators as sources, stack
+  exit by load, ozone from the run, hourly feedback, restarts. **The `aermod` extra** (`aermod-bmi>=0.2`) and the dev
+  pin wait for aermod-bmi 0.2.0 on PyPI (tagged; PyPI has 0.1.0 only on Dec 11), with a relock.

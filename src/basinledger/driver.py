@@ -170,6 +170,7 @@ class Basin:
     grid = None  # [grid]: the grid slot (grid.GridSlot)
     hms = None  # [hechms]: HEC-HMS's slot (coupling/hechms.HmsSlot)
     ras = None  # [hecras]: HEC-RAS's slot (coupling/hecras.RasSlot)
+    aermod = None  # [aermod]: AERMOD's slot (coupling/aermod.AermodSlot)
     stream_temperature = None  # [outputs] temperature: the reach heat balance during the run (temperature.Stepper)
     _record_rel = 0.0  # a replay's record precision (replay.Precision.rel): 0 in a run and from a float64 record
 
@@ -198,7 +199,7 @@ class Basin:
         if getattr(self, "grid", None) is not None:
             with contextlib.suppress(Exception):
                 self.grid.finalize()
-        for name in ("hms", "ras"):
+        for name in ("hms", "ras", "aermod"):
             if getattr(self, name, None) is not None:
                 with contextlib.suppress(Exception):
                     getattr(self, name).finalize()
@@ -728,6 +729,9 @@ class Basin:
         self.grid = None
         if cfg.grid is not None:
             self._part("[grid]", lambda: self._start_grid(cfg, users, saved, restart, L))
+        # AERMOD on the plants' hourly emissions (coupling/aermod.py), once the grid has its plants
+        if cfg.aermod is not None:
+            self._part("[aermod]", lambda: self._start_aermod(cfg, saved, L))
         # nested SWMM sites (coupling/swmm.py)
         self.sites = []
         # a restart replays each site through the saved days (docs/design.md, A nested site's mass and heat, part 4)
@@ -878,6 +882,9 @@ class Basin:
         if self.ras is not None:  # each outlet section's flow and stage at the day's end, m3 s-1 and m
             for x in self.ras.outlets:
                 self.series.update({f"flow:ras:{x}": [], f"stage:ras:{x}": []})
+        if self.aermod is not None:  # the day's highest hourly concentration at the fence, and the basin's deposition
+            sp = self.aermod.sp
+            self.series.update({f"conc:aermod:{sp}:fence": [], f"deposited:aermod:{sp}": []})
 
         if saved:
             L.load(saved["ledger"])
@@ -1420,6 +1427,17 @@ class Basin:
                              saved=(saved or {}).get("grid"), restart=restart,
                              awaiting={u.name for u, _ in self.users if self._scaled_by_delivery(u)})
 
+    def _start_aermod(self, cfg, saved, L):
+        """AERMOD's slot: its sources mapped to the grid's plant users, its weather checked against the run's forcing
+        (docs/design/aermod-slot.md)."""
+        if saved:
+            raise ValueError("a restart of a run with [aermod] isn't built (docs/design/aermod-slot.md)")
+        if self.grid is None:
+            raise ValueError("[aermod] takes the plants' emissions from [grid], which the run leaves out")
+        from .coupling.aermod import AermodSlot
+        self.aermod = AermodSlot(cfg.aermod, self.start, self.days, self.folder, self.grid, self._hourly, L)
+        self.aermod.declare(L)
+
     def _day_users(self, d: int):
         """The users in the day's order. Without a grid, as configured. With one: the demand users (any user not
         mapped to a generator), then the grid's window on their hourly electricity, then the plants with their
@@ -1909,6 +1927,13 @@ class Basin:
         if target is not None:  # an operating rule: on a transfer, or a system's classes
             where = f"rule {r.get('name', r['kind'])}"
             R.check(r["kind"], settings, where)
+            if target == "plant":
+                if self.aermod is None:
+                    raise KeyError(f"{where}: reads AERMOD's fence concentration; the run has no [aermod]")
+                if settings["plant"] not in {m.name for m in self.grid.plants}:
+                    raise KeyError(f"{where}: no plant user {settings['plant']!r} in [grid]")
+                if settings["species"] != self.aermod.sp:
+                    raise KeyError(f"{where}: [aermod] carries {self.aermod.sp!r}, not {settings['species']!r}")
             if target == "transfer" and settings.get("transfer") not in self.transfers:
                 raise KeyError(f"{where}: no transfer {settings.get('transfer')!r} ([[transfers]])")
             for res in [settings.get("reservoir")] + [s["when"].get("reservoir") for s in settings.get("stages", [])]:
@@ -3696,7 +3721,8 @@ class Basin:
                        capacities={n: t.capacity for n, t in self.transfers.items()}, sites=sites,
                        temperatures=temps, stages=stages,
                        soil_at=self._soil_at if self.swat is not None else None,
-                       date=self.start + dt.timedelta(days=self.day))
+                       date=self.start + dt.timedelta(days=self.day),
+                       air={f"{self.aermod.sp}:fence": self.aermod.fence_max} if self.aermod is not None else {})
 
     def _soil_at(self, hru: str, what: str, layer: int = 1) -> float:
         """An HRU's soil at the end of yesterday (B6), read from SWAT+ once a day: ``water`` (m above the wilting
@@ -3754,6 +3780,9 @@ class Basin:
         else:
             controls = {}
         self._controls = controls  # the day's, for a replay record (the restrictions' cuts)
+        if self.grid is not None:  # the day's caps on plants' availability, none if no rule acts (an air rule)
+            self.grid.caps = {k[len("plant:"):]: v["cap"] for k, v in controls.items()
+                              if k.startswith("plant:") and "cap" in v}
         for name, classes in self.restricted.items():  # the day's cuts on a system's classes, none if no rule acts
             cuts = controls.get(f"utility:{name}", {})
             for c, cls in classes.items():
@@ -3876,6 +3905,11 @@ class Basin:
             self.recorder.day(self)
         if self.grid is not None:  # the plants' day, once their intakes' shares are known (grid.py)
             self.grid.close_day(d, L)
+        if self.aermod is not None:  # AERMOD's 24 hours on the plants' emissions just booked (coupling/aermod.py)
+            self.aermod.day(L, d)
+            sp = self.aermod.sp
+            self.series[f"conc:aermod:{sp}:fence"].append(self.aermod.fence_max)
+            self.series[f"deposited:aermod:{sp}"].append(L.today(f"air:{sp}:deposited"))
         L.close_day()
         self.day += 1
 
@@ -5083,6 +5117,8 @@ class Basin:
             raise NotImplementedError("saving a run with [modflow6] steps = \"own\" isn't built")
         if self.hms is not None or self.ras is not None:
             raise NotImplementedError("saving a run with [hechms] or [hecras] isn't built (docs/design/hec-slots.md)")
+        if self.aermod is not None:
+            raise NotImplementedError("saving a run with [aermod] isn't built (docs/design/aermod-slot.md)")
         folder = Path(folder)
         if folder.exists():
             shutil.rmtree(folder)
@@ -5307,6 +5343,8 @@ class Basin:
         if getattr(self, "grid", None) is not None:  # each generator's day, and the grid's totals (grid.py)
             self.grid.write_generators(out / "grid_generators.csv", dates)
             summary["grid"] = self.grid.summary(self.ledger)
+        if self.aermod is not None:  # every hour's emitted and deposited kg and fence maximum (coupling/aermod.py)
+            self.aermod.write_hourly(out / "aermod_hourly.csv", dates)
         summary["modes"] = self.user_modes()
         (out / "summary.json").write_text(json.dumps(summary, indent=2))
         return out
@@ -5343,7 +5381,7 @@ class Basin:
         steps += [wu.finalize for wu in getattr(self, "system_components", {}).values()]
         if getattr(self, "grid", None) is not None:
             steps.append(self.grid.finalize)
-        steps += [m.finalize for m in (self.hms, self.ras) if m is not None]
+        steps += [m.finalize for m in (self.hms, self.ras, self.aermod) if m is not None]
         steps += [m.finalize for m in (self.mf6, self.swat) if m is not None]
         first = None
         for step in steps:
