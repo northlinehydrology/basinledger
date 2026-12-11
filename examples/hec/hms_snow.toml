@@ -1,0 +1,20 @@
+name = "hec-hms-snow"
+description = """HEC-HMS alone with snow (HEC's Tifton sample with temperature-index snow in two bands, a temperature gage
+and Hamon ET, examples/hec/build.py) on a made-up winter week: the run's one forcing gives both its rain and its air
+temperature. For the engine's tests only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/hec-hms-snow"
+start = 1998-01-05
+days = 6
+
+[forcing]
+tifton = "weather/tifton_winter.csv"
+
+[hechms]                                   # HEC-HMS from $HECHMS_HOME (or hms = "<its install>")
+project = "{cache}/hec/tifton_snow/tifton.hms"
+run = "1970 simulation"
+rain = {"Gage 38" = "forcing:tifton"}
+temperature = {"Thermo" = "forcing:tifton"}
+outlets = {"Station I" = "outfall:creek"}
+recharge = "offsite:deep"

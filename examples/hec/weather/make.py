@@ -11,3 +11,19 @@ for d in range(3):
     for h in range(24):
         lines.append(f"1998-09-{3 + d:02d}T{h:02d}:00,{rain.get((d, h), 0.0)}")
 Path(__file__).with_name("tifton.csv").write_text("\n".join(lines) + "\n")
+
+# weather/tifton_winter.csv: a made-up winter week for the snow example (Jan 5 to 11, 1998): three cold days with
+# snow on the first two, then a thaw with rain on the fifth; the temperature swings 8 degC a day. One hour past the
+# run's end, so the last hour's temperature has its end. The numbers mean nothing.
+import math
+
+snow = {(0, h): mm for h, mm in zip(range(4, 12), (1.0, 2.0, 3.0, 4.0, 3.0, 2.0, 1.0, 0.5))}
+snow.update({(1, h): mm for h, mm in zip(range(14, 20), (1.0, 2.0, 2.0, 1.5, 1.0, 0.5))})
+snow.update({(4, h): mm for h, mm in zip(range(8, 14), (1.0, 3.0, 5.0, 4.0, 2.0, 1.0))})
+lines = ["time,precipitation,temperature"]
+for k in range(6 * 24 + 1):
+    d, h = divmod(k, 24)
+    mean = -6.0 if d < 3 else 7.0
+    t = mean + 4.0 * math.sin(2 * math.pi * (h - 9) / 24)
+    lines.append(f"1998-01-{5 + d:02d}T{h:02d}:00,{snow.get((d, h), 0.0)},{t:.3f}")
+Path(__file__).with_name("tifton_winter.csv").write_text("\n".join(lines) + "\n")

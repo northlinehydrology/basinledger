@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **HEC-HMS's snow and air temperature from the run's forcing** (`[hechms] temperature`; hechms-bmi 0.2 or later;
+  docs/design/hec-slots.md, Dec 11). A met model reading air temperature from gages gets the run's hourly temperature
+  in each, as it gets the rain, so temperature-index snow and Hamon ET run on the study's one weather; ET gages and
+  met inputs the forcing has no column for are refused. A subbasin's snowpack (water equivalent and liquid water) is
+  in its stores, and the pack closes every day on its own (`hms:snow:<subbasin>:change` = throughfall less the
+  liquid water reaching the ground). Outputs `air:hms:<subbasin>`, `snow:hms:<subbasin>`. Example
+  `examples/hec/hms_snow.toml`.
+
 - The HEC slots, a minimal path for review (docs/design/hec-slots.md): HEC-HMS through hechms-bmi (`[hechms]`,
   extra `hechms`) and HEC-RAS through hecras-bmi 0.1.1 or later (`[hecras]`, extra `hecras`), each a day at a
   time, in the surface model's place. Routes `hms:<source or diversion>` and `ras:<flow boundary>`; HEC-HMS's
