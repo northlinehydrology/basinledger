@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.37.0 (2026-12-11)
 
 - **HEC-HMS's snow and air temperature from the run's forcing** (`[hechms] temperature`; hechms-bmi 0.2 or later;
   docs/design/hec-slots.md, Dec 11). A met model reading air temperature from gages gets the run's hourly temperature
