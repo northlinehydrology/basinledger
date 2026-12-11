@@ -1,0 +1,351 @@
+"""HEC-HMS in the run, through hechms-bmi (docs/design/hec-slots.md).
+
+HEC-HMS holds the land: its subbasins, and the reaches, junctions, reservoirs, sources and diversions of its basin
+model up to where HEC-RAS's domain starts. One update is one day: hechms-bmi runs HEC's own program over the day from
+the state it saved at the last midnight, at the control's own interval.
+
+The config::
+
+    [hechms]
+    project = "hms/tifton_user/tifton.hms"   # the study's project; the run takes a copy of its folder
+    run = "1970 simulation"                  # its simulation run: basin, met model and control
+    hms = "/Applications/HEC-HMS-4.14.app"   # HEC-HMS's install; default $HECHMS_HOME
+    rain = {"Gage 38" = "forcing:tifton"}    # every precipitation gage the met model reads, from a [forcing] place
+    outlets = {"Station I" = "ras:butte"}    # every element with nothing downstream, to a route
+    recharge = "offsite:deep"                # its aquifer recharge, where the run has no MODFLOW 6 link for it
+
+**The clock.** The control's start must be the run's first midnight, and its end at or past the run's last.
+
+**The rain** is the run's one forcing. Each gage in ``rain`` gets its place's hourly precipitation as its own series,
+written into a DSS file in the run's copy (``basinledger_forcing.dss``) before HEC-HMS starts, so HEC-HMS takes a
+storm hour by hour (SWMM's way, swmm.write_rain). Every gage the met model reads must be given; each subbasin reads one
+gage (Specified Average). Each day each subbasin's ``PRECIP-INC`` is held to its gage's day total.
+
+**Routes.** ``hms:<source>`` puts water in through a source whose flow is read from a gage that it alone reads;
+``hms:<diversion>`` takes water through a specified-flow diversion with nothing to divert to (the water leaves HEC-HMS),
+its gage read by it alone. The day's request is the gage's flow, constant over the day. A source delivers what was
+set (its outflow volume over the day); a diversion takes at most its inflow, and what it took is its inflow less its
+outflow. A source or diversion no route names reads its own gage: its water is booked as entering or leaving.
+
+**Outlets.** Each element with nothing downstream hands its day's outflow volume to its route: a ``ras:`` boundary
+(HEC-RAS's day takes it the same day), ``outfall:`` or ``offsite:``. Nothing leaves silently.
+
+**Checks.** Each junction's outflow equals what flows into it, every day (``hms:junctions:residual``, held to zero).
+The land column isn't closed: hechms-bmi doesn't report soil evapotranspiration, the groundwater layers' outflows or
+water in transit in transforms, baseflow reservoirs and reaches (docs/requests.md). The terms it reports are booked,
+and the remainder is ``hms:land:remainder``, not checked.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import math
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from ..units import DAY
+
+FLOW_IN = "boundary_water__volume_flow_rate"          # m3 s-1 per flow gage
+VOLUME = "element_water__flow_volume_last_update"     # m3 per element, over the update
+RATE = "element_water__volume_flow_rate"              # m3 s-1 per element, at the update's end
+PRECIP = "atmosphere_water__precipitation_depth_last_update"   # m per subbasin
+RECHARGE = "aquifer_water__recharge_depth_last_update"         # m per subbasin, leaving HEC-HMS
+ET = ("canopy_water__evaporation_depth_last_update", "land_surface_depression_water__evaporation_depth_last_update",
+      "soil_water__evapotranspiration_depth_last_update")
+STORES = ("canopy_water__depth", "land_surface_depression_water__depth", "soil_water__depth",
+          "groundwater_layer_1_water__depth", "groundwater_layer_2_water__depth")
+RESERVOIR = "reservoir_water__volume"
+FORCING_DSS = "basinledger_forcing.dss"
+SQ_MILE = 2589988.110336  # m2
+KM2 = 1e6
+
+
+@dataclass
+class Element:
+    kind: str                      # Subbasin, Reach, Junction, Reservoir, Source, Sink, Diversion
+    name: str
+    downstream: str | None
+    area: float = 0.0              # m2, subbasins
+    gage: str | None = None        # a source's or diversion's flow gage, when gage-driven
+    divert_to: str | None = None   # a diversion's
+    upstream: list[str] = field(default_factory=list)
+
+
+def read_basin(path: Path) -> tuple[dict[str, Element], str]:
+    """The basin file's elements, their links and areas (m2), and its unit system."""
+    from hechms_bmi.project import blocks, find_block, get_prop
+
+    lines = path.read_text(errors="replace").splitlines()
+    units = (get_prop(lines, find_block(lines, "Basin"), "Unit System") or "English").lower()
+    area_m2 = KM2 if units == "metric" else SQ_MILE
+    out: dict[str, Element] = {}
+    for b in blocks(lines):
+        if b.kind not in ("Subbasin", "Reach", "Junction", "Reservoir", "Source", "Sink", "Diversion"):
+            continue
+        e = Element(b.kind, b.name, get_prop(lines, b, "Downstream") or None)
+        if b.kind == "Subbasin":
+            e.area = float(get_prop(lines, b, "Area") or "nan") * area_m2
+        if b.kind in ("Source", "Diversion"):
+            method = get_prop(lines, b, "Flow Method") or get_prop(lines, b, "Flow Diverter") or ""
+            if method in ("GAGE_FLOW", "Specified"):
+                e.gage = get_prop(lines, b, "Flow Gage")
+        if b.kind == "Diversion":
+            e.divert_to = get_prop(lines, b, "Divert To") or None
+        out[b.name] = e
+    for e in out.values():
+        if e.downstream is not None:
+            if e.downstream not in out:
+                raise ValueError(f"HEC-HMS element {e.name!r} drains to {e.downstream!r}, which isn't in the basin")
+            out[e.downstream].upstream.append(e.name)
+    return out, units
+
+
+def read_met_gages(path: Path) -> dict[str, list[str]]:
+    """Each subbasin's precipitation gages in the met model (Specified Average: one each)."""
+    from hechms_bmi.project import blocks, find_block, get_prop
+
+    lines = path.read_text(errors="replace").splitlines()
+    method = get_prop(lines, find_block(lines, "Meteorology"), "Precipitation Method") or ""
+    if method != "Specified Average":
+        raise ValueError(f"the met model's precipitation method is {method!r}; the run's forcing goes into a met "
+                         "model where each subbasin reads one gage (Specified Average) (docs/design/hec-slots.md)")
+    out = {}
+    for b in blocks(lines):
+        if b.kind == "Subbasin":
+            out[b.name] = [ln.split(":", 1)[1].strip() for ln in lines[b.start + 1: b.end]
+                           if ln.strip().startswith("Gage:")]
+    return out
+
+
+def write_rain(prj, gages: dict[str, np.ndarray], start: dt.date, engine) -> None:
+    """Each gage's hourly rain (mm in each hour, days x 24) as its own series: period-cumulative, stamped at each hour's
+    end, in the run's copy's FORCING_DSS, the gage pointed there."""
+    from hechms_bmi.project import edit_file, hec_minutes
+
+    t0 = dt.datetime.combine(start, dt.time())
+    dss = prj.folder / FORCING_DSS
+    for g, mm in gages.items():
+        label = "".join(ch if ch.isalnum() else "_" for ch in g).upper()
+        path = f"/BASINLEDGER/{label}/PRECIP-INC//1HOUR/FORCING/"
+        v = np.asarray(mm, np.float64).ravel()
+        times = [hec_minutes(t0 + dt.timedelta(hours=i + 1)) for i in range(v.size)]
+        engine.write(dss, path, times, [float(x) for x in v], "MM", "PER-CUM")
+        edit_file(prj.gage_file, "Gage", g, {"Data Source Type": "External DSS", "Filename": FORCING_DSS,
+                                             "Pathname": path})
+
+
+class HmsSlot:
+    """HEC-HMS's day in the run: routes in, its outlets onto routes, its checks booked."""
+
+    def __init__(self, cfg: dict, start: dt.date, days: int, folder: Path, hourly, ledger):
+        from hechms_bmi import HecHmsBmi
+        from hechms_bmi.engine import Engine
+        from hechms_bmi.project import Project
+
+        self.cfg, self.start, self.days, self.L = cfg, start, days, ledger
+        src = Project.find(cfg["project"])
+        root = folder / "hechms"
+        copy = root / "project"
+        shutil.copytree(src.folder, copy)
+        prj = Project(copy / src.hms.name)
+        run = cfg["run"]
+        prj.run(run)
+        t0, end, _ = prj.window(run)
+        first = dt.datetime.combine(start, dt.time())
+        if t0 != first:
+            raise ValueError(f"[hechms] the control of run {run!r} starts {t0}; the run's first midnight is {first} "
+                             "(a model's time 0 is the run's: docs/design/hec-slots.md, decision 9)")
+        if end < first + dt.timedelta(days=days):
+            raise ValueError(f"[hechms] the control of run {run!r} ends {end}; the run's {days} days need "
+                             f"{first + dt.timedelta(days=days)}")
+        self.elements, self.units = read_basin(prj.basin_file(run))
+
+        # outlets: every element with nothing downstream, to a route
+        ends = sorted(e.name for e in self.elements.values() if e.downstream is None)
+        missing, extra = sorted(set(ends) - set(cfg["outlets"])), sorted(set(cfg["outlets"]) - set(ends))
+        if missing or extra:
+            raise ValueError(f"[hechms] outlets: elements with nothing downstream are {ends}; "
+                             + (f"{missing} aren't given a route" if missing else "")
+                             + ("; " if missing and extra else "")
+                             + (f"{extra} aren't outlets" if extra else "")
+                             + " (nothing leaves HEC-HMS silently: docs/design/hec-slots.md, decision 2)")
+        self.outlets = dict(cfg["outlets"])
+
+        # the rain: every gage the met model's subbasins read, from the run's forcing
+        self.met = read_met_gages(prj.met_file(run))
+        read = sorted({g for gs in self.met.values() for g in gs})
+        given = set(cfg["rain"])
+        if given != set(read):
+            raise ValueError(f"[hechms] rain gives gages {sorted(given)}; the met model's subbasins read {read}: every "
+                             "gage from the run's one forcing (docs/design/hec-slots.md, decision 4)")
+        several = {s: gs for s, gs in self.met.items() if len(gs) != 1}
+        if several:
+            raise ValueError(f"[hechms] subbasins {several} read other than one gage; not built")
+        self.rain_mm = {g: hourly(v[len("forcing:"):]).hours("precipitation", start, days)
+                        for g, v in cfg["rain"].items()}
+        if self.rain_mm:
+            eng = Engine(cfg["hms"], cfg.get("runner", "auto"), mounts=[copy], heap=cfg.get("heap", "2g"))
+            try:
+                write_rain(prj, self.rain_mm, start, eng)
+            finally:
+                eng.close()
+
+        # the wrapper, on the run's copy
+        toml = root / "hechms.toml"
+        toml.write_text(f'project = "{prj.hms}"\nrun = "{run}"\nhms = "{cfg["hms"]}"\n'
+                        f'runner = "{cfg.get("runner", "auto")}"\nheap = "{cfg.get("heap", "2g")}"\n'
+                        f'run_dir = "{root / "run"}"\ntime_step = 86400\n')
+        self.bmi = HecHmsBmi()
+        self.bmi.initialize(str(toml))
+        b = self.bmi
+        self.names = b.object_ids(b.get_var_grid(VOLUME))
+        self.index = {n: i for i, n in enumerate(self.names)}
+        self.subbasins = b.object_ids(b.get_var_grid(PRECIP)) if PRECIP in b.get_output_var_names() else []
+        self.area = np.array([self.elements[s].area for s in self.subbasins])
+        self.gages = b.object_ids(b.get_var_grid(FLOW_IN)) if FLOW_IN in b.get_input_var_names() else []
+        self.routes: dict[str, Element] = {}   # route -> its source or diversion
+        # the stores before the first day aren't reported (hechms-bmi: NaN until the first update), so the first
+        # day's change and remainder are NaN, and every day's after
+        self._stores: float | None = None
+        self._reservoirs: float | None = None
+
+    # ---------- routes ----------
+    def check_route(self, route: str) -> Element:
+        """An ``hms:`` route's element: a gage-driven source or a specified-flow diversion, its gage its own."""
+        name = route[len("hms:"):]
+        e = self.elements.get(name)
+        if e is None or e.kind not in ("Source", "Diversion"):
+            raise KeyError(f"route {route!r}: HEC-HMS's basin has no source or diversion {name!r} (the study adds them; "
+                           "neither hechms-bmi nor Basin Ledger adds elements)")
+        if e.gage is None:
+            raise ValueError(f"route {route!r}: {e.kind.lower()} {name!r} isn't read from a flow gage (a source's "
+                             "Flow Method GAGE_FLOW, a diversion's Flow Diverter Specified)")
+        readers = [x.name for x in self.elements.values() if x.gage == e.gage]
+        if len(readers) > 1:
+            raise ValueError(f"route {route!r}: gage {e.gage!r} is read by {readers}; a route's gage is its own")
+        if e.kind == "Diversion" and e.divert_to:
+            raise ValueError(f"route {route!r}: diversion {name!r} diverts to {e.divert_to!r}, so its water stays in "
+                             "HEC-HMS; a user's withdrawal takes it out")
+        self.routes[route] = e
+        return e
+
+    # ---------- the day ----------
+    def _store_volume(self) -> float:
+        b, out = self.bmi, 0.0
+        for v in STORES:
+            if v in b.get_output_var_names():
+                x = np.nan_to_num(np.asarray(b.get_value_ptr(v), float))
+                out += float((x * self.area).sum())
+        return out
+
+    def _reservoir_volume(self) -> float:
+        b = self.bmi
+        if RESERVOIR not in b.get_output_var_names():
+            return 0.0
+        return float(np.nansum(b.get_value_ptr(RESERVOIR)))
+
+    def _inflow(self, vol: np.ndarray, name: str) -> float:
+        return float(sum(vol[self.index[u]] for u in self.elements[name].upstream))
+
+    def day(self, L, rt, d: int) -> dict[str, float]:
+        """Set the day's routes, run HEC-HMS's day, book it; returns each outlet's volume (m3) for its route."""
+        b = self.bmi
+        rates = np.array(b.get_value_ptr(FLOW_IN), float) if self.gages else np.zeros(0)
+        for route, e in self.routes.items():
+            rates[self.gages.index(e.gage)] = rt.req.get(route, 0.0) / DAY
+        if self.gages:
+            b.set_value(FLOW_IN, rates)
+        b.update()
+        vol = np.asarray(b.get_value_ptr(VOLUME), float)
+
+        for route, e in self.routes.items():
+            r = f"route:{route}:"
+            want = rt.req.get(route, 0.0)
+            got = vol[self.index[e.name]] if e.kind == "Source" else self._inflow(vol, e.name) - vol[self.index[e.name]]
+            L.enter(r + "requested", want)
+            L.enter(r + "delivered", got)
+            L.enter(r + "shortfall", want - got)
+        sources = diverted = 0.0
+        for e in self.elements.values():
+            if e.kind == "Source":
+                v = vol[self.index[e.name]]
+                sources += v
+                if f"hms:{e.name}" not in self.routes:  # its own gage's water, from outside the run
+                    L.enter(f"hms:source:{e.name}:own", v)
+            elif e.kind == "Diversion" and not e.divert_to:
+                v = self._inflow(vol, e.name) - vol[self.index[e.name]]
+                diverted += v
+                if f"hms:{e.name}" not in self.routes:
+                    L.enter(f"hms:diversion:{e.name}:own", v)
+
+        # junctions keep nothing: out = in
+        worst = 0.0
+        for e in self.elements.values():
+            if e.kind == "Junction" and e.upstream:
+                inn, out = self._inflow(vol, e.name), vol[self.index[e.name]]
+                worst = max(worst, abs(out - inn) - 1e-9 * max(abs(inn), abs(out)))
+        L.enter("hms:junctions:residual", max(worst, 0.0))
+
+        # rain: what each subbasin took against its gage's day
+        p = np.asarray(b.get_value_ptr(PRECIP), float) if self.subbasins else np.zeros(0)
+        for i, s in enumerate(self.subbasins):
+            g = self.met[s][0]
+            L.enter(f"hms:rain:{s}:set", float(self.rain_mm[g][d].sum()) / 1000.0 * self.area[i])
+            L.enter(f"hms:rain:{s}:taken", p[i] * self.area[i])
+        rain = float((p * self.area).sum())
+
+        # the outlets, onto their routes
+        out = {}
+        for e, route in self.outlets.items():
+            v = float(vol[self.index[e]])
+            L.enter(f"hms:outlet:{e}", v)
+            rt.request(route, v)
+            out[e] = v
+        # aquifer recharge, leaving HEC-HMS
+        rch = 0.0
+        if RECHARGE in b.get_output_var_names():
+            rch = float((np.nan_to_num(np.asarray(b.get_value_ptr(RECHARGE), float)) * self.area).sum())
+        L.enter("hms:recharge", rch)
+        if self.cfg.get("recharge"):
+            rt.request(self.cfg["recharge"], rch)
+        # the land: what's reported, and the remainder (not checked; docs/design/hec-slots.md, decision 7)
+        et = 0.0
+        for v in ET:
+            if v in b.get_output_var_names():
+                et += float((np.nan_to_num(np.asarray(b.get_value_ptr(v), float)) * self.area).sum())
+        stores, res = self._store_volume(), self._reservoir_volume()
+        ds = math.nan if self._stores is None else stores - self._stores
+        dr = math.nan if self._reservoirs is None else res - self._reservoirs
+        L.enter("hms:precipitation", rain)
+        L.enter("hms:evaporation", et)
+        L.enter("hms:stores_change", ds)
+        L.enter("hms:reservoirs_change", dr)
+        L.enter("hms:sources", sources)
+        L.enter("hms:diverted", diverted)
+        L.enter("hms:land:remainder", rain + sources - et - rch - diverted - sum(out.values()) - ds - dr)
+        self._stores, self._reservoirs = stores, res
+        return out
+
+    def flow(self, element: str) -> float:
+        """An element's outflow at the day's end, m3 s-1."""
+        return float(self.bmi.get_value_ptr(RATE)[self.index[element]])
+
+    def declare(self, L):
+        """The pairs and zeros the slot books every day."""
+        for route, e in self.routes.items():
+            if e.kind == "Source":
+                L.zero(f"route:{route}:shortfall", atol=1e-6)
+        L.zero("hms:junctions:residual", atol=1e-6)
+        for s in self.subbasins:
+            L.pair(f"hms:rain:{s}:set", f"hms:rain:{s}:taken", rtol=1e-9)
+        if not self.cfg.get("recharge"):
+            L.zero("hms:recharge", atol=1e-6)
+
+    def finalize(self):
+        if getattr(self, "bmi", None) is not None:
+            self.bmi.finalize()
+            self.bmi = None
+

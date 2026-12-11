@@ -398,7 +398,19 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # onsite = ["London Gas"]           optional: units on a campus's own site, which run only when a plant user maps
                                         #   to them (held at zero otherwise), so a case without the campus has none
 
-    [[sites]]                           # optional: a nested SWMM site (coupling/swmm.py; needs basinledger[swmm]),
+    [hechms]                            # optional, in the surface model's place: HEC-HMS through hechms-bmi
+    project = "hms/x/x.hms"             #   (coupling/hechms.py; basinledger[hechms]; docs/design/hec-slots.md); its
+    run = "Simulation 1"                #   control starts on the run's first midnight
+    rain = {"Gage 1" = "forcing:campus"}  # every precipitation gage the met model reads, from a [forcing] place
+    outlets = {"Outlet" = "ras:upper"}  # every element with nothing downstream, to a route
+    recharge = "offsite:deep"           # its aquifer recharge (outfall: or offsite:, until MODFLOW 6 is linked)
+
+    [hecras]                            # optional: HEC-RAS through hecras-bmi (coupling/hecras.py; basinledger[hecras])
+    plan = "ras/x.p01.tmp.hdf"          #   the preprocessed plan, starting on the run's first midnight
+    boundaries = {upper = "River: A  Reach: B  RS: 10.4"}   # flow boundaries' short names, for ras:<name> routes
+    outlets = {"A/B/0.1" = "outfall:river"}                # where its water leaves, to a route
+
+    [[sites]]                          # optional: a nested SWMM site (coupling/swmm.py; needs basinledger[swmm]),
                                         #   as many as a study has, each in a worker process (coupling/site_worker.py)
     name = "campus"
     inp = "site/campus.inp"             # starts on the run's first day at 00:00
@@ -990,6 +1002,8 @@ class ExampleConfig:
     riparian_et: dict | None = None  # [riparian_et]: cells (a path), width_m, extinction_depth, package, leaf_on (riparian.py)
     kettles: dict | None = None  # [kettles]: depressions, map (paths), share by class (coupling/kettles.py)
     grid: dict | None = None  # [grid]: network, basin_buses, without_water (grid.py)
+    hechms: dict | None = None  # [hechms]: HEC-HMS through hechms-bmi (coupling/hechms.py)
+    hecras: dict | None = None  # [hecras]: HEC-RAS through hecras-bmi (coupling/hecras.py)
     # [checks]: SWAT+'s channels' own books (channels.py): "stop" (default), "warn" or "off", and their tolerance
     channel_water: str = "stop"
     channel_water_rtol: float = 2.0 ** -13   # channels.RTOL: 2,048 float32 roundoffs [A]
@@ -1009,7 +1023,8 @@ class ExampleConfig:
     @property
     def models(self) -> list[str]:
         """The hydrologic models a run of this example uses, for its calibration status."""
-        return ([self.surface] if self.surface else []) + (["modflow6"] if self.has_modflow6 else [])
+        return (([self.surface] if self.surface else []) + (["hechms"] if self.hechms else [])
+                + (["hecras"] if self.hecras else []) + (["modflow6"] if self.has_modflow6 else []))
 
     @property
     def folder(self) -> Path:
@@ -1127,7 +1142,7 @@ def load(path: str | Path) -> ExampleConfig:
     known = {"name", "description", "run", "swatplus", "modflow6", "recharge", "wells", "users", "calibration",
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
              "groundwater_to_soil", "irrigation", "lakes", "salt", "replay", "ground", "transfers", "land",
-             "soil_cover", "soil_hold", "budget", "riparian_et", "sites", "forcing", "kettles", "grid", "checks"}
+             "soil_cover", "soil_hold", "budget", "riparian_et", "sites", "forcing", "kettles", "grid", "checks", "hechms", "hecras"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
     mf = c.get("modflow6", {})
@@ -1164,6 +1179,13 @@ def load(path: str | Path) -> ExampleConfig:
         raise ValueError(f"{path}: [modflow6] rules_on_step_heads is for steps = \"own\"")
     if "swatplus" in c and "nextgen" in c:
         raise ValueError(f"{path}: one surface model, [swatplus] or [nextgen], not both")
+    hec = [s for s in ("hechms", "hecras") if s in c]
+    if hec and ("swatplus" in c or "nextgen" in c):  # one owner of the land and the channels (docs/design/hec-slots.md)
+        raise ValueError(f"{path}: {' and '.join(f'[{s}]' for s in hec)} take the surface model's place: a run has "
+                         "them or [swatplus]/[nextgen], not both (docs/design/hec-slots.md, decision 1)")
+    if hec and "modflow6" in c:
+        raise ValueError(f"{path}: {' and '.join(f'[{s}]' for s in hec)} beside [modflow6] isn't built yet "
+                         "(docs/design/hec-slots.md, decision 6)")
     run = c.get("run", {})
     # a misspelt setting would be ignored and the run go on without it (step = "own" running daily)
     for section, keys, given in (("run", {"folder", "start", "days", "utc_offset"}, run),
@@ -1546,7 +1568,94 @@ def load(path: str | Path) -> ExampleConfig:
         sites=sites,
         forcing={k: _path(base, v) for k, v in forcing.items()},
         grid=_grid(path, base, c, users),
+        hechms=_hechms(path, base, c),
+        hecras=_hecras(path, base, c),
     )
+
+
+def _hec_route(path: Path, where: str, route) -> str:
+    from .routes import kind
+    if not isinstance(route, str):
+        raise ValueError(f"{path}: {where}: a route is a string; got {route!r}")
+    try:
+        k, _ = kind(route)
+    except ValueError as e:
+        raise ValueError(f"{path}: {where}: {e}") from None
+    if k not in ("ras", "outfall", "offsite", "hms"):
+        raise ValueError(f"{path}: {where}: {route!r}: water leaving HEC-HMS or HEC-RAS goes to a ras:, hms:, outfall: "
+                         "or offsite: route here")
+    return route
+
+
+def _hechms(path: Path, base: Path, c: dict) -> dict | None:
+    """``[hechms]``: HEC-HMS through hechms-bmi (coupling/hechms.py; docs/design/hec-slots.md)."""
+    if "hechms" not in c:
+        return None
+    h = c["hechms"]
+    keys = {"project", "run", "hms", "runner", "heap", "rain", "outlets", "recharge"}
+    where = f"{path}: [hechms]"
+    if set(h) - keys:
+        raise ValueError(f"{where} unknown settings {sorted(set(h) - keys)} (it takes {', '.join(sorted(keys))})")
+    for k in ("project", "run"):
+        if not isinstance(h.get(k), str) or not h[k]:
+            raise ValueError(f"{where} needs {k}")
+    hms = h.get("hms") or os.environ.get("HECHMS_HOME")
+    if not hms:
+        raise ValueError(f"{where}: no HEC-HMS: give hms (its install) or set HECHMS_HOME")
+    rain = h.get("rain", {})
+    if not isinstance(rain, dict) or not all(isinstance(v, str) and v.startswith("forcing:") for v in rain.values()):
+        raise ValueError(f"{where} rain maps each precipitation gage to a [forcing] place, "
+                         '{"Gage 38" = "forcing:<place>"}; got ' + repr(rain))
+    for g, v in rain.items():
+        if v[len("forcing:"):] not in c.get("forcing", {}):
+            raise ValueError(f"{where} rain: gage {g!r} takes {v!r}, which isn't a [forcing] place")
+    outlets = h.get("outlets", {})
+    if not isinstance(outlets, dict):
+        raise ValueError(f"{where} outlets maps each element with nothing downstream to a route")
+    outlets = {e: _hec_route(path, f"[hechms] outlets {e!r}", r) for e, r in outlets.items()}
+    if any(r.startswith("hms:") for r in outlets.values()):
+        raise ValueError(f"{where} outlets: an outlet into HEC-HMS again would be routed twice; not built")
+    recharge = h.get("recharge")
+    if recharge is not None:
+        recharge = _hec_route(path, "[hechms] recharge", recharge)
+        if not recharge.startswith(("outfall:", "offsite:")):
+            raise ValueError(f"{where} recharge: HEC-HMS's aquifer recharge goes to an outfall: or offsite: route until "
+                             "the MODFLOW 6 link is built (docs/design/hec-slots.md, decision 6)")
+    return {"project": _path(base, h["project"]), "run": h["run"], "hms": _path(base, hms),
+            "runner": h.get("runner", "auto"), "heap": h.get("heap", "2g"), "rain": dict(rain), "outlets": outlets,
+            "recharge": recharge}
+
+
+def _hecras(path: Path, base: Path, c: dict) -> dict | None:
+    """``[hecras]``: HEC-RAS through hecras-bmi (coupling/hecras.py; docs/design/hec-slots.md)."""
+    if "hecras" not in c:
+        return None
+    r = c["hecras"]
+    keys = {"plan", "engine", "runner", "threads", "boundaries", "outlets"}
+    where = f"{path}: [hecras]"
+    if set(r) - keys:
+        raise ValueError(f"{where} unknown settings {sorted(set(r) - keys)} (it takes {', '.join(sorted(keys))})")
+    if not isinstance(r.get("plan"), str):
+        raise ValueError(f"{where} needs plan (the preprocessed <project>.p##.tmp.hdf)")
+    engine = r.get("engine") or os.environ.get("HECRAS_ENGINE")
+    if not engine:
+        raise ValueError(f"{where}: no HEC-RAS engine: give engine (HEC's Linux engine folder) or set HECRAS_ENGINE")
+    bnd = r.get("boundaries", {})
+    if not isinstance(bnd, dict) or not all(isinstance(v, str) for v in bnd.values()):
+        raise ValueError(f"{where} boundaries maps a short name to each flow boundary's HEC-RAS name")
+    bad = [n for n in bnd if not n or ":" in n]
+    if bad:
+        raise ValueError(f"{where} boundaries: names {bad} can't be route names (no colons)")
+    outlets = r.get("outlets", {})
+    if not isinstance(outlets, dict) or not outlets:
+        raise ValueError(f"{where} outlets maps each cross section where RAS's water leaves (river/reach/station) to "
+                         "a route: nothing leaves silently")
+    outlets = {x: _hec_route(path, f"[hecras] outlets {x!r}", v) for x, v in outlets.items()}
+    if any(v.startswith(("ras:", "hms:")) for v in outlets.values()):
+        raise ValueError(f"{where} outlets: RAS's outflow goes to an outfall: or offsite: route (into HEC-HMS or RAS "
+                         "again would be routed twice)")
+    return {"plan": _path(base, r["plan"]), "engine": _path(base, engine), "runner": r.get("runner", "auto"),
+            "threads": int(r.get("threads", 1)), "boundaries": dict(bnd), "outlets": outlets}
 
 
 def _kettles(path: Path, base: Path, c: dict) -> dict | None:

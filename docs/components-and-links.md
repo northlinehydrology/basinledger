@@ -87,6 +87,7 @@ Four slots, each holding zero or one model, except users, which hold any number:
 | sites | SWMM through epaswmm-bmi, each site in a worker process of its own | `[[sites]]` |
 | users | any water-user BMI component | `[[users]]` |
 | grid | a PyPSA network through `pypsa-bmi` (added Dec 5, 2026: power-and-grid.md, round P3) | `[grid]` |
+| land and rivers, in the surface model's place | HEC-HMS through `hechms-bmi` and HEC-RAS through `hecras-bmi` (added Dec 10, 2026, minimal path: design/hec-slots.md) | `[hechms]`, `[hecras]` |
 
 Utilities stay accounting (`chain.py`), not a model. The driver keeps `self.swat`, `self.sw` and `self.mf6`, any of
 which may be `None`. This isn't a plug-in framework: the four slots and their order are fixed in the driver, which is

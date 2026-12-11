@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The HEC slots, a minimal path for review (docs/design/hec-slots.md): HEC-HMS through hechms-bmi (`[hechms]`,
+  extra `hechms`) and HEC-RAS through hecras-bmi 0.1.1 or later (`[hecras]`, extra `hecras`), each a day at a
+  time, in the surface model's place. Routes `hms:<source or diversion>` and `ras:<flow boundary>`; HEC-HMS's
+  outlets onto routes, into HEC-RAS the same day; the run's forcing written hourly into HEC-HMS's gages; HEC-RAS's
+  rounding booked and bounded. Not yet: MODFLOW 6 beside them, withdrawals from HEC-RAS, restarts. Example
+  `examples/hec/` from HEC's samples.
+
 - **A campus's externality on the grid and its gas** (`[grid] onsite`; docs/power-and-grid.md, Gas; waterledger
   design 0029, Route 1 round 3, Dec 10, 2026). A set of scenarios on an example with a `[grid]` now sets each case
   against the baseline on the grid as well as the water. With `tables/grid.csv`, every `grid:` and `fuel:` account
