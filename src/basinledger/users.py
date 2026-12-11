@@ -76,6 +76,7 @@ COMMON = {
     "ground_return": "water_user_water__ground_return_volume_flux",
     "land_return": "water_user_water__land_return_volume_flux",
     "inflow": "water_user_water__inflow_volume_flux",
+    "unmet": "water_user_water__unmet_demand_volume_flux",  # demand a limit held back (a flow-by), optional
 }
 CONTROLS = {
     "limit": "water_user_water__withdrawal_volume_flux_limit",
@@ -137,6 +138,7 @@ class DailyUse:
     # what the grid slot reads (grid.py), filled only for the variables ``WaterUser.track`` names:
     hourly: dict[str, np.ndarray] = field(default_factory=dict)  # each hour of the day's time-weighted mean
     integrals: dict[str, float] = field(default_factory=dict)  # each variable x its factor, integrated over the day
+    unmet: float | None = None  # demand a limit held back, m3, where the component reports it (a flow-by)
     heat_above_intake: float | None = None  # sum of return x (return temperature - intake temperature) x dt, m3 C
     arrays: dict[str, np.ndarray] = field(default_factory=dict)  # an array variable x its factor, per point, integrated
 
@@ -241,7 +243,7 @@ class WaterUser:
         self._factor = {}
         for role, v in self.var.items():
             u = self.bmi.get_var_units(v)
-            if role in VOLUME_ROLES or role == "inflow" or role.endswith("_return"):
+            if role in VOLUME_ROLES or role in ("inflow", "unmet") or role.endswith("_return"):
                 self._factor[role] = U.factor(U.VOLUME_FLUX, u, v)
             elif role == "storage":
                 self._factor[role] = U.factor(U.VOLUME, u, v)
@@ -360,6 +362,8 @@ class WaterUser:
             out.consumption += c * dt
             out.returned += r * dt
             out.storage_change += ds
+            if "unmet" in self.var:
+                out.unmet = (out.unmet or 0.0) + self._role("unmet") * dt
             if self.parts:
                 total = 0.0
                 for d in self.parts:
