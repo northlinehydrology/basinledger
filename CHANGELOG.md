@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.37.0 (2026-12-11)
 
 - The HEC slots, a minimal path for review (docs/design/hec-slots.md): HEC-HMS through hechms-bmi (`[hechms]`,
   extra `hechms`) and HEC-RAS through hecras-bmi 0.1.1 or later (`[hecras]`, extra `hecras`), each a day at a
