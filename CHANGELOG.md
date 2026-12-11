@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.39.0 (2026-12-11)
 
 - **Intakes at low flow** (docs/design/flow-by-and-storage.md; for the Rappahannock study's Motts Run intake): a
   `flow_by` rule caps the routes under a permit at the forecast flow above the intake less a minimum (constant,

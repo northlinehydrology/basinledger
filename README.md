@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.38.0).** Built and tested:
+**Status: early (0.39.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -117,7 +117,8 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   together's effect on flow, low flows (7Q10) and the flow duration curve, heads, capture and water, and whether
   the effects add up. It runs the cases in parallel processes and is restartable (`basinledger scenarios`);
 - operating rules for systems and reservoirs: pumped storage, releases and staged drought restrictions,
-  with transfers from an intake to a point source, now into a reservoir too;
+  with transfers from an intake to a point source, now into a reservoir too; a permit's flow-by on an intake, a
+  system switching to its reservoir down to a floor, and a release sized to the intake's shortfall, the same day;
 - weather written into SWAT+'s gage records from a run's first day (swatplus-bmi 0.7.0): a
   series per gage from a CSV, gridded data mapped to gages, and a scenario's change (wetter, drier, warmer; monthly
   factors and shifts);
