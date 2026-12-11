@@ -3297,6 +3297,9 @@ replay can't change it.
 - **`release`** sets the rate when the channel is below `below`. The rate is the smallest of the capacity, the
   channel's deficit, and what the reservoir holds above `keep` x pool over a day.
 
+  Both read the river as the flow above the intakes on it (since Dec 11, 2026): the channel's outflow yesterday plus
+  what its places of use took, so a pump doesn't see its own draw as the river falling.
+
   The released water reaches the channel the day after it leaves the reservoir, so the release answers the day
   before yesterday's low flow.
 - **`restriction`** cuts a system's customer classes by share. Each day the last stage whose trigger held yesterday
@@ -3317,6 +3320,61 @@ replay can't change it.
   `vetoes` (`[{channel, below}]`: no pumping the day after any of those channels' flow was below its threshold).
   The stage is the lake's at the end of yesterday, its reservoir's volume on LAK's curve (`[[lakes]]`); a reservoir
   without a LAK lake has no stage, and is refused [A].
+
+**Intakes at low flow (designed and built Dec 11, 2026, for the Rappahannock study's Motts Run intake;
+docs/design/flow-by-and-storage.md).** Three rules for water drawn from rivers and storage, each booked daily and
+held by the ledger's pairs:
+
+    [[rules]]
+    kind = "flow_by"                  # a permit's minimum instream flow
+    name = "motts_run"
+    minimum = 0.7                     # m3 s-1; or 12 monthly values; or {share = 0.3, of = <mean annual flow>}
+    routes = [{route = "swat:place_of_use:motts_intake"},                        # senior first
+              {route = "swat:place_of_use:motts_fill", minimum = 2.0}]         # a junior's own, higher minimum
+    # forecast = "recession"          # or "persistence"
+    # variances = [{from = "2002-08-01", to = "2002-10-31", minimum = 0.3}]    # a declared drought's
+
+    [[utilities.sources]]             # a system's source the flow-by holds back moves to its fallback
+    route = "swat:place_of_use:motts_intake"
+    share = 0.8
+    fallback = "swat:place_of_use:motts_res"
+    [[utilities.sources]]
+    route = "swat:place_of_use:motts_res"
+    share = 0.2
+    floor = 0.3                       # never below 0.3 x pool (or {m3 = ...})
+
+    [[rules]]
+    kind = "release"                  # storage released for the intake below, sized to its shortfall
+    transfer = "hunting_support"      # with timing = "same_day" on the transfer
+    support = "motts_run"
+    margin = 0.1
+    reservoir = "res27"
+    keep = 0.2
+
+- **`flow_by`** caps each route at the forecast flow above the intake less the minimum, and a junior route at what
+  is left after the senior's draw and above its own minimum. The forecast is made at the pause from yesterday's flow
+  (recession by default: the last day's fall carried on, never a rise). The cap acts on whatever draws through the
+  route: a system's source, a transfer, or a user that takes a withdrawal limit (a `ReportedUser` now reports what
+  it couldn't draw as unmet). One party per route. Booked under `flowby:<name>:`: `wanted:<route>` = `drawn` +
+  `held_back` + `short`; the day's `forecast`, `minimum`, `allowance`; and `below_minimum`, how far the draws took
+  the channel under its minimum because the forecast was wrong. `rule:<name>:active` is a day something was held
+  back.
+- **A source's `fallback` and `floor`.** What the flow-by holds back of a share source is asked of its fallback, up
+  to what the fallback's own cap allows; a reservoir intake's floor caps it at what the reservoir held above the
+  floor at the end of yesterday, over a day. Booked under `utility:<name>:source:<route>:`: `wanted`, `held_back`
+  = `fallback` + `not_moved`, and `above_floor`; `unasked` (what no source could be asked) + `sources_short` =
+  `shortfall`.
+- **`release` with `support`** sizes the release to the flow-by's need: (1 + `margin`) x (minimum + the senior's
+  wanted draw - the natural flow), the natural flow being the flow above the intake less yesterday's release; the
+  flow-by counts today's release in its forecast. With `timing = "same_day"` the transfer's water goes into the
+  channel the day it is set, taken from the reservoir's intake that day; what the intake couldn't give is owed and
+  asked again the next day (`requested` = `sent` + `owed_before`; `requested` = `delivered` + `owed`). A run ending
+  with more owed than its largest day's send plus 1% (`owed_tolerance`) of what it sent is refused. Not with
+  transport or salt, nor from a well.
+
+Restarts carry the rules' memory, what is held and owed, bit for bit; a replay record holds the sources' caps (an
+older record is refused for a config with them). Not built: off-stream storage outside SWAT+, several parties on
+one route, a flow-by on a well. Tested in `tests/test_flow_by.py` on Osu_1hru with a reservoir below its channel.
 
 What a rule reads (B6) adds, for a study's own rules: `state.stage(lake, rule)`, a `[[lakes]]` lake's stage;
 `state.soil_water(hru, rule)`, an HRU's soil water above the wilting point (m, the profile); and

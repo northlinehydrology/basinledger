@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **Intakes at low flow** (docs/design/flow-by-and-storage.md; for the Rappahannock study's Motts Run intake): a
+  `flow_by` rule caps the routes under a permit at the forecast flow above the intake less a minimum (constant,
+  monthly or a share of mean annual flow; junior routes after the senior and above their own minimum; dated
+  variances); a system source's `fallback` takes what was held back and a reservoir intake's `floor` caps it; a
+  `release` with `support` sizes a reservoir's release to the intake's shortfall, sent the same day
+  (`timing = "same_day"` on the transfer, what the reservoir couldn't give owed and asked again). Every rule is booked
+  daily and closed by the ledger's pairs; restarts match bit for bit. `ReportedUser` reports unmet demand when
+  limited.
+- `pumped_storage` and `release` read the flow above the intakes on their channel (outflow plus what the places of
+  use took), not the outflow after their own draw. Runs with a pump or a release on the same channel as its intake
+  change.
+
 ## 0.38.0 (2026-12-11)
 
 - **AERMOD in the run** (`[aermod]`; docs/design/aermod-slot.md, the minimal path; waterledger design 0029, tier 3):
