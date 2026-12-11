@@ -627,14 +627,15 @@ class Recorder:
         L = basin.ledger
         # the users' lines, the routes' (what the water systems' shares and the returns to the ground read), and
         # the transfers' water (operations.py: what the operating rules did)
-        from .operations import WATER
+        from .operations import CAPPED, SAME_DAY, WATER
         lines = {k: L.today(k) for k in L.rows if len(L.rows[k]) > L.days and (
             k.startswith(("user:", "route:")) or
-            k.startswith("transfer:") and k.count(":") == 2 and k.rsplit(":", 1)[-1] in WATER)}
+            k.startswith("transfer:") and k.count(":") == 2 and k.rsplit(":", 1)[-1] in WATER + SAME_DAY + CAPPED)}
         lines["recharge:sent"] = L.today("recharge:sent")
         d["json"] = {"ledger": lines, "controls": {u.name: dict(wu.controls) for u, wu in basin.users},
                      "restrictions": {k: v for k, v in getattr(basin, "_controls", {}).items()
                                       if k.startswith("utility:")},
+                     "source_caps": {n: dict(c.caps) for n, c in basin.utilities.items() if c.tracked},
                      "series": {k: basin.series[k][-1] for k in basin.series
                                 if k.split(":")[0] in ("flow", "baseflow", "head")},
                      "structure": self.gwf.structure_today()}
@@ -928,7 +929,11 @@ class ReplayBasin(Basin):
             raise ReplayRefused(f"replay: utilities {with_component} take their demand from a component; replaying "
                                 "one isn't built")
         held = (saved or {}).get("utilities_held") or {}
-        for chain in self.utilities.values():
+        from .operations import flowby_routes as _capped
+        capped = _capped(cfg.rules)
+        for chain in self.utilities.values():  # as the run: a system whose sources a rule caps books what it held back
+            chain.tracked = any(x.route in capped or x.fallback is not None or x.floor is not None
+                                for x in chain.sources)
             chain.declare(L, rtol=FLOAT32)
             if chain.name in held:
                 chain.held = held[chain.name]
@@ -1039,12 +1044,13 @@ class ReplayBasin(Basin):
         if self.transport:
             self._systems_mass(cfg, None)
         # transfers (operations.py): their water the record's, what the rules did; their mass from the replayed salt
-        from .operations import Transfer
+        from .operations import Transfer, flowby_routes
         held_t = (saved or {}).get("transfers_held") or {}
         self.transfers = {}
         for x in cfg.transfers:
             tr = Transfer(x["name"], x["from"], x["to"], x["capacity"], held_t.get(x["name"], 0.0),
-                          x.get("concentration"))
+                          x.get("concentration"), timing=x.get("timing", "next_day"),
+                          capped=x["from"] in flowby_routes(cfg.rules))
             tr.declare(L)
             self.transfers[tr.name] = tr
         if self.transfers and self.salt:
@@ -1093,7 +1099,6 @@ class ReplayBasin(Basin):
             if self._driver.kind(u.withdrawal)[0] != "plant":  # (a user a plant feeds steps after it releases)
                 self._rerun_day(L, j, u, wu, d)
         from . import operations as OP
-        from .operations import WATER
         date = self.start + dt.timedelta(days=d)
         for name, classes in self.restricted.items():  # the recorded run's cuts on a system's classes
             if "restrictions" not in j:
@@ -1102,12 +1107,18 @@ class ReplayBasin(Basin):
             cuts = j["restrictions"].get(f"utility:{name}", {})
             for c, cls in classes.items():
                 cls.cut = cuts.get(f"cut:{c}", 0.0)
+        for name, chain in self.utilities.items():  # the recorded run's caps on its sources (a flow-by, a floor)
+            if chain.tracked:
+                if "source_caps" not in j:
+                    raise ReplayRefused(f"replay day {d}: the record has no source caps (a record made before flow-by "
+                                        "rules and floors were recorded: make a new one)")
+                chain.caps = dict(j["source_caps"].get(name, {}))
         if self.utilities or self._ground_cfg or self._land_cfg:
             self._routes_before(L, date)
         for name, classes in self.restricted.items():
             OP.book_restricted(L, name, classes)
         for n, tr in self.transfers.items():  # the recorded run's water, as its rules moved it
-            for a in WATER:
+            for a in tr.water():
                 acct = f"transfer:{n}:{a}"
                 if acct not in j["ledger"]:
                     raise ReplayRefused(f"replay day {d}: the record has no {acct} (a record made before transfers "
