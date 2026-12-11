@@ -1,7 +1,7 @@
 # AERMOD in the run, through aermod-bmi (proposed Dec 11, 2026)
 
-Status: **the minimal path built (Dec 11), on the recommended answer to each of the six decisions below, for
-Andrew's review in #94; see "As built (Dec 11)" at the end.** This is waterledger design 0029's tier 3 (dispersion stepped
+Status: **the minimal path built (Dec 11), on the recommended answer to each of the six decisions below, and
+released in 0.38.0 (#94); see "As built (Dec 11)" at the end.** This is waterledger design 0029's tier 3 (dispersion stepped
 in the run) as a Basin Ledger slot, on aermod-bmi 0.2 (AERMOD 26135 one hour at a time; AERMET from a study's own
 weather). It sets out what the slot would do, what it needs that Basin Ledger doesn't have yet, and the decisions to
 take before a minimal path is built.

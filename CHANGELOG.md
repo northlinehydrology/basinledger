@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.38.0 (2026-12-11)
 
 - **AERMOD in the run** (`[aermod]`; docs/design/aermod-slot.md, the minimal path; waterledger design 0029, tier 3):
   aermod-bmi 0.2 steps AERMOD's 24 hours each day after the grid, on the plant users' hourly emissions (the grid
