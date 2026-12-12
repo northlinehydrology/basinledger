@@ -9,6 +9,7 @@ from basinledger.temperature import RHO_C, Coefficients, reach_heat_balance
 GEO = {"wd": 10.0, "dp": 1.0, "slp": 0.001, "len": 3.0, "mann": 0.05}
 SUMMER = dict(tave=22.0, rhum=0.7, wind=3.0, solar=24.0, solar_max=30.0)
 WINTER = dict(tave=-12.0, rhum=0.8, wind=6.0, solar=4.0, solar_max=9.0)
+AUTUMN = dict(tave=4.0, rhum=0.8, wind=4.0, solar=6.0, solar_max=12.0)  # cooling, short of the floor
 
 
 def run(parts, weather, **coef):
@@ -38,6 +39,37 @@ def test_more_groundwater_cools_a_summer_reach():
 def test_exchange_heads_toward_equilibrium():
     r = run([(100000.0, 10.0)], SUMMER)
     assert (r["t_eq"] - r["t_init"]) * (r["t_out"] - r["t_init"]) > 0
+
+
+def test_travel_time_is_at_the_days_flow():
+    """The travel time comes from a Manning velocity at the day's inflow; ``travel_flow = "peak"`` takes SWAT+'s
+    Fuller and Peck peak rate, as ch_temp, which on the same day matches the day's flow scaled by that ratio."""
+    day = run([(100000.0, 10.0)], SUMMER)
+    dep = (2.0 * GEO["mann"] / (GEO["wd"] * GEO["slp"] ** 0.5)) ** 0.6
+    assert day["travel_s"] == pytest.approx(GEO["len"] * 1000.0 / (2.0 / (GEO["wd"] * dep)))
+    ratio = 1.0 + 2.66 * (20000.0 / 100.0) ** -0.3
+    peak = run([(100000.0, 10.0)], SUMMER, travel_flow="peak")
+    scaled = reach_heat_balance([(100000.0, 10.0)], **SUMMER, geo=GEO, q_in=2.0 * ratio, q_out=2.0,
+                                area_ha=20000.0, coef=Coefficients())
+    assert peak["travel_s"] == pytest.approx(scaled["travel_s"]) and peak["travel_s"] < day["travel_s"]
+
+
+@pytest.mark.parametrize("weather", [SUMMER, AUTUMN])
+def test_the_days_flow_moves_the_reach_further(weather):
+    """Slower water stays longer and goes further toward the equilibrium than at the peak rate, more so on a small
+    stream, where the peak rate is furthest from the day's flow."""
+    def moved(area_ha, q, travel_flow):
+        r = reach_heat_balance([(q * 86400.0, 10.0)], **weather, geo=GEO, q_in=q, q_out=q, area_ha=area_ha,
+                               coef=Coefficients(travel_flow=travel_flow))
+        return abs(r["t_out"] - r["t_init"])
+    small, large = (100.0, 0.05), (100000.0, 10.0)
+    assert moved(*small, "day") > moved(*small, "peak") and moved(*large, "day") > moved(*large, "peak")
+    assert moved(*small, "day") / moved(*small, "peak") > moved(*large, "day") / moved(*large, "peak")
+
+
+def test_travel_flow_is_day_or_peak():
+    with pytest.raises(ValueError, match="travel_flow"):
+        Coefficients(travel_flow="mean")
 
 
 def test_the_floor_is_counted():
