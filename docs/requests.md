@@ -187,6 +187,12 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
    closure is booked each day as SWMM's continuity error is. Until then the reaches' change in storage is the
    remainder of what the boundaries, outlets, interflows and storage areas report (`ras:reaches:remainder`), not
    checked.
+   *Status (Dec 12, 2026): partly, in hecras-bmi 0.6.0. With water temperature, the water quality engine's own water
+   continuity summary (`wq_summary`) and its cells' volumes (`channel_water__volume`) are booked each day
+   (`ras:wq:water:*`, Basin Ledger 0.41.0) and close within the summary's printed precision. That is the engine's
+   water, not the hydraulics': HEC-RAS 7.0.1's engine takes each cell's length as its cross section's `ZSTRT` (below,
+   11), so its volumes don't close `ras:reaches:remainder`. The hydraulics' own volume accounting is still wanted, and
+   for runs without temperature too.*
 2. **A flow boundary set as a series over a window**, not one value: HEC-HMS's hourly hydrograph at RAS's door for
    the same day (one-way inside the day), so a storm's peak reaches RAS (design note, decision 3).
 3. **The reaches' downstream ends** (which cross sections leave the model), so the slot can check that every one has
@@ -205,7 +211,30 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
    still checks the engine's window `.bc##` for each routed lateral's day flow.
 6. **Each water quality cell's volume and flow at each output** (the engine's `.wq##` holds both), so the slot books
    the reach's change in stored heat and RAS's heat remainder is its exchange with the air and bed alone
-   (`ras:heat:remainder`, docs/design/hec-slots.md).
+   (`ras:heat:remainder`, docs/design/hec-slots.md). *Done in hecras-bmi 0.6.0 (Dec 12, 2026): `wq_hydraulics`
+   (volume, surface area, flow, depth at every output), `channel_water__volume` and `channel_water_surface__area`,
+   and `output_every_step`; Basin Ledger 0.41.0 books the change in stored heat from them.*
 7. **The water quality engine's own heat budget per window**, if the engine writes one (surface flux by term), so
-   the exchange is booked and checked rather than left as a remainder.
+   the exchange is booked and checked rather than left as a remainder. *Done in hecras-bmi 0.6.0: `pathways`
+   (`q_net` and its five parts, W m-2) and `wq_pathways`; Basin Ledger 0.41.0 books the exchange with the air from
+   them and holds the residual to a bound.*
+8. **The bed's heat exchange with sediment temperature on** (asked Dec 12, 2026, by RAS's heat split). Saline-Raisin's
+   kinetics have `Sediment Temperature` off, so the energy budget's six pathways are all the exchange there. With it
+   on, which pathway (if any) the engine writes for the bed, in what units and sign, hasn't been read; until it is,
+   Basin Ledger refuses `budget = true` on such a plan rather than leave the bed in the residual unbooked.
+9. **The upstream boundary's temperature at each output, through the BMI** (asked Dec 12, 2026). The engine's binary
+   output carries each reach's `US Boundary` and `DS Boundary` records with their constituents, and `wq_hydraulics`
+   and `wq_series` give the cells only; the slot reads the upstream boundary's temperature with
+   `hecras_bmi.wq.read_output` from `run_dir/wq/<project>.wq##`. A `wq_boundaries(window)` beside `wq_series` would
+   keep it on the public interface.
+10. **Each upstream end's inflow at each step, for plans with several reaches** (asked Dec 12, 2026). The engine's
+    summary gives the reaches' inflows together, so the slot's heat split is built for one reach with one upstream
+    end and refuses others (`budget = false` keeps 0.40's books). Each external face's flow at each step would let
+    each end's heat be integrated on the engine's steps.
+11. **HEC-RAS 7.0.1's water quality engine takes each cell's length as its cross section's `ZSTRT`** (found by
+    hecras-bmi 0.6.0, Dec 12, 2026; an engine defect, not the wrapper's). Its cell volumes and surface areas, and so
+    its heat budget, are scaled by `ZSTRT` over the reach length (1.39 to 4.40 on Saline). Open, Andrew's call: no
+    workaround is applied in either package. Basin Ledger books the engine's numbers as hecras-bmi reports them
+    (that is what closes the engine's heat balance), so a corrected length in hecras-bmi (an option that rewrites
+    `ZSTRT`, or a fixed engine) would flow through with no change here.
 

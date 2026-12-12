@@ -1,5 +1,44 @@
 # Changelog
 
+## Unreleased
+
+- **RAS's heat split** (`[hecras.temperature] budget = true`, the default; docs/design/hec-slots.md, "RAS's heat
+  split"; Andrew's decisions 5.1 to 5.3, Dec 12, 2026). On hecras-bmi 0.6.0 the water quality engine writes its
+  output at every step, its energy budget's heat terms and its water continuity summary (all output only). Each day
+  the slot books, from the engine's own steps, in m3 C: the upstream end's heat (the summary's inflow at its
+  boundary's temperature), each unrouted lateral's (its `.bc##` flow at its temperature), each outlet's (the flow out
+  of the cell above it at that cell's temperature), all replacing 0.40's day volume times daily mean [A]; the change
+  in stored heat (`ras:heat:stored_change`; NaN on the first day, whose start volume the engine doesn't write); the
+  exchange with the air (`ras:heat:surface`, `q_net`, and its five parts, paired with it within single precision);
+  the bed (zero: a plan with sediment temperature on is refused with the budget, docs/requests.md hecras-bmi 8); the
+  heat the engine's water continuity error carries under `Non Conservative` transport (`ras:heat:water_error`, at the
+  reach's volume-weighted temperature [A]; none under `Conservative`); and the residual (`ras:heat:residual` = in -
+  out + surface + bed + water error - stored), held to 7.5e-3 of the day's heat in [A], twice Saline's largest day.
+  The engine's own water is booked and closed against its cells' volumes (`ras:wq:water:*`). Outputs
+  `hecras_heat_budget.csv` and `hecras_heat_flux.csv`; `hecras_temperature_subdaily.csv` keeps the `.bc##`'s output
+  interval. `budget = false` keeps 0.40's books. One reach with one upstream end only (others are refused with the
+  budget). The `hecras` extra needs hecras-bmi 0.6 or later; 0.6.0 is locked.
+- **Found building it.** The design's sign for the surface term was wrong (heat through the surface is a gain:
+  residual = in - out + surface - stored). The residual left after storage and surface (6.5% of a day's heat in on
+  Saline's first days) was the engine's water continuity error carried at its cells' temperatures by its
+  non-conservative transport; with that heat booked it falls to at most 3.7e-3. **HEC-RAS 7.0.1's water quality
+  engine takes each cell's length as its cross section's `ZSTRT`** (found by hecras-bmi 0.6.0; an engine defect, open,
+  Andrew's call; nothing works around it): its volumes and surface areas, and so its stored heat and surface
+  exchange, are scaled by `ZSTRT` over the reach length (1.39 to 4.40 on Saline), its continuity error is up to 15%
+  of a day's water, and its volumes don't close the hydraulics' `ras:reaches:remainder`. The books take the engine's
+  numbers as hecras-bmi reports them; a corrected length would flow through with no change here.
+- **On Saline, 99 days.** Baseline and dewatering: every hourly temperature, end state and outlet series
+  bit-identical to 0.40.1's; the residual at most 3.67e-3 and 3.72e-3 of a day's heat in (median 7.2e-4 and 7.5e-4);
+  heat in and out 5.6e-5 and 1.4e-4 above 0.40's books over the run; the surface a 1.75e7 m3 C gain (10% of heat
+  in). With `Conservative` transport (decision 5.2's comparison run) the residual is at most 3.66e-3 without the
+  water error's heat, and the temperatures differ from the study's `Non Conservative` by up to 2.78 C in an hour and
+  1.65 C in a day's mean at Maple Rd (0.12 C mean over every hour and cell): the engine's water error goes into heat
+  under one and temperature under the other. The study's `Non Conservative` stays.
+- docs/requests.md: hecras-bmi 6 and 7 done in 0.6.0, 1 in part (the water quality engine's water, not the
+  hydraulics'); new: 8 (the bed with sediment temperature on), 9 (the upstream boundary's temperature through the
+  BMI; read from the binary output meanwhile), 10 (each upstream end's inflow, for several reaches), 11 (the `ZSTRT`
+  cell length).
+
 ## 0.40.1 (2026-12-12)
 
 - **The HEC-RAS slot on hecras-bmi 0.5.0** (released Dec 12, 2026), which converts the `.b##`'s flows at the file

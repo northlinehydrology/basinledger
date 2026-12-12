@@ -205,6 +205,7 @@ outlets = {"A/B/1" = "outfall:river"}
     ('[hecras.temperature]\nmet = {M = "forcing:tifton"}\nshade = {M = 1.0}\n', "share of shortwave"),
     ('[hecras.temperature]\nmet = {M = "forcing:tifton"}\nstep = 7\n', "dividing a day"),
     ('[hecras.temperature]\nmet = {M = "forcing:tifton"}\nsun = 1\n', "unknown settings"),
+    ('[hecras.temperature]\nmet = {M = "forcing:tifton"}\nbudget = "yes"\n', "budget is true"),
 ])
 def test_ras_temperature_refusals(tmp_path, extra, match):
     with pytest.raises(ValueError, match=match):
@@ -217,7 +218,10 @@ def test_ras_temperature_config(tmp_path):
     t = c.hecras["temperature"]
     assert t["met"] == {"M": "forcing:tifton"} and t["shade"] == {"M": 0.4} and t["step"] == 60
     assert t["runner"] == "parallels" and t["vm"] == "Windows 11" and t["bc"] is None
+    assert t["budget"] is True   # RAS's heat split on by default with temperature
     assert C.load(_write(tmp_path, RAS_T)).hecras["temperature"] is None
+    off = C.load(_write(tmp_path, RAS_T + '[hecras.temperature]\nmet = {M = "forcing:tifton"}\nbudget = false\n'))
+    assert off.hecras["temperature"]["budget"] is False
 
 
 def test_return_temperature_to_ras(tmp_path):
@@ -302,6 +306,129 @@ def test_rounding_bound_in_cfs():
         drop = abs(float(fmt8(q / CFS)) * CFS - q) * DAY
         assert drop <= rounding_bound(q) - ROUNDING * abs(q) * DAY, q
     assert rounding_bound(-1.0) == rounding_bound(1.0)
+
+
+def test_heat_budget_terms():
+    """rho c is 4.186e6 J m-3 K-1; a flux into the water warms it (positive); a lateral's water is exact on a linear
+    series and its heat the midpoint rule; the water error carries the reach's volume-weighted temperature."""
+    from basinledger.coupling.hecras import RHO_C, lateral_heat, surface_heat, water_error_heat
+    assert RHO_C == 4.186e6
+    assert surface_heat(np.full((1, 1), 100.0), np.full((1, 1), 1000.0), 86400.0) == pytest.approx(
+        100.0 * 1000.0 * 86400.0 / 4.186e6, rel=1e-15)
+    assert surface_heat(np.full((2, 3), -50.0), np.ones((2, 3)), 60.0) < 0
+    flow, temp = [(0.0, 1.0), (1.0, 3.0), (2.0, 3.0)], [(0.0, 10.0), (2.0, 10.0)]
+    water, heat = lateral_heat(flow, temp, 0, 1440)
+    assert water == pytest.approx(2.0 * 86400.0, rel=1e-12) and heat == pytest.approx(10.0 * water, rel=1e-12)
+    water, heat = lateral_heat(flow, [(0.0, 10.0), (1.0, 20.0)], 0, 1440)   # both linear: Q T integrated
+    exact = 86400.0 * (10.0 + 30.0 / 2 + 20.0 / 3)   # (1 + 2s)(10 + 10s) = 10 + 30s + 20s2 over s in [0, 1]
+    assert heat == pytest.approx(exact, rel=1e-6)
+    v, t = np.array([[1.0, 3.0], [2.0, 2.0]]), np.array([[10.0, 20.0], [15.0, 25.0]])
+    assert water_error_heat(np.array([4.0, -2.0]), v, t) == pytest.approx(4.0 * 17.5 - 2.0 * 20.0)
+
+
+def _box(n=1440, seed=3, conservative=False):
+    """A reach of three cells run non-conservatively, as HEC-RAS 7.0.1's engine runs Saline (found Dec 12, 2026): each
+    cell's volume changes by its flows plus a continuity error, and its heat by the water it takes in at the upstream
+    temperature, the water it lets out at its own, its surface flux, and the error at its own temperature; or
+    conservatively, its heat by its flows and surface flux only (the error then changes its temperature). Returns
+    what the engine's output and summary would give, and its start."""
+    rng = np.random.default_rng(seed)
+    dt = 86400.0 / n
+    nc = 3
+    v0, t0 = np.array([300.0, 400.0, 350.0]), np.array([18.0, 19.0, 20.0])
+    q_in = 1.0 + 0.3 * np.sin(np.linspace(0, 2 * np.pi, n))           # upstream inflow, m3 s-1
+    t_up = 20.0 + 3.0 * np.sin(np.linspace(0, 2 * np.pi, n))          # its temperature
+    lat = np.where(np.arange(n) > n // 3, 0.05, 0.0)                     # a lateral into cell 1, m3 s-1
+    t_lat = 11.0
+    flux = 200.0 * np.sin(np.linspace(0, 2 * np.pi, n))[:, None] * np.ones(nc)   # W m-2
+    err = rng.normal(0.1, 0.05, (n, nc))           # m3 a step: the cells gain more than their flows bring, as on Saline
+    V, T, A, Q = (np.empty((n, nc)) for _ in range(4))
+    v, t = v0.copy(), t0.copy()
+    for k in range(n):
+        up_q, up_t = q_in[k], t_up[k]
+        for c in range(nc):
+            qi = up_q + (lat[k] if c == 1 else 0.0)
+            hi = up_q * up_t + (lat[k] * t_lat if c == 1 else 0.0)
+            qo = qi * (0.98 if k % 2 else 1.02) if c == 0 else qi
+            a = v[c] / 0.5
+            vn = v[c] + (qi - qo) * dt + err[k, c]
+            # V T = V0 T0 + in - out at the new T + surface + error at the new T
+            tn = (v[c] * t[c] + hi * dt + flux[k, c] * a * dt / 4.186e6) / (
+                vn + qo * dt - (0.0 if conservative else err[k, c]))
+            V[k, c], T[k, c], A[k, c], Q[k, c] = vn, tn, a, qo
+            v[c], t[c] = vn, tn
+            up_q, up_t = qo, tn
+    summary = {"reach_in": q_in * dt, "error": err.sum(axis=1), "lateral_in": lat * dt, "reach_out": Q[:, -1] * dt,
+               "lateral_out": np.zeros(n)}
+    return {"dt": dt, "v0": v0, "t0": t0, "V": V, "T": T, "A": A, "Q": Q, "flux": flux, "summary": summary,
+            "t_up": t_up, "lat_heat": float(np.sum(lat * t_lat) * dt)}
+
+
+@pytest.mark.parametrize("conservative", [False, True])
+def test_heat_budget_closes_on_a_box(conservative):
+    """The slot's books on a reach whose engine is known: the residual is zero to rounding, the stored heat, surface,
+    water error and in and out entered with their signs, and the engine's water closes. Under Conservative transport
+    no water error's heat is booked, and the residual is zero to rounding."""
+    from types import SimpleNamespace
+    from basinledger.coupling.hecras import SURFACE, RasSlot
+    from basinledger.ledger import Ledger
+    import io
+    x = _box(conservative=conservative)
+    n = len(x["V"])
+    slot = RasSlot.__new__(RasSlot)
+    slot.conservative = conservative
+    slot.start = __import__("datetime").date(2025, 6, 24)
+    slot.bmi = SimpleNamespace(get_value_ptr=lambda name: x["V"][-1])
+    slot._v0, slot._t0 = x["v0"], x["t0"]
+    slot._budget, slot._flux = io.StringIO(), io.StringIO()
+    L = Ledger()
+    heat_in = float(np.sum(x["summary"]["reach_in"] * x["t_up"])) + x["lat_heat"]
+    heat_out = float(np.sum(x["Q"][:, -1] * x["T"][:, -1]) * x["dt"])
+    path = {p: x["flux"] if p == "q_net" else x["flux"] / 5 for p in SURFACE}
+    eng = {"steps": n, "dt": x["dt"], "volume": x["V"], "area": x["A"], "flow": x["Q"], "path": path,
+           "summary": x["summary"], "upstream": x["t_up"]}
+    slot._book_budget(L, 0, eng, x["T"], x["T"][-1], heat_in, heat_out)
+    t = {k: L.today(k) for k in L.rows}
+    stored = float(np.sum(x["V"][-1] * x["T"][-1]) - np.sum(x["v0"] * x["t0"]))
+    assert t["ras:heat:stored_change"] == pytest.approx(stored, rel=1e-12)
+    assert t["ras:heat:surface"] > 0 or t["ras:heat:surface"] < 0
+    if conservative:
+        assert t["ras:heat:water_error"] == 0.0 and abs(t["ras:heat:residual"]) < 1e-9 * heat_in
+    else:   # what is left is the water error's heat at each cell's own temperature, booked at the reach's mean [A]
+        assert abs(t["ras:heat:residual"]) < 1e-5 * heat_in
+        assert abs(t["ras:heat:water_error"]) > 10 * abs(t["ras:heat:residual"])
+    assert t["ras:heat:residual_excess"] == 0.0 and t["ras:heat:bed"] == 0.0
+    assert abs(t["ras:wq:water:residual"]) < 1e-9 * t["ras:wq:water:in"]
+    assert t["ras:wq:water:residual_excess"] == 0.0
+    assert slot._v0 is not x["v0"] and np.array_equal(slot._t0, x["T"][-1])   # tomorrow starts from today's end
+    L.pair("ras:heat:surface", [f"ras:heat:surface:{p}" for p in SURFACE[1:]], rtol=0.0,
+           bound="ras:heat:surface:rounding_bound")
+    L.close_day()
+
+
+def test_heat_budget_first_day_unknown():
+    """The engine writes no volume at its first window's start: the first day's stored heat and residual are NaN,
+    reported, not checked."""
+    from types import SimpleNamespace
+    from basinledger.coupling.hecras import SURFACE, RasSlot
+    from basinledger.ledger import Ledger
+    import io
+    x = _box(n=144)
+    slot = RasSlot.__new__(RasSlot)
+    slot.conservative = False
+    slot.start = __import__("datetime").date(2025, 6, 24)
+    slot.bmi = SimpleNamespace(get_value_ptr=lambda name: x["V"][-1])
+    slot._v0, slot._t0 = None, x["t0"]
+    slot._budget, slot._flux = io.StringIO(), io.StringIO()
+    L = Ledger()
+    path = {p: x["flux"] for p in SURFACE}
+    eng = {"steps": 144, "dt": x["dt"], "volume": x["V"], "area": x["A"], "flow": x["Q"], "path": path,
+           "summary": x["summary"], "upstream": x["t_up"]}
+    slot._book_budget(L, 0, eng, x["T"], x["T"][-1], 1.0, 1.0)
+    assert np.isnan(L.today("ras:heat:stored_change")) and np.isnan(L.today("ras:heat:residual"))
+    assert np.isnan(L.today("ras:wq:water:stored_change"))
+    L.zero("ras:heat:residual_excess", atol=0.0)
+    L.close_day()
 
 
 # ---------- the runs ----------
@@ -497,13 +624,15 @@ def _need_saline():
         pytest.skip(f"the Saline plan isn't staged in {SALINE}: uv run python examples/hec/saline/build.py")
 
 
-def _run_days(path: Path, name: str, days: int | None = None):
+def _run_days(path: Path, name: str, days: int | None = None, budget: bool | None = None):
     from basinledger.driver import Basin
     os.environ.setdefault("HECRAS_ENGINE", str(RAS_ENGINE))
     cfg = C.load(path)
     cfg.run_folder = RUNS
     if days is not None:
         cfg.days = days
+    if budget is not None:
+        cfg.hecras["temperature"]["budget"] = budget
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         b = Basin(cfg, run=name)
@@ -555,8 +684,9 @@ def test_saline_reproduces_the_unbroken_run(saline):
 
 @pytest.mark.slow
 def test_saline_heat_books(saline):
-    """No routes: every boundary's own heat in, the outlet's heat out onto its route at the day's mean temperature
-    above it, the difference RAS's remainder; the outlet's series is that temperature."""
+    """No routes: every boundary's own heat in, the outlet's heat out onto its route, each from the engine's steps,
+    the difference RAS's remainder; the outlet's series is the day's mean temperature above it, and the heat it
+    leaves with is near it (flow-weighted, not time-weighted)."""
     b = saline
     heat_in, out, rem = _t(b, "ras:heat:in"), _t(b, "ras:heat:out"), _t(b, "ras:heat:remainder")
     assert np.allclose(heat_in, out + rem, rtol=1e-12)
@@ -564,7 +694,48 @@ def test_saline_heat_books(saline):
     assert np.array_equal(out, _t(b, f"ras:outlet:{x}:heat"))
     assert np.array_equal(_t(b, "route:outfall:maple:heat_m3C"), out)
     t = np.asarray(b.series[f"temperature:ras:{x}"], float)
-    assert np.allclose(out, _t(b, f"ras:outlet:{x}") * t, rtol=1e-12) and np.all((t > 5) & (t < 35))
+    assert np.all((t > 5) & (t < 35))
+    # flow-weighted against time-weighted: 0.62 C apart at most, on Jul 27, 2025, as a storm's warm water rose
+    assert np.all(np.abs(out / _t(b, f"ras:outlet:{x}") - t) < 1.0)
+
+
+@pytest.mark.slow
+def test_saline_heat_split(saline):
+    """RAS's heat split every day after the first (whose start volume the engine doesn't write): in - out + surface
+    + bed + the water error's heat - the change in stored heat is the residual, within its bound (decision 5.1); the
+    surface is the sum of its five parts; the engine's water closes on its own summary; the bed is zero (Saline's
+    sediment temperature is off). The bound holds as a share of the day's heat in."""
+    from basinledger.coupling.hecras import HEAT_RESIDUAL, SURFACE
+    b = saline
+    k = {n: _t(b, f"ras:heat:{n}") for n in ("in", "out", "surface", "bed", "water_error", "stored_change",
+                                              "residual", "residual_excess")}
+    assert np.isnan(k["stored_change"][0]) and np.isnan(k["residual"][0])
+    want = k["in"] - k["out"] + k["surface"] + k["bed"] + k["water_error"] - k["stored_change"]
+    assert np.allclose(k["residual"][1:], want[1:], rtol=0, atol=1e-6 * np.max(k["in"]))
+    assert np.all(np.abs(k["residual"][1:]) <= HEAT_RESIDUAL * k["in"][1:])
+    assert np.all(k["residual_excess"][1:] == 0) and np.all(k["bed"] == 0)
+    parts = sum(_t(b, f"ras:heat:surface:{p}") for p in SURFACE[1:])
+    assert np.all(np.abs(k["surface"] - parts) <= _t(b, "ras:heat:surface:rounding_bound") + 1e-6)
+    assert np.all(_t(b, "ras:wq:water:residual_excess")[1:] == 0)
+    import pandas as pd
+    budget = pd.read_csv(b.folder / "hecras_heat_budget.csv", index_col=0)
+    assert len(budget) == b.days and np.allclose(budget["residual"][1:], k["residual"][1:], rtol=0, atol=0)
+    flux = pd.read_csv(b.folder / "hecras_heat_flux.csv", index_col=0)
+    assert flux.shape == (b.days, len(b.ras.cells))
+
+
+@pytest.mark.slow
+def test_saline_budget_changes_no_temperature():
+    """The budget's output (every step, the heat terms, the summary) changes nothing the engine computes: three days
+    with it off and on, every hour at every cell and each day's end state bit-identical."""
+    _need_saline()
+    import pandas as pd
+    a = _run_days(EX / "saline_baseline.toml", "saline-budget-off", days=3, budget=False)
+    on = _run_days(EX / "saline_baseline.toml", "saline-budget-on", days=3)
+    for f in ("hecras_temperature_subdaily.csv", "hecras_temperature.csv"):
+        x, y = (pd.read_csv(r.folder / f, index_col=0) for r in (a, on))
+        assert list(x.index) == list(y.index) and np.array_equal(x.to_numpy(), y.to_numpy())
+    assert not (a.folder / "hecras_heat_budget.csv").exists()
 
 
 @pytest.mark.slow
