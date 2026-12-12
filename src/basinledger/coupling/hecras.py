@@ -15,10 +15,10 @@ The config::
 
 **Routes into it.** ``ras:<name>`` is a flow boundary (an upstream, internal or lateral inflow, or a 2D boundary-line
 inflow): the day's requests on it (HEC-HMS's outlets, users' returns, a site's outfall) are set as its flow, constant
-over the day. HEC-RAS holds the value in cfs in eight characters (the .b##; b_correction), so what it takes is the
-request rounded there: booked as ``route:ras:<name>:rounding`` (requested = delivered + rounding), and held to half a
-unit in the field's last place and single precision's 2e-6 of the request (``rounding_bound``; ``rounding_excess``
-stays zero). What it delivered is HEC-RAS's own volume through the
+over the day. HEC-RAS holds the value in cfs in eight characters (the .b##, in an SI plan too; hecras-bmi 0.5 converts),
+so what it takes is the request rounded there: booked as ``route:ras:<name>:rounding`` (requested = delivered +
+rounding), and held to what eight characters in cfs can drop and single precision's 2e-6 of the request
+(``rounding_bound``; ``rounding_excess`` stays zero). What it delivered is HEC-RAS's own volume through the
 boundary over the day. A flow boundary no route names keeps the plan's own series: its water is booked as coming
 from outside the run (``ras:boundary:<HEC-RAS name>:own``). Withdrawals from HEC-RAS aren't built: it takes a negative
 inflow without a cap.
@@ -65,40 +65,20 @@ XS_FLOW = "cross_section_water__volume_flow_rate"            # m3 s-1
 SA_VOLUME = "storage_area_water__volume"                     # m3
 INTERFLOW = "groundwater_interflow_water__volume_last_update"   # m3, positive into the ground
 ROUNDING = 2e-6  # HEC-RAS's single precision: the rounding allowed, relative, beside the .b##'s eight characters
-
-
 CFS = 0.028316846592  # m3 s-1 in a cubic foot a second, exactly
+# what an eight-character field in cfs can drop (hecras-bmi writes the most decimals that fit, six at most): half a
+# unit in the sixth decimal below 1 cfs, and at most five parts in a million above it (a negative value's sign takes
+# a character)
+FIELD_ABS = 5e-7 * CFS
+FIELD_REL = 5e-6
 
 
-def b_correction(bmi) -> np.ndarray:
-    """What each flow boundary's value, as hecras-bmi sets and reports it, is to be multiplied by for the flow HEC-RAS
-    uses, in the order of the flow boundaries' grid.
-
-    HEC-RAS 7.0.1 holds the .b##'s flows in cfs whatever the plan's unit system: Ras.exe writes 1 m3 s-1 as 35.31467
-    in an SI plan's .b## (HEC's Nutrient example; the Saline-Raisin study's 0.04296 m3 s-1 dewatering as 1.517118),
-    and the engine reads them so (0.042964 written into the Saline plan's .b## gave a lateral inflow of 0.0012166
-    m3 s-1 in its results, Dec 11, 2026). hecras-bmi 0.4.0 and earlier write and read them in the plan's units, so in
-    an SI plan a flow it sets is taken as cfs, and a boundary's own volume it reports is in cubic feet: both
-    35.3147 times off. Until hecras-bmi converts (docs/requests.md, asked for its 0.5), the slot sets flow / this and
-    reads volume x this. 1 for a U.S. customary plan, for a 2D boundary line (its series is in the plan HDF, in the
-    plan's units) and for a hecras-bmi that converts. A wrong factor can't pass unseen: a routed boundary's water is
-    held to its rounding every day (``rounding_excess``), and the run stops."""
-    from importlib.metadata import version
-
-    items = bmi._bnd.get("flow", [])   # hecras-bmi's flow boundaries, in their grid's order
-    v = tuple(int(x) for x in version("hecras-bmi").split(".")[:2] if x.isdigit())
-    if v >= (0, 5):
-        return np.ones(len(items))
-    return np.array([CFS / bmi.units.flow if bd.b_header else 1.0 for bd in items])
-
-
-def rounding_bound(q: float, factor: float = 1.0) -> float:
-    """The most a day's volume (m3) at a constant ``q`` (m3 s-1) may lose to HEC-RAS's writing it: what its
-    eight-character field in the .b## drops, in the plan's units (``factor`` m3 s-1 each; six decimals at most:
-    .042964 cfs for 0.0429644 m3 s-1, a relative 1e-5), and single precision (2e-6 of it), over the day."""
-    from hecras_bmi.plan import fmt8
-
-    return (abs(float(fmt8(q / factor)) * factor - q) + ROUNDING * abs(q)) * DAY
+def rounding_bound(q: float) -> float:
+    """The most a day's volume (m3) at a constant ``q`` (m3 s-1) may lose to HEC-RAS's writing it: what an
+    eight-character field in cfs in the .b## can drop (``FIELD_ABS``, ``FIELD_REL``; 681 gpm, 0.0429644 m3 s-1, is
+    1.517273 cfs, a relative 3e-7), and single precision (2e-6 of it), over the day. A 2D boundary line's flow is
+    single precision in the plan HDF, within the same bound."""
+    return (FIELD_ABS + (FIELD_REL + ROUNDING) * abs(q)) * DAY
 
 
 WQ_TEMP = "channel_water__temperature"                       # deg C per water quality cell, the state at the day's end
@@ -209,7 +189,6 @@ class RasSlot:
         if b.get_end_time() < days * DAY - 1e-6:
             raise ValueError(f"[hecras] the plan's simulation is {b.get_end_time() / DAY:g} days; the run needs {days}")
         names = b.get_output_var_names()
-        self.b_corr = b_correction(b)   # the .b## holds cfs (hecras-bmi below 0.5: see b_correction)
         self.flow_names = b.object_ids(b.get_var_grid(FLOW)) if FLOW in b.get_input_var_names() else []
         unknown = {k: v for k, v in cfg["boundaries"].items() if v not in self.flow_names}
         if unknown:
@@ -311,8 +290,17 @@ class RasSlot:
                                  "temperature would be unknown")
             self.outlet_cell[x] = k[0]
         self.day_out: dict[str, float] = {}
-        self._lats: dict[str, str | None] = {}
-        self.lat_q: dict[str, tuple[str, float]] = {}
+        # each routed boundary's lateral flow series in the .bc##, which hecras-bmi writes a lateral's flow into (the
+        # water quality engine takes a lateral's water from there); None for an upstream inflow
+        lats = layout(bc).laterals
+        self.lateral: dict[int, str | None] = {}
+        for i, n in enumerate(self.flow_names):
+            loc = self.labels[self.tb_of[i]].split(": ", 1)[1]
+            hits = [x for x in lats if x.split(": ", 1)[1] == loc]
+            if len(hits) > 1:
+                raise ValueError(f"[hecras.temperature] flow boundary {n!r}: {len(hits)} lateral series at {loc!r} "
+                                 "in the .bc##")
+            self.lateral[i] = hits[0] if hits else None
         self._daily = open(folder / "hecras_temperature.csv", "w", newline="")
         self._sub = open(folder / "hecras_temperature_subdaily.csv", "w", newline="")
         csv.writer(self._daily).writerow(["date", *self.cells])
@@ -344,44 +332,7 @@ class RasSlot:
             out[route] = (sent, j, mix, own)
         if idx:
             b.set_value_at_indices(WQ_BND_TEMP, np.array(idx), np.array(val))
-        self._set_laterals(rt, d)
         return out
-
-    def _lateral(self, route: str) -> str | None:
-        """The .bc## lateral series a routed boundary's water reaches the water quality engine through, or None for a
-        boundary that isn't a lateral (an upstream inflow: the engine takes its flow from the hydraulics)."""
-        bd = self.bmi._bnd["flow"][self.boundary[route]]
-        if "Lateral" not in (bd.b_header or ""):
-            return None
-        loc = self.labels[self.tb_of[self.boundary[route]]].split(": ", 1)[1]
-        lats = [x.label for x in self.bmi._wq.template.series() if x.label.startswith("Lateral ")
-                and x.label.split(": ", 1)[-1] == loc]
-        if len(lats) != 1:
-            raise ValueError(f"route {route}: a lateral inflow with {len(lats)} lateral series at {loc!r} in the .bc##; "
-                             "its water would reach HEC-RAS's hydraulics and not its water temperature")
-        return lats[0]
-
-    def _set_laterals(self, rt, d: int):
-        """Each routed lateral's day flow into the .bc##'s own lateral series, as HEC-RAS holds it in the .b## (cfs,
-        eight characters), in m3 s-1, over the day. The water quality engine takes a lateral's inflow from the .bc##,
-        not from the hydraulics (found Dec 11, 2026: the study's dewatering set only in the .b## left the reach's
-        temperature within 0.04 C of the baseline, against 2.5 C cooler with it in the .bc##), and hecras-bmi 0.4.0
-        writes a flow set through the BMI into the .b## only (docs/requests.md)."""
-        from hecras_bmi.plan import fmt8
-
-        tpl = self.bmi._wq.template
-        self.lat_q = {}
-        for route in sorted(self.routes):
-            if route not in self._lats:
-                self._lats[route] = self._lateral(route)
-            lab = self._lats[route]
-            if lab is None:
-                continue
-            q = rt.req.get(route, 0.0) / DAY
-            q = float(fmt8(q / self.field(route))) * self.field(route)   # what the hydraulics take
-            s = next(x for x in tpl.series() if x.label == lab)
-            tpl.set_series(s, [(d - 1.0, q), (d + 2.0, q)])   # the window [d, d + 1] and its extra step
-            self.lat_q[route] = (lab, q)
 
     def _book_heat(self, L, rt, d: int, took: np.ndarray, out: dict[str, float], mixes: dict[str, tuple]):
         """The day's heat: each routed boundary's pair, every boundary's heat in, each outlet's heat onto its route,
@@ -394,12 +345,17 @@ class RasSlot:
         series = {s.label: s for s in window.series() if s.label.startswith("Water Temperature at: ")}
         labels = self.labels
         lat = {s.label: s for s in window.series() if s.label.startswith("Lateral ")}
-        for route, (lab, q) in self.lat_q.items():   # the engine read the day's flow the hydraulics took
+        flow = np.asarray(b.get_value_ptr(FLOW), float)
+        for route in sorted(self.routes):   # the engine read the day's flow the hydraulics took (hecras-bmi 0.5)
             from hecras_bmi.wq import value12
+            i = self.boundary[route]
+            lab = self.lateral[i]
+            if lab is None:
+                continue
             pts = {str(v).strip() for _, v in lat[lab].pairs(window.lines)}
-            if pts != {value12(q).strip()}:
+            if pts != {value12(float(flow[i])).strip()}:
                 raise AssertionError(f"day {d}: route {route}: the engine's .bc## lateral {lab!r} holds {sorted(pts)}, "
-                                     f"not today's {q!r} m3 s-1")
+                                     f"not today's {float(flow[i])!r} m3 s-1")
         heat_in = 0.0
         for route, (sent, j, mix, own) in sorted(mixes.items()):
             got = float(took[self.boundary[route]])
@@ -414,7 +370,7 @@ class RasSlot:
             L.enter(r + "heat_taken", taken)
             L.enter(r + "heat_rounding", sent - taken)
             want = rt.req.get(route, 0.0)   # the water's rounding at the temperature, and the temperature's 7 digits
-            bound = abs(t) * rounding_bound(want / DAY, self.field(route)) + HEAT_ROUNDING * abs(sent) + 1e-3 * max(abs(t), 1.0)
+            bound = abs(t) * rounding_bound(want / DAY) + HEAT_ROUNDING * abs(sent) + 1e-3 * max(abs(t), 1.0)
             L.enter(r + "heat_rounding_excess", max(abs(sent - taken) - bound, 0.0))
             heat_in += taken
         routed = {self.boundary[r] for r in self.routes}
@@ -444,12 +400,6 @@ class RasSlot:
         L.enter("ras:heat:out", heat_out)
         L.enter("ras:heat:remainder", heat_in - heat_out)
 
-    def field(self, route: str) -> float:
-        """A routed boundary's value in its eight characters is in units of this many m3 s-1: cfs in the .b##, the
-        plan's flow unit for a 2D boundary line."""
-        bd = self.bmi._bnd["flow"][self.boundary[route]]
-        return CFS if bd.b_header else self.bmi.units.flow
-
     def outlet_temperature(self, section: str) -> float:
         """The day's mean water temperature in the cell above an outlet section, deg C (NaN without temperature)."""
         return self.day_out.get(section, math.nan)
@@ -469,12 +419,11 @@ class RasSlot:
         for route in sorted(self.routes):
             i = self.boundary[route]
             idx.append(i)
-            q.append(rt.req.get(route, 0.0) / DAY / self.b_corr[self.boundary[route]])
+            q.append(rt.req.get(route, 0.0) / DAY)
         if idx:
             b.set_value_at_indices(FLOW, np.array(idx), np.array(q))
         b.update()
-        took = (np.asarray(b.get_value_ptr(BOUNDARY_VOLUME), float) * self.b_corr if self.flow_names
-                else np.zeros(0))
+        took = np.asarray(b.get_value_ptr(BOUNDARY_VOLUME), float) if self.flow_names else np.zeros(0)
         for route in sorted(self.routes):
             r = f"route:{route}:"
             want = rt.req.get(route, 0.0)
@@ -482,7 +431,7 @@ class RasSlot:
             L.enter(r + "requested", want)
             L.enter(r + "delivered", got)
             L.enter(r + "rounding", want - got)
-            L.enter(r + "rounding_excess", max(abs(want - got) - rounding_bound(want / DAY, self.field(route)) - 1e-3, 0.0))
+            L.enter(r + "rounding_excess", max(abs(want - got) - rounding_bound(want / DAY) - 1e-3, 0.0))
         routed = {self.boundary[r] for r in self.routes}
         for i, n in enumerate(self.flow_names):
             if i not in routed:  # the plan's own series: water from outside the run

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **The HEC-RAS slot on hecras-bmi 0.5.0** (released Dec 12, 2026), which converts the `.b##`'s flows at the file
+  (cfs, in an SI plan too) and writes a lateral's flow into the water quality engine's `.bc##` itself (docs/requests.md
+  4 and 5, done). The slot's own workarounds are gone: the cfs correction (`b_correction`), and its writing laterals
+  into the `.bc##` through hecras-bmi's internals (`_set_laterals`). It keeps its checks: each routed lateral's day
+  flow is checked in the engine's window `.bc##` against the flow hecras-bmi reports, and heat and water are held to
+  their rounding every day (`rounding_bound` now holds what an eight-character cfs field can drop, tested against
+  hecras-bmi's own field over flows of either sign). The `hecras` extra needs hecras-bmi 0.5 or later; 0.5.0 is
+  locked. Results are unchanged: the Saline-Raisin baseline and dewatering, 99 days each, are bit-identical to
+  0.40.0's at every hour and cell, and their ledgers agree to 2e-9 (docs/design/hec-slots.md).
+
 ## 0.40.0 (2026-12-12)
 
 - **Water temperature through HEC-RAS 1D** (`[hecras.temperature]`; docs/design/hec-slots.md, designed and built Dec
