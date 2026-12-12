@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.40.1 (2026-12-12)
 
 - **The HEC-RAS slot on hecras-bmi 0.5.0** (released Dec 12, 2026), which converts the `.b##`'s flows at the file
   (cfs, in an SI plan too) and writes a lateral's flow into the water quality engine's `.bc##` itself (docs/requests.md
