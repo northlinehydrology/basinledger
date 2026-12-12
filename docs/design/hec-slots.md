@@ -400,12 +400,15 @@ Saline, 1,440 a day):
 - **Bed** (`ras:heat:bed`): zero, stated: Saline's kinetics have `Sediment Temperature` off, and with it off the
   energy budget's terms are all atmospheric. A plan with it on is refused with the budget: which pathway the engine
   writes for the bed hasn't been read (docs/requests.md, hecras-bmi 8). `budget = false` runs it with 0.40's books.
-- **The engine's water error** (`ras:heat:water_error`): each step, the engine's continuity error (m3; its cells
-  gained that much more water than its flows brought) times the reach's volume-weighted temperature that step [A].
-  Found building this (below): the engine's transport is non-conservative, so its cells' heat changes by the error
-  at their own temperatures. The engine reports the error for the reach, not by cell, hence the reach's mean.
+- **The engine's water error** (`ras:heat:water_error`): under `Non Conservative` transport (Saline's), each step,
+  the engine's continuity error (m3; its cells gained that much more water than its flows brought) times the reach's
+  volume-weighted temperature that step [A]. Found building this (below): the non-conservative scheme changes its
+  cells' heat by the error at their own temperatures. The engine reports the error for the reach, not by cell, hence
+  the reach's mean. Under `Conservative` transport the engine's heat follows its flows and the error changes its
+  temperatures instead, so none is booked (zero); the slot reads the method from the `.bc##`.
 - **Residual** (`ras:heat:residual`) = in - out + surface + bed + water error - stored. Held to a bound: at most
-  `HEAT_RESIDUAL` of the day's heat in (`ras:heat:residual_bound`; `ras:heat:residual_excess` stays zero).
+  `HEAT_RESIDUAL` = 7.5e-3 of the day's heat in (`ras:heat:residual_bound`; `ras:heat:residual_excess` stays zero),
+  twice the largest day's on Saline (below, decision 5.1).
 
 The engine's water, the same way (docs/requests.md, hecras-bmi 1): `ras:wq:water:in` (the summary's reach and lateral
 inflows), `:out` (its reach and lateral outflows), `ras:wq:water_error` (its continuity error), `:stored_change`
@@ -443,7 +446,37 @@ the budget, docs/requests.md hecras-bmi 10); the bed not read; the first day's s
 
 ### On Saline (99 days, Jun 24 to Oct 1, 2025)
 
-RESULTS_PLACEHOLDER
+Baseline and dewatering, `budget = true`, against 0.40.1's runs of the same configs:
+
+- **Temperatures bit-identical.** Every cell's hourly temperature (2,376 rows by 126 cells), every day's end state,
+  and `temperature:ras:<outlet>` are identical to 0.40.1's, in both runs: the budget's output changes nothing the
+  engine computes.
+- **The residual.** Baseline: at most 3.67e-3 of the day's heat in (Jul 24, -4,393 m3 C of 1.20e6 in), median
+  7.2e-4, 95th percentile 1.75e-3; over days 2 to 99, -72,827 m3 C against 1.76e8 in (4.1e-4). Dewatering: at most
+  3.72e-3 (Jul 24, -4,610 m3 C), median 7.5e-4. `HEAT_RESIDUAL` is twice the larger, 7.5e-3 [A]. Without the water
+  error's heat the residual would be up to 16.7% of a day's heat in (median 1.2%): the engine's continuity error is
+  up to 14.9% of a day's water in (mean 1.9%), from the cell length below.
+- **Heat in and out, on the engine's steps.** Over 99 days, heat in is 5.6e-5 above 0.40's day volume times daily
+  mean, and heat out 1.4e-4 above its day volume times the cell's daily mean: the diurnal covariance of flow and
+  temperature those books missed.
+- **The exchange with the air.** Over 99 days the baseline's surface gains 1.75e7 m3 C (10% of heat in, as 0.40's
+  remainder showed): solar and longwave down in, longwave up, evaporation and (on most days) conduction out. The
+  five parts sum to `q_net` within 0.0042 m3 C a day (their bound, single precision, is 1.39).
+- **The engine's water** closes within 55 m3 a day (a sixth of the summary's printing bound). Its change in storage
+  is 1.62 times the hydraulics' (`ras:reaches:remainder`, median over days 2 to 99): the `ZSTRT` scaling.
+
+**Conservative against Non Conservative (decision 5.2).** The baseline once more with the `.bc01`'s `Transport
+Method = Conservative` (nothing else changed):
+
+- Each transport closes its own way: Conservative's residual, with no water error's heat, is at most 3.66e-3 of a
+  day's heat in; with Non Conservative's term it would be up to 15.7%. Non Conservative's is 3.67e-3 with its term
+  and 16.7% without. So the slot reads the method and books the term under Non Conservative only.
+- The temperatures differ, because the engine's water error (the cell length again) goes into heat under one and
+  into temperature under the other: hourly, up to 2.78 C (the Maple Rd cell), mean |difference| 0.12 C, 99th
+  percentile 1.14 C; at Maple Rd the daily mean differs by up to 1.65 C, by more than 0.5 C on 7 days and 0.1 C on
+  41, +0.02 C on average; heat out at Maple Rd is 0.14% lower under Conservative.
+- The study's `Non Conservative` stays (Andrew's 5.2). How much the choice matters here is the `ZSTRT` defect's
+  doing; with a corrected cell length the engine's error, and so this difference, should mostly go.
 
 ## Flagged, not built
 

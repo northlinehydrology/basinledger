@@ -51,8 +51,9 @@ each lateral (its ``.bc##`` flow times its temperature, each step), heat out at 
 flow times its temperature, each step; onto the outlet's route), the change in stored heat (each cell's volume times
 its temperature at the day's ends), the exchange with the air (``q_net`` times each cell's surface area, each step,
 over rho c = 4.186e6 J m-3 K-1), the bed (zero: the plan's sediment temperature is off; on is refused, not read yet),
-and the heat the engine's water continuity error carries (its error each step at the reach's volume-weighted
-temperature [A]). The residual is what is left, held to a bound set from the Saline-Raisin study's 99 days. The
+and, under ``Non Conservative`` transport, the heat the engine's water continuity error carries (its error each
+step at the reach's volume-weighted temperature [A]; under ``Conservative`` the error changes the temperatures
+instead, and none is booked). The residual is what is left, held to a bound set from the Saline-Raisin study's 99 days. The
 engine's water is booked too: its cells' volume change against its own inflows, outflows and continuity error. Its
 volumes and surface areas are the engine's as hecras-bmi reports them: HEC-RAS 7.0.1's engine takes a cell's length
 from its cross section's ``ZSTRT``, not the reach length (hecras-bmi's docs), and the books take what the engine
@@ -109,8 +110,9 @@ MET_COLUMNS = {"Air Temperature": "temperature", "Humidity": "humidity", "Short 
 SURFACE = ("q_net", "q_solar0", "q_longwave_down", "q_longwave_up", "q_latent", "q_sensible")
 RHO_C = 4.186e6   # J m-3 K-1, water (docs/design/hec-slots.md: heat in m3 C times rho c is joules)
 # the residual of RAS's heat budget, at most this share of the day's heat in: twice the largest day's on the
-# Saline-Raisin study's 99-day baseline (decision 5.1; docs/design/hec-slots.md, "RAS's heat split")
-HEAT_RESIDUAL = 1e-2
+# Saline-Raisin study's 99-day baseline and dewatering runs (3.72e-3 of the day's heat in, Jul 24, 2025, dewatering;
+# decision 5.1; docs/design/hec-slots.md, "RAS's heat split")
+HEAT_RESIDUAL = 7.5e-3
 # the engine's water books: its summary prints each step's volumes to four significant digits at least, and its cells'
 # volumes are its binary output's (within 6.6e-5 of the summary's own: hecras-bmi's docs); what that can leave over a
 # day, as a share of the water through the reach
@@ -206,9 +208,10 @@ def surface_heat(flux: np.ndarray, area: np.ndarray, dt: float) -> float:
 
 
 def water_error_heat(error: np.ndarray, volume: np.ndarray, temperature: np.ndarray) -> float:
-    """The heat the engine's water continuity error carries, m3 C: each step's error (m3; the engine's cells gained
-    that much more water than its flows brought) at the reach's volume-weighted temperature that step [A]: the
-    engine reports the error for the reach, not by cell."""
+    """The heat the engine's water continuity error carries under its Non Conservative transport, m3 C: each step's
+    error (m3; the engine's cells gained that much more water than its flows brought) at the reach's volume-weighted
+    temperature that step [A]: the engine reports the error for the reach, not by cell. (Under Conservative
+    transport the engine's heat follows its flows and the error changes its temperatures instead: none is booked.)"""
     v = np.asarray(volume, float)
     t = (v * np.asarray(temperature, float)).sum(axis=1) / v.sum(axis=1)
     return float(np.sum(np.asarray(error, float) * t))
@@ -411,6 +414,13 @@ class RasSlot:
             raise NotImplementedError(f"[hecras.temperature] budget: the plan's kinetics have sediment temperature on "
                                       f"({on}); the engine's bed exchange isn't read yet, so it would sit unbooked in "
                                       "the residual. Set budget = false, or see docs/requests.md (hecras-bmi 8)")
+        # the engine's transport: Non Conservative carries its water error's heat at the cells' temperatures,
+        # Conservative carries heat with its flows only (Saline, 99 days: each closes only its own way)
+        method = str(bc.get("Transport Method") or "").strip().lower()
+        if method not in ("conservative", "non conservative"):
+            raise ValueError(f"[hecras.temperature] budget: the .bc##'s Transport Method is {method!r}; the heat "
+                             "split is built for Conservative or Non Conservative")
+        self.conservative = method == "conservative"
         series = {s.label: s for s in bc.series()}
         pairs = (lambda lab: [(d, float(v)) for d, v in series[lab].pairs(bc.lines)])
         self.own_lateral = {i: (pairs(self.lateral[i]), pairs(self.labels[self.tb_of[i]]))
@@ -572,7 +582,7 @@ class RasSlot:
         surface = {p: surface_heat(eng["path"][p], eng["area"], eng["dt"]) for p in SURFACE}
         bed = 0.0   # sediment temperature off (refused on at start)
         s = eng["summary"]
-        werr = water_error_heat(s["error"], eng["volume"], values)
+        werr = 0.0 if self.conservative else water_error_heat(s["error"], eng["volume"], values)
         residual = heat_in - heat_out + surface["q_net"] + bed + werr - stored
         L.enter("ras:heat:stored_change", stored)
         L.enter("ras:heat:surface", surface["q_net"])

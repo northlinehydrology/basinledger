@@ -326,10 +326,11 @@ def test_heat_budget_terms():
     assert water_error_heat(np.array([4.0, -2.0]), v, t) == pytest.approx(4.0 * 17.5 - 2.0 * 20.0)
 
 
-def _box(n=1440, seed=3):
+def _box(n=1440, seed=3, conservative=False):
     """A reach of three cells run non-conservatively, as HEC-RAS 7.0.1's engine runs Saline (found Dec 12, 2026): each
     cell's volume changes by its flows plus a continuity error, and its heat by the water it takes in at the upstream
-    temperature, the water it lets out at its own, its surface flux, and the error at its own temperature. Returns
+    temperature, the water it lets out at its own, its surface flux, and the error at its own temperature; or
+    conservatively, its heat by its flows and surface flux only (the error then changes its temperature). Returns
     what the engine's output and summary would give, and its start."""
     rng = np.random.default_rng(seed)
     dt = 86400.0 / n
@@ -352,7 +353,8 @@ def _box(n=1440, seed=3):
             a = v[c] / 0.5
             vn = v[c] + (qi - qo) * dt + err[k, c]
             # V T = V0 T0 + in - out at the new T + surface + error at the new T
-            tn = (v[c] * t[c] + hi * dt + flux[k, c] * a * dt / 4.186e6) / (vn + qo * dt - err[k, c])
+            tn = (v[c] * t[c] + hi * dt + flux[k, c] * a * dt / 4.186e6) / (
+                vn + qo * dt - (0.0 if conservative else err[k, c]))
             V[k, c], T[k, c], A[k, c], Q[k, c] = vn, tn, a, qo
             v[c], t[c] = vn, tn
             up_q, up_t = qo, tn
@@ -362,16 +364,19 @@ def _box(n=1440, seed=3):
             "t_up": t_up, "lat_heat": float(np.sum(lat * t_lat) * dt)}
 
 
-def test_heat_budget_closes_on_a_box():
+@pytest.mark.parametrize("conservative", [False, True])
+def test_heat_budget_closes_on_a_box(conservative):
     """The slot's books on a reach whose engine is known: the residual is zero to rounding, the stored heat, surface,
-    water error and in and out entered with their signs, and the engine's water closes."""
+    water error and in and out entered with their signs, and the engine's water closes. Under Conservative transport
+    no water error's heat is booked, and the residual is zero to rounding."""
     from types import SimpleNamespace
     from basinledger.coupling.hecras import SURFACE, RasSlot
     from basinledger.ledger import Ledger
     import io
-    x = _box()
+    x = _box(conservative=conservative)
     n = len(x["V"])
     slot = RasSlot.__new__(RasSlot)
+    slot.conservative = conservative
     slot.start = __import__("datetime").date(2025, 6, 24)
     slot.bmi = SimpleNamespace(get_value_ptr=lambda name: x["V"][-1])
     slot._v0, slot._t0 = x["v0"], x["t0"]
@@ -387,9 +392,11 @@ def test_heat_budget_closes_on_a_box():
     stored = float(np.sum(x["V"][-1] * x["T"][-1]) - np.sum(x["v0"] * x["t0"]))
     assert t["ras:heat:stored_change"] == pytest.approx(stored, rel=1e-12)
     assert t["ras:heat:surface"] > 0 or t["ras:heat:surface"] < 0
-    # what is left is the water error's heat at each cell's own temperature, booked at the reach's mean [A]
-    assert abs(t["ras:heat:residual"]) < 1e-5 * heat_in
-    assert abs(t["ras:heat:water_error"]) > 10 * abs(t["ras:heat:residual"])
+    if conservative:
+        assert t["ras:heat:water_error"] == 0.0 and abs(t["ras:heat:residual"]) < 1e-9 * heat_in
+    else:   # what is left is the water error's heat at each cell's own temperature, booked at the reach's mean [A]
+        assert abs(t["ras:heat:residual"]) < 1e-5 * heat_in
+        assert abs(t["ras:heat:water_error"]) > 10 * abs(t["ras:heat:residual"])
     assert t["ras:heat:residual_excess"] == 0.0 and t["ras:heat:bed"] == 0.0
     assert abs(t["ras:wq:water:residual"]) < 1e-9 * t["ras:wq:water:in"]
     assert t["ras:wq:water:residual_excess"] == 0.0
@@ -408,6 +415,7 @@ def test_heat_budget_first_day_unknown():
     import io
     x = _box(n=144)
     slot = RasSlot.__new__(RasSlot)
+    slot.conservative = False
     slot.start = __import__("datetime").date(2025, 6, 24)
     slot.bmi = SimpleNamespace(get_value_ptr=lambda name: x["V"][-1])
     slot._v0, slot._t0 = None, x["t0"]
@@ -687,7 +695,8 @@ def test_saline_heat_books(saline):
     assert np.array_equal(_t(b, "route:outfall:maple:heat_m3C"), out)
     t = np.asarray(b.series[f"temperature:ras:{x}"], float)
     assert np.all((t > 5) & (t < 35))
-    assert np.all(np.abs(out / _t(b, f"ras:outlet:{x}") - t) < 0.5)
+    # flow-weighted against time-weighted: 0.62 C apart at most, on Jul 27, 2025, as a storm's warm water rose
+    assert np.all(np.abs(out / _t(b, f"ras:outlet:{x}") - t) < 1.0)
 
 
 @pytest.mark.slow
