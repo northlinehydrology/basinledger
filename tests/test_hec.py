@@ -190,6 +190,20 @@ def test_ras_outflow_goes_somewhere(tmp_path):
         C.load(_write(tmp_path, BASE + '[hecras]\nplan = "p.tmp.hdf"\nengine = "/e"\n'))
 
 
+# ---------- water temperature through HEC-RAS (docs/design/hec-slots.md) ----------
+def test_forcing_energy_columns(tmp_path):
+    """The energy budget's columns are read in their units, and a value outside them is refused."""
+    from basinledger.forcing import Hourly
+    head = "time,temperature,humidity,shortwave,cloud,wind,pressure\n"
+    (tmp_path / "a.csv").write_text(head + "2000-01-01T00:00,10,50,300,0.5,2,101325\n")
+    h = Hourly(tmp_path / "a.csv")
+    assert h.columns["pressure"][0] == 101325 and h.columns["cloud"][0] == 0.5
+    for bad in ("300,1.5,2,101325", "300,0.5,2,1013", "-1,0.5,2,101325", "300,0.5,-2,101325"):
+        (tmp_path / "b.csv").write_text(head + "2000-01-01T00:00,10,50," + bad + "\n")
+        with pytest.raises(ValueError, match="runs"):
+            Hourly(tmp_path / "b.csv")
+
+
 # ---------- the runs ----------
 def _need_hms():
     if not HMS_HOME.exists():
