@@ -64,7 +64,8 @@ class ReplayRefused(ValueError):
 FLOW_FIELDS_LEFT_OUT = {  # ExampleConfig's fields that don't change the flow (or that the flow model's files carry)
     "path", "name", "description", "run_folder", "days", "transport", "salt", "salt_conductance", "outputs",
     "calibration_record", "calibration_parameters", "replay_record", "replay_precision", "replay_mantissa_bits",
-    "replay_specific_discharge", "mf6_builder_args", "mf6_workspace", "budget_areas",
+    "replay_specific_discharge", "mf6_builder_args", "mf6_workspace", "budget_areas", "mf6_record",
+    "mf6_record_precision", "mf6_record_chunk_days",
 }
 SALT_PARAMETER_MODELS = ("salt",)
 
@@ -789,7 +790,10 @@ class ReplayBasin(Basin):
         from .ledger import Ledger
         from .mapping import AreaMap
         from .users import WaterUser, load_component
-        self.cfg, self._problems, self.recorder = cfg, None, None
+        self.cfg, self._problems, self.recorder, self.mf6_recorder = cfg, None, None, None
+        if cfg.mf6_record is not None:
+            raise ReplayRefused("a replay of the salt solves no flow, so it has no MODFLOW 6 inputs to record: "
+                                "[modflow6_record] is for a coupled run")
         self._driver = D
         self.status = cfg.calibration_status
         if heads is not None or wrap_surface is not None:
