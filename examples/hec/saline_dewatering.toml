@@ -22,6 +22,8 @@ met = {Saline = "forcing:saline"}
 shade = {Saline = 0.4}                     # riparian trees block 40% of shortwave over the reach [A] (the study's)
 step = 60                                  # s, fixed, under the cells' Courant limit
 runner = "parallels"                       # RasWaterQuality.exe in the Parallels VM ("native" on Windows)
+cell_length = "channel"                    # the study's choice: each cell's channel length, not HEC-RAS 7.0.1's
+                                           # ZSTRT (hecras-bmi 0.7; the default "engine" runs HEC's files as they are)
 
 [[users]]
 name = "dewatering"

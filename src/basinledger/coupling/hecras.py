@@ -67,11 +67,15 @@ and, under ``Non Conservative`` transport, the heat the engine's water continuit
 step at the reach's volume-weighted temperature [A]; under ``Conservative`` the error changes the temperatures
 instead, and none is booked). The residual is what is left, held to a bound set from the Saline-Raisin study's 99 days. The
 engine's water is booked too: its cells' volume change against its own inflows, outflows and continuity error. Its
-volumes and surface areas are the engine's as hecras-bmi reports them: HEC-RAS 7.0.1's engine takes a cell's length
-from its cross section's ``ZSTRT``, not the reach length (hecras-bmi's docs), and the books take what the engine
-computed with; a corrected length in hecras-bmi would flow through unchanged here. ``budget = false`` keeps 0.40's
-books: boundaries' own heat as the day's water at the series' daily mean, and each outlet's water at the day's mean
-temperature in the cell above it [A], with in - out as the remainder.
+volumes and surface areas are the engine's as hecras-bmi reports them, and the books take what the engine computed
+with. ``budget = false`` keeps 0.40's books: boundaries' own heat as the day's water at the series' daily mean, and
+each outlet's water at the day's mean temperature in the cell above it [A], with in - out as the remainder.
+
+**The engine's cell length** (``cell_length``; hecras-bmi 0.7). HEC-RAS 7.0.1's water quality engine takes each cell's
+length from its cross section's ``ZSTRT`` (a property table's start elevation), not the distance between its cross
+sections (hecras-bmi's docs). ``"engine"``, the default, runs HEC-RAS's files as they are, its results byte for byte
+HEC-RAS's own; ``"channel"`` has hecras-bmi make the engine take each cell's channel length, in each window's copy of
+the plan HDF only. A study chooses; the slot passes it through and books the engine's numbers either way.
 """
 
 from __future__ import annotations
@@ -330,6 +334,7 @@ class RasSlot:
         for k in ("step",):
             if t.get(k) is not None:
                 out += f"{k} = {t[k]}\n"
+        out += f'cell_length = "{t.get("cell_length", "engine")}"\n'   # hecras-bmi 0.7: "engine" or "channel"
         for k in ("exe", "kinetics"):
             if t.get(k):
                 out += f'{k} = "{t[k]}"\n'

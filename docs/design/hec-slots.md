@@ -438,9 +438,9 @@ the budget, docs/requests.md hecras-bmi 10); the bed not read; the first day's s
   length times the hydraulics', and change by that much more than the flows bring.
 - **The engine's cell length is its cross section's `ZSTRT`, not the reach length** (HEC-RAS 7.0.1's engine;
   found by hecras-bmi 0.6.0, docs/requests.md hecras-bmi 11). Its volumes and surface areas, and so its stored heat
-  and surface exchange, are scaled by that ratio (1.39 to 4.40 on Saline). Open, Andrew's call; nothing works around
-  it. The books take the engine's numbers as hecras-bmi reports them, which is what closes the engine's own heat
-  balance; a corrected length in hecras-bmi would flow through with no change here. The engine's cell volumes are not
+  and surface exchange, are scaled by that ratio (1.39 to 4.40 on Saline). The books take the engine's numbers as
+  hecras-bmi reports them, which is what closes the engine's own heat balance. (Since 0.43.0 a study may have the
+  engine take each cell's channel length instead: "The engine's cell length", below.) The engine's cell volumes are not
   the hydraulics' for the same reason, so they don't close `ras:reaches:remainder` (the hydraulics' change in
   storage), which stays a remainder.
 
@@ -532,6 +532,19 @@ away. 99 days against the baseline:
   by up to 1.98 C (14047 to 13897, Sep 19, 02:00; 99th percentile 0.96 C, mean 0.16 C over every hour and cell):
   most likely the diurnal cycle arriving later as less water travels slower, since the daily means barely move (not
   checked further). At the intake's own cell, 0.23 C at most.
+
+## The engine's cell length (0.43.0)
+
+hecras-bmi 0.7.0 corrects the water quality engine's cell length as an opt in: `[water_quality] cell_length =
+"channel"` has the engine take each cell's channel length (the sum of the geometry's channel lengths between its
+faces) in each window's copy of the plan HDF, where HEC-RAS 7.0.1's engine takes its cross section's `ZSTRT`. Andrew
+decided on Dec 12, 2026: the default stays HEC-RAS's own, byte-matched; the correction is opt in.
+
+- `[hecras.temperature] cell_length = "engine"` (the default) or `"channel"`, passed through to hecras-bmi. The slot
+  books what the engine computed with either way: its volumes, surface areas, water error and heat terms.
+- The Saline examples (`saline_baseline.toml`, `saline_dewatering.toml`, `saline_intake.toml`) set `"channel"`: the
+  study's choice. Their numbers in the sections above were measured with the engine's own lengths, before the setting
+  existed.
 
 ## Flagged, not built
 

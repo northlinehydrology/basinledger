@@ -233,10 +233,12 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
     each end's heat be integrated on the engine's steps.
 11. **HEC-RAS 7.0.1's water quality engine takes each cell's length as its cross section's `ZSTRT`** (found by
     hecras-bmi 0.6.0, Dec 12, 2026; an engine defect, not the wrapper's). Its cell volumes and surface areas, and so
-    its heat budget, are scaled by `ZSTRT` over the reach length (1.39 to 4.40 on Saline). Open, Andrew's call: no
-    workaround is applied in either package. Basin Ledger books the engine's numbers as hecras-bmi reports them
-    (that is what closes the engine's heat balance), so a corrected length in hecras-bmi (an option that rewrites
-    `ZSTRT`, or a fixed engine) would flow through with no change here.
+    its heat budget, are scaled by `ZSTRT` over the reach length (1.39 to 4.40 on Saline). *Done in hecras-bmi 0.7.0
+    (Dec 12, 2026), as an opt-in correction: `[water_quality] cell_length = "channel"` makes the engine take each
+    cell's channel length. Decided by Andrew (Dec 12, 2026): the default stays HEC-RAS's own, byte-matched
+    (`"engine"`), and the correction is opt in. Basin Ledger 0.43.0 passes `[hecras.temperature] cell_length` through
+    (default `"engine"`); the Saline examples set `"channel"`, the study's choice. The books take the engine's numbers
+    either way.*
 12. **The plan's starting flows before the first update** (asked Dec 12, 2026, by withdrawals from RAS, Basin Ledger
     0.42.0). Before the first window HEC-RAS hasn't computed its initial conditions, so
     `cross_section_water__volume_flow_rate` is NaN, and a withdrawal's limit has no flow above it to read on the first

@@ -431,6 +431,8 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     runner = "parallels"                # RasWaterQuality.exe natively on Windows or in a Parallels VM (vm = ...)
     budget = true                       # RAS's heat split: stored, surface, bed, the engine's water error and the
                                         #   residual, each day (hecras-bmi 0.6; default true; false: 0.40's books)
+    cell_length = "engine"              # the engine's cell length: "engine", HEC-RAS 7.0.1's as it is (ZSTRT, the
+                                        #   default), or "channel", each cell's channel length (hecras-bmi 0.7)
 
     [[sites]]                          # optional: a nested SWMM site (coupling/swmm.py; needs basinledger[swmm]),
                                         #   as many as a study has, each in a worker process (coupling/site_worker.py)
@@ -1755,7 +1757,7 @@ def _hecras_temperature(path: Path, base: Path, c: dict, t) -> dict | None:
     if t is None:
         return None
     where = f"{path}: [hecras.temperature]"
-    keys = {"met", "shade", "bc", "step", "runner", "vm", "exe", "kinetics", "budget"}
+    keys = {"met", "shade", "bc", "step", "runner", "vm", "exe", "kinetics", "budget", "cell_length"}
     if not isinstance(t, dict) or set(t) - keys:
         raise ValueError(f"{where} unknown settings {sorted(set(t) - keys) if isinstance(t, dict) else t!r} (it takes "
                          f"{', '.join(sorted(keys))})")
@@ -1781,8 +1783,14 @@ def _hecras_temperature(path: Path, base: Path, c: dict, t) -> dict | None:
     if not isinstance(budget, bool):
         raise ValueError(f"{where} budget is true (RAS's heat split, the default) or false (0.40's books); got "
                          f"{budget!r}")
+    cell_length = t.get("cell_length", "engine")
+    if cell_length not in ("engine", "channel"):
+        raise ValueError(f"{where} cell_length is \"engine\" (HEC-RAS 7.0.1's engine as it is: each cell's length its "
+                         "cross section's ZSTRT, the default) or \"channel\" (each cell's channel length, hecras-bmi "
+                         f"0.7's correction); got {cell_length!r}")
     out = {"met": dict(met), "shade": {k: float(v) for k, v in shade.items()}, "step": step,
-           "runner": t.get("runner", "auto"), "vm": t.get("vm", "Windows 11"), "budget": budget}
+           "runner": t.get("runner", "auto"), "vm": t.get("vm", "Windows 11"), "budget": budget,
+           "cell_length": cell_length}
     for k in ("bc", "kinetics"):
         out[k] = _path(base, t[k]) if t.get(k) else None
     out["exe"] = t.get("exe")

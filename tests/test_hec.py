@@ -206,6 +206,7 @@ outlets = {"A/B/1" = "outfall:river"}
     ('[hecras.temperature]\nmet = {M = "forcing:tifton"}\nstep = 7\n', "dividing a day"),
     ('[hecras.temperature]\nmet = {M = "forcing:tifton"}\nsun = 1\n', "unknown settings"),
     ('[hecras.temperature]\nmet = {M = "forcing:tifton"}\nbudget = "yes"\n', "budget is true"),
+    ('[hecras.temperature]\nmet = {M = "forcing:tifton"}\ncell_length = "reach"\n', "cell_length is"),
 ])
 def test_ras_temperature_refusals(tmp_path, extra, match):
     with pytest.raises(ValueError, match=match):
@@ -222,6 +223,10 @@ def test_ras_temperature_config(tmp_path):
     assert C.load(_write(tmp_path, RAS_T)).hecras["temperature"] is None
     off = C.load(_write(tmp_path, RAS_T + '[hecras.temperature]\nmet = {M = "forcing:tifton"}\nbudget = false\n'))
     assert off.hecras["temperature"]["budget"] is False
+    # the engine's cell length: HEC-RAS's own by default (byte-matched), the channel's opt in (hecras-bmi 0.7)
+    assert t["cell_length"] == "engine"
+    ch = C.load(_write(tmp_path, RAS_T + '[hecras.temperature]\nmet = {M = "forcing:tifton"}\ncell_length = "channel"\n'))
+    assert ch.hecras["temperature"]["cell_length"] == "channel"
 
 
 def test_ras_limits_config(tmp_path):
@@ -763,7 +768,8 @@ def test_saline_reproduces_the_unbroken_run(saline):
     run.mkdir(exist_ok=True)
     toml.write_text(f'plan = "{SALINE / "Saline.p01.tmp.hdf"}"\nengine = "{RAS_ENGINE}"\nrunner = "auto"\n'
                     f'run_dir = "{run / "run"}"\ntime_step = {b.days * 86400}\nthreads = 1\n\n[water_quality]\n'
-                    f'bc = "{b.ras.bc_path}"\nstep = 60\nrunner = "parallels"\nvm = "Windows 11"\n')
+                    f'bc = "{b.ras.bc_path}"\nstep = 60\nrunner = "parallels"\nvm = "Windows 11"\n'
+                    f'cell_length = "{b.cfg.hecras["temperature"]["cell_length"]}"\n')
     m = HecRasBmi()
     m.initialize(str(toml))
     try:
