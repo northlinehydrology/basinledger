@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.41.0 (2026-12-12)
 
 - **RAS's heat split** (`[hecras.temperature] budget = true`, the default; docs/design/hec-slots.md, "RAS's heat
   split"; Andrew's decisions 5.1 to 5.3, Dec 12, 2026). On hecras-bmi 0.6.0 the water quality engine writes its
