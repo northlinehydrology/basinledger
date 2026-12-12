@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `uv.lock` has hechms-bmi 0.2.3 (was 0.2.0) and hecras-bmi 0.4.0 (was 0.1.1). hechms-bmi 0.2.1 moves long series
+  through a binary file (no stalled writes, no JVM out of memory on long reads), 0.2.2 adds `Engine.read(arrays=True)`
+  and 0.2.3 accepts a state set back to its NaN before the first update; hecras-bmi 0.2.0 to 0.4.0 add 1D water
+  temperature, each window's sub-daily series (`wq_series`, `keep_wq`) and `hecras-bmi-stage`. The `hechms` and
+  `hecras` extras' minimums stay 0.2 and 0.1.1: the slots use nothing new yet. The HEC examples and tests run
+  unchanged on the new versions.
+
 ## 0.39.0 (2026-12-11)
 
 - **Intakes at low flow** (docs/design/flow-by-and-storage.md; for the Rappahannock study's Motts Run intake): a
