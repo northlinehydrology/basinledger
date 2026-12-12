@@ -14,6 +14,7 @@ characters' rounding, within its bound; HEC-RAS's outflow reaches its route.
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import os
 import shutil
 import warnings
@@ -514,6 +515,22 @@ def test_subdaily_series_and_shape():
     assert x["shape"] == pytest.approx(0.25, abs=1e-9)
     with pytest.raises(AssertionError, match="same points"):
         slot._series_day(rt, 0, {"S1": (t, q1, v1), "S2": (t + 1, q2, v2)})
+
+
+def test_met_covers_the_plan(tmp_path):
+    """The .bc##'s weather covers the plan's whole simulation where the forcing does, whatever the run's length, and
+    at least the run's days."""
+    import h5py
+    from basinledger.coupling.hecras import met_days
+    plan = tmp_path / "p.tmp.hdf"
+    with h5py.File(plan, "w") as h:
+        h.create_group("Plan Data/Plan Information").attrs["Simulation End Time"] = np.bytes_(b"01Oct2025 00:00:00")
+    start = dt.date(2025, 6, 24)
+    table = type("T", (), {"times": [dt.datetime(2025, 6, 1) + dt.timedelta(hours=h) for h in range(24 * 130)]})()
+    assert met_days(plan, start, 4, [table]) == 99 and met_days(plan, start, 99, [table]) == 99
+    short = type("T", (), {"times": [dt.datetime(2025, 6, 24) + dt.timedelta(hours=h) for h in range(24 * 10 + 1)]})()
+    assert met_days(plan, start, 4, [table, short]) == 10
+    assert met_days(plan, start, 12, [short]) == 12   # the forcing's own check refuses it later
 
 
 def test_hms_points_are_the_days():

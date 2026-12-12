@@ -46,7 +46,8 @@ through hecras-bmi (``ras:reaches:remainder``, not checked; docs/requests.md).
 through HEC-RAS 1D"). Each day HEC-RAS's water quality engine runs on the day's hydraulics from the last midnight's
 state. Its weather is the run's one forcing: each met dataset of the plan's ``.bc##`` gets a ``[forcing]`` place's
 hourly temperature, humidity (as vapour pressure), shortwave (less ``shade``, the share trees block [A]), cloud, wind
-and pressure, written into the run's copy of the ``.bc##`` before the run starts and read back to check. A route's
+and pressure, written into the run's copy of the ``.bc##`` before the run starts, over the plan's whole simulation as
+far as the forcing covers it (so the ``.bc##`` is the same whatever the run's length), and read back to check. A route's
 water carries its heat: what users, sites and plants state (``route:<route>:heat_m3C``), and water with none at the
 boundary's own temperature in the ``.bc##``, its mean over the day [A]; the boundary takes the day's mix, constant over the
 day, or keeps its own series where none of its water has a stated temperature. Heat at the door is paired
@@ -222,6 +223,23 @@ def met_values(table, start: dt.date, days: int, shade: float) -> dict[str, np.n
     return col
 
 
+def met_days(plan: Path, start: dt.date, days: int, tables) -> int:
+    """The days of weather written into the .bc##: the plan's whole simulation as far as every met place's forcing
+    covers it (held from its last hour past that), and at least the run's days. So the .bc## is the same for every
+    run of the plan on the same forcing, whatever its length: a run saved after some days and restarted reads the
+    weather the unbroken run read (hecras-bmi's ``load_state`` checks it), and a run's last window reads the
+    weather after its end that the engine reaches into, not a value held."""
+    import h5py
+
+    with h5py.File(plan, "r") as h:
+        v = h["Plan Data/Plan Information"].attrs["Simulation End Time"]
+    end = dt.datetime.strptime((v.decode() if isinstance(v, bytes) else v).strip(), "%d%b%Y %H:%M:%S")
+    first = dt.datetime.combine(start, dt.time())
+    plan_days = math.ceil((end - first) / dt.timedelta(days=1) - 1e-9)
+    covered = min(((tb.times[-1] - first) // dt.timedelta(hours=1)) // 24 for tb in tables)   # whole days, + 1 hour
+    return max(days, min(plan_days, covered))
+
+
 def write_met(bc, values: dict[str, dict[str, np.ndarray]]) -> None:
     """Each met dataset's six series in ``bc`` (hecras_bmi.wq.Bc) from ``values[dataset][series]``, hourly from day 0;
     then read back and compared, value by value, with what was meant, to the .bc's seven digits."""
@@ -386,8 +404,9 @@ class RasSlot:
                              f"({names})")
         if hourly is None:
             raise ValueError("[hecras.temperature] needs the run's [forcing]")
-        write_met(bc, {n: met_values(hourly(t["met"][n][len("forcing:"):]), start, days, t.get("shade", {}).get(n, 0.0))
-                       for n in names})
+        tables = {n: hourly(t["met"][n][len("forcing:"):]) for n in names}
+        span = met_days(plan, start, days, tables.values())
+        write_met(bc, {n: met_values(tables[n], start, span, t.get("shade", {}).get(n, 0.0)) for n in names})
         self.bc_path = root / src.name
         bc.write(self.bc_path)
         out = (f'\n[water_quality]\nbc = "{self.bc_path}"\nrunner = "{t.get("runner", "auto")}"\n'
