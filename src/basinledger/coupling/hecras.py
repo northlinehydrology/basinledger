@@ -36,13 +36,29 @@ state. Its weather is the run's one forcing: each met dataset of the plan's ``.b
 hourly temperature, humidity (as vapour pressure), shortwave (less ``shade``, the share trees block [A]), cloud, wind
 and pressure, written into the run's copy of the ``.bc##`` before the run starts and read back to check. A route's
 water carries its heat: what users, sites and plants state (``route:<route>:heat_m3C``), and water with none at the
-boundary's own temperature in the ``.bc##``, its mean over the day [A]; the boundary takes the day's mix, constant over
-the day, or keeps its own series where none of its water has a stated temperature. Heat at the door is paired
-(``route:ras:<name>:heat_sent`` = ``:heat_taken`` + ``:heat_rounding``, the rounding bounded); each outlet's water
-leaves with the day's mean temperature in the cell above it [A]; RAS's own heat is booked as in, out and the
-remainder (its change in stored heat and its exchange with the air and bed, not checked). Heat is in m3 C, as routes
-carry it. Outputs: each cell's temperature at each day's end (``hecras_temperature.csv``), the engine's sub-daily
-output (``hecras_temperature_subdaily.csv``) and each outlet's daily mean (``temperature:ras:<outlet>``).
+boundary's own temperature in the ``.bc##``, its mean over the day [A]; the boundary takes the day's mix, constant over the
+day, or keeps its own series where none of its water has a stated temperature. Heat at the door is paired
+(``route:ras:<name>:heat_sent`` = ``:heat_taken`` + ``:heat_rounding``, the rounding bounded). Heat is in m3 C, as
+routes carry it. Outputs: each cell's temperature at each day's end (``hecras_temperature.csv``), the engine's
+sub-daily output at the ``.bc##``'s output interval (``hecras_temperature_subdaily.csv``) and each outlet's daily mean
+(``temperature:ras:<outlet>``).
+
+**RAS's heat budget** (``budget = true``, the default with temperature; hecras-bmi 0.6; docs/design/hec-slots.md,
+"RAS's heat split"). The engine writes its output at every step, its heat terms (``q_net`` and its five parts, W m-2)
+and its water continuity summary; nothing it computes changes. Each day, from the engine's own numbers on its own
+steps: heat in at the upstream end (the summary's inflow times the upstream boundary's temperature, each step) and at
+each lateral (its ``.bc##`` flow times its temperature, each step), heat out at each outlet (the cell above it, its
+flow times its temperature, each step; onto the outlet's route), the change in stored heat (each cell's volume times
+its temperature at the day's ends), the exchange with the air (``q_net`` times each cell's surface area, each step,
+over rho c = 4.186e6 J m-3 K-1), the bed (zero: the plan's sediment temperature is off; on is refused, not read yet),
+and the heat the engine's water continuity error carries (its error each step at the reach's volume-weighted
+temperature [A]). The residual is what is left, held to a bound set from the Saline-Raisin study's 99 days. The
+engine's water is booked too: its cells' volume change against its own inflows, outflows and continuity error. Its
+volumes and surface areas are the engine's as hecras-bmi reports them: HEC-RAS 7.0.1's engine takes a cell's length
+from its cross section's ``ZSTRT``, not the reach length (hecras-bmi's docs), and the books take what the engine
+computed with; a corrected length in hecras-bmi would flow through unchanged here. ``budget = false`` keeps 0.40's
+books: boundaries' own heat as the day's water at the series' daily mean, and each outlet's water at the day's mean
+temperature in the cell above it [A], with in - out as the remainder.
 """
 
 from __future__ import annotations
@@ -83,10 +99,22 @@ def rounding_bound(q: float) -> float:
 
 WQ_TEMP = "channel_water__temperature"                       # deg C per water quality cell, the state at the day's end
 WQ_BND_TEMP = "boundary_water__temperature"                  # deg C per temperature boundary (input)
+WQ_VOL = "channel_water__volume"                             # m3 per water quality cell, the engine's, at the day's end
 HEAT_ROUNDING = 1e-6  # the temperature's seven digits in the .bc## (5e-8 relative), with room, beside the water's
 # each met series of the .bc## from the [forcing] place's column (the .bc holds deg C, mb, W m-2, a fraction, m s-1)
 MET_COLUMNS = {"Air Temperature": "temperature", "Humidity": "humidity", "Short Wave": "shortwave",
                "Cloudiness": "cloud", "Wind Speed": "wind", "Barometric Pressure": "pressure"}
+# RAS's heat budget (budget = true): the energy budget's heat terms the engine writes, W m-2, positive into the water;
+# q_net is the sum of the other five (hecras-bmi 0.6, docs/water-quality.md)
+SURFACE = ("q_net", "q_solar0", "q_longwave_down", "q_longwave_up", "q_latent", "q_sensible")
+RHO_C = 4.186e6   # J m-3 K-1, water (docs/design/hec-slots.md: heat in m3 C times rho c is joules)
+# the residual of RAS's heat budget, at most this share of the day's heat in: twice the largest day's on the
+# Saline-Raisin study's 99-day baseline (decision 5.1; docs/design/hec-slots.md, "RAS's heat split")
+HEAT_RESIDUAL = 1e-2
+# the engine's water books: its summary prints each step's volumes to four significant digits at least, and its cells'
+# volumes are its binary output's (within 6.6e-5 of the summary's own: hecras-bmi's docs); what that can leave over a
+# day, as a share of the water through the reach
+WATER_PRINT = 5e-4
 
 
 def forcing_hours(table, column: str, start: dt.date, n: int) -> np.ndarray:
@@ -153,6 +181,39 @@ def daily_means(pairs: list[tuple[float, float]], days: int) -> np.ndarray:
     return out
 
 
+def series_at(pairs: list[tuple[float, float]], days: np.ndarray) -> np.ndarray:
+    """A .bc## series' (day, value) points at ``days``: linear between them and held beyond, as the engine reads it."""
+    d = np.array([p[0] for p in pairs], float)
+    v = np.array([p[1] for p in pairs], float)
+    return np.interp(days, d, v)
+
+
+def lateral_heat(flow: list[tuple[float, float]], temperature: list[tuple[float, float]], day: int,
+                 steps: int) -> tuple[float, float]:
+    """A lateral's water (m3) and heat (m3 C) over the run's day ``day`` on the engine's ``steps`` steps: its .bc##
+    flow times its .bc## temperature at each step's middle, times the step. The flow series is linear between its
+    points, so its water is exact; the heat is the midpoint rule on the steps (to the step squared)."""
+    dt = DAY / steps
+    mid = day + (np.arange(steps) + 0.5) * dt / DAY
+    q = series_at(flow, mid)
+    return float(q.sum() * dt), float((q * series_at(temperature, mid)).sum() * dt)
+
+
+def surface_heat(flux: np.ndarray, area: np.ndarray, dt: float) -> float:
+    """Heat through the water's surface, m3 C: a flux (W m-2 at each step and cell, positive into the water) times
+    each cell's surface area (m2) at that step, times the step (s), over rho c."""
+    return float(np.sum(np.asarray(flux, float) * np.asarray(area, float)) * dt / RHO_C)
+
+
+def water_error_heat(error: np.ndarray, volume: np.ndarray, temperature: np.ndarray) -> float:
+    """The heat the engine's water continuity error carries, m3 C: each step's error (m3; the engine's cells gained
+    that much more water than its flows brought) at the reach's volume-weighted temperature that step [A]: the
+    engine reports the error for the reach, not by cell."""
+    v = np.asarray(volume, float)
+    t = (v * np.asarray(temperature, float)).sum(axis=1) / v.sum(axis=1)
+    return float(np.sum(np.asarray(error, float) * t))
+
+
 def _temperature_id(flow_id: str) -> str:
     """A flow boundary's name as hecras-bmi gives it (``River: A  Reach: B  RS: 18697 to 18397``) as its temperature
     boundary's (``A/B/18697 - 18397``)."""
@@ -205,6 +266,7 @@ class RasSlot:
         self._sa: float | None = None   # the storage areas' volume at the last midnight (NaN before the first day)
         self.routes: set[str] = set()
         self.temperature = tcfg is not None
+        self.budget = False
         if self.temperature:
             self._start_temperature(folder)
 
@@ -248,6 +310,9 @@ class RasSlot:
         for k in ("exe", "kinetics"):
             if t.get(k):
                 out += f'{k} = "{t[k]}"\n'
+        if t.get("budget", True):   # RAS's heat budget: output only, the state unchanged (hecras-bmi 0.6)
+            out += ("pathways = [" + ", ".join(f'"{p}"' for p in SURFACE) + "]\nsummary = true\n"
+                    "output_every_step = true\n")
         return out
 
     def _start_temperature(self, folder: Path):
@@ -306,6 +371,60 @@ class RasSlot:
         csv.writer(self._daily).writerow(["date", *self.cells])
         # each sub-daily row is the engine's average over the output interval ending at its time
         csv.writer(self._sub).writerow(["time_end", *self.cells])
+        # the .bc##'s output interval, s: the sub-daily rows, also when the engine writes every step for the budget
+        self.out_every = round(float(bc.get("Output Interval")) * DAY, 3)
+        self.budget = bool(self.cfg["temperature"].get("budget", True))
+        if self.budget:
+            self._start_budget(folder, bc)
+
+    def _start_budget(self, folder: Path, bc):
+        """RAS's heat budget (docs/design/hec-slots.md, "RAS's heat split"): one reach with one upstream end (the
+        engine's summary gives the reaches' inflow, not each end's), the bed off, each lateral's own series, the
+        state the first day starts from, and the output files."""
+        import h5py
+        from hecras_bmi.wq import layout
+
+        lay = layout(bc)
+        reaches = sorted({(r, rc) for r, rc, _ in lay.face_loc})
+        ends = [i for i in range(len(self.flow_names)) if self.lateral[i] is None]
+        if len(reaches) != 1 or len(ends) != 1:
+            raise ValueError(f"[hecras.temperature] budget: the plan has {len(reaches)} reaches and {len(ends)} flow "
+                             "boundaries that aren't lateral inflows; RAS's heat budget is built for one reach with "
+                             "one upstream end (the engine's summary gives the reaches' inflow together, not each "
+                             "end's). Set budget = false for 0.40's books (docs/design/hec-slots.md)")
+        self.upstream = ends[0]
+        self.layout = lay
+        kinetics = self.cfg["temperature"].get("kinetics")
+        src = Path(self.cfg["plan"])
+        with h5py.File(src, "r") as h:
+            if "Event Conditions/Water Quality" not in h and kinetics:
+                src = Path(kinetics)
+        with h5py.File(src, "r") as h:
+            libs = h.get("Event Conditions/Water Quality/Kinetics Libraries")
+            on = []
+            for g in (libs.values() if libs is not None else []):
+                if "Constituent Questions" in g:
+                    for name, value in g["Constituent Questions"][()]:
+                        if name.decode().strip() == "Sediment Temperature" and value.decode().strip().lower() == "true":
+                            on.append(g.name)
+        if on:
+            raise NotImplementedError(f"[hecras.temperature] budget: the plan's kinetics have sediment temperature on "
+                                      f"({on}); the engine's bed exchange isn't read yet, so it would sit unbooked in "
+                                      "the residual. Set budget = false, or see docs/requests.md (hecras-bmi 8)")
+        series = {s.label: s for s in bc.series()}
+        pairs = (lambda lab: [(d, float(v)) for d, v in series[lab].pairs(bc.lines)])
+        self.own_lateral = {i: (pairs(self.lateral[i]), pairs(self.labels[self.tb_of[i]]))
+                            for i in range(len(self.flow_names)) if self.lateral[i] is not None}
+        b = self.bmi
+        self._t0 = np.asarray(b.get_value_ptr(WQ_TEMP), float).copy()   # the .bc##'s initial conditions
+        self._v0: np.ndarray | None = None   # the engine writes no volume at its first window's start
+        self._budget = open(folder / "hecras_heat_budget.csv", "w", newline="")
+        self._flux = open(folder / "hecras_heat_flux.csv", "w", newline="")
+        self.budget_cols = ["in", "out", "stored_change", "surface", "bed", "water_error", "residual",
+                            *(f"surface:{p}" for p in SURFACE[1:]), "water_in", "water_out", "water_error_m3",
+                            "water_stored_change", "water_residual"]
+        csv.writer(self._budget).writerow(["date", *self.budget_cols])
+        csv.writer(self._flux).writerow(["date", *self.cells])   # each cell's q_net, the day's mean, W m-2
 
     def _set_temperatures(self, L, rt, d: int) -> dict[str, tuple]:
         """Each routed boundary's day: its water's stated heat and the rest at the boundary's own daily mean; the mix
@@ -336,8 +455,8 @@ class RasSlot:
 
     def _book_heat(self, L, rt, d: int, took: np.ndarray, out: dict[str, float], mixes: dict[str, tuple]):
         """The day's heat: each routed boundary's pair, every boundary's heat in, each outlet's heat onto its route,
-        RAS's in, out and remainder; the day's temperatures to the outputs."""
-        from hecras_bmi.wq import Bc
+        RAS's in, out and remainder, and with the budget its split; the day's temperatures to the outputs."""
+        from hecras_bmi.wq import Bc, value12
 
         b = self.bmi
         held = np.asarray(b.get_value_ptr(WQ_BND_TEMP), float)
@@ -347,7 +466,6 @@ class RasSlot:
         lat = {s.label: s for s in window.series() if s.label.startswith("Lateral ")}
         flow = np.asarray(b.get_value_ptr(FLOW), float)
         for route in sorted(self.routes):   # the engine read the day's flow the hydraulics took (hecras-bmi 0.5)
-            from hecras_bmi.wq import value12
             i = self.boundary[route]
             lab = self.lateral[i]
             if lab is None:
@@ -356,6 +474,8 @@ class RasSlot:
             if pts != {value12(float(flow[i])).strip()}:
                 raise AssertionError(f"day {d}: route {route}: the engine's .bc## lateral {lab!r} holds {sorted(pts)}, "
                                      f"not today's {float(flow[i])!r} m3 s-1")
+        times, values = b.wq_series()
+        eng = self._engine_day(d, times, values) if self.budget else None
         heat_in = 0.0
         for route, (sent, j, mix, own) in sorted(mixes.items()):
             got = float(took[self.boundary[route]])
@@ -364,7 +484,7 @@ class RasSlot:
                 pts = {v for _, v in series[labels[j]].pairs(window.lines)}
                 if len(pts) != 1 or abs(float(pts.pop()) - t) > 1e-9:
                     raise AssertionError(f"day {d}: route {route}: the engine's .bc## doesn't hold today's mix {t!r} C")
-            taken = got * t
+            taken = got * t   # the flow constant over the day: exact, with the mix or the own series' daily mean
             r = f"route:{route}:"
             L.enter(r + "heat_sent", sent)
             L.enter(r + "heat_taken", taken)
@@ -375,23 +495,35 @@ class RasSlot:
             heat_in += taken
         routed = {self.boundary[r] for r in self.routes}
         for i, n in enumerate(self.flow_names):
-            if i not in routed:   # the plan's own water at its own temperature, from outside the run [A]
+            if i in routed:
+                continue
+            if eng is None:   # the plan's own water at its own temperature, from outside the run: day mean [A]
                 h = float(took[i]) * float(self.own_mean[self.tb_of[i], d])
-                L.enter(f"ras:boundary:{n}:own_heat", h)
-                heat_in += h
-        times, values = b.wq_series()
+            elif i == self.upstream:   # each step, the engine's inflow at its upstream boundary's temperature
+                h = float(np.sum(eng["summary"]["reach_in"] * eng["upstream"]))
+            else:                      # each step, the lateral's .bc## flow at its .bc## temperature
+                h = lateral_heat(*self.own_lateral[i], d, eng["steps"])[1]
+            L.enter(f"ras:boundary:{n}:own_heat", h)
+            heat_in += h
+        # the sub-daily rows at the .bc##'s output interval (the engine's every step with the budget: the same values
+        # at those times, hecras-bmi's docs)
+        at = np.abs(times / self.out_every - np.round(times / self.out_every)) < 1e-6
         day0 = dt.datetime.combine(self.start, dt.time())
         w = csv.writer(self._sub)
-        for t, row in zip(times, values):
+        for t, row in zip(times[at], values[at]):
             when = (day0 + dt.timedelta(seconds=float(t))).isoformat(timespec="minutes")
             w.writerow([when, *map(repr, row.tolist())])
         state = np.asarray(b.get_value_ptr(WQ_TEMP), float)
         csv.writer(self._daily).writerow([str(self.start + dt.timedelta(days=d)), *map(repr, state.tolist())])
         heat_out = 0.0
         for x, (_, route) in self.outlets.items():
-            tc = float(np.mean(values[:, self.outlet_cell[x]]))   # the day's mean in the cell above it [A]
+            c = self.outlet_cell[x]
+            tc = float(np.mean(values[at, c]))   # the day's mean in the cell above it, at the output interval
             self.day_out[x] = tc
-            h = out[x] * tc
+            if eng is None:
+                h = out[x] * tc   # [A]
+            else:   # each step, the engine's flow out of the cell above it at the cell's temperature
+                h = float(np.sum(eng["flow"][:, c] * values[:, c]) * eng["dt"])
             L.enter(f"ras:outlet:{x}:heat", h)
             L.enter(f"route:{route}:heat_m3C", h)
             L.enter(f"route:{route}:heat_m3", out[x])
@@ -399,6 +531,81 @@ class RasSlot:
         L.enter("ras:heat:in", heat_in)
         L.enter("ras:heat:out", heat_out)
         L.enter("ras:heat:remainder", heat_in - heat_out)
+        if eng is not None:
+            self._book_budget(L, d, eng, values, state, heat_in, heat_out)
+
+    def _engine_day(self, d: int, times: np.ndarray, values: np.ndarray) -> dict:
+        """The engine's day at every step: its cells' hydraulics and heat terms, its water summary and its upstream
+        boundary's temperature, checked to be on the same steps as the temperatures."""
+        from hecras_bmi.wq import read_output
+
+        b = self.bmi
+        th, hyd = b.wq_hydraulics()
+        tp, path = b.wq_pathways()
+        ts, summ = b.wq_summary()
+        n = len(times)
+        if n == 0 or not (np.array_equal(th, times) and np.array_equal(tp, times) and np.array_equal(ts, times)):
+            raise AssertionError(f"day {d}: the engine's hydraulics, heat terms and summary aren't on the steps of its "
+                                 "temperatures (hecras-bmi output_every_step)")
+        steps = np.diff(np.concatenate(([d * DAY], times)))
+        if abs(times[-1] - (d + 1) * DAY) > 1e-3 or np.max(np.abs(steps - DAY / n)) > 1e-3:
+            raise AssertionError(f"day {d}: the engine's {n} steps don't divide the day evenly")
+        # the upstream boundary's temperature as the engine took it, each step: its record in the binary output (the
+        # BMI reports the cells')
+        day0 = dt.datetime.combine(self.start, dt.time())
+        o = read_output(Path(b.run_dir) / "wq" / f"{b.project}.wq{b.plan}", self.layout).cut(
+            day0 + dt.timedelta(days=d), day0 + dt.timedelta(days=d + 1))
+        us = [k for k in o.boundaries if k.endswith("US Boundary")]
+        if len(us) != 1 or not np.array_equal(np.round(o.days * DAY, 3) + (o.start - day0).total_seconds(), times):
+            raise AssertionError(f"day {d}: the engine's output has upstream boundaries {us}, or other steps")
+        return {"steps": n, "dt": DAY / n, "volume": hyd["volume"], "area": hyd["surface_area"], "flow": hyd["flow"],
+                "path": path, "summary": summ,
+                "upstream": o.boundaries[us[0]][:, o.names.index("Water Temperature")].astype(float)}
+
+    def _book_budget(self, L, d: int, eng: dict, values: np.ndarray, state: np.ndarray, heat_in: float,
+                     heat_out: float):
+        """RAS's heat split and the engine's water, each day (docs/design/hec-slots.md, "RAS's heat split")."""
+        b = self.bmi
+        v1 = np.asarray(b.get_value_ptr(WQ_VOL), float).copy()
+        v0, t0 = self._v0, self._t0
+        stored = float(np.sum(v1 * state) - np.sum(v0 * t0)) if v0 is not None else math.nan
+        surface = {p: surface_heat(eng["path"][p], eng["area"], eng["dt"]) for p in SURFACE}
+        bed = 0.0   # sediment temperature off (refused on at start)
+        s = eng["summary"]
+        werr = water_error_heat(s["error"], eng["volume"], values)
+        residual = heat_in - heat_out + surface["q_net"] + bed + werr - stored
+        L.enter("ras:heat:stored_change", stored)
+        L.enter("ras:heat:surface", surface["q_net"])
+        for p in SURFACE[1:]:
+            L.enter(f"ras:heat:surface:{p}", surface[p])
+        # q_net is the sum of its parts to the engine's single precision: 2e-4 W m-2 at every step and cell
+        L.enter("ras:heat:surface:rounding_bound", 2e-4 * float(np.sum(eng["area"])) * eng["dt"] / RHO_C)
+        L.enter("ras:heat:bed", bed)
+        L.enter("ras:heat:water_error", werr)
+        L.enter("ras:heat:residual", residual)
+        bound = HEAT_RESIDUAL * abs(heat_in)
+        L.enter("ras:heat:residual_bound", bound)
+        L.enter("ras:heat:residual_excess", max(abs(residual) - bound, 0.0) if math.isfinite(residual) else math.nan)
+        w_in = float(np.sum(s["reach_in"]) + np.sum(s["lateral_in"]))
+        w_out = float(np.sum(s["reach_out"]) + np.sum(s["lateral_out"]))
+        w_err = float(np.sum(s["error"]))
+        w_stored = float(v1.sum() - v0.sum()) if v0 is not None else math.nan
+        w_res = w_in - w_out + w_err - w_stored
+        w_bound = WATER_PRINT * (w_in + w_out + float(np.sum(np.abs(s["error"])))) + 1e-4 * float(
+            v1.sum() + (v0.sum() if v0 is not None else 0.0))
+        L.enter("ras:wq:water:in", w_in)
+        L.enter("ras:wq:water:out", w_out)
+        L.enter("ras:wq:water_error", w_err)
+        L.enter("ras:wq:water:stored_change", w_stored)
+        L.enter("ras:wq:water:residual", w_res)
+        L.enter("ras:wq:water:residual_bound", w_bound)
+        L.enter("ras:wq:water:residual_excess", max(abs(w_res) - w_bound, 0.0) if math.isfinite(w_res) else math.nan)
+        row = [heat_in, heat_out, stored, surface["q_net"], bed, werr, residual, *(surface[p] for p in SURFACE[1:]),
+               w_in, w_out, w_err, w_stored, w_res]
+        csv.writer(self._budget).writerow([str(self.start + dt.timedelta(days=d)), *map(repr, row)])
+        csv.writer(self._flux).writerow([str(self.start + dt.timedelta(days=d)),
+                                         *map(repr, np.mean(eng["path"]["q_net"], axis=0).tolist())])
+        self._v0, self._t0 = v1, state.copy()
 
     def outlet_temperature(self, section: str) -> float:
         """The day's mean water temperature in the cell above an outlet section, deg C (NaN without temperature)."""
@@ -472,9 +679,14 @@ class RasSlot:
                 L.zero(f"route:{route}:heat_rounding_excess", atol=0.0)
         if self.temperature:
             L.pair("ras:heat:in", ["ras:heat:out", "ras:heat:remainder"])
+            if self.budget:
+                L.pair("ras:heat:surface", [f"ras:heat:surface:{p}" for p in SURFACE[1:]], rtol=0.0,
+                       bound="ras:heat:surface:rounding_bound")
+                L.zero("ras:heat:residual_excess", atol=0.0)
+                L.zero("ras:wq:water:residual_excess", atol=0.0)
 
     def finalize(self):
-        for f in (getattr(self, "_daily", None), getattr(self, "_sub", None)):
+        for f in (getattr(self, k, None) for k in ("_daily", "_sub", "_budget", "_flux")):
             if f is not None and not f.closed:
                 f.close()
         if getattr(self, "bmi", None) is not None:

@@ -344,7 +344,7 @@ study's scenario (c), its own plan with the flow written in.
   over the run is 0.0740 m3 in both.
 - **Heat.** RAS's heat in = out + remainder every day (paired). Over the baseline, 1.76e8 m3 C in and 1.94e8 out:
   the reach gains 10% over what comes in, from the sun and air, in the remainder. The outlet at Maple Rd runs 15.1 to
-  27.2 C (mean 22.7) as daily means.
+  27.2 C (mean 22.7) as daily means. (0.40's books; since 0.41.0 the remainder is split: below, "RAS's heat split".)
 - The tests (`tests/test_hec.py`): the refusals, the forcing's units, the met conversion, exact daily means, the
   boundary names and the rounding bound (against hecras-bmi's own eight-character field over flows of either sign),
   everywhere; with the engine and the VM (slow), the
@@ -355,11 +355,95 @@ study's scenario (c), its own plan with the flow written in.
 ### Not in this round
 
 - Water temperature with HEC-HMS's hourly hydrograph (decision 3 holds for heat as for water), withdrawals from RAS
-  (an intake's water would leave at the cell's temperature), restarts (the water quality restart is a file a save
+  (an intake's water would leave at the cell's temperature; built in 0.42.0), restarts (the water quality restart is a file a save
   can copy, once RAS's restarts are built), other constituents (nutrients, dissolved oxygen: the engine runs them,
   the slot doesn't book them), 2D (HEC-RAS 7.0.1's water quality is 1D), rules reading RAS's temperatures (a
   curtailment on river temperature, as `temperature_curtailment` reads SWAT+'s), and a temperature boundary at
   a downstream end (inflow only).
+
+## RAS's heat split (item 5 of the Dec 12 design; built Dec 12, 2026, 0.41.0)
+
+Status: built. Andrew approved the design's recommended answers on Dec 12, 2026 ("Build with recommendations"):
+5.1, report the residual first, then hold it to a bound set from the Saline-Raisin baseline's 99 days; 5.2, keep the
+study's `Non Conservative` transport and run Saline once with `Conservative` to compare; 5.3, book the bed's exchange
+whenever the plan has it on.
+
+hecras-bmi 0.6.0 gives what the split needs, all of it output only (the engine's state bit-identical with it on or
+off): `output_every_step` (the engine's binary output at every computation step), `pathways` (the energy budget's
+heat terms: `q_net` and its five parts, W m-2, positive into the water), `summary` (the engine's water continuity
+table, a row per step), and `wq_hydraulics` / `channel_water__volume` (each cell's volume, surface area, flow and
+depth as the engine took them). `[hecras.temperature] budget = true`, the default with temperature, turns the three
+on.
+
+### The books, each day
+
+Heat in m3 C (times rho c = 4.186e6 J m-3 K-1 for joules), from the engine's own numbers on its own steps (60 s on
+Saline, 1,440 a day):
+
+- **In.** A routed boundary: what it took, as at RAS's door (its flow is constant over the day, so the day's water
+  times the mix, or its own series' daily mean, is exact). An unrouted upstream end: each step, the summary's inflow
+  (m3 over the step) times the upstream boundary's temperature as the engine took it (its `US Boundary` record in
+  the binary output). An unrouted lateral: each step, its `.bc##` flow times its `.bc##` temperature at the step's
+  middle, times the step (the flow series is linear between its points, so its water is exact; the heat is the
+  midpoint rule). 0.40's day volume times the daily mean [A] is gone.
+- **Out.** Each outlet: each step, the flow out of the cell above it times that cell's temperature, times the step;
+  onto the outlet's route with the outlet's water. Its daily mean temperature (`temperature:ras:<outlet>`) stays the
+  time mean at the `.bc##`'s output interval.
+- **Stored** (`ras:heat:stored_change`): the sum over cells of volume times temperature at the day's end, less the
+  same at its start. The volume is the engine's (`channel_water__volume`), the temperature its state (the restart).
+  The engine writes no volume at its first window's start, so the first day's change, and its residual, are NaN:
+  reported, not checked.
+- **Surface** (`ras:heat:surface`): each step and cell, `q_net` times the cell's surface area times the step, over
+  rho c, positive into the water. Its five parts (`ras:heat:surface:q_solar0`, `:q_longwave_down`, `:q_longwave_up`,
+  `:q_latent`, `:q_sensible`) are booked the same way, and their sum is paired with it within the engine's single
+  precision (2e-4 W m-2 at every step and cell).
+- **Bed** (`ras:heat:bed`): zero, stated: Saline's kinetics have `Sediment Temperature` off, and with it off the
+  energy budget's terms are all atmospheric. A plan with it on is refused with the budget: which pathway the engine
+  writes for the bed hasn't been read (docs/requests.md, hecras-bmi 8). `budget = false` runs it with 0.40's books.
+- **The engine's water error** (`ras:heat:water_error`): each step, the engine's continuity error (m3; its cells
+  gained that much more water than its flows brought) times the reach's volume-weighted temperature that step [A].
+  Found building this (below): the engine's transport is non-conservative, so its cells' heat changes by the error
+  at their own temperatures. The engine reports the error for the reach, not by cell, hence the reach's mean.
+- **Residual** (`ras:heat:residual`) = in - out + surface + bed + water error - stored. Held to a bound: at most
+  `HEAT_RESIDUAL` of the day's heat in (`ras:heat:residual_bound`; `ras:heat:residual_excess` stays zero).
+
+The engine's water, the same way (docs/requests.md, hecras-bmi 1): `ras:wq:water:in` (the summary's reach and lateral
+inflows), `:out` (its reach and lateral outflows), `ras:wq:water_error` (its continuity error), `:stored_change`
+(its cells' volume at the day's ends) and `:residual` = in - out + error - stored, held to what the summary's
+printing can leave (`WATER_PRINT`: 5e-4 of the water through and of the error, the summary's four significant
+digits, and 1e-4 of the cells' volume, its rows against the binary output's).
+
+Outputs: `hecras_heat_budget.csv` (a row a day: the terms above and the engine's water), `hecras_heat_flux.csv`
+(each cell's `q_net`, the day's mean, W m-2). `hecras_temperature_subdaily.csv` keeps the `.bc##`'s output interval:
+the engine's rows at every step are its hourly rows at those times, value for value.
+
+Limits: one reach with one upstream end (the summary gives the reaches' inflow together; others are refused with
+the budget, docs/requests.md hecras-bmi 10); the bed not read; the first day's storage unknown.
+
+### Found building it
+
+- **The design's sign for the surface term was wrong.** It wrote residual = in - out - stored - surface - bed, with
+  `q_net` positive into the water. Surface heat is a gain: residual = in - out + surface + bed - stored.
+- **What the residual was, before the water error was booked: the engine's own water continuity error, carried at
+  the cells' temperatures.** On Saline's first days the remainder after storage and surface was 6.5% of the day's
+  heat in. With every lateral's flow set to zero through the BMI (three days, scratch runs), each cell's volume change
+  less its flows matched the summary's continuity error (2,142 m3 against 2,140 on day 2), and the reach's residual
+  was minus the sum of each cell's error times its temperature, to 1% (-56,430 m3 C against 55,550). The
+  non-conservative transport carries a cell's heat as V dT/dt from the flows, and its volume changes by its flows plus
+  the error, so its stored heat changes by the error at its temperature too. The error is large on Saline (up to 7%
+  of the water through on a day) because of the cell length below: the engine's volumes are `ZSTRT` over the reach
+  length times the hydraulics', and change by that much more than the flows bring.
+- **The engine's cell length is its cross section's `ZSTRT`, not the reach length** (HEC-RAS 7.0.1's engine;
+  found by hecras-bmi 0.6.0, docs/requests.md hecras-bmi 11). Its volumes and surface areas, and so its stored heat
+  and surface exchange, are scaled by that ratio (1.39 to 4.40 on Saline). Open, Andrew's call; nothing works around
+  it. The books take the engine's numbers as hecras-bmi reports them, which is what closes the engine's own heat
+  balance; a corrected length in hecras-bmi would flow through with no change here. The engine's cell volumes are not
+  the hydraulics' for the same reason, so they don't close `ras:reaches:remainder` (the hydraulics' change in
+  storage), which stays a remainder.
+
+### On Saline (99 days, Jun 24 to Oct 1, 2025)
+
+RESULTS_PLACEHOLDER
 
 ## Flagged, not built
 
