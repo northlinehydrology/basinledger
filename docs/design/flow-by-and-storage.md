@@ -1,7 +1,7 @@
 # Intakes at low flow: flow-by, switching to storage, and releases for a downstream intake (designed and built Dec 11, 2026)
 
 Status: Andrew approved the six recommended decisions (end of this note) on Dec 11, 2026; built the same day
-on branch flowby-rules, tested in `tests/test_flow_by.py`. Not released.
+tested in `tests/test_flow_by.py`; released in 0.39.0 (#96).
 
 Asked by the Rappahannock study (Dec 11, 2026). In the model, Fredericksburg's flow in August 2002 collapses in the
 last reach. The Motts Run river intake there takes a fixed reported draw of about 0.39 m3/s (DEQ, monthly, replayed
