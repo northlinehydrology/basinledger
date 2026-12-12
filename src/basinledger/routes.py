@@ -16,7 +16,8 @@ A route is a string naming a source or sink:
     hms:<element>                 a HEC-HMS source (discharge) or specified-flow diversion (withdrawal), each read
                                   from a gage of its own (coupling/hechms.py; docs/design/hec-slots.md)
     ras:<name>                    a HEC-RAS flow boundary, by its short name in [hecras] boundaries (discharge:
-                                  HEC-HMS's outlets, users' returns, a site's outfall; coupling/hecras.py)
+                                  HEC-HMS's outlets, users' returns, a site's outfall; coupling/hecras.py), or a
+                                  lateral a user draws from (withdrawal: a negative flow, within its [hecras] limit)
     outfall:<name>                recorded in the ledger only (discharge)
     none:<user>                   no route: a user with no return (no ``return``; design 0028, B13), whose
                                   return must be nothing every day
@@ -108,6 +109,7 @@ class Router:
         self.sites: dict | None = None
         self.swmm_rate: dict[str, float] = defaultdict(float)
         self.swmm_out: set[str] = set()   # node routes users draw from (withdrawals), not put water into
+        self.ras_out: set[str] = set()    # HEC-RAS laterals users draw from, the same
         # the HEC slots the run has ("hms", "ras"; set by the driver from the config before any route is checked), and
         # each slot once started (coupling/hechms.py, coupling/hecras.py), which checks a route's element
         self.hec: set[str] = set()
@@ -173,6 +175,10 @@ class Router:
                 self.ledger.zero(r + "carried_excess")
             elif k == "hms":  # a source delivers all of it (its shortfall held to zero); a diversion what it can
                 self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"])
+            elif k == "ras" and route in self.ras_out:  # what it gave: held to its limit, and RAS's rounding
+                self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"])
+                self.ledger.pair(r + "shortfall", [r + "limited", r + "rounding"])
+                self.ledger.zero(r + "rounding_excess")
             elif k == "ras":  # what HEC-RAS took, and its eight characters' rounding of the rate
                 self.ledger.pair(r + "requested", [r + "delivered", r + "rounding"])
             elif k == "land":  # what SWAT+ reports went in: into the soil, and running off

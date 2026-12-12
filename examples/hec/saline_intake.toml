@@ -1,0 +1,31 @@
+name = "saline-temperature-intake"
+description = """The Saline-Raisin study's HEC-RAS water temperature model (round 2, plan 01) with a made-up river
+intake [A]: 0.043 m3 s-1 (681 gpm) asked every day from plan 01's zero-flow campus lateral, held to half of yesterday's
+flow at the section above it (the default limit [A]), all of it piped out of the basin. Every other boundary keeps the
+study's flows and water temperatures; the weather is the run's one forcing. Staged by examples/hec/saline/build.py."""
+
+[run]
+folder = "../../runs/saline-intake"
+start = 2025-06-24
+days = 99
+
+[forcing]
+saline = "weather/saline.csv"
+
+[hecras]                                   # HEC's Linux engine from $HECRAS_ENGINE (or engine = "<its folder>")
+plan = "{cache}/hec/saline/p01/Saline.p01.tmp.hdf"
+boundaries = {intake = "River: Saline River  Reach: Campus-Maple  RS: 18397 to 18247"}
+outlets = {"Saline River/Campus-Maple/97" = "outfall:maple"}   # Maple Rd, USGS 04176400
+limits = {intake = {max_share = 0.5}}      # at most half of yesterday's flow above the intake (the default) [A]
+
+[hecras.temperature]
+met = {Saline = "forcing:saline"}
+shade = {Saline = 0.4}                     # riparian trees block 40% of shortwave over the reach [A] (the study's)
+step = 60                                  # s, fixed, under the cells' Courant limit
+runner = "parallels"                       # RasWaterQuality.exe in the Parallels VM ("native" on Windows)
+
+[[users]]
+name = "intake"
+component = "basinledger.generic:ReportedUser"
+config = "saline/intake.toml"
+withdrawal = "ras:intake"

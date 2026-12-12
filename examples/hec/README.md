@@ -18,6 +18,8 @@ nothing: they show the links running and balancing.
   reproduces the study's own run.
 - `saline_dewatering.toml`: the same with the study's scenario (c), construction dewatering of 681 gpm at 11 C [A], as
   a water user (`ReportedUser`, `saline/dewatering.csv`) returning into the lateral below the campus outfall.
+- `saline_intake.toml`: the baseline with a made-up river intake [A]: 0.043 m3 s-1 (681 gpm) asked every day from the
+  campus lateral, held to half of yesterday's flow above it, all of it piped away (`ReportedUser`, `saline/intake.csv`).
 
 The first two take three days of made-up hourly rain (`weather/tifton.csv`); the snow run a week of made-up rain and
 temperature (`weather/tifton_winter.csv`), both from `weather/make.py`.

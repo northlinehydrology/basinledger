@@ -419,6 +419,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     plan = "ras/x.p01.tmp.hdf"          #   the preprocessed plan, starting on the run's first midnight
     boundaries = {upper = "River: A  Reach: B  RS: 10.4"}   # flow boundaries' short names, for ras:<name> routes
     outlets = {"A/B/0.1" = "outfall:river"}                # where its water leaves, to a route
+    limits = {intake = {max_share = 0.5}}  # a withdrawal's limit (a user's withdrawal = "ras:intake", a lateral):
+                                        #   a share of yesterday's flow at the section above (default 0.5 [A]), or
+                                        #   {passby_m3s = 0.05}, the flow left in the river
 
     [hecras.temperature]                # optional: water temperature (1D; hecras-bmi 0.3; docs/design/hec-slots.md)
     met = {Reach = "forcing:campus"}    # every met dataset of the plan's .bc##, from a [forcing] place with
@@ -1702,7 +1705,7 @@ def _hecras(path: Path, base: Path, c: dict) -> dict | None:
     if "hecras" not in c:
         return None
     r = c["hecras"]
-    keys = {"plan", "engine", "runner", "threads", "boundaries", "outlets", "temperature"}
+    keys = {"plan", "engine", "runner", "threads", "boundaries", "outlets", "temperature", "limits"}
     where = f"{path}: [hecras]"
     if set(r) - keys:
         raise ValueError(f"{where} unknown settings {sorted(set(r) - keys)} (it takes {', '.join(sorted(keys))})")
@@ -1725,8 +1728,24 @@ def _hecras(path: Path, base: Path, c: dict) -> dict | None:
     if any(v.startswith(("ras:", "hms:")) for v in outlets.values()):
         raise ValueError(f"{where} outlets: RAS's outflow goes to an outfall: or offsite: route (into HEC-HMS or RAS "
                          "again would be routed twice)")
+    limits = r.get("limits", {})
+    if not isinstance(limits, dict):
+        raise ValueError(f"{where} limits maps a boundary's short name to {{max_share = ...}} or {{passby_m3s = ...}}")
+    lim = {}
+    for n, v in limits.items():
+        if n not in bnd:
+            raise ValueError(f"{where} limits {n!r}: not a short name in boundaries")
+        if not isinstance(v, dict) or len(v) != 1 or not set(v) <= {"max_share", "passby_m3s"}:
+            raise ValueError(f"{where} limits {n!r}: one of max_share (a share of yesterday's flow above the "
+                             "lateral) or passby_m3s (a flow left in the river); got {v!r}")
+        (k, x), = v.items()
+        if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or x < 0 or (
+                k == "max_share" and x > 1):
+            raise ValueError(f"{where} limits {n!r}: {k} is a number{' in [0, 1]' if k == 'max_share' else ' >= 0'}; "
+                             f"got {x!r}")
+        lim[n] = {k: float(x)}
     return {"plan": _path(base, r["plan"]), "engine": _path(base, engine), "runner": r.get("runner", "auto"),
-            "threads": int(r.get("threads", 1)), "boundaries": dict(bnd), "outlets": outlets,
+            "threads": int(r.get("threads", 1)), "boundaries": dict(bnd), "outlets": outlets, "limits": lim,
             "temperature": _hecras_temperature(path, base, c, r.get("temperature"))}
 
 

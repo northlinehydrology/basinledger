@@ -478,9 +478,64 @@ Method = Conservative` (nothing else changed):
 - The study's `Non Conservative` stays (Andrew's 5.2). How much the choice matters here is the `ZSTRT` defect's
   doing; with a corrected cell length the engine's error, and so this difference, should mostly go.
 
+## Withdrawals from RAS (item 2 of the Dec 12 design; built Dec 12, 2026, 0.42.0)
+
+Status: built. Andrew's answers (Dec 12, 2026, the design's recommendations): 2.1, the limit is a share of
+yesterday's flow at the section above the intake (`max_share`, default 0.5 [A]) or a passby flow (`passby_m3s`); 2.2,
+heat leaving is integrated on the engine's every step (the heat split's output); 2.3 doesn't arise: hecras-bmi 0.6.0's
+test 2a showed the engine takes a negative lateral's water out at its cell's temperature, whatever the lateral's own
+temperature series holds.
+
+- **Config.** `[[users]] withdrawal = "ras:<name>"`, a point or uniform lateral named in `[hecras] boundaries`; the
+  study adds a zero-flow lateral to its plan before preprocessing, as for returns (its own series is replaced, as a
+  routed boundary's is). `[hecras] limits = {<name> = {max_share = 0.5}}` or `{passby_m3s = ...}`; none given is
+  `max_share = 0.5` [A]. Refused: an upstream end or a 2D line (the model's door, not a reach; hecras-bmi refuses a
+  negative flow there too), a lateral users' or sites' water also goes into (one sign a lateral), and with
+  temperature a lateral over more than one water quality cell (its heat leaves at one cell's temperature).
+- **The day.** Users run first; the slot sets each withdrawal as a negative flow constant over the day, at most its
+  limit on yesterday's mean flow at the section above (from `cross_section_water__flow_volume_last_update`). The
+  first day has no yesterday (HEC-RAS computes its starting flows in its first run), so it takes nothing [A]: booked
+  limited, the user scaled to zero. After RAS's day: `route:ras:<name>:requested` = delivered + shortfall, the
+  shortfall = limited + rounding (RAS's eight characters, held to their bound), delivered being HEC-RAS's own volume
+  through the lateral. The user's day is scaled by the share delivered and its return held overnight, as on a SWAT+
+  intake. `ras:inflow` stays what came in; `ras:withdrawn` is booked beside `ras:outflow`, and the hydraulics'
+  remainder takes it out.
+- **Heat.** Each step, the withdrawal's flow times its cell's temperature (the engine's per-step output), summed over
+  the day: `route:ras:<name>:heat_m3C` (with `:heat_m3`, its water) and `ras:heat:withdrawn`, which is part of
+  `ras:heat:out`, so the heat split's residual takes it. With `budget = false`, the day's water times the cell's
+  daily mean at the output interval [A].
+- **The user's intake temperature.** A component that reads `water_user_intake_water__temperature` (or
+  `power_plant_intake_water__temperature`, or `variables.intake_temperature`) gets yesterday's daily mean in the
+  lateral's cell [A] (users run before RAS), the cell's starting temperature on the first day.
+- **The stop.** After each day the run stops if any section's flow over the day ran backwards, or (with the heat
+  split's per-step output) any cell's flow ran backwards or its depth fell below `MIN_DEPTH` = 0.01 m [A] at any step:
+  a limit set too loosely.
+- **Outputs.** `withdrawal:ras:<name>` (delivered, m3 s-1) and `temperature:ras:<name>` (the cell's daily mean, deg C)
+  in the series.
+
+### On Saline
+
+`examples/hec/saline_intake.toml`: the baseline with a made-up intake on the campus lateral (18397 to 18247) [A],
+0.043 m3 s-1 (681 gpm) asked every day, held to half of yesterday's flow above it (the default), all of it piped
+away. 99 days against the baseline:
+
+- **The limit.** 367,805 m3 asked, 342,358 delivered (93%): the first day nothing (no yesterday), and the limit bound
+  on 38 days, the user's day scaled to 75% of its ask at the least (flow above the intake 0.064 m3 s-1 at its
+  lowest). Delivered is within its limit but for RAS's rounding of the rate (0.012 m3 a day at most, within its
+  bound). The stop never fired.
+- **Water.** Maple Rd's water over days 2 to 99 is 339,568 m3 less than the baseline's: 99.2% of what was taken, the
+  rest still in the reach's storage. Its end-of-day flow is at most 7.7% lower.
+- **Heat.** 7.23e6 m3 C left with the water, at the intake cell's temperature (12.3 to 25.1 C as daily means). The
+  heat split's residual is at most 3.61e-3 of a day's heat in (median 6.4e-4; the baseline's 3.67e-3 and 7.2e-4):
+  the withdrawal adds none. The engine's water closes within 57 m3 a day.
+- **Temperature.** Maple Rd's daily mean moves by -0.10 to +0.09 C (mean -0.005 C). Hourly, cells downstream move
+  by up to 1.98 C (14047 to 13897, Sep 19, 02:00; 99th percentile 0.96 C, mean 0.16 C over every hour and cell):
+  most likely the diurnal cycle arriving later as less water travels slower, since the daily means barely move (not
+  checked further). At the intake's own cell, 0.23 C at most.
+
 ## Flagged, not built
 
-- Sub-daily HMS to RAS (decision 3), withdrawals from RAS (5), MODFLOW 6 (6), restarts, rules reading HMS's stores or
+- Sub-daily HMS to RAS (decision 3), MODFLOW 6 (6), restarts, rules reading HMS's stores or
   RAS's stages, AERMOD (its own slot, apart from these).
 - HEC-HMS: ET gages and the other met inputs (no forcing column for them), lapse rates between a gage and the snow
   bands, gridded snow and temperature (hechms-bmi doesn't step them yet), and setting the snowpack.

@@ -895,6 +895,10 @@ class Basin:
                 self.series.update({f"flow:ras:{x}": [], f"stage:ras:{x}": []})
                 if self.ras.temperature:  # the day's mean water temperature in the cell above it, deg C
                     self.series[f"temperature:ras:{x}"] = []
+            for r in self.ras.withdrawals:  # each lateral users draw from: what it gave (m3 s-1), its cell's deg C
+                self.series[f"withdrawal:{r}"] = []
+                if self.ras.temperature:
+                    self.series[f"temperature:{r}"] = []
         if self.aermod is not None:  # the day's highest hourly concentration at the fence, and the basin's deposition
             sp = self.aermod.sp
             self.series.update({f"conc:aermod:{sp}:fence": [], f"deposited:aermod:{sp}": []})
@@ -1170,6 +1174,18 @@ class Basin:
                 raise ValueError(f"user {u.name}: withdrawal from {u.withdrawal}, which water is also put into; SWMM "
                                  "books a node's lateral flow net, so the two can't be told apart")
             self.router.swmm_out.add(u.withdrawal)
+        if kind(u.withdrawal)[0] == "ras":  # from a lateral, as a negative flow (coupling/hecras.py, Withdrawals)
+            into = [x.returns for x in self.cfg.users] + [r for x in self.cfg.users for r in x.parts.values()] + [
+                r for x in self.cfg.utilities for r in [x.get("outfall")] + [
+                    o.get("route") for o in x.get("outfalls", []) if isinstance(o, dict)] if r]
+            if self.cfg.hechms is not None:
+                into += list(self.cfg.hechms["outlets"].values())
+            into += [r for st in self.cfg.sites for r in [*st.outfalls.values(), st.flooding] if r]
+            if u.withdrawal in into:
+                raise ValueError(f"user {u.name}: withdrawal from {u.withdrawal}, which water is also put into; one "
+                                 "sign a HEC-RAS lateral (docs/design/hec-slots.md, Withdrawals from RAS)")
+            self.router.ras_out.add(u.withdrawal)
+            self._ras_intake(u, wu)
         for route in (u.withdrawal, u.returns, *u.parts.values()):
             k, name = kind(route)
             if k == "none":
@@ -1364,11 +1380,27 @@ class Basin:
                              "(the arrays must sum to its roles: the withdrawal, and the ground return to its route)")
         return by
 
+    def _ras_intake(self, u, wu):
+        """A user drawing from a HEC-RAS lateral whose component reads its intake water's temperature: yesterday's
+        daily mean in the lateral's cell [A] (users run before RAS in the day; coupling/hecras.py, Withdrawals)."""
+        from .grid import INTAKE_TEMPERATURE
+        if self.cfg.hecras is None or self.cfg.hecras["temperature"] is None:
+            return
+        given = (u.variables or {}).get("intake_temperature")
+        takes = set(wu.bmi.get_input_var_names())
+        for v in ([given] if given else INTAKE_TEMPERATURE):
+            if v in takes:
+                if v in (u.inputs or {}):
+                    raise ValueError(f"user {u.name}: {v} is set from HEC-RAS's cell ({u.withdrawal}); remove its "
+                                     "constant input")
+                wu.inputs[v] = lambda t, route=u.withdrawal: self.ras.intake_temperature(route)
+                return
+
     @staticmethod
     def _scaled_by_delivery(u) -> bool:
         """A user whose day is scaled by the share of its withdrawal delivered (``_user_share``): on an intake, a
         water system or a site's storage unit, or returning to the land."""
-        return (kind(u.withdrawal)[0] in ("swat:place_of_use", "utility", "swmm", "hms")
+        return (kind(u.withdrawal)[0] in ("swat:place_of_use", "utility", "swmm", "hms", "ras")
                 or kind(u.returns)[0] == "land"
                 or Basin._land_part(u))
 
@@ -1394,6 +1426,7 @@ class Basin:
         if cfg.hecras is not None:
             from .coupling.hecras import RasSlot
             self.ras = rt.ras = RasSlot(cfg.hecras, self.start, self.days, self.folder, self._hourly)
+            self.ras.withdrawals = set(rt.ras_out)   # before its routes are checked
         if cfg.hechms is not None:
             from .coupling.hechms import HmsSlot
             self.hms = rt.hms = HmsSlot(cfg.hechms, self.start, self.days, self.folder, self._hourly, L)
@@ -1427,6 +1460,12 @@ class Basin:
                 self.series[f"snow:hms:{s}"].append(self.hms.snow(s))
         if self.ras is not None:
             self.ras.day(L, rt, d)
+            if self._held:  # users drawing from a lateral: their day at the share it gave
+                self._held_returns(L, rt, ("ras",))
+            for r in sorted(self.ras.withdrawals):
+                self.series[f"withdrawal:{r}"].append(L.today(f"route:{r}:delivered") / DAY)
+                if self.ras.temperature:
+                    self.series[f"temperature:{r}"].append(self.ras.day_w[r])
             for x in self.ras.outlets:
                 self.series[f"flow:ras:{x}"].append(self.ras.flow(x))
                 self.series[f"stage:ras:{x}"].append(self.ras.stage(x))

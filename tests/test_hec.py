@@ -224,6 +224,105 @@ def test_ras_temperature_config(tmp_path):
     assert off.hecras["temperature"]["budget"] is False
 
 
+def test_ras_limits_config(tmp_path):
+    """A withdrawal's limit: a share of yesterday's flow above the lateral, or a passby flow; one, on a named
+    boundary."""
+    c = C.load(_write(tmp_path, RAS_T + 'limits = {up = {passby_m3s = 0.05}}\n'))
+    assert c.hecras["limits"] == {"up": {"passby_m3s": 0.05}}
+    assert C.load(_write(tmp_path, RAS_T)).hecras["limits"] == {}
+    for bad, match in (("{down = {max_share = 0.5}}", "not a short name"),
+                       ("{up = {max_share = 0.5, passby_m3s = 0.1}}", "one of max_share"),
+                       ("{up = {share = 0.5}}", "one of max_share"),
+                       ("{up = {max_share = 1.5}}", "in \\[0, 1\\]"),
+                       ("{up = {passby_m3s = -1.0}}", ">= 0")):
+        with pytest.raises(ValueError, match=match):
+            C.load(_write(tmp_path, RAS_T + f"limits = {bad}\n"))
+
+
+def _withdrawal_slot(temperature=False):
+    from basinledger.coupling.hecras import RasSlot
+    slot = RasSlot.__new__(RasSlot)
+    slot.flow_names = ["River: A  Reach: B  RS: 9", "River: A  Reach: B  RS: 8 to 7", "River: A  Reach: B  RS: 5",
+                       "2D: Area  BCLine: In"]
+    slot.boundary = {"ras:up": 0, "ras:lat": 1, "ras:point": 2, "ras:line": 3}
+    slot.sections = ["A/B/9", "A/B/8", "A/B/7", "A/B/5", "A/B/1"]
+    slot.temperature = temperature
+    slot.cells = ["A/B/9 - 8", "A/B/8 - 7", "A/B/7 - 5", "A/B/5 - 1"]
+    slot.lateral = {0: None, 1: "Uniform Lateral: A B 8 - 7", 2: "Lateral Inflow: A B 5", 3: None}
+    slot.limits = {"ras:point": {"passby_m3s": 0.2}}
+    slot.above, slot._above, slot.w_cell, slot.day_w = {}, {}, {}, {}
+    slot.withdrawals, slot.routes = {"ras:up", "ras:lat", "ras:point", "ras:line"}, set()
+    return slot
+
+
+def test_ras_withdrawal_limit():
+    """The most a withdrawal may take: max_share (0.5 by default [A]) of yesterday's mean flow above its lateral, or
+    that flow less the passby; nothing on the first day, which has no yesterday [A]."""
+    from basinledger.coupling.hecras import MAX_SHARE
+    slot = _withdrawal_slot()
+    slot.check_route("ras:lat")
+    slot.check_route("ras:point")
+    assert slot.above == {"ras:lat": 1, "ras:point": 3} and slot.routes == set()
+    assert slot.allowed("ras:lat") == 0.0 and slot.allowed("ras:point") == 0.0   # day 1
+    slot._above = {"ras:lat": 0.3, "ras:point": 0.3}
+    assert slot.allowed("ras:lat") == pytest.approx(MAX_SHARE * 0.3 * 86400) and MAX_SHARE == 0.5
+    assert slot.allowed("ras:point") == pytest.approx(0.1 * 86400)
+    slot._above["ras:point"] = 0.1   # below the passby: nothing
+    assert slot.allowed("ras:point") == 0.0
+
+
+def test_ras_withdrawal_refusals():
+    """A withdrawal draws from a lateral, not through an upstream end or a 2D line; with temperature, from a lateral
+    in one water quality cell, whose heat leaves at that cell's temperature."""
+    slot = _withdrawal_slot()
+    for r in ("ras:up", "ras:line"):
+        with pytest.raises(ValueError, match="isn't a lateral inflow"):
+            slot.check_route(r)
+    t = _withdrawal_slot(temperature=True)
+    t.check_route("ras:lat")
+    t.check_route("ras:point")
+    assert t.w_cell == {"ras:lat": 1, "ras:point": 3}
+    t = _withdrawal_slot(temperature=True)
+    t.flow_names[1] = "River: A  Reach: B  RS: 9 to 7"   # over two cells
+    with pytest.raises(ValueError, match="one water quality cell"):
+        t.check_route("ras:lat")
+
+
+def test_ras_withdrawal_stops_a_river_run_backwards():
+    """After the day, a withdrawal that turned the river's flow backwards, or left a cell nearly dry, stops the run."""
+    slot = _withdrawal_slot()
+    slot.check_route("ras:lat")
+    slot._after_withdrawals(0, np.array([5.0, 4.0, 3.0, 3.0, 3.0]), None)
+    assert slot._above["ras:lat"] == pytest.approx(4.0 / 86400)
+    with pytest.raises(RuntimeError, match="ran backwards"):
+        slot._after_withdrawals(1, np.array([5.0, 4.0, -1.0, 3.0, 3.0]), None)
+    eng = {"flow": np.ones((3, 4)), "depth": np.ones((3, 4))}
+    eng["depth"][1, 2] = 0.001
+    with pytest.raises(RuntimeError, match="depth fell below"):
+        slot._after_withdrawals(2, np.ones(5), eng)
+
+
+def test_ras_withdrawal_takes_no_returns(tmp_path):
+    """One sign a lateral: a user can't draw from a boundary another's water goes into."""
+    users = """
+[[users]]
+name = "intake"
+component = "basinledger.testing:SyntheticUser"
+withdrawal = "ras:up"
+return = "offsite:away"
+
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticUser"
+withdrawal = "offsite:ground"
+return = "ras:up"
+"""
+    from basinledger.driver import Basin
+    c = C.load(_write(tmp_path, RAS_T + users))
+    with pytest.raises(Exception, match="one sign a HEC-RAS lateral"):
+        Basin(c, run="refused")
+
+
 def test_return_temperature_to_ras(tmp_path):
     """A user's stated return temperature reaches a stream through a HEC-RAS boundary; not through HEC-HMS."""
     user = '''
@@ -757,3 +856,31 @@ def test_saline_dewatering_carries_its_heat():
     day = [pd.read_csv(r.folder / "hecras_temperature_subdaily.csv", index_col=0)[cell].to_numpy().reshape(7, 24)
            .mean(axis=1) for r in (b, base)]
     assert np.all(day[0] < day[1] - 0.5)
+
+
+@pytest.mark.slow
+def test_saline_intake_takes_its_water_and_heat():
+    """A made-up intake draws 0.043 m3 s-1 from the campus lateral (half of yesterday's flow above it at most): nothing
+    the first day, which has no yesterday; then what HEC-RAS took through the lateral, held to the limit, the user
+    scaled by it; its heat out at its cell's temperature on the engine's steps, in RAS's heat out, the heat split still
+    within its bound; and Maple Rd's water down by what was taken, after the first day's travel, against the
+    baseline's first week."""
+    _need_saline()
+    b = _run_days(EX / "saline_intake.toml", "saline-intake", days=7)
+    r = "route:ras:intake:"
+    want, got = _t(b, r + "requested"), _t(b, r + "delivered")
+    assert got[0] == 0 and _t(b, r + "limited")[0] == want[0]
+    assert np.allclose(want, got + _t(b, r + "shortfall"), rtol=0, atol=1e-9)
+    # within its limit, but for HEC-RAS's rounding of the rate
+    assert np.all(got - _t(b, r + "allowed") <= np.abs(_t(b, r + "rounding")) + 1e-9)
+    assert np.all(_t(b, r + "rounding_excess") == 0)
+    assert np.allclose(_t(b, "user:intake:delivered"), got, rtol=1e-6, atol=1e-6)
+    heat = _t(b, r + "heat_m3C")
+    t = heat[1:] / got[1:]
+    assert np.all((t > 10) & (t < 35)) and np.allclose(heat, _t(b, "ras:heat:withdrawn"))
+    assert np.all(_t(b, "ras:heat:residual_excess")[1:] == 0) and np.all(_t(b, "ras:wq:water:residual_excess")[1:] == 0)
+    base = _run_days(EX / "saline_baseline.toml", "saline-baseline-week", days=7)
+    less = _t(base, "ras:outflow") - _t(b, "ras:outflow")
+    print("intake: delivered", got, "Maple Rd less", less)
+    assert 0 < less[1] < got[1]   # the first day's water reaches Maple Rd in part (the reach's travel and storage)
+    assert np.allclose(less[2:], got[2:], rtol=0.05)   # after it, each day's within 5% (3.3% at most on Jun 27-30)
