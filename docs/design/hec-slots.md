@@ -80,7 +80,8 @@ Proposed against: it changes a model's structure, and HMS's reaches would then s
 rounding, booked; below), and the hydrograph's shape inside the day is lost: a storm's peak at RAS's door is
 flattened to the day's mean. That matters for the floods RAS 2D is for. *Flagged, not built:* the same link handing
 RAS HMS's own hourly hydrograph for the same day. It is one-way inside the day (RAS gives nothing back to HMS), so it
-needs no sub-daily feedback, only hecras-bmi taking a series over a window rather than one value (a request).
+needs no sub-daily feedback, only hecras-bmi taking a series over a window rather than one value (a request). *Built in
+0.43.0* as an opt in per outlet (below, "HEC-HMS's hydrograph into HEC-RAS").
 
 **4. HMS's rain is the run's one forcing, written hourly into each gage.** For each gage in `rain`, Basin Ledger
 writes the place's hourly precipitation into a DSS file in the run's copy of the project and points the gage there,
@@ -438,9 +439,9 @@ the budget, docs/requests.md hecras-bmi 10); the bed not read; the first day's s
   length times the hydraulics', and change by that much more than the flows bring.
 - **The engine's cell length is its cross section's `ZSTRT`, not the reach length** (HEC-RAS 7.0.1's engine;
   found by hecras-bmi 0.6.0, docs/requests.md hecras-bmi 11). Its volumes and surface areas, and so its stored heat
-  and surface exchange, are scaled by that ratio (1.39 to 4.40 on Saline). Open, Andrew's call; nothing works around
-  it. The books take the engine's numbers as hecras-bmi reports them, which is what closes the engine's own heat
-  balance; a corrected length in hecras-bmi would flow through with no change here. The engine's cell volumes are not
+  and surface exchange, are scaled by that ratio (1.39 to 4.40 on Saline). The books take the engine's numbers as
+  hecras-bmi reports them, which is what closes the engine's own heat balance. (Since 0.43.0 a study may have the
+  engine take each cell's channel length instead: "The engine's cell length", below.) The engine's cell volumes are not
   the hydraulics' for the same reason, so they don't close `ras:reaches:remainder` (the hydraulics' change in
   storage), which stays a remainder.
 
@@ -533,9 +534,110 @@ away. 99 days against the baseline:
   most likely the diurnal cycle arriving later as less water travels slower, since the daily means barely move (not
   checked further). At the intake's own cell, 0.23 C at most.
 
+## The engine's cell length (0.43.0)
+
+hecras-bmi 0.7.0 corrects the water quality engine's cell length as an opt in: `[water_quality] cell_length =
+"channel"` has the engine take each cell's channel length (the sum of the geometry's channel lengths between its
+faces) in each window's copy of the plan HDF, where HEC-RAS 7.0.1's engine takes its cross section's `ZSTRT`. Andrew
+decided on Dec 12, 2026: the default stays HEC-RAS's own, byte-matched; the correction is opt in.
+
+- `[hecras.temperature] cell_length = "engine"` (the default) or `"channel"`, passed through to hecras-bmi. The slot
+  books what the engine computed with either way: its volumes, surface areas, water error and heat terms.
+- The Saline examples (`saline_baseline.toml`, `saline_dewatering.toml`, `saline_intake.toml`) set `"channel"`: the
+  study's choice. Their numbers in the sections above were measured with the engine's own lengths, before the setting
+  existed.
+
+**On Saline (99 days, baseline, `"channel"` against `"engine"`).** The hydraulics are the same (Maple Rd's water
+identical); the water quality engine's cells take their channel lengths:
+
+- The engine's water error falls from at most 14.9% of a day's water in (mean 1.9%) to 0.82% (mean 0.05%), and its
+  change in storage from 1.62 times the hydraulics' to 1.01 (medians over days 2 to 99).
+- The heat split's residual falls from at most 3.67e-3 of a day's heat in (median 7.2e-4) to 2.35e-3 (median
+  5.2e-4), inside `HEAT_RESIDUAL` (7.5e-3) either way.
+- The temperatures move: hourly by up to 4.26 C (cell 13447 to 13297), daily means by up to 2.08 C (6495 to 6410);
+  at Maple Rd (247 to 97) hourly by -2.40 to +2.08 C (mean -0.24 C, mean |difference| 0.61 C), daily means by -0.97
+  to +0.81 C (by more than 0.5 C on 15 days). Its highest hour is 30.50 C against 30.92 C.
+- Against hecras-bmi's own unbroken run of the same plan and `.bc01` (the slow test), the daily windows differ by up
+  to 0.0089 C in an hour (mean 8.6e-5 C) with the channel's lengths, against 0.0068 C with the engine's: the floor
+  from the engine reading each window's initial conditions as eight-character text, as measured. The test holds
+  0.007 C with `"engine"` and 0.009 C with `"channel"`.
+- Dewatering and intake with `"channel"`: the residual at most 2.40e-3 and 2.33e-3 of a day's heat in (3.72e-3 and
+  3.61e-3 with the engine's lengths). The dewatering cools the cell below it by 0.51 to 4.03 C as daily means (mean
+  2.55 C) and Maple Rd's daily mean by up to 0.11 C (mean 0.04 C); the intake's water is the same as before
+  (342,358 m3 delivered of 367,805, Maple Rd 99.2% of it less), and Maple Rd's daily mean moves by -0.07 to +0.08 C.
+
+## HEC-HMS's hydrograph into HEC-RAS (decision 3; built Dec 12, 2026, 0.43.0)
+
+Andrew's decisions of Dec 12, 2026: HEC-HMS's own points cross, unresampled, and a run whose RAS output interval
+doesn't divide HEC-HMS's is refused (1.1); HEC-HMS's day volume is booked against the trapezoid of its points as
+`:shape`, bounded, and HEC-HMS is never rescaled (1.2); the temperature is mixed at each point, and where none is
+stated the boundary keeps its own series (1.3); other sub-daily links come later (1.4).
+
+- `[hechms] subdaily = ["Outlet", ...]`: outlets whose day goes to their `ras:` boundary as HEC-HMS's `FLOW` points
+  (hechms-bmi 0.3 `series`: the control's interval, the day's start and end, 25 points for an hourly day), through
+  hecras-bmi 0.10's `set_series` for that update only. Each must be an outlet into a `ras:` boundary that no user
+  draws from. An outlet not listed hands its day's volume at a constant rate, as before.
+- The route's other water that day (users' returns, other outlets' volumes) is added at its constant rate, so the
+  series' points are HEC-HMS's summed over the route's listed outlets, plus that rate.
+- **Interval.** HEC-HMS's interval must be a whole number of the plan's Base Output Interval: the water quality engine
+  reads a boundary's flow from the hydraulics' output, so it sees HEC-HMS's hydrograph only if every point is an
+  output time. Refused otherwise, naming both intervals.
+- **Water, per route and day.** `requested` (the route's volume: HEC-HMS's `FLOW-CUMULATIVE` plus the rest) =
+  `delivered` (HEC-RAS's trapezoid of the points as written, `boundary_water__volume_last_update`) + `rounding` (the
+  `.b##`'s eight characters in cfs; `rounding_excess` against the series' bound, held to zero) + `shape` (HEC-HMS's
+  volume less the trapezoid of its own points; `shape_excess` against 1e-9 of the day's volume plus 1e-9 m3, held to
+  zero). HEC-HMS integrates `FLOW-CUMULATIVE` by the trapezoid of the same points, so the shape is round-off; if a
+  later HEC-HMS integrates differently the run stops rather than rescale its flows.
+- **Temperature.** Stated heat on the route (a user's return, an outfall) enters at its constant rate; the rest of the
+  water at the boundary's own series at that point: `T_i = (H/86400 + (q_i - V/86400) * T_own,i) / q_i`, set as a
+  series on the boundary's `.bc##` temperature. Nothing stated: the boundary's own series stays.
+- **Heat, on the engine's steps** (the water quality step, or the `.bc##`'s Max time step): `heat_sent` (the stated
+  heat and the rest at the boundary's own temperature, both on the points' linear flow), `heat_taken` (the flow and
+  temperature HEC-RAS read, its `.b##` and `.bc##` as `boundary_series` gives them, linear between points, midpoint
+  rule), `heat_rounding` (the mix as set against as read: the flow's eight characters and the temperature's twelve,
+  bounded; `heat_rounding_excess` held to zero) and `heat_mix` (reported: a ratio of linear flows set at the points
+  and taken as linear between them). `heat_sent = heat_taken + heat_rounding + heat_mix`. RAS's heat split (0.41)
+  takes `heat_taken` as the route's heat in, unchanged.
+- Output `hecras_boundaries_subdaily.csv`: each subdaily route's flow and temperature at each of HEC-HMS's points, as
+  HEC-RAS read them.
+- Withdrawals (0.42) are untouched: a withdrawal lateral can't take a series, and the limits read yesterday's flows
+  at the section above, which now carry HEC-HMS's peaks.
+
+### On Saline (99 days, Jun 24 to Oct 1, 2025)
+
+`examples/hec/saline_hms.toml`: HW's hourly outflow at the top of the reach, against the same run with `subdaily =
+[]` (the day's volume at a constant rate), `cell_length = "channel"`. HW's rain is the study's daily gridMET spread
+evenly over the hours [A], and the Clark transform (14.4 h, 21.6 h) spreads it again, so the hydrograph inside a day
+is gentle: what is lost in the daily path is the rise and fall of a storm across midnight.
+
+- **Water.** HEC-HMS's outflow is bit-identical in both runs (979,758 m3 over 99 days): the link changes nothing
+  upstream. `:shape` is at most 7.3e-12 m3 a day (HEC-HMS's `FLOW-CUMULATIVE` is the trapezoid of its points), and
+  the rounding at most 0.0018 m3 a day (the daily path's 0.012). Maple Rd's water over 99 days differs by 73 m3 of
+  8.2e6 (timing at the run's end); its daily volume by up to 1.8% on a day, as a storm crosses midnight.
+- **The storm of Jul 30 to Aug 1.** At the top, Jul 30's hours run 0.080 to 0.176 m3 s-1 against the daily path's
+  0.099 all day (its peak 77% above the day's mean), and Jul 31's 0.188 to 0.392 against 0.296. The top's largest
+  hour over the run is 0.467 m3 s-1 against the daily path's 0.464 (Aug 2, on the recession). Downstream the
+  study's own diffuse laterals carry most of the water at constant daily rates, so the difference fades: day peaks
+  0.026 m3 s-1 higher at Austin Rd (13147, Jul 31; 0.699 against 0.673), 0.027 higher above the WWTP (4597, Aug 1),
+  and within 0.018 at Maple Rd.
+- **Temperature.** The top keeps its own series (no heat is stated on HEC-HMS's water). Hourly temperatures differ
+  by up to 0.29 C (cell 17047 to 16897, on the storm), daily means by up to 0.045 C; at Maple Rd by up to 0.046 C
+  hourly and 0.004 C as daily means.
+- **Heat.** The route's heat sent = taken + rounding (+ mix, zero here) every day; the rounding is at most 0.035 m3
+  C a day (the daily path's 0.25). The heat split's residual is at most 2.42e-3 of a day's heat in (the daily path's
+  2.44e-3). The engine's water closes within 0.62% of a day's water in.
+
+`examples/hec/saline_hms_dewatering.toml` (the dewatering's 681 gpm at 11 C returned at the top with HW's water [A]),
+against its daily path: the top's temperature is mixed at each hour, 10.7 to 22.3 C. `heat_mix` is at most 5.7e-5 of
+a day's heat sent (23 m3 C over 99 days of 2.43e7), the heat rounding at most 0.057 m3 C a day (the daily path's
+0.22), the water's rounding 0.0025 m3 and `:shape` 7.3e-12 m3. The top cell's temperature moves by up to 1.96 C in an
+hour (Aug 1, 00:00, in the storm, as the dewatering's share of the water changes through the day) and 0.097 C as a
+daily mean (Jul 30); Maple Rd's by up to 0.16 C hourly and 0.007 C as a daily mean. The heat split's residual is at
+most 2.48e-3 of a day's heat in (the daily path's 2.42e-3).
+
 ## Flagged, not built
 
-- Sub-daily HMS to RAS (decision 3), MODFLOW 6 (6), restarts, rules reading HMS's stores or
+- Other sub-daily links (decision 1.4), MODFLOW 6 (6), restarts, rules reading HMS's stores or
   RAS's stages, AERMOD (its own slot, apart from these).
 - HEC-HMS: ET gages and the other met inputs (no forcing column for them), lapse rates between a gage and the snow
   bands, gridded snow and temperature (hechms-bmi doesn't step them yet), and setting the snowpack.

@@ -1442,6 +1442,8 @@ class Basin:
         if self.ras is not None:
             for _, r in self.ras.outlets.values():
                 rt.check(r)
+            if self.hms is not None:   # HEC-HMS's outlets whose points over the day go to RAS (decision 1.1)
+                self.ras.take_subdaily(self.hms)
             self.ras.declare(L)
         if self.hms is not None:
             self.hms.declare(L)
@@ -1459,7 +1461,7 @@ class Basin:
             for s in self.hms.snowy:    # its snowpack's water, frozen and liquid, m
                 self.series[f"snow:hms:{s}"].append(self.hms.snow(s))
         if self.ras is not None:
-            self.ras.day(L, rt, d)
+            self.ras.day(L, rt, d, self.hms.today if self.hms is not None else None)
             if self._held:  # users drawing from a lateral: their day at the share it gave
                 self._held_returns(L, rt, ("ras",))
             for r in sorted(self.ras.withdrawals):

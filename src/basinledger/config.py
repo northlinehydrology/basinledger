@@ -407,6 +407,8 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     temperature = {"Thermo" = "forcing:campus"}  # with snow or Hamon ET: every air temperature gage it reads
     outlets = {"Outlet" = "ras:upper"}  # every element with nothing downstream, to a route
     recharge = "offsite:deep"           # its aquifer recharge (outfall: or offsite:, until MODFLOW 6 is linked)
+    subdaily = ["Outlet"]               # outlets whose hydrograph goes to their ras: boundary as HEC-HMS's own points
+                                        #   over the day, not the day's volume at a constant rate (default none)
 
     [aermod]                            # optional, with [grid]: AERMOD through aermod-bmi (coupling/aermod.py;
     input = "air/nox.inp"               #   basinledger[aermod]; docs/design/aermod-slot.md); the study's input
@@ -431,6 +433,8 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     runner = "parallels"                # RasWaterQuality.exe natively on Windows or in a Parallels VM (vm = ...)
     budget = true                       # RAS's heat split: stored, surface, bed, the engine's water error and the
                                         #   residual, each day (hecras-bmi 0.6; default true; false: 0.40's books)
+    cell_length = "engine"              # the engine's cell length: "engine", HEC-RAS 7.0.1's as it is (ZSTRT, the
+                                        #   default), or "channel", each cell's channel length (hecras-bmi 0.7)
 
     [[sites]]                          # optional: a nested SWMM site (coupling/swmm.py; needs basinledger[swmm]),
                                         #   as many as a study has, each in a worker process (coupling/site_worker.py)
@@ -1662,7 +1666,7 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
     if "hechms" not in c:
         return None
     h = c["hechms"]
-    keys = {"project", "run", "hms", "runner", "heap", "rain", "temperature", "outlets", "recharge"}
+    keys = {"project", "run", "hms", "runner", "heap", "rain", "temperature", "outlets", "recharge", "subdaily"}
     where = f"{path}: [hechms]"
     if set(h) - keys:
         raise ValueError(f"{where} unknown settings {sorted(set(h) - keys)} (it takes {', '.join(sorted(keys))})")
@@ -1694,10 +1698,23 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
         if not recharge.startswith(("outfall:", "offsite:")):
             raise ValueError(f"{where} recharge: HEC-HMS's aquifer recharge goes to an outfall: or offsite: route until "
                              "the MODFLOW 6 link is built (docs/design/hec-slots.md, decision 6)")
+    subdaily = h.get("subdaily", [])
+    if not isinstance(subdaily, list) or not all(isinstance(e, str) for e in subdaily) or len(set(subdaily)) < len(
+            subdaily):
+        raise ValueError(f"{where} subdaily lists HEC-HMS outlets (element names, once each) whose hydrograph goes to "
+                         f"HEC-RAS as a series; got {subdaily!r}")
+    for e in subdaily:
+        if e not in outlets:
+            raise ValueError(f"{where} subdaily: {e!r} isn't one of the outlets ({sorted(outlets)})")
+        if not outlets[e].startswith("ras:"):
+            raise ValueError(f"{where} subdaily: outlet {e!r} goes to {outlets[e]!r}; a hydrograph inside the day goes "
+                             "to a HEC-RAS boundary (ras:<name>) only (docs/design/hec-slots.md, decision 1.4)")
+    if subdaily and "hecras" not in c:
+        raise ValueError(f"{where} subdaily: HEC-HMS's hydrograph goes to HEC-RAS; this run has no [hecras]")
     return {"project": _path(base, h["project"]), "run": h["run"], "hms": _path(base, hms),
             "runner": h.get("runner", "auto"), "heap": h.get("heap", "2g"), "rain": gages["rain"],
             "temperature": gages["temperature"], "outlets": outlets,
-            "recharge": recharge}
+            "recharge": recharge, "subdaily": list(subdaily)}
 
 
 def _hecras(path: Path, base: Path, c: dict) -> dict | None:
@@ -1755,7 +1772,7 @@ def _hecras_temperature(path: Path, base: Path, c: dict, t) -> dict | None:
     if t is None:
         return None
     where = f"{path}: [hecras.temperature]"
-    keys = {"met", "shade", "bc", "step", "runner", "vm", "exe", "kinetics", "budget"}
+    keys = {"met", "shade", "bc", "step", "runner", "vm", "exe", "kinetics", "budget", "cell_length"}
     if not isinstance(t, dict) or set(t) - keys:
         raise ValueError(f"{where} unknown settings {sorted(set(t) - keys) if isinstance(t, dict) else t!r} (it takes "
                          f"{', '.join(sorted(keys))})")
@@ -1781,8 +1798,14 @@ def _hecras_temperature(path: Path, base: Path, c: dict, t) -> dict | None:
     if not isinstance(budget, bool):
         raise ValueError(f"{where} budget is true (RAS's heat split, the default) or false (0.40's books); got "
                          f"{budget!r}")
+    cell_length = t.get("cell_length", "engine")
+    if cell_length not in ("engine", "channel"):
+        raise ValueError(f"{where} cell_length is \"engine\" (HEC-RAS 7.0.1's engine as it is: each cell's length its "
+                         "cross section's ZSTRT, the default) or \"channel\" (each cell's channel length, hecras-bmi "
+                         f"0.7's correction); got {cell_length!r}")
     out = {"met": dict(met), "shade": {k: float(v) for k, v in shade.items()}, "step": step,
-           "runner": t.get("runner", "auto"), "vm": t.get("vm", "Windows 11"), "budget": budget}
+           "runner": t.get("runner", "auto"), "vm": t.get("vm", "Windows 11"), "budget": budget,
+           "cell_length": cell_length}
     for k in ("bc", "kinetics"):
         out[k] = _path(base, t[k]) if t.get(k) else None
     out["exe"] = t.get("exe")

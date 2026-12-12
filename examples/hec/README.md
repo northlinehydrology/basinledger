@@ -21,6 +21,14 @@ nothing: they show the links running and balancing.
 - `saline_intake.toml`: the baseline with a made-up river intake [A]: 0.043 m3 s-1 (681 gpm) asked every day from the
   campus lateral, held to half of yesterday's flow above it, all of it piped away (`ReportedUser`, `saline/intake.csv`).
 
+- `saline_hms.toml`: HEC-HMS on the land above that reach, handing HEC-RAS its hydrograph inside the day: the
+  study's headwater subbasin HW cut at HEC-RAS's upstream end (its area cut to the top's 38.6 km2 [A]; `saline/hms/`,
+  made by `saline/hms_from_study.py`, staged and spun up from 2021 by `saline/build_hms.py`), its outflow at each hour
+  the top of the reach's flow (`[hechms] subdaily`). Its rain and air temperature are the study's daily gridMET over
+  HW spread over the hours (`weather/saline_hw.csv`) [A].
+- `saline_hms_dewatering.toml`: the same with the dewatering returned at the top of the reach [A: 600 m above the
+  study's lateral, so the top's temperature is mixed at each hour].
+
 The first two take three days of made-up hourly rain (`weather/tifton.csv`); the snow run a week of made-up rain and
 temperature (`weather/tifton_winter.csv`), both from `weather/make.py`.
 
@@ -45,6 +53,13 @@ installed (or natively on Windows), and Ras.exe once to write the plan's `.bc01`
 ```bash
 uv run python examples/hec/saline/build.py           # Ras.exe in the VM; stages {cache}/hec/saline/p01
 uv run python -m basinledger run examples/hec/saline_baseline.toml
+```
+
+For the HEC-HMS runs, stage HW too (half a minute; HEC-HMS only):
+
+```bash
+uv run python examples/hec/saline/build_hms.py       # {cache}/hec/saline_hms, its state at Jun 24, 2025
+uv run python -m basinledger run examples/hec/saline_hms.toml
 ```
 
 About 2.5 s a day for each, 99 days; the Saline tests in `tests/test_hec.py` run the baseline, hecras-bmi's unbroken

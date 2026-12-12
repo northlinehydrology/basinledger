@@ -1,0 +1,92 @@
+Basin: Saline HW
+     Description: The Saline-Raisin study's headwater subbasin HW, cut at HEC-RAS's upstream end (Basin Ledger examples/hec/saline)
+     Version: 4.14
+     Filepath Separator: \
+     Unit System: Metric
+     Missing Flow To Zero: No
+     Enable Flow Ratio: No
+     Compute Local Flow At Junctions: No
+     Unregulated Output Required: No
+
+     Enable Sediment Routing: No
+End:
+
+Subbasin: HW
+     Canvas X: 988040.0
+     Canvas Y: 2189900.0
+     Area: 38.6127
+     Latitude Degrees: 42.1440
+     Longitude Degrees: -83.9320
+
+     Canopy: Simple
+     Allow Simultaneous Precip Et: No
+     Plant Uptake Method: Default Tension-Factor
+     Initial Canopy Storage Percent: 0
+     Canopy Storage Capacity: 1.957
+     Crop Coefficient: 1.200
+     End Canopy:
+
+     Begin Snow: Temperature Index
+     Base Temperature: 0.0
+     Snow vs Rain Temperature: 1.0
+     Dry Melt Rain Rate Limit: 2.54
+     Cold Content ATI Snow Rate Limit: 5.08
+     Cold Content ATI Decay Factor: 0.5
+     Melt Rate ATI Decay Factor: 0.98
+     Liquid Water Holding Capacity: 4.0
+     Ground Melt Method: Fixed Value
+     Ground Melt Rate: 0.0
+     Dry Melt Rate Method: Fixed Value
+     Dry Melt Rate: 3.66
+     Wet Melt Method: Fixed Value
+     Rain Melt Rate: 5.49
+     Lapse Rate: 0
+     Elevation Band: Band 1
+     Band Elevation: 261.0
+     Percent of Subbasin: 100
+     Snow Water Equivalent: 0
+     Initial Cold Content: 0
+     Liquid Water Content: 0
+     Cold Content ATI: 0
+     Melt Rate ATI: 0
+     End Elevation Band:
+     End Snow:
+
+     Surface: Simple
+     Initial Surface Storage Percent: 0
+     Surface Storage Capacity: 19.000
+     Surface Albedo: 0.20
+     End Surface:
+
+     LossRate: Soil Moisture Account
+     Percent Impervious Area: 0.112
+     Initial Soil Storage Percent: 50
+     Initial Gw1 Storage Percent: 20
+     Initial Gw2 Storage Percent: 15
+     Soil Maximum Infiltration: 64.7640
+     Soil Storage Capacity: 194.000
+     Soil Tension Capacity: 152.900
+     Soil Maximum Percolation: 25.9020
+     Groundwater 1 Storage Capacity: 50.000
+     Groundwater 1 Routing Coefficient: 240.000
+     Groundwater 1 Maximum Percolation: 0.10000
+     Groundwater 2 Storage Capacity: 300.000
+     Groundwater 2 Routing Coefficient: 7200.000
+     Groundwater 2 Maximum Percolation: 0.00000
+
+     Transform: Clark
+     Clark Method: Specified
+     Time of Concentration: 14.403
+     Storage Coefficient: 21.605
+     Time Area Method: Default
+
+     Baseflow: Linear Reservoir
+     Groundwater Layer: 1
+     GW-1 Number Reservoirs: 1
+     GW-1 Routing Coefficient: 24.0
+     GW-1 Initial Baseflow: 0.0
+     Groundwater Layer: 2
+     GW-2 Number Reservoirs: 1
+     GW-2 Routing Coefficient: 48.0
+     GW-2 Initial Baseflow: 0.2101
+End:

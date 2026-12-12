@@ -67,11 +67,15 @@ and, under ``Non Conservative`` transport, the heat the engine's water continuit
 step at the reach's volume-weighted temperature [A]; under ``Conservative`` the error changes the temperatures
 instead, and none is booked). The residual is what is left, held to a bound set from the Saline-Raisin study's 99 days. The
 engine's water is booked too: its cells' volume change against its own inflows, outflows and continuity error. Its
-volumes and surface areas are the engine's as hecras-bmi reports them: HEC-RAS 7.0.1's engine takes a cell's length
-from its cross section's ``ZSTRT``, not the reach length (hecras-bmi's docs), and the books take what the engine
-computed with; a corrected length in hecras-bmi would flow through unchanged here. ``budget = false`` keeps 0.40's
-books: boundaries' own heat as the day's water at the series' daily mean, and each outlet's water at the day's mean
-temperature in the cell above it [A], with in - out as the remainder.
+volumes and surface areas are the engine's as hecras-bmi reports them, and the books take what the engine computed
+with. ``budget = false`` keeps 0.40's books: boundaries' own heat as the day's water at the series' daily mean, and
+each outlet's water at the day's mean temperature in the cell above it [A], with in - out as the remainder.
+
+**The engine's cell length** (``cell_length``; hecras-bmi 0.7). HEC-RAS 7.0.1's water quality engine takes each cell's
+length from its cross section's ``ZSTRT`` (a property table's start elevation), not the distance between its cross
+sections (hecras-bmi's docs). ``"engine"``, the default, runs HEC-RAS's files as they are, its results byte for byte
+HEC-RAS's own; ``"channel"`` has hecras-bmi make the engine take each cell's channel length, in each window's copy of
+the plan HDF only. A study chooses; the slot passes it through and books the engine's numbers either way.
 """
 
 from __future__ import annotations
@@ -110,6 +114,60 @@ def rounding_bound(q: float) -> float:
     1.517273 cfs, a relative 3e-7), and single precision (2e-6 of it), over the day. A 2D boundary line's flow is
     single precision in the plan HDF, within the same bound."""
     return (FIELD_ABS + (FIELD_REL + ROUNDING) * abs(q)) * DAY
+
+
+# HEC-HMS's day volume (its FLOW-CUMULATIVE) against the trapezoid of its own points: HEC-HMS 4.14 integrates its flow
+# as a trapezoid (hechms-bmi 0.3 measured them equal within 7e-16 on five models), so the difference, booked as
+# ":shape" (decision 1.2), is held to double precision's rounding with room, relative to the day's volume
+SHAPE = 1e-9
+
+
+def trapezoid(t: np.ndarray, v: np.ndarray) -> float:
+    """The integral of (t, v) points, linear between them: a series' volume (m3 from m3 s-1 and s)."""
+    t, v = np.asarray(t, float), np.asarray(v, float)
+    return float(np.sum((v[1:] + v[:-1]) / 2 * np.diff(t)))
+
+
+def series_rounding_bound(t: np.ndarray, q: np.ndarray) -> float:
+    """``rounding_bound`` for a series: what HEC-RAS's writing each point (eight characters in cfs, single precision)
+    may drop, integrated as HEC-RAS interpolates the points (m3)."""
+    t = np.asarray(t, float)
+    return FIELD_ABS * float(t[-1] - t[0]) + (FIELD_REL + ROUNDING) * trapezoid(t, np.abs(np.asarray(q, float)))
+
+
+def interval_seconds(text: str) -> float:
+    """A HEC-RAS interval as the plan HDF writes it (``1HOUR``, ``15MIN``, ``1DAY``, ``30SEC``), in seconds."""
+    import re
+    m = re.fullmatch(r"\s*(\d+)\s*(SEC|MIN|HOUR|DAY|WEEK)\s*", str(text).upper())
+    if not m:
+        raise ValueError(f"HEC-RAS interval {text!r} isn't one this reads (n SEC, MIN, HOUR, DAY or WEEK)")
+    return int(m.group(1)) * {"SEC": 1, "MIN": 60, "HOUR": 3600, "DAY": 86400, "WEEK": 604800}[m.group(2)]
+
+
+def mix_points(q: np.ndarray, own: np.ndarray, heat: float, water: float) -> np.ndarray:
+    """A boundary's temperature at each point of a series (decision 1.3): the water stated with its heat comes at its
+    constant rate (``heat`` m3 C and ``water`` m3 over the day), the rest of the flow ``q`` (m3 s-1) at the boundary's
+    own temperature then (``own``, deg C); where the flow is nothing, its own."""
+    q, own = np.asarray(q, float), np.asarray(own, float)
+    out = own.copy()
+    pos = q > 0
+    if water <= 0:
+        return out
+    out[pos] = (heat / DAY + (q[pos] - water / DAY) * own[pos]) / q[pos]
+    return out
+
+
+def step_heat(t0: float, steps: int, q: tuple, temperature: tuple, stated: tuple = (0.0, 0.0)) -> float:
+    """Heat through a boundary over a day on the water quality engine's ``steps`` steps from ``t0`` (s), m3 C: at each
+    step's middle, the flow (``q``, (times, m3 s-1), linear between points) times the temperature (``temperature``,
+    (times, deg C)), times the step. With ``stated`` = (heat m3 C, water m3) the flow's stated part carries that heat at
+    its constant rate and the rest the temperature given (the routes' heat sent)."""
+    dt = DAY / steps
+    mid = t0 + (np.arange(steps) + 0.5) * dt
+    qm = np.interp(mid, *q)
+    tm = np.interp(mid, *temperature)
+    heat, water = stated
+    return float(heat + np.sum((qm - water / DAY) * tm) * dt) if water > 0 else float(np.sum(qm * tm) * dt)
 
 
 WQ_TEMP = "channel_water__temperature"                       # deg C per water quality cell, the state at the day's end
@@ -290,6 +348,13 @@ class RasSlot:
         self.day_w: dict[str, float] = {}    # the day's mean temperature in that cell, deg C
         self.temperature = tcfg is not None
         self.budget = False
+        self.folder = folder
+        import h5py
+        with h5py.File(cfg["plan"], "r") as h:   # the plan's output interval: a series' points must fall on it
+            v = h["Plan Data/Plan Information"].attrs["Base Output Interval"]
+            self.output_interval = interval_seconds(v.decode() if isinstance(v, bytes) else v)
+        self.subdaily: dict[str, list[str]] = {}   # route -> the HEC-HMS outlets that hand it their points
+        self._sub_csv = None                       # hecras_boundaries_subdaily.csv
         if self.temperature:
             self._start_temperature(folder)
 
@@ -330,6 +395,7 @@ class RasSlot:
         for k in ("step",):
             if t.get(k) is not None:
                 out += f"{k} = {t[k]}\n"
+        out += f'cell_length = "{t.get("cell_length", "engine")}"\n'   # hecras-bmi 0.7: "engine" or "channel"
         for k in ("exe", "kinetics"):
             if t.get(k):
                 out += f'{k} = "{t[k]}"\n'
@@ -366,8 +432,10 @@ class RasSlot:
         # the temperature boundaries in the order of boundary_water__temperature's grid
         self.labels = labels = [f"Water Temperature at: {loc}" for c, loc in layout(bc).boundaries
                                 if c == "Water Temperature"]
-        self.own_mean = np.array([daily_means([(d, float(v)) for d, v in own[lab].pairs(bc.lines)], self.days)
-                                  for lab in labels])    # temperature boundary x day, deg C
+        self.own_pairs = [[(d, float(v)) for d, v in own[lab].pairs(bc.lines)] for lab in labels]
+        self.own_mean = np.array([daily_means(pr, self.days) for pr in self.own_pairs])   # boundary x day, deg C
+        step = self.cfg["temperature"].get("step") or float(bc.get("Max time step(sec)"))
+        self.wq_steps = round(DAY / float(step))   # the engine's steps a day (its fixed step)
         self.outlet_cell = {}
         for x in self.outlets:
             river, reach, st = x.rsplit("/", 2)
@@ -456,24 +524,22 @@ class RasSlot:
         csv.writer(self._budget).writerow(["date", *self.budget_cols])
         csv.writer(self._flux).writerow(["date", *self.cells])   # each cell's q_net, the day's mean, W m-2
 
-    def _set_temperatures(self, L, rt, d: int) -> dict[str, tuple]:
+    def _set_temperatures(self, L, rt, d: int, sub: dict | None = None) -> dict[str, tuple]:
         """Each routed boundary's day: its water's stated heat and the rest at the boundary's own daily mean; the mix
         set as the boundary's temperature, or its own series kept (NaN) where none of the water has one. Returns
-        route -> (heat sent, temperature index, the mix or NaN)."""
+        route -> (heat sent, temperature index, the mix or NaN). A subdaily route mixes at each of its points
+        (decision 1.3): ``_set_series_temperature``."""
         b = self.bmi
         idx, val, out = [], [], {}
+        sub = sub or {}
         for route in sorted(self.routes):
+            if route in sub:
+                out[route] = self._set_series_temperature(L, rt, d, route, sub[route])
+                continue
             j = self.tb_of[self.boundary[route]]
             vol = rt.req.get(route, 0.0)
             own = float(self.own_mean[j, d])
-            h_s, v_s = L.today(f"route:{route}:heat_m3C"), L.today(f"route:{route}:heat_m3")
-            if not (math.isfinite(h_s) and math.isfinite(v_s)):
-                raise ValueError(f"day {d}: route {route}: the heat stated for its water is {h_s!r} m3 C for "
-                                 f"{v_s!r} m3; HEC-RAS's temperature stops here rather than take it")
-            if v_s > vol > 0:   # less sent than the heat was stated for: the heat in proportion
-                h_s, v_s = h_s * vol / v_s, vol
-            v_s = max(v_s, 0.0) if vol > 0 else 0.0
-            h_s = h_s if v_s > 0 else 0.0
+            h_s, v_s = self._stated(L, rt, d, route)
             sent = h_s + (vol - v_s) * own
             mix = sent / vol if (vol > 0 and v_s > 0) else math.nan
             idx.append(j)
@@ -483,7 +549,72 @@ class RasSlot:
             b.set_value_at_indices(WQ_BND_TEMP, np.array(idx), np.array(val))
         return out
 
-    def _book_heat(self, L, rt, d: int, took: np.ndarray, out: dict[str, float], mixes: dict[str, tuple]):
+    def _stated(self, L, rt, d: int, route: str) -> tuple[float, float]:
+        """The heat stated for a route's water today and the water it is for (m3 C, m3), in proportion where less was
+        sent than it was stated for."""
+        vol = rt.req.get(route, 0.0)
+        h_s, v_s = L.today(f"route:{route}:heat_m3C"), L.today(f"route:{route}:heat_m3")
+        if not (math.isfinite(h_s) and math.isfinite(v_s)):
+            raise ValueError(f"day {d}: route {route}: the heat stated for its water is {h_s!r} m3 C for "
+                             f"{v_s!r} m3; HEC-RAS's temperature stops here rather than take it")
+        if v_s > vol > 0:
+            h_s, v_s = h_s * vol / v_s, vol
+        v_s = max(v_s, 0.0) if vol > 0 else 0.0
+        return (h_s if v_s > 0 else 0.0), v_s
+
+    def _own_at(self, j: int, seconds: np.ndarray) -> np.ndarray:
+        """Temperature boundary ``j``'s own series (the .bc##'s) at times in seconds since the run's start."""
+        pr = self.own_pairs[j]
+        return np.interp(np.asarray(seconds, float) / DAY, [a for a, _ in pr], [v for _, v in pr])
+
+    def _set_series_temperature(self, L, rt, d: int, route: str, x: dict) -> dict:
+        """A subdaily route's temperature at each of its points (decision 1.3): water stated with its heat at its
+        constant rate, the rest at the boundary's own series then, set as a series; where none of its water has a
+        stated temperature, the boundary keeps its own series (NaN), as a constant route does."""
+        j = self.tb_of[self.boundary[route]]
+        h_s, v_s = self._stated(L, rt, d, route)
+        t = x["t"]
+        own = self._own_at(j, d * DAY + t)
+        mix = None
+        if v_s > 0:
+            mix = mix_points(x["q"], own, h_s, v_s)
+            self.bmi.set_series(WQ_BND_TEMP, [j], t, mix)
+        return {"series": True, "j": j, "stated": (h_s, v_s), "mix": mix}
+
+    def _book_series_heat(self, L, rt, d: int, route: str, x: dict, info: dict, steps: int) -> float:
+        """A subdaily route's heat on the engine's steps: sent (the stated heat at its constant rate, the rest of the
+        water at the boundary's own series), meant (the points set, flow times temperature, linear between them)
+        and taken (the same from the series HEC-RAS read, its .b## and .bc##). sent = taken + rounding (the points'
+        eight characters and the temperature's digits, bounded) + mix (the mix's being linear between the points
+        where it is a ratio of linear flows: reported). Returns the heat taken."""
+        from hecras_bmi.wq import value12
+
+        b, i, j = self.bmi, self.boundary[route], info["j"]
+        t0, t = d * DAY, d * DAY + x["t"]
+        pr = self.own_pairs[j]
+        own = (np.array([a for a, _ in pr]) * DAY, np.array([v for _, v in pr]))
+        sent = step_heat(t0, steps, (t, x["q"]), own, stated=info["stated"])
+        meant = step_heat(t0, steps, (t, x["q"]), own if info["mix"] is None else (t, info["mix"]))
+        qs, ts = b.boundary_series(FLOW, i), b.boundary_series(WQ_BND_TEMP, j)
+        if info["mix"] is not None:   # the engine read the mix set, point for point
+            got = np.interp(t, ts.times, ts.values)
+            want = np.array([float(value12(float(v))) for v in info["mix"]])
+            if np.max(np.abs(got - want)) > 1e-6:
+                raise AssertionError(f"day {d}: route {route}: the engine's .bc## doesn't hold today's mixed series")
+        taken = step_heat(t0, steps, (qs.times, qs.values), (ts.times, ts.values))
+        r = f"route:{route}:"
+        L.enter(r + "heat_sent", sent)
+        L.enter(r + "heat_taken", taken)
+        L.enter(r + "heat_rounding", meant - taken)
+        L.enter(r + "heat_mix", sent - meant)
+        tmax = float(np.max(np.abs(np.interp(t, *own) if info["mix"] is None else info["mix"])))
+        bound = (tmax * series_rounding_bound(x["t"], x["q"]) + HEAT_ROUNDING * abs(sent)
+                 + 1e-3 * max(tmax, 1.0))
+        L.enter(r + "heat_rounding_excess", max(abs(meant - taken) - bound, 0.0))
+        return taken
+
+    def _book_heat(self, L, rt, d: int, took: np.ndarray, out: dict[str, float], mixes: dict[str, tuple],
+                   sub: dict | None = None):
         """The day's heat: each routed boundary's pair, every boundary's heat in, each outlet's heat onto its route,
         RAS's in, out and remainder, and with the budget its split; the day's temperatures to the outputs."""
         from hecras_bmi.wq import Bc, value12
@@ -495,10 +626,11 @@ class RasSlot:
         labels = self.labels
         lat = {s.label: s for s in window.series() if s.label.startswith("Lateral ")}
         flow = np.asarray(b.get_value_ptr(FLOW), float)
+        sub = sub or {}
         for route in sorted(self.routes | self.withdrawals):   # the engine read the day's flow the hydraulics took
             i = self.boundary[route]
             lab = self.lateral[i]
-            if lab is None:
+            if lab is None or route in sub:   # a series: hecras-bmi reads its .bc## back against its .b##
                 continue
             pts = {str(v).strip() for _, v in lat[lab].pairs(window.lines)}
             if pts != {value12(float(flow[i])).strip()}:
@@ -507,7 +639,12 @@ class RasSlot:
         times, values = b.wq_series()
         eng = self._engine_day(d, times, values) if self.budget else None
         heat_in = 0.0
-        for route, (sent, j, mix, own) in sorted(mixes.items()):
+        for route, info in sorted(mixes.items()):
+            if route in sub:
+                heat_in += self._book_series_heat(L, rt, d, route, sub[route], info,
+                                                  eng["steps"] if eng is not None else self.wq_steps)
+                continue
+            sent, j, mix, own = info
             got = float(took[self.boundary[route]])
             t = own if math.isnan(mix) else float(held[j])
             if not math.isnan(mix):   # the engine read the mix the routes made, constant over the day
@@ -651,6 +788,84 @@ class RasSlot:
                                          *map(repr, np.mean(eng["path"]["q_net"], axis=0).tolist())])
         self._v0, self._t0 = v1, state.copy()
 
+    # ---------- HEC-HMS's hydrograph inside the day (docs/design/hec-slots.md, "HEC-HMS's hydrograph into HEC-RAS") ----------
+    def take_subdaily(self, hms):
+        """The HEC-HMS outlets whose points over the day go to their boundaries (``[hechms] subdaily``): each a routed
+        inflow, not a withdrawal; HEC-HMS's interval a whole number of the plan's output intervals (decision 1.1:
+        HEC-HMS's own points go across, unresampled, and the water quality engine reads the boundary's flow from the
+        hydraulics' output, so it sees the same hydrograph only if every point is an output)."""
+        for e in hms.subdaily:
+            route = hms.outlets[e]
+            if route in self.withdrawals or route not in self.routes:
+                raise ValueError(f"[hechms] subdaily: outlet {e!r} goes to {route!r}, which users draw from; HEC-HMS's "
+                                 "hydrograph goes into an inflow")
+            self.subdaily.setdefault(route, []).append(e)
+        if not self.subdaily:
+            return
+        k = hms.interval / self.output_interval
+        if k < 1 - 1e-9 or abs(k - round(k)) > 1e-9:
+            raise ValueError(f"[hechms] subdaily: HEC-HMS's interval is {hms.interval:g} s and the HEC-RAS plan writes "
+                             f"its output every {self.output_interval:g} s; HEC-HMS's points go across as they are "
+                             "(decision 1.1), and the water quality engine reads a boundary's flow from the hydraulics' "
+                             "output, so the plan's output interval must divide HEC-HMS's (set the plan's Base Output "
+                             "Interval, or HEC-HMS's control interval)")
+        self._sub_csv = open(self.folder / "hecras_boundaries_subdaily.csv", "w", newline="")
+        cols = [f"flow:{r}" for r in sorted(self.subdaily)]
+        if self.temperature:
+            cols += [f"temperature:{r}" for r in sorted(self.subdaily)]
+        csv.writer(self._sub_csv).writerow(["date", "time", *cols])
+
+    def _series_day(self, rt, d: int, hms: dict) -> dict[str, dict]:
+        """Each subdaily route's series for the day: HEC-HMS's points summed over its outlets, plus the route's other
+        water (users' returns, outfalls) at its constant rate; and HEC-HMS's day volumes against the trapezoid of
+        their points (``:shape``, decision 1.2)."""
+        out = {}
+        for route, elements in sorted(self.subdaily.items()):
+            pts = [hms[e] for e in elements]
+            t = pts[0][0]
+            if any(not np.array_equal(p[0], t) for p in pts):
+                raise AssertionError(f"day {d}: route {route}: HEC-HMS's outlets {elements} aren't on the same points")
+            vol = sum(p[2] for p in pts)
+            other = (rt.req.get(route, 0.0) - vol) / DAY   # what else the route carries today, m3 s-1
+            q = np.sum([p[1] for p in pts], axis=0) + other
+            if np.any(q < 0):
+                raise ValueError(f"day {d}: route {route}: HEC-HMS's hydrograph goes below zero ({q.min():g} m3 s-1)")
+            out[route] = {"t": t, "q": q, "shape": sum(p[2] - trapezoid(p[0], p[1]) for p in pts),
+                          "shape_scale": sum(max(abs(p[2]), trapezoid(p[0], np.abs(p[1]))) for p in pts)}
+        return out
+
+    def _book_series(self, L, rt, d: int, sub: dict, took: np.ndarray):
+        """A subdaily route's water: requested (the routes' day volumes, HEC-HMS's its own) = delivered (HEC-RAS's
+        trapezoid of the points as written) + rounding (the points' eight characters in cfs) + shape (HEC-HMS's
+        volume against the trapezoid of its points), each held to its bound; and its points to the output file."""
+        for route, x in sorted(sub.items()):
+            r = f"route:{route}:"
+            want, got = rt.req.get(route, 0.0), float(took[self.boundary[route]])
+            rounding = want - x["shape"] - got
+            L.enter(r + "requested", want)
+            L.enter(r + "delivered", got)
+            L.enter(r + "rounding", rounding)
+            L.enter(r + "rounding_excess", max(abs(rounding) - series_rounding_bound(x["t"], x["q"]) - 1e-3, 0.0))
+            L.enter(r + "shape", x["shape"])
+            bound = SHAPE * x["shape_scale"] + 1e-9
+            L.enter(r + "shape_bound", bound)
+            L.enter(r + "shape_excess", max(abs(x["shape"]) - bound, 0.0))
+        b, day0 = self.bmi, dt.datetime.combine(self.start, dt.time()) + dt.timedelta(days=d)
+        routes = sorted(sub)
+        at = d * DAY + sub[routes[0]]["t"]
+        cols = []
+        for r in routes:   # the points as HEC-RAS read them
+            f = b.boundary_series(FLOW, self.boundary[r])
+            cols.append(np.interp(at, f.times, f.values))
+        if self.temperature:   # the temperature it took there: the mix written, or its own series
+            for r in routes:
+                ts = b.boundary_series(WQ_BND_TEMP, self.tb_of[self.boundary[r]])
+                cols.append(np.interp(at, ts.times, ts.values))
+        w = csv.writer(self._sub_csv)
+        for k, t in enumerate(sub[routes[0]]["t"]):
+            when = day0 + dt.timedelta(seconds=float(t))
+            w.writerow([str(day0.date()), when.isoformat(timespec="minutes"), *(repr(float(c[k])) for c in cols)])
+
     def outlet_temperature(self, section: str) -> float:
         """The day's mean water temperature in the cell above an outlet section, deg C (NaN without temperature)."""
         return self.day_out.get(section, math.nan)
@@ -718,13 +933,18 @@ class RasSlot:
             return self.day_w[route]
         return float(np.asarray(self.bmi.get_value_ptr(WQ_TEMP), float)[self.w_cell[route]])
 
-    def day(self, L, rt, d: int) -> dict[str, float]:
-        """Set the day's routes as their boundaries' flows, run HEC-RAS's day, book it; each outlet's volume (m3)."""
+    def day(self, L, rt, d: int, hms: dict | None = None) -> dict[str, float]:
+        """Set the day's routes as their boundaries' flows, run HEC-RAS's day, book it; each outlet's volume (m3).
+        ``hms``: each subdaily HEC-HMS outlet's day (HmsSlot.today), whose points go to its boundary as a series."""
         b = self.bmi
-        mixes = self._set_temperatures(L, rt, d) if self.temperature else {}
+        sub = self._series_day(rt, d, hms or {}) if self.subdaily else {}
+        mixes = self._set_temperatures(L, rt, d, sub) if self.temperature else {}
         idx, q = [], []
         for route in sorted(self.routes):
             i = self.boundary[route]
+            if route in sub:   # HEC-HMS's points and the route's other water, over this update only
+                b.set_series(FLOW, [i], sub[route]["t"], sub[route]["q"])
+                continue
             idx.append(i)
             q.append(rt.req.get(route, 0.0) / DAY)
         take = {}
@@ -737,7 +957,11 @@ class RasSlot:
             b.set_value_at_indices(FLOW, np.array(idx), np.array(q))
         b.update()
         took = np.asarray(b.get_value_ptr(BOUNDARY_VOLUME), float) if self.flow_names else np.zeros(0)
+        if sub:
+            self._book_series(L, rt, d, sub, took)
         for route in sorted(self.routes):
+            if route in sub:
+                continue
             r = f"route:{route}:"
             want = rt.req.get(route, 0.0)
             got = float(took[self.boundary[route]])
@@ -783,7 +1007,7 @@ class RasSlot:
         L.enter("ras:reaches:remainder", inflow - sum(out.values()) - withdrawn - interflow - dsa)
         eng = None
         if self.temperature:
-            eng = self._book_heat(L, rt, d, took, out, mixes)
+            eng = self._book_heat(L, rt, d, took, out, mixes, sub)
         if self.withdrawals:
             self._after_withdrawals(d, xs, eng)
         return out
@@ -814,8 +1038,14 @@ class RasSlot:
     def declare(self, L):
         for route in sorted(self.routes):
             L.zero(f"route:{route}:rounding_excess", atol=0.0)
+            series = route in self.subdaily
+            if series:
+                L.pair(f"route:{route}:requested", [f"route:{route}:delivered", f"route:{route}:rounding",
+                                                    f"route:{route}:shape"])
+                L.zero(f"route:{route}:shape_excess", atol=0.0)
             if self.temperature:
-                L.pair(f"route:{route}:heat_sent", [f"route:{route}:heat_taken", f"route:{route}:heat_rounding"])
+                L.pair(f"route:{route}:heat_sent", [f"route:{route}:heat_taken", f"route:{route}:heat_rounding"]
+                       + ([f"route:{route}:heat_mix"] if series else []))
                 L.zero(f"route:{route}:heat_rounding_excess", atol=0.0)
         if self.temperature:
             L.pair("ras:heat:in", ["ras:heat:out", "ras:heat:remainder"])
@@ -826,7 +1056,7 @@ class RasSlot:
                 L.zero("ras:wq:water:residual_excess", atol=0.0)
 
     def finalize(self):
-        for f in (getattr(self, k, None) for k in ("_daily", "_sub", "_budget", "_flux")):
+        for f in (getattr(self, k, None) for k in ("_daily", "_sub", "_budget", "_flux", "_sub_csv")):
             if f is not None and not f.closed:
                 f.close()
         if getattr(self, "bmi", None) is not None:
