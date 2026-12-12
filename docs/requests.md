@@ -245,3 +245,7 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
     day: the slot takes nothing that day [A]. The plan's initial flows (its restart's or the first profile's, as the hydraulics start from them) at each
     cross section would give the first day a limit.
 
+13. **The plan's output interval, public** (asked Dec 12, 2026, by HEC-HMS's hydrograph into RAS, Basin Ledger
+    0.43.0). `set_series` checks that each point falls on the plan's Base Output Interval with a private
+    `_output_interval`; the slot reads the same attribute from the plan HDF (`Plan Data/Plan Information`) itself to
+    refuse a HEC-HMS interval it doesn't divide before the first day. A public property would keep the two in step.

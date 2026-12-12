@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+- **HEC-HMS's hydrograph into HEC-RAS** (`[hechms] subdaily = ["<outlet>"]`; docs/design/hec-slots.md, "HEC-HMS's
+  hydrograph into HEC-RAS"; Andrew's decisions 1.1 to 1.3, Dec 12, 2026). An outlet listed hands its `ras:` boundary
+  HEC-HMS's own `FLOW` points over the day (the control's interval, unresampled; hechms-bmi 0.3 `series`) through
+  hecras-bmi 0.10's `set_series`, instead of the day's volume at a constant rate. A run whose plan's output interval
+  doesn't divide HEC-HMS's is refused, as is an outlet into a boundary users draw from. The route books requested =
+  delivered (HEC-RAS's trapezoid of the points) + rounding (the `.b##`'s eight characters, bounded) + shape (HEC-HMS's
+  volume less the trapezoid of its points, bounded at 1e-9 of the day's volume; HEC-HMS is never rescaled). Heat
+  stated on the route is mixed at each point, the rest of the water at the boundary's own temperature then; with none
+  stated the boundary keeps its own series. Heat is booked on the engine's steps: sent = taken + rounding (bounded)
+  + mix (the mix's being linear between points, reported). Points go to `hecras_boundaries_subdaily.csv`.
+- **`[hecras.temperature] cell_length`** (`"engine"`, the default, or `"channel"`; hecras-bmi 0.7 and later; Andrew's
+  decision, Dec 12, 2026): HEC-RAS 7.0.1's own cell length (its cross sections' `ZSTRT`) byte-matched by default,
+  each cell's channel length as an opt in. The Saline examples set `"channel"`, the study's choice. On Saline's
+  baseline it cuts the water quality engine's water error from at most 14.9% of a day's water in to 0.82%, and the
+  heat split's residual from 3.67e-3 of a day's heat in to 2.35e-3; Maple Rd's daily mean temperature moves by -0.97 to
+  +0.81 C.
+- Floors: hecras-bmi 0.10 and hechms-bmi 0.3.
+- Examples `examples/hec/saline_hms.toml` and `saline_hms_dewatering.toml`: the Saline-Raisin study's headwater
+  subbasin HW in HEC-HMS, cut at HEC-RAS's upstream end (its area cut to 38.6 km2 [A]; Monthly Evaporation from the
+  study's mean reference ET [A]; spun up from 2021 by `saline/build_hms.py`), its hourly outflow into the top of the
+  reach. Over 99 days against the daily path: HEC-HMS's outflow bit-identical, `:shape` at most 7.3e-12 m3 a day; in
+  the Jul 30 to Aug 1 storm the top's hours run 0.080 to 0.176 m3 s-1 against a constant 0.099 on Jul 30, day peaks
+  0.026 m3 s-1 higher at Austin Rd and within 0.018 at Maple Rd; temperatures within 0.29 C hourly and 0.045 C as
+  daily means.
+
 ## 0.42.0 (2026-12-12)
 
 - **Withdrawals from HEC-RAS** (`[[users]] withdrawal = "ras:<name>"`; docs/design/hec-slots.md, "Withdrawals from

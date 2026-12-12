@@ -547,6 +547,25 @@ decided on Dec 12, 2026: the default stays HEC-RAS's own, byte-matched; the corr
   study's choice. Their numbers in the sections above were measured with the engine's own lengths, before the setting
   existed.
 
+**On Saline (99 days, baseline, `"channel"` against `"engine"`).** The hydraulics are the same (Maple Rd's water
+identical); the water quality engine's cells take their channel lengths:
+
+- The engine's water error falls from at most 14.9% of a day's water in (mean 1.9%) to 0.82% (mean 0.05%), and its
+  change in storage from 1.62 times the hydraulics' to 1.01 (medians over days 2 to 99).
+- The heat split's residual falls from at most 3.67e-3 of a day's heat in (median 7.2e-4) to 2.35e-3 (median
+  5.2e-4), inside `HEAT_RESIDUAL` (7.5e-3) either way.
+- The temperatures move: hourly by up to 4.26 C (cell 13447 to 13297), daily means by up to 2.08 C (6495 to 6410);
+  at Maple Rd (247 to 97) hourly by -2.40 to +2.08 C (mean -0.24 C, mean |difference| 0.61 C), daily means by -0.97
+  to +0.81 C (by more than 0.5 C on 15 days). Its highest hour is 30.50 C against 30.92 C.
+- Against hecras-bmi's own unbroken run of the same plan and `.bc01` (the slow test), the daily windows differ by up
+  to 0.0089 C in an hour (mean 8.6e-5 C) with the channel's lengths, against 0.0068 C with the engine's: the floor
+  from the engine reading each window's initial conditions as eight-character text, as measured. The test holds
+  0.007 C with `"engine"` and 0.009 C with `"channel"`.
+- Dewatering and intake with `"channel"`: the residual at most 2.40e-3 and 2.33e-3 of a day's heat in (3.72e-3 and
+  3.61e-3 with the engine's lengths). The dewatering cools the cell below it by 0.51 to 4.03 C as daily means (mean
+  2.55 C) and Maple Rd's daily mean by up to 0.11 C (mean 0.04 C); the intake's water is the same as before
+  (342,358 m3 delivered of 367,805, Maple Rd 99.2% of it less), and Maple Rd's daily mean moves by -0.07 to +0.08 C.
+
 ## HEC-HMS's hydrograph into HEC-RAS (decision 3; built Dec 12, 2026, 0.43.0)
 
 Andrew's decisions of Dec 12, 2026: HEC-HMS's own points cross, unresampled, and a run whose RAS output interval
@@ -583,6 +602,38 @@ stated the boundary keeps its own series (1.3); other sub-daily links come later
   HEC-RAS read them.
 - Withdrawals (0.42) are untouched: a withdrawal lateral can't take a series, and the limits read yesterday's flows
   at the section above, which now carry HEC-HMS's peaks.
+
+### On Saline (99 days, Jun 24 to Oct 1, 2025)
+
+`examples/hec/saline_hms.toml`: HW's hourly outflow at the top of the reach, against the same run with `subdaily =
+[]` (the day's volume at a constant rate), `cell_length = "channel"`. HW's rain is the study's daily gridMET spread
+evenly over the hours [A], and the Clark transform (14.4 h, 21.6 h) spreads it again, so the hydrograph inside a day
+is gentle: what is lost in the daily path is the rise and fall of a storm across midnight.
+
+- **Water.** HEC-HMS's outflow is bit-identical in both runs (979,758 m3 over 99 days): the link changes nothing
+  upstream. `:shape` is at most 7.3e-12 m3 a day (HEC-HMS's `FLOW-CUMULATIVE` is the trapezoid of its points), and
+  the rounding at most 0.0018 m3 a day (the daily path's 0.012). Maple Rd's water over 99 days differs by 73 m3 of
+  8.2e6 (timing at the run's end); its daily volume by up to 1.8% on a day, as a storm crosses midnight.
+- **The storm of Jul 30 to Aug 1.** At the top, Jul 30's hours run 0.080 to 0.176 m3 s-1 against the daily path's
+  0.099 all day (its peak 77% above the day's mean), and Jul 31's 0.188 to 0.392 against 0.296. The top's largest
+  hour over the run is 0.467 m3 s-1 against the daily path's 0.464 (Aug 2, on the recession). Downstream the
+  study's own diffuse laterals carry most of the water at constant daily rates, so the difference fades: day peaks
+  0.026 m3 s-1 higher at Austin Rd (13147, Jul 31; 0.699 against 0.673), 0.027 higher above the WWTP (4597, Aug 1),
+  and within 0.018 at Maple Rd.
+- **Temperature.** The top keeps its own series (no heat is stated on HEC-HMS's water). Hourly temperatures differ
+  by up to 0.29 C (cell 17047 to 16897, on the storm), daily means by up to 0.045 C; at Maple Rd by up to 0.046 C
+  hourly and 0.004 C as daily means.
+- **Heat.** The route's heat sent = taken + rounding (+ mix, zero here) every day; the rounding is at most 0.035 m3
+  C a day (the daily path's 0.25). The heat split's residual is at most 2.42e-3 of a day's heat in (the daily path's
+  2.44e-3). The engine's water closes within 0.62% of a day's water in.
+
+`examples/hec/saline_hms_dewatering.toml` (the dewatering's 681 gpm at 11 C returned at the top with HW's water [A]),
+against its daily path: the top's temperature is mixed at each hour, 10.7 to 22.3 C. `heat_mix` is at most 5.7e-5 of
+a day's heat sent (23 m3 C over 99 days of 2.43e7), the heat rounding at most 0.057 m3 C a day (the daily path's
+0.22), the water's rounding 0.0025 m3 and `:shape` 7.3e-12 m3. The top cell's temperature moves by up to 1.96 C in an
+hour (Aug 1, 00:00, in the storm, as the dewatering's share of the water changes through the day) and 0.097 C as a
+daily mean (Jul 30); Maple Rd's by up to 0.16 C hourly and 0.007 C as a daily mean. The heat split's residual is at
+most 2.48e-3 of a day's heat in (the daily path's 2.42e-3).
 
 ## Flagged, not built
 

@@ -879,8 +879,10 @@ def saline():
 @pytest.mark.slow
 def test_saline_reproduces_the_unbroken_run(saline):
     """The study's baseline through Basin Ledger (99 daily windows, the weather written from the run's forcing) against
-    hecras-bmi's own unbroken run of the same plan and .bc##: every cell's hourly temperature within the wrapper's
-    daily-window tolerance (the study's check: 0.0068 C at most), and the end state too."""
+    hecras-bmi's own unbroken run of the same plan and .bc##: every cell's hourly temperature within the daily windows'
+    floor as measured (the engine reads each window's initial conditions as 8-character text): 0.007 C with HEC-RAS's
+    own cell lengths (the study's check: 0.0068 C at most), 0.009 C with the channel's (0.0089 C, Dec 12, 2026), and
+    the end state too."""
     import pandas as pd
     from hecras_bmi import HecRasBmi
     b = saline
@@ -903,10 +905,11 @@ def test_saline_reproduces_the_unbroken_run(saline):
         m.finalize()
     assert list(sub.columns) == cells and len(sub) == len(times) == 24 * b.days
     d = np.abs(sub.to_numpy() - values)
-    print(f"hourly: max {d.max():.5f} C, mean {d.mean():.6f} C")
-    assert d.max() <= 0.007 and d.mean() <= 1e-3
+    floor = {"engine": 0.007, "channel": 0.009}[b.cfg.hecras["temperature"]["cell_length"]]
     state = pd.read_csv(b.folder / "hecras_temperature.csv", index_col=0).to_numpy()[-1]
-    assert np.max(np.abs(state - end)) <= 0.007
+    print(f"hourly: max {d.max():.5f} C, mean {d.mean():.6f} C; end state {np.max(np.abs(state - end)):.5f} C")
+    assert d.max() <= floor and d.mean() <= 1e-3
+    assert np.max(np.abs(state - end)) <= floor
 
 
 @pytest.mark.slow
