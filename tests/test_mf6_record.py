@@ -55,7 +55,7 @@ def add_obs(kind, ws):
 
 
 def record(cfg, folder: Path, name: str, days: int = DAYS, precision: str = "float64", chunk_days: int = 365,
-           obs: bool = True) -> dict:
+           obs: bool = True, restart: Path | None = None) -> dict:
     """The coupled run with ``[modflow6_record]``, its heads after each day kept."""
     from basinledger.driver import Basin
     cfg.run_folder = folder / "runs"
@@ -65,7 +65,7 @@ def record(cfg, folder: Path, name: str, days: int = DAYS, precision: str = "flo
     heads = []
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        b = Basin(cfg, run=name, days=days, prepare=add_obs if obs else None)
+        b = Basin(cfg, run=name, days=days, prepare=add_obs if obs else None, restart=restart)
         try:
             while b.day < days:
                 b.step()
@@ -238,6 +238,28 @@ def test_a_start_between_chunks_or_past_what_the_record_carries_is_refused(chunk
         R.run_alone(chunked["basin"]["record"], start=50, days=20, folder=chunked["basin"]["folder"] / "x")
     with pytest.raises(R.RecordRefused, match="unsaturated zone's water"):
         R.run_alone(chunked["uzf"]["record"], start=20, folder=chunked["uzf"]["folder"] / "x")
+
+
+def test_a_restarted_run_records_from_its_restart(swatplus, tmp_path):
+    import datetime as dt
+
+    from basinledger.driver import Basin
+    cfg = example("basin.toml")
+    cfg.run_folder = tmp_path / "runs"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        b = Basin(cfg, run="warm", days=40, prepare=add_obs)
+        try:
+            b.run(15)
+            b.save(tmp_path / "state")
+            start = b.start
+        finally:
+            b.finalize()
+    rec = record(example("basin.toml"), tmp_path, "restarted", days=40, restart=tmp_path / "state")
+    meta = json.loads((rec["record"] / "manifest.json").read_text())
+    assert meta["days"] == 25 and meta["start_date"] == (start + dt.timedelta(days=15)).isoformat()
+    run, starts = alone(rec)
+    assert_bit_for_bit(rec, run, starts)
 
 
 # ---------- changing the aquifer ----------

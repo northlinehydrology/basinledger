@@ -68,7 +68,10 @@ A value is kept only on a day it changed, at the record's precision (integers as
 Values are kept as libmf6 holds them, in the model's own units: nothing is converted either way, so a model in feet
 replays exactly as one in meters.
 
-A state written once the days began (a UZF restart's waves) is named in the manifest and a replay refuses the record.
+A run restarted from a saved state records afresh: its record starts on the restart's day, from the restart's heads
+and the days left of the simulation. A run that stops early leaves a record of the days it ran (the manifest's
+`days`, written at each chunk's end and at the close). A state written once the days began (a UZF restart's waves) is
+named in the manifest and a replay refuses the record.
 A run at MODFLOW 6's own steps (`[modflow6] steps = "own"`) isn't recorded (refused). A forward run (PEST++) and a
 warm-up's cycles never record. A salt replay solves no flow, so `[modflow6_record]` there is refused.
 

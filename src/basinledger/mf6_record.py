@@ -439,7 +439,8 @@ class Recorder:
             self._write_manifest()
 
     def _flush(self):
-        if not self.buf:
+        """The chunk's days to its file (one per chunk, even with nothing in it, so chunk k is inputs_k)."""
+        if len(self.chunks) * self.chunk_days >= self.day:
             return
         name = f"inputs_{len(self.chunks):04d}.npz"
         np.savez_compressed(self.folder / name, **self.buf)
@@ -462,7 +463,7 @@ class Recorder:
         self.budget.close()
         if self.started:
             _save_state(self.folder / "reference" / "heads_end.npz", self._state())
-        self.meta["complete"] = True
+        self.meta["complete"] = self.started  # closed with every day it ran written
         self._write_manifest()
 
     def after_finalize(self):
