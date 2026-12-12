@@ -46,7 +46,8 @@ through hecras-bmi (``ras:reaches:remainder``, not checked; docs/requests.md).
 through HEC-RAS 1D"). Each day HEC-RAS's water quality engine runs on the day's hydraulics from the last midnight's
 state. Its weather is the run's one forcing: each met dataset of the plan's ``.bc##`` gets a ``[forcing]`` place's
 hourly temperature, humidity (as vapour pressure), shortwave (less ``shade``, the share trees block [A]), cloud, wind
-and pressure, written into the run's copy of the ``.bc##`` before the run starts and read back to check. A route's
+and pressure, written into the run's copy of the ``.bc##`` before the run starts, over the plan's whole simulation as
+far as the forcing covers it (so the ``.bc##`` is the same whatever the run's length), and read back to check. A route's
 water carries its heat: what users, sites and plants state (``route:<route>:heat_m3C``), and water with none at the
 boundary's own temperature in the ``.bc##``, its mean over the day [A]; the boundary takes the day's mix, constant over the
 day, or keeps its own series where none of its water has a stated temperature. Heat at the door is paired
@@ -222,6 +223,23 @@ def met_values(table, start: dt.date, days: int, shade: float) -> dict[str, np.n
     return col
 
 
+def met_days(plan: Path, start: dt.date, days: int, tables) -> int:
+    """The days of weather written into the .bc##: the plan's whole simulation as far as every met place's forcing
+    covers it (held from its last hour past that), and at least the run's days. So the .bc## is the same for every
+    run of the plan on the same forcing, whatever its length: a run saved after some days and restarted reads the
+    weather the unbroken run read (hecras-bmi's ``load_state`` checks it), and a run's last window reads the
+    weather after its end that the engine reaches into, not a value held."""
+    import h5py
+
+    with h5py.File(plan, "r") as h:
+        v = h["Plan Data/Plan Information"].attrs["Simulation End Time"]
+    end = dt.datetime.strptime((v.decode() if isinstance(v, bytes) else v).strip(), "%d%b%Y %H:%M:%S")
+    first = dt.datetime.combine(start, dt.time())
+    plan_days = math.ceil((end - first) / dt.timedelta(days=1) - 1e-9)
+    covered = min(((tb.times[-1] - first) // dt.timedelta(hours=1)) // 24 for tb in tables)   # whole days, + 1 hour
+    return max(days, min(plan_days, covered))
+
+
 def write_met(bc, values: dict[str, dict[str, np.ndarray]]) -> None:
     """Each met dataset's six series in ``bc`` (hecras_bmi.wq.Bc) from ``values[dataset][series]``, hourly from day 0;
     then read back and compared, value by value, with what was meant, to the .bc's seven digits."""
@@ -386,8 +404,9 @@ class RasSlot:
                              f"({names})")
         if hourly is None:
             raise ValueError("[hecras.temperature] needs the run's [forcing]")
-        write_met(bc, {n: met_values(hourly(t["met"][n][len("forcing:"):]), start, days, t.get("shade", {}).get(n, 0.0))
-                       for n in names})
+        tables = {n: hourly(t["met"][n][len("forcing:"):]) for n in names}
+        span = met_days(plan, start, days, tables.values())
+        write_met(bc, {n: met_values(tables[n], start, span, t.get("shade", {}).get(n, 0.0)) for n in names})
         self.bc_path = root / src.name
         bc.write(self.bc_path)
         out = (f'\n[water_quality]\nbc = "{self.bc_path}"\nrunner = "{t.get("runner", "auto")}"\n'
@@ -1054,6 +1073,70 @@ class RasSlot:
                        bound="ras:heat:surface:rounding_bound")
                 L.zero("ras:heat:residual_excess", atol=0.0)
                 L.zero("ras:wq:water:residual_excess", atol=0.0)
+
+    # ---------- saving and restarting (docs/design/hec-slots.md, "Saving and restarting") ----------
+    OUTPUTS = {"_daily": "hecras_temperature.csv", "_sub": "hecras_temperature_subdaily.csv",
+               "_budget": "hecras_heat_budget.csv", "_flux": "hecras_heat_flux.csv",
+               "_sub_csv": "hecras_boundaries_subdaily.csv"}
+
+    def save_state(self, folder: Path) -> None:
+        """Everything the slot carries from one day to the next, into ``folder/hecras``: hecras-bmi's own saved run
+        (``save_state``), the slot's values (the storage areas' volume, yesterday's flow above each withdrawal, the
+        day's temperatures it gives users and outlets, the heat budget's starting volumes and temperatures) and its
+        output files so far, which a restart carries on."""
+        out = folder / "hecras"
+        out.mkdir(parents=True)
+        self.bmi.save_state(out / "bmi")
+        arrays = {}
+        if getattr(self, "_v0", None) is not None:
+            arrays["v0"] = np.asarray(self._v0)
+        if getattr(self, "_t0", None) is not None:
+            arrays["t0"] = np.asarray(self._t0)
+        np.savez(out / "slot.npz", sa=np.array([np.nan if self._sa is None else self._sa]),
+                 sa_known=np.array([self._sa is not None]), **arrays)
+        import json
+        (out / "slot.json").write_text(json.dumps({
+            "above": {k: float(v).hex() for k, v in self._above.items()},
+            "day_w": {k: float(v).hex() for k, v in self.day_w.items()},
+            "day_out": {k: float(v).hex() for k, v in getattr(self, "day_out", {}).items()},
+            "outputs": sorted(n for k, n in self.OUTPUTS.items() if getattr(self, k, None) is not None)}))
+        for k, n in self.OUTPUTS.items():
+            f = getattr(self, k, None)
+            if f is not None:
+                f.flush()
+                shutil.copy2(self.folder / n, out / n)
+
+    def restore(self, folder: Path) -> None:
+        """Continue a run saved by ``save_state`` (folder is the saved run's): after the slot is set up and its routes
+        checked, before the first day. hecras-bmi checks the model is the one saved; the output files carry on from
+        where the saved run's stopped."""
+        import json
+        src = folder / "hecras"
+        if not (src / "slot.json").exists():
+            raise ValueError(f"the saved state in {folder} has no HEC-RAS slot: it was saved from a run without "
+                             "[hecras]")
+        meta = json.loads((src / "slot.json").read_text())
+        mine = sorted(n for k, n in self.OUTPUTS.items() if getattr(self, k, None) is not None)
+        if meta["outputs"] != mine:
+            raise ValueError(f"[hecras]: the saved run wrote {meta['outputs']} and this one writes {mine}; a restart "
+                             "takes the saved run's settings (temperature, budget, subdaily)")
+        self.bmi.load_state(src / "bmi")
+        with np.load(src / "slot.npz") as z:
+            self._sa = float(z["sa"][0]) if bool(z["sa_known"][0]) else None
+            if "v0" in z.files:
+                self._v0 = z["v0"].copy()
+            if "t0" in z.files:
+                self._t0 = z["t0"].copy()
+        self._above.update({k: float.fromhex(v) for k, v in meta["above"].items()})
+        self.day_w.update({k: float.fromhex(v) for k, v in meta["day_w"].items()})
+        if hasattr(self, "day_out"):
+            self.day_out.update({k: float.fromhex(v) for k, v in meta["day_out"].items()})
+        for k, n in self.OUTPUTS.items():
+            f = getattr(self, k, None)
+            if f is not None:
+                f.close()
+                shutil.copy2(src / n, self.folder / n)
+                setattr(self, k, open(self.folder / n, "a", newline=""))
 
     def finalize(self):
         for f in (getattr(self, k, None) for k in ("_daily", "_sub", "_budget", "_flux", "_sub_csv")):

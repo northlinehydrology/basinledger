@@ -19,6 +19,19 @@
   7-day steps inside each stress period from the record's means, every input's volume kept (recharge, pumping, ET
   demand), daily extremes approximated. `Modflow6` gains `hooks` (told before a day is prepared, before the solve,
   after it) and `library`.
+- **Saving and restarting with HEC-HMS and HEC-RAS** (docs/design/hec-slots.md, "Saving and restarting"; Andrew's
+  decisions 3.1 to 3.3, Dec 12, 2026). `Basin.save` and `restart=` take `[hechms]` and `[hecras]`: each wrapper's own
+  saved run (hecras-bmi 0.10 and hechms-bmi 0.3 `save_state`), what each slot carries between days (kept exactly), and
+  the HEC-RAS output files, carried on. A restart is Basin Ledger's unbroken run byte for byte: tested on Saline's
+  baseline, dewatering, intake and HEC-HMS's hours into RAS, with either cell length, and continued on a plan and
+  control ending later. Refused: a restart with other HEC slots than the saved run's, or settings that write other
+  files.
+- **The `.bc##`'s weather over the plan's whole simulation**, as far as the forcing covers it, not only the run's days:
+  the `.bc##` is the same whatever the run's length (hecras-bmi's `load_state` compares it). A run shorter than its
+  plan now reads the forcing's weather where the water quality engine reaches past its last window, not a held value;
+  the Saline examples run their plan's 99 days and are unchanged.
+- `examples/hec/saline/build.py --end` and `build_hms.py --end`: Saline's plan and HEC-HMS control ending earlier,
+  for the restart tests.
 
 ## 0.43.0 (2026-12-12)
 

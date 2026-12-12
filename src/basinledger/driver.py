@@ -267,6 +267,7 @@ class Basin:
                 saved["_gw_soil_pieces"] = {k: z[k] for k in z.files}
         if saved is not None:  # [recharge.uzf]: UZF's waves (coupling/uzf.py), or None
             saved["_uzf"] = UZ.load(Path(restart))
+            saved["_folder"] = Path(restart)
 
         # the surface model: SWAT+ from a copy of the project with the objects the run needs, or a NextGen run
         ex = cfg.exchange
@@ -777,6 +778,9 @@ class Basin:
         # the HEC slots (docs/design/hec-slots.md), where the surface model stands
         if cfg.hechms is not None or cfg.hecras is not None:
             self._part("the HEC slots", lambda: self._start_hec(cfg, L, saved))
+        elif saved and saved.get("hec"):
+            self._problem(ValueError(f"the saved state in {saved['_folder']} was run with HEC slots and this run has "
+                                     "none: a restart carries the same slots"))
         if self.recharge is not None and getattr(self, "mf6_steps", None):
             # what the senders sent today is received at the step's end or held till then
             L.pair("recharge:sent_to_groundwater", ["recharge:received", "recharge:held_change"])
@@ -1433,8 +1437,6 @@ class Basin:
     def _start_hec(self, cfg, L, saved):
         """HEC-RAS's slot, then HEC-HMS's (whose outlets may go into RAS), each checking the routes that name it
         (docs/design/hec-slots.md)."""
-        if saved:
-            raise ValueError("a restart of a run with [hechms] or [hecras] isn't built (docs/design/hec-slots.md)")
         rt = self.router
         if cfg.hecras is not None:
             from .coupling.hecras import RasSlot
@@ -1460,6 +1462,17 @@ class Basin:
             self.ras.declare(L)
         if self.hms is not None:
             self.hms.declare(L)
+        if saved:   # each slot's saved run, its values and (RAS) its output files so far
+            had = saved.get("hec", {"hecras": False, "hechms": False})
+            has = {"hecras": self.ras is not None, "hechms": self.hms is not None}
+            if had != has:
+                raise ValueError(f"the saved state in {saved['_folder']} was run with "
+                                 f"{[k for k, v in had.items() if v] or 'no HEC slot'} and this run has "
+                                 f"{[k for k, v in has.items() if v] or 'none'}: a restart carries the same slots")
+            if self.ras is not None:
+                self.ras.restore(saved["_folder"])
+            if self.hms is not None:
+                self.hms.restore(saved["_folder"])
 
     def _hec_day(self, L, rt, d: int):
         """HEC-HMS's day, then HEC-RAS's, which takes HMS's outlets the same day (docs/design/hec-slots.md)."""
@@ -5441,8 +5454,6 @@ class Basin:
         """The state at the pause after the last day run, for ``Basin(..., restart=folder)``."""
         if getattr(self, "mf6_steps", None):
             raise NotImplementedError("saving a run with [modflow6] steps = \"own\" isn't built")
-        if self.hms is not None or self.ras is not None:
-            raise NotImplementedError("saving a run with [hechms] or [hecras] isn't built (docs/design/hec-slots.md)")
         if self.aermod is not None:
             raise NotImplementedError("saving a run with [aermod] isn't built (docs/design/aermod-slot.md)")
         folder = Path(folder)
@@ -5453,6 +5464,10 @@ class Basin:
             self.swat.save_state(str(folder / "surface"))
         if getattr(self, "same_day", None) is not None and self.same_day.started:  # the probe, and what it gets next
             self.same_day.save_probe(folder / "surface_probe")
+        if self.ras is not None:   # hecras-bmi's saved run, the slot's values and its output files so far
+            self.ras.save_state(folder)
+        if self.hms is not None:   # hechms-bmi's saved run and the slot's values
+            self.hms.save_state(folder)
         if self.mf6 is not None:
             np.save(folder / "heads.npy", self.mf6.head())
             state = self.mf6.package_state()  # lakes' stages, multi-aquifer wells' heads (Modflow6.PACKAGE_STATE)
@@ -5483,6 +5498,8 @@ class Basin:
                      **{(g if g == AQUIFER_HEADS else f"rain:{g}"): r for g, r in rain.items()})
         (folder / "basin.json").write_text(json.dumps({
             "day": self.day, "ledger": self.ledger.state(), "series": self.series,
+            **({"hec": {"hecras": self.ras is not None, "hechms": self.hms is not None}}
+               if self.ras is not None or self.hms is not None else {}),
             "rule_memory": self.rule_memory,
             "exchange_due": self.due,
             **({"exchange_timing": "same_day", "probe_due": getattr(self, "_probe_due", None)}
