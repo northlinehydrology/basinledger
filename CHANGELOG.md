@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.39.1 (2026-12-11)
 
 - `uv.lock` has hechms-bmi 0.2.3 (was 0.2.0) and hecras-bmi 0.4.0 (was 0.1.1). hechms-bmi 0.2.1 moves long series
   through a binary file (no stalled writes, no JVM out of memory on long reads), 0.2.2 adds `Engine.read(arrays=True)`
