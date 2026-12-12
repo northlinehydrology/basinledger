@@ -2330,7 +2330,8 @@ A salt calibration changes only salt: input multipliers, sources, weathering rat
 concentrations. None of them changes the flow: MODFLOW 6 solves flow before transport and never reads it back, and
 salt sends nothing to SWAT+ (Salt, above). So the flow side of a long, heavy run can be recorded once and the salt run
 again from the record as often as a calibration needs, cheaply and in parallel, without SWAT+ or MODFLOW 6's flow
-model. `replay.py` does it.
+model. `replay.py` does it. (Its counterpart for the flow, MODFLOW 6 alone on a record of what a coupled run fed it
+each day, is docs/design/modflow6-record.md.)
 
 **Recording.** A normal run with `[replay] record = "<folder>"` saves, after each day, what transport and the salt
 balances read from the flow side, and nothing else:
