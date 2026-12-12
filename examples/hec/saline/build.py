@@ -20,6 +20,13 @@ study's boundary water temperatures written into the ``.bc01`` [A]:
 
 The weather in the ``.bc01`` is left as Ras.exe writes it from the ``.w01``: Basin Ledger writes the run's forcing
 over it at each run's start. About two minutes in the VM.
+
+    uv run python examples/hec/saline/build.py --end 2025-07-01
+
+stages the same plan ending earlier into ``{cache}/hec/saline_until_20250701``: the whole plan's staged folder, its
+``Simulation Date`` cut and nothing else changed, run again in Ras.exe (from the whole plan's preprocessed geometry,
+so the plan HDF keeps its ``Geometry Time``, which hecras-bmi's ``load_state`` compares). The restart tests save a
+run on it and continue on the whole plan (a later end, which ``load_state`` allows). Stage the whole plan first.
 """
 
 from __future__ import annotations
@@ -50,7 +57,7 @@ def series(keys: list[str]) -> dict:
     return out
 
 
-def main(out: Path) -> Path:
+def main(out: Path, end: dt.date | None = None) -> Path:
     from hecras_bmi.stage import compute, series_keys, stage
     from hecras_bmi.wq import Bc
     from hecras_bmi.windows import WindowsHost
@@ -58,7 +65,22 @@ def main(out: Path) -> Path:
     work = out / "windows"
     if work.exists():
         shutil.rmtree(work)
-    shutil.copytree(HERE / "model", work)
+    whole = out.parent / "saline" / "windows"
+    if end is not None and not (whole / "Saline.g01.hdf").exists():
+        raise FileNotFoundError(f"stage the whole plan first ({whole.parent}): the plan ending earlier takes its "
+                                "preprocessed geometry, so its plan HDF differs from the whole plan's only in the end")
+    if end is None:
+        shutil.copytree(HERE / "model", work)
+    else:   # the whole plan's folder as Ras.exe left it, its geometry preprocessed (the same Geometry Time)
+        shutil.copytree(whole, work)
+    if end is not None:   # the same plan, its simulation cut at an earlier midnight
+        plan = work / "Saline.p01"
+        text = plan.read_bytes()   # as bytes: Ras.exe reads the plan's CRLF lines, and nothing else may change
+        old = b"Simulation Date=24JUN2025,0000,01OCT2025,0000"
+        if text.count(old) != 1:
+            raise ValueError(f"{plan}: no {old!r} to cut")
+        cut = f"Simulation Date=24JUN2025,0000,{end.strftime('%d%b%Y').upper()},0000"
+        plan.write_bytes(text.replace(old, cut.encode()))
     runner = os.environ.get("HECRAS_WINDOWS_RUNNER", "parallels" if sys.platform == "darwin" else "native")
     compute(work, "Saline", ["01"], host=WindowsHost(runner, os.environ.get("HECRAS_VM", "Windows 11"),
                                                       guest_dir=r"C:\hecras-bmi-ras"))
@@ -68,4 +90,8 @@ def main(out: Path) -> Path:
 
 
 if __name__ == "__main__":
-    print(main(cache_dir() / "hec" / "saline"))
+    if len(sys.argv) == 3 and sys.argv[1] == "--end":
+        e = dt.date.fromisoformat(sys.argv[2])
+        print(main(cache_dir() / "hec" / f"saline_until_{e:%Y%m%d}", e))
+    else:
+        print(main(cache_dir() / "hec" / "saline"))

@@ -12,6 +12,13 @@ HEC-HMS spins up from Jan 1, 2021 on the study's daily gridMET values for HW (``
 precipitation spread evenly over its hours and its mean temperature held all day, as the study writes its gages
 [A]), and saves its state at midnight on Jun 24, 2025 (``basinStates/spinup.state``). The staged run then starts
 from that state, Jun 24 to Oct 2, 2025: the Basin Ledger runs' window. About half a minute.
+
+    uv run python examples/hec/saline/build_hms.py --end 2025-07-01
+
+copies the staged project with the run's control ending earlier, into ``{cache}/hec/saline_hms_until_20250701``
+(a copy, not a second spin-up: HEC-HMS stamps the basin and met files with the time it computed, and hechms-bmi's
+``load_state`` compares them): the restart tests save a run on it and continue on the whole control (a later end,
+which ``load_state`` allows).
 """
 
 from __future__ import annotations
@@ -144,4 +151,20 @@ End:
 
 
 if __name__ == "__main__":
-    print(main(cache_dir() / "hec" / "saline_hms", Path(os.environ["HECHMS_HOME"])))
+    import sys
+
+    if len(sys.argv) == 3 and sys.argv[1] == "--end":
+        from hechms_bmi.project import Project
+
+        e = dt.datetime.fromisoformat(sys.argv[2])
+        whole, out = cache_dir() / "hec" / "saline_hms", cache_dir() / "hec" / f"saline_hms_until_{e:%Y%m%d}"
+        if not (whole / f"{NAME}.hms").exists():
+            raise FileNotFoundError(f"stage the whole project first ({whole})")
+        if out.exists():
+            shutil.rmtree(out)
+        shutil.copytree(whole, out)
+        prj = Project(out / f"{NAME}.hms")
+        prj.set_window(RUN, START, e)
+        print(prj.hms)
+    else:
+        print(main(cache_dir() / "hec" / "saline_hms", Path(os.environ["HECHMS_HOME"])))
