@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.44.0 (2026-12-12)
 
 - **Saving and restarting with HEC-HMS and HEC-RAS** (docs/design/hec-slots.md, "Saving and restarting"; Andrew's
   decisions 3.1 to 3.3, Dec 12, 2026). `Basin.save` and `restart=` take `[hechms]` and `[hecras]`: each wrapper's own
