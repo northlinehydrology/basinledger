@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.43.0 (2026-12-12)
 
 - **HEC-HMS's hydrograph into HEC-RAS** (`[hechms] subdaily = ["<outlet>"]`; docs/design/hec-slots.md, "HEC-HMS's
   hydrograph into HEC-RAS"; Andrew's decisions 1.1 to 1.3, Dec 12, 2026). An outlet listed hands its `ras:` boundary
