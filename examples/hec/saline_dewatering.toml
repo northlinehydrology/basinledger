@@ -1,0 +1,32 @@
+name = "saline-temperature-dewatering"
+description = """The Saline-Raisin study's HEC-RAS water temperature model (round 2, plan 01) with its scenario (c):
+construction dewatering, 681 gpm at 11 C [A], pumped from the ground and returned by a water user into plan 01's
+zero-flow lateral just below the campus outfall. Every other boundary keeps the study's flows and water temperatures;
+the weather is the run's one forcing. Staged by examples/hec/saline/build.py."""
+
+[run]
+folder = "../../runs/saline-dewatering"
+start = 2025-06-24
+days = 99
+
+[forcing]
+saline = "weather/saline.csv"
+
+[hecras]                                   # HEC's Linux engine from $HECRAS_ENGINE (or engine = "<its folder>")
+plan = "{cache}/hec/saline/p01/Saline.p01.tmp.hdf"
+boundaries = {dewater = "River: Saline River  Reach: Campus-Maple  RS: 18247 to 18097"}
+outlets = {"Saline River/Campus-Maple/97" = "outfall:maple"}   # Maple Rd, USGS 04176400
+
+[hecras.temperature]
+met = {Saline = "forcing:saline"}
+shade = {Saline = 0.4}                     # riparian trees block 40% of shortwave over the reach [A] (the study's)
+step = 60                                  # s, fixed, under the cells' Courant limit
+runner = "parallels"                       # RasWaterQuality.exe in the Parallels VM ("native" on Windows)
+
+[[users]]
+name = "dewatering"
+component = "basinledger.generic:ReportedUser"
+config = "saline/dewatering.toml"
+withdrawal = "offsite:groundwater"
+return = "ras:dewater"
+return_temperature = 11.0                  # C, shallow ground water near the mean annual air temperature [A]
