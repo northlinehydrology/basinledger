@@ -374,7 +374,7 @@ def test_the_config_takes_a_record(tmp_path):
         p.write_text(text + f"\n[modflow6_record]\n{bad}\n")
         with pytest.raises(ValueError, match=why):
             C.load(p)
-    p.write_text((EX / "monthly.toml").read_text().replace("../../runs", str(tmp_path / "runs"))
+    p.write_text((EX / "monthly.toml").read_text().replace("../../runs", (tmp_path / "runs").as_posix())
                  + '\n[modflow6_record]\nrecord = "r"\n')
     with pytest.raises(ValueError, match=r"\[modflow6_record\] exchange with MODFLOW 6 every day"):
         C.load(p)
