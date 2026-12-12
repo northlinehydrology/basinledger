@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- **Withdrawals from HEC-RAS** (`[[users]] withdrawal = "ras:<name>"`; docs/design/hec-slots.md, "Withdrawals from
+  RAS"; Andrew's decisions 2.1 and 2.2, Dec 12, 2026). A user draws from a point or uniform lateral as a negative
+  flow, constant over the day (hecras-bmi 0.6.0 writes it into the `.b##` and the `.bc##`). Neither HEC-RAS nor its
+  water quality engine caps it, so the slot does: at most `max_share` (default 0.5 [A]) of yesterday's mean flow at
+  the section above the lateral, or that flow less `passby_m3s` (`[hecras] limits`); nothing on the first day, which
+  has no yesterday [A] (docs/requests.md hecras-bmi 12). `route:ras:<name>:requested` = delivered + shortfall, the
+  shortfall = limited + RAS's rounding of the rate (held to its bound); delivered is HEC-RAS's own volume through the
+  lateral. The user's day is scaled by the share delivered and its return held overnight, as on a SWAT+ intake;
+  `ras:withdrawn` is booked beside `ras:outflow`. With water temperature the water leaves at its cell's temperature
+  on the engine's steps (`route:ras:<name>:heat_m3C`, `ras:heat:withdrawn`, part of `ras:heat:out`), and a component
+  that reads its intake's temperature gets yesterday's daily mean in that cell [A]. Refused: an upstream end or a 2D
+  line, a lateral water also goes into, a lateral over more than one water quality cell. After each day the run
+  stops if a section's flow ran backwards, or a cell's flow ran backwards or its depth fell below 0.01 m [A] at any
+  step. Series `withdrawal:ras:<name>` and `temperature:ras:<name>`.
+- Example `examples/hec/saline_intake.toml`: a made-up 0.043 m3 s-1 intake on Saline's campus lateral [A]. Over 99
+  days it delivers 93% of its ask (the limit binds on 38 days, the user scaled to 75% at the least); Maple Rd's water
+  falls by 99.2% of what was taken (the rest in the reach's storage); 7.23e6 m3 C leaves with the water, and the heat
+  split's residual stays at most 3.61e-3 of a day's heat in (the baseline's 3.67e-3). Maple Rd's daily mean moves by
+  0.1 C at most.
+
 ## 0.41.0 (2026-12-12)
 
 - **RAS's heat split** (`[hecras.temperature] budget = true`, the default; docs/design/hec-slots.md, "RAS's heat

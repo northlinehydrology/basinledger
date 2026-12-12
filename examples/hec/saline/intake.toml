@@ -1,0 +1,5 @@
+# A made-up river intake at the campus (Basin Ledger's withdrawal from RAS, 0.42.0): 681 gpm (0.043 m3 s-1, the
+# dewatering scenario's rate) asked every day [A], all of it piped away (none returned to the reach)
+# (basinledger.generic.ReportedUser)
+series = "intake.csv"
+start = "2025-06-24"

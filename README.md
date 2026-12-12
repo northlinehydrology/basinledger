@@ -204,7 +204,9 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   (`air_quality`) that holds a plant the next day;
 - HEC-HMS and HEC-RAS (`[hechms]`, `[hecras]`, `basinledger[hechms,hecras]`; docs/design/hec-slots.md): HEC's
   programs stepped a day at a time through hechms-bmi and hecras-bmi, on the run's one forcing, HMS's outlets and
-  users' returns sent to RAS's flow boundaries and RAS's outlets onto routes, every link booked and closed; water
+  users' returns sent to RAS's flow boundaries and RAS's outlets onto routes, users' withdrawals from its laterals
+  held to a share of the river's flow (or a passby) and their heat leaving at the cell's temperature, every link
+  booked and closed; water
   temperature through HEC-RAS 1D (`[hecras.temperature]`, hecras-bmi 0.6 or later): the energy budget's weather
   written from the run's forcing, each route's water at its stated temperature (a sewer plant, dewatering, a cooling
   return), the cells' temperatures daily and sub-daily, the heat at RAS's door paired and closed every day, and RAS's

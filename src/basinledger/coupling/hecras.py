@@ -20,8 +20,20 @@ so what it takes is the request rounded there: booked as ``route:ras:<name>:roun
 rounding), and held to what eight characters in cfs can drop and single precision's 2e-6 of the request
 (``rounding_bound``; ``rounding_excess`` stays zero). What it delivered is HEC-RAS's own volume through the
 boundary over the day. A flow boundary no route names keeps the plan's own series: its water is booked as coming
-from outside the run (``ras:boundary:<HEC-RAS name>:own``). Withdrawals from HEC-RAS aren't built: it takes a negative
-inflow without a cap.
+from outside the run (``ras:boundary:<HEC-RAS name>:own``).
+
+**Withdrawals** (``[[users]] withdrawal = "ras:<name>"``; hecras-bmi 0.6; docs/design/hec-slots.md, "Withdrawals from
+RAS"). A user draws from a lateral inflow as a negative flow, constant over the day, written into the .b## and the
+.bc## alike. Neither HEC-RAS nor its water quality engine caps a withdrawal at the river's flow, so the slot does: at
+most ``max_share`` (default 0.5 [A]) of yesterday's mean flow at the cross section above the lateral, or that flow
+less ``passby_m3s`` (``[hecras] limits``); nothing on the first day, which has no yesterday [A]. What it took is HEC-RAS's own volume through the lateral: requested =
+delivered + limited + rounding, and the user's day is scaled by the share delivered, its return held overnight, as
+on a SWAT+ intake. One sign per boundary: a lateral users draw from takes no returns. After the day the run stops if
+any section's flow over the day (and, with the heat budget, any cell's at any step) ran backwards, or a cell's depth
+fell below ``MIN_DEPTH`` [A]: a limit set too loosely. With water temperature the withdrawn water leaves at its
+cell's temperature (the engine's own, hecras-bmi 0.6's test 2a), integrated on the engine's steps, onto the route
+(``route:ras:<name>:heat_m3C``) and out of RAS's heat (``ras:heat:withdrawn``); a user whose component reads its
+intake's temperature gets yesterday's daily mean in that cell [A] (users run before RAS in the day).
 
 **Outlets.** Each cross section in ``outlets`` hands its day's flow volume (HEC-RAS's cumulative volume over the day)
 to its route.
@@ -81,6 +93,8 @@ XS_STAGE = "cross_section_water_surface__elevation"          # m
 XS_FLOW = "cross_section_water__volume_flow_rate"            # m3 s-1
 SA_VOLUME = "storage_area_water__volume"                     # m3
 INTERFLOW = "groundwater_interflow_water__volume_last_update"   # m3, positive into the ground
+MAX_SHARE = 0.5  # a withdrawal's default limit: this share of yesterday's mean flow above its lateral [A]
+MIN_DEPTH = 0.01  # m: with a withdrawal, the shallowest a water quality cell may run before the run stops [A]
 ROUNDING = 2e-6  # HEC-RAS's single precision: the rounding allowed, relative, beside the .b##'s eight characters
 CFS = 0.028316846592  # m3 s-1 in a cubic foot a second, exactly
 # what an eight-character field in cfs can drop (hecras-bmi writes the most decimals that fit, six at most): half a
@@ -267,7 +281,13 @@ class RasSlot:
         self.has_sa = SA_VOLUME in names
         self.has_interflow = INTERFLOW in names
         self._sa: float | None = None   # the storage areas' volume at the last midnight (NaN before the first day)
-        self.routes: set[str] = set()
+        self.routes: set[str] = set()   # routes into RAS
+        self.withdrawals: set[str] = set()   # routes users draw from (the driver names them before checking routes)
+        self.limits = {f"ras:{k}": v for k, v in cfg.get("limits", {}).items()}
+        self.above: dict[str, int] = {}      # withdrawal route -> the cross section above its lateral
+        self._above: dict[str, float] = {}   # its mean flow there yesterday, m3 s-1
+        self.w_cell: dict[str, int] = {}     # withdrawal route -> its water quality cell (with temperature)
+        self.day_w: dict[str, float] = {}    # the day's mean temperature in that cell, deg C
         self.temperature = tcfg is not None
         self.budget = False
         if self.temperature:
@@ -475,7 +495,7 @@ class RasSlot:
         labels = self.labels
         lat = {s.label: s for s in window.series() if s.label.startswith("Lateral ")}
         flow = np.asarray(b.get_value_ptr(FLOW), float)
-        for route in sorted(self.routes):   # the engine read the day's flow the hydraulics took (hecras-bmi 0.5)
+        for route in sorted(self.routes | self.withdrawals):   # the engine read the day's flow the hydraulics took
             i = self.boundary[route]
             lab = self.lateral[i]
             if lab is None:
@@ -503,7 +523,7 @@ class RasSlot:
             bound = abs(t) * rounding_bound(want / DAY) + HEAT_ROUNDING * abs(sent) + 1e-3 * max(abs(t), 1.0)
             L.enter(r + "heat_rounding_excess", max(abs(sent - taken) - bound, 0.0))
             heat_in += taken
-        routed = {self.boundary[r] for r in self.routes}
+        routed = {self.boundary[r] for r in self.routes | self.withdrawals}
         for i, n in enumerate(self.flow_names):
             if i in routed:
                 continue
@@ -538,11 +558,25 @@ class RasSlot:
             L.enter(f"route:{route}:heat_m3C", h)
             L.enter(f"route:{route}:heat_m3", out[x])
             heat_out += h
+        withdrawn = 0.0
+        for route in sorted(self.withdrawals):   # each step, its flow out at its cell's temperature
+            c, q = self.w_cell[route], -float(flow[self.boundary[route]])
+            self.day_w[route] = float(np.mean(values[at, c]))
+            if eng is None:
+                h = q * DAY * self.day_w[route]   # [A]: the day's mean at the output interval
+            else:
+                h = q * float(np.sum(values[:, c])) * eng["dt"]
+            L.enter(f"route:{route}:heat_m3C", h)
+            L.enter(f"route:{route}:heat_m3", q * DAY)
+            withdrawn += h
+        L.enter("ras:heat:withdrawn", withdrawn)
+        heat_out += withdrawn
         L.enter("ras:heat:in", heat_in)
         L.enter("ras:heat:out", heat_out)
         L.enter("ras:heat:remainder", heat_in - heat_out)
         if eng is not None:
             self._book_budget(L, d, eng, values, state, heat_in, heat_out)
+        return eng
 
     def _engine_day(self, d: int, times: np.ndarray, values: np.ndarray) -> dict:
         """The engine's day at every step: its cells' hydraulics and heat terms, its water summary and its upstream
@@ -569,7 +603,7 @@ class RasSlot:
         if len(us) != 1 or not np.array_equal(np.round(o.days * DAY, 3) + (o.start - day0).total_seconds(), times):
             raise AssertionError(f"day {d}: the engine's output has upstream boundaries {us}, or other steps")
         return {"steps": n, "dt": DAY / n, "volume": hyd["volume"], "area": hyd["surface_area"], "flow": hyd["flow"],
-                "path": path, "summary": summ,
+                "depth": hyd["depth"], "path": path, "summary": summ,
                 "upstream": o.boundaries[us[0]][:, o.names.index("Water Temperature")].astype(float)}
 
     def _book_budget(self, L, d: int, eng: dict, values: np.ndarray, state: np.ndarray, heat_in: float,
@@ -625,8 +659,64 @@ class RasSlot:
         if route not in self.boundary:
             raise KeyError(f"route {route!r}: [hecras] boundaries names {sorted(self.boundary)}; give the flow boundary "
                            "a short name there")
-        self.routes.add(route)
+        if route in self.withdrawals:
+            self._check_withdrawal(route)
+        else:
+            self.routes.add(route)
         return self.boundary[route]
+
+    def _check_withdrawal(self, route: str):
+        """A withdrawal's lateral: a lateral inflow (hecras-bmi refuses a negative flow on any other boundary), the
+        cross section above it, and with temperature the one water quality cell it lies in."""
+        if route in self.above:
+            return
+        i = self.boundary[route]
+        name = self.flow_names[i]
+        door = ValueError(f"route {route!r}: {name!r} isn't a lateral inflow; a withdrawal draws from a point or "
+                          "uniform lateral (a negative flow at an upstream end or a 2D line draws through the model's "
+                          "door)")
+        if not name.startswith("River: ") or "  Reach: " not in name or "  RS: " not in name:
+            raise door
+        river, rest = name[len("River: "):].split("  Reach: ", 1)
+        reach, rs = rest.split("  RS: ", 1)
+        a, _, b_ = (x.strip() for x in rs.partition(" to "))
+        loc = f"{river.strip()}/{reach.strip()}"
+        if f"{loc}/{a}" not in self.sections:
+            raise ValueError(f"route {route!r}: no cross section {loc}/{a} above its lateral to hold its limit to")
+        if self.temperature and self.lateral[i] is None:
+            raise door
+        top = [x for x in self.sections if x.startswith(loc + "/")]
+        if not b_ and top and top[0] == f"{loc}/{a}":   # at the reach's first section: its upstream end [A]
+            raise door
+        self.above[route] = self.sections.index(f"{loc}/{a}")
+        if self.temperature:
+            lab = self.lateral[i] or ""
+            if b_:
+                cells = [c for c, cid in enumerate(self.cells) if cid == f"{loc}/{a} - {b_}"]
+            else:
+                cells = [c for c, cid in enumerate(self.cells) if cid.startswith(f"{loc}/{a} - ")]
+            if len(cells) != 1:
+                raise ValueError(f"route {route!r}: its lateral {lab or name!r} doesn't lie in one water quality "
+                                 "cell; a withdrawal's heat leaves at its cell's temperature, so it must")
+            self.w_cell[route] = cells[0]
+        self.limits[route] = self.limits.get(route, {"max_share": MAX_SHARE})
+        # no 'yesterday' before the first day (HEC-RAS computes its starting flows in its first run): the first day's
+        # limit is zero, all of it booked limited [A]
+        self._above[route] = 0.0
+
+    def allowed(self, route: str) -> float:
+        """The most a withdrawal may take today, m3: its limit on yesterday's mean flow above its lateral."""
+        q, lim = max(self._above[route], 0.0), self.limits[route]
+        if "passby_m3s" in lim:
+            return max(q - lim["passby_m3s"], 0.0) * DAY
+        return lim["max_share"] * q * DAY
+
+    def intake_temperature(self, route: str) -> float:
+        """A withdrawal's water temperature for a user's day, deg C: yesterday's daily mean in its cell [A] (users
+        run before RAS), or the cell's starting temperature on the first day."""
+        if route in self.day_w:
+            return self.day_w[route]
+        return float(np.asarray(self.bmi.get_value_ptr(WQ_TEMP), float)[self.w_cell[route]])
 
     def day(self, L, rt, d: int) -> dict[str, float]:
         """Set the day's routes as their boundaries' flows, run HEC-RAS's day, book it; each outlet's volume (m3)."""
@@ -637,6 +727,12 @@ class RasSlot:
             i = self.boundary[route]
             idx.append(i)
             q.append(rt.req.get(route, 0.0) / DAY)
+        take = {}
+        for route in sorted(self.withdrawals):   # a negative lateral, within its limit
+            want, cap = rt.req.get(route, 0.0), self.allowed(route)
+            take[route] = (want, min(want, cap), cap)
+            idx.append(self.boundary[route])
+            q.append(-take[route][1] / DAY)
         if idx:
             b.set_value_at_indices(FLOW, np.array(idx), np.array(q))
         b.update()
@@ -649,11 +745,24 @@ class RasSlot:
             L.enter(r + "delivered", got)
             L.enter(r + "rounding", want - got)
             L.enter(r + "rounding_excess", max(abs(want - got) - rounding_bound(want / DAY) - 1e-3, 0.0))
-        routed = {self.boundary[r] for r in self.routes}
+        withdrawn = 0.0
+        for route, (want, asked, cap) in sorted(take.items()):
+            r = f"route:{route}:"
+            got = -float(took[self.boundary[route]])   # HEC-RAS's own volume through the lateral, out
+            L.enter(r + "requested", want)
+            L.enter(r + "delivered", got)
+            L.enter(r + "shortfall", want - got)
+            L.enter(r + "limited", want - asked)
+            L.enter(r + "rounding", asked - got)
+            L.enter(r + "rounding_excess", max(abs(asked - got) - rounding_bound(asked / DAY) - 1e-3, 0.0))
+            L.enter(r + "allowed", cap)
+            L.enter(r + "flow_above", self._above[route])
+            withdrawn += got
+        routed = {self.boundary[r] for r in self.routes | self.withdrawals}
         for i, n in enumerate(self.flow_names):
             if i not in routed:  # the plan's own series: water from outside the run
                 L.enter(f"ras:boundary:{n}:own", float(took[i]))
-        inflow = float(took.sum())
+        inflow = float(took.sum()) + withdrawn   # what came in; the withdrawals apart
 
         xs = np.asarray(b.get_value_ptr(XS_VOLUME), float) if self.sections else np.zeros(0)
         out = {}
@@ -668,12 +777,33 @@ class RasSlot:
         self._sa = sa
         L.enter("ras:inflow", inflow)
         L.enter("ras:outflow", sum(out.values()))
+        L.enter("ras:withdrawn", withdrawn)
         L.enter("ras:interflow", interflow)
         L.enter("ras:storage_areas_change", dsa)
-        L.enter("ras:reaches:remainder", inflow - sum(out.values()) - interflow - dsa)
+        L.enter("ras:reaches:remainder", inflow - sum(out.values()) - withdrawn - interflow - dsa)
+        eng = None
         if self.temperature:
-            self._book_heat(L, rt, d, took, out, mixes)
+            eng = self._book_heat(L, rt, d, took, out, mixes)
+        if self.withdrawals:
+            self._after_withdrawals(d, xs, eng)
         return out
+
+    def _after_withdrawals(self, d: int, xs: np.ndarray, eng: dict | None):
+        """Each withdrawal's flow above for tomorrow's limit; the run stopped if the river ran backwards or a cell ran
+        nearly dry (a limit set too loosely)."""
+        for route, k in self.above.items():
+            self._above[route] = float(xs[k]) / DAY   # today's mean flow at the section above
+        back = [self.sections[k] for k in np.flatnonzero(xs < 0)]
+        if back:
+            raise RuntimeError(f"day {d}: with withdrawals on, HEC-RAS's flow over the day ran backwards at {back[:5]}: "
+                               "a limit set too loosely ([hecras] limits; docs/design/hec-slots.md)")
+        if eng is not None:
+            bad = sorted({self.cells[c] for c in np.flatnonzero((eng["flow"] < 0).any(axis=0)
+                                                                | (eng["depth"] < MIN_DEPTH).any(axis=0))})
+            if bad:
+                raise RuntimeError(f"day {d}: with withdrawals on, the water quality engine's flow ran backwards or its "
+                                   f"depth fell below {MIN_DEPTH} m in cells {bad[:5]} at some step: a limit set too "
+                                   "loosely ([hecras] limits; docs/design/hec-slots.md)")
 
     def stage(self, section: str) -> float:
         return float(self.bmi.get_value_ptr(XS_STAGE)[self.sections.index(section)])

@@ -237,4 +237,9 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
     workaround is applied in either package. Basin Ledger books the engine's numbers as hecras-bmi reports them
     (that is what closes the engine's heat balance), so a corrected length in hecras-bmi (an option that rewrites
     `ZSTRT`, or a fixed engine) would flow through with no change here.
+12. **The plan's starting flows before the first update** (asked Dec 12, 2026, by withdrawals from RAS, Basin Ledger
+    0.42.0). Before the first window HEC-RAS hasn't computed its initial conditions, so
+    `cross_section_water__volume_flow_rate` is NaN, and a withdrawal's limit has no flow above it to read on the first
+    day: the slot takes nothing that day [A]. The plan's initial flows (its restart's or the first profile's, as the hydraulics start from them) at each
+    cross section would give the first day a limit.
 
