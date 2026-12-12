@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.40.0 (2026-12-12)
 
 - **Water temperature through HEC-RAS 1D** (`[hecras.temperature]`; docs/design/hec-slots.md, designed and built Dec
   11): hecras-bmi runs HEC's water quality engine on each day's hydraulics. The energy budget's six met series per

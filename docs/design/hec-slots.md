@@ -172,7 +172,7 @@ the study wrote it in; the study states it.
 
 ## Water temperature through HEC-RAS 1D (designed Dec 11, 2026, before the build)
 
-Status: designed and built Dec 11, 2026 (as built, below). Decisions marked **Andrew's** are built as proposed so
+Status: designed and built Dec 11, 2026 (as built, below); released in 0.40.0 (#100). Decisions marked **Andrew's** are built as proposed so
 they can be judged on a run; each says what changes if he decides otherwise. Asked by the Saline-Raisin study, whose HEC-RAS model of
 18.9 km of the Saline River (Jul-Sep 2025) asks whether a campus's sanitary outfall and its construction dewatering
 show up downstream.
