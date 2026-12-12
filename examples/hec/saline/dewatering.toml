@@ -1,0 +1,4 @@
+# Construction dewatering above Austin Rd (the Saline-Raisin study's scenario (c)): 681 gpm, held all period [A]
+# (the brief's upper value), pumped from the ground and discharged at the campus outfall (basinledger.generic.ReportedUser)
+series = "dewatering.csv"
+start = "2025-06-24"

@@ -190,6 +190,128 @@ def test_ras_outflow_goes_somewhere(tmp_path):
         C.load(_write(tmp_path, BASE + '[hecras]\nplan = "p.tmp.hdf"\nengine = "/e"\n'))
 
 
+# ---------- water temperature through HEC-RAS (docs/design/hec-slots.md) ----------
+RAS_T = BASE + '''[hecras]
+plan = "p.tmp.hdf"
+engine = "/e"
+boundaries = {up = "River: A  Reach: B  RS: 9"}
+outlets = {"A/B/1" = "outfall:river"}
+'''
+
+
+@pytest.mark.parametrize("extra, match", [
+    ('[hecras.temperature]\nmet = {M = "tifton"}\n', "maps each met dataset"),
+    ('[hecras.temperature]\nmet = {M = "forcing:elsewhere"}\n', "isn't a \\[forcing\\] place"),
+    ('[hecras.temperature]\nmet = {M = "forcing:tifton"}\nshade = {M = 1.0}\n', "share of shortwave"),
+    ('[hecras.temperature]\nmet = {M = "forcing:tifton"}\nstep = 7\n', "dividing a day"),
+    ('[hecras.temperature]\nmet = {M = "forcing:tifton"}\nsun = 1\n', "unknown settings"),
+])
+def test_ras_temperature_refusals(tmp_path, extra, match):
+    with pytest.raises(ValueError, match=match):
+        C.load(_write(tmp_path, RAS_T + extra))
+
+
+def test_ras_temperature_config(tmp_path):
+    c = C.load(_write(tmp_path, RAS_T + '[hecras.temperature]\nmet = {M = "forcing:tifton"}\nshade = {M = 0.4}\n'
+                      'step = 60\nrunner = "parallels"\n'))
+    t = c.hecras["temperature"]
+    assert t["met"] == {"M": "forcing:tifton"} and t["shade"] == {"M": 0.4} and t["step"] == 60
+    assert t["runner"] == "parallels" and t["vm"] == "Windows 11" and t["bc"] is None
+    assert C.load(_write(tmp_path, RAS_T)).hecras["temperature"] is None
+
+
+def test_return_temperature_to_ras(tmp_path):
+    """A user's stated return temperature reaches a stream through a HEC-RAS boundary; not through HEC-HMS."""
+    user = '''
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticUser"
+config = "user.toml"
+withdrawal = "offsite:ground"
+return = "{r}"
+return_temperature = 11.0
+'''
+    c = C.load(_write(tmp_path, RAS_T + user.format(r="ras:up")))
+    assert c.users[0].return_temperature == [11.0] * 12
+    with pytest.raises(ValueError, match="HEC-RAS boundary"):
+        C.load(_write(tmp_path, RAS_T + user.format(r="hms:In")))
+
+
+def test_forcing_energy_columns(tmp_path):
+    """The energy budget's columns are read in their units, and a value outside them is refused."""
+    from basinledger.forcing import Hourly
+    head = "time,temperature,humidity,shortwave,cloud,wind,pressure\n"
+    (tmp_path / "a.csv").write_text(head + "2000-01-01T00:00,10,50,300,0.5,2,101325\n")
+    h = Hourly(tmp_path / "a.csv")
+    assert h.columns["pressure"][0] == 101325 and h.columns["cloud"][0] == 0.5
+    for bad in ("300,1.5,2,101325", "300,0.5,2,1013", "-1,0.5,2,101325", "300,0.5,-2,101325"):
+        (tmp_path / "b.csv").write_text(head + "2000-01-01T00:00,10,50," + bad + "\n")
+        with pytest.raises(ValueError, match="runs"):
+            Hourly(tmp_path / "b.csv")
+
+
+def test_met_values_units(tmp_path):
+    """The .bc's met from the forcing: hourly from the first midnight to the hour after the last, humidity as vapour
+    pressure in mb (e = RH es(T)), shortwave less the shade, pressure in mb; the last hour held past the forcing."""
+    import datetime as dt
+    from basinledger.coupling.hecras import met_values
+    from basinledger.forcing import Hourly, saturation_vapor_pressure
+    rows = ["time,temperature,humidity,shortwave,cloud,wind,pressure"]
+    rows += [f"2000-01-01T{h:02d}:00,{h},80,{100 * h},0.25,3,100000" for h in range(24)]
+    rows += ["2000-01-02T00:00,24,80,2400,0.25,3,100000"]   # the run's end, which the last step reaches
+    (tmp_path / "a.csv").write_text("\n".join(rows) + "\n")
+    m = met_values(Hourly(tmp_path / "a.csv"), dt.date(2000, 1, 1), 1, 0.4)
+    assert all(v.size == 26 for v in m.values())
+    assert np.array_equal(m["Air Temperature"][:25], np.arange(25.0)) and m["Air Temperature"][25] == 24
+    assert np.allclose(m["Humidity"][:24], 0.8 * saturation_vapor_pressure(np.arange(24.0)) / 100, rtol=1e-15)
+    assert np.allclose(m["Short Wave"][:24], 60.0 * np.arange(24), rtol=1e-15)
+    assert np.all(m["Barometric Pressure"] == 1000.0) and np.all(m["Cloudiness"] == 0.25)
+    (tmp_path / "b.csv").write_text("\n".join(rows[:-1]) + "\n")
+    with pytest.raises(ValueError, match="needs every hour"):
+        met_values(Hourly(tmp_path / "b.csv"), dt.date(2000, 1, 1), 1, 0.0)
+
+
+def test_daily_means_exact():
+    """A .bc series' daily mean is its exact time mean: linear between points, held beyond them."""
+    from basinledger.coupling.hecras import daily_means
+    pairs = [(0.0, 10.0), (0.5, 20.0), (1.25, 10.0), (1.5, 10.0)]
+    at1 = 20 - 10 * 0.5 / 0.75   # the value at the first day's end
+    want = [15 * 0.5 + (20 + at1) / 2 * 0.5, (at1 + 10) / 2 * 0.25 + 10 * 0.75, 10.0]
+    assert np.allclose(daily_means(pairs, 3), want, rtol=1e-14)
+
+
+def test_temperature_boundary_names():
+    from basinledger.coupling.hecras import _temperature_id
+    assert _temperature_id("River: Saline River  Reach: Campus-Maple  RS: 18247 to 18097") == \
+        "Saline River/Campus-Maple/18247 - 18097"
+    assert _temperature_id("River: A  Reach: B  RS: 9") == "A/B/9"
+
+
+def test_rounding_bound_in_cfs():
+    """HEC-RAS's .b## holds cfs in eight characters: 681 gpm (0.0429644 m3/s, 1.517274 cfs) is written .042964 if
+    set in m3/s, and the bound is what the field drops, with single precision's 2e-6."""
+    from basinledger.coupling.hecras import CFS, DAY, ROUNDING, rounding_bound
+    q = 681 * 0.003785411784 / 60
+    assert rounding_bound(q, 1.0) == pytest.approx((abs(0.042964 - q) + ROUNDING * q) * DAY, rel=1e-9)
+    assert rounding_bound(q, CFS) == pytest.approx((abs(1.517274 * CFS - q) + ROUNDING * q) * DAY, rel=1e-6)
+    assert rounding_bound(1.0, 1.0) == pytest.approx(ROUNDING * DAY, rel=1e-12)
+
+
+def test_b_correction():
+    """hecras-bmi below 0.5 sets and reads an SI plan's .b## flows as if in m3/s; HEC-RAS holds them in cfs. A 2D
+    boundary line's series is in the plan HDF, in the plan's units."""
+    from types import SimpleNamespace as N
+    from basinledger.coupling.hecras import CFS, b_correction
+    pytest.importorskip("hecras_bmi")
+    from importlib.metadata import version
+    bnd = {"flow": [N(b_header="Lateral Inflow - River: A"), N(b_header=None)]}
+    si, us = N(units=N(flow=1.0), _bnd=bnd), N(units=N(flow=CFS), _bnd=bnd)
+    assert np.array_equal(b_correction(us), [1.0, 1.0])
+    old = tuple(int(x) for x in version("hecras-bmi").split(".")[:2]) < (0, 5)
+    assert np.array_equal(b_correction(si), [CFS, 1.0] if old else [1.0, 1.0])
+    assert b_correction(N(units=N(flow=1.0), _bnd={})).size == 0
+
+
 # ---------- the runs ----------
 def _need_hms():
     if not HMS_HOME.exists():
@@ -366,3 +488,109 @@ def test_route_needs_its_slot(tmp_path):
     rt.hec = {"ras"}
     rt.check("ras:butte")  # its boundary is checked once the slot exists
     assert dataclasses.is_dataclass(C.ExampleConfig)
+
+
+# ---------- water temperature: the Saline-Raisin study's HEC-RAS model (examples/hec/saline) ----------
+SALINE = STAGED / "saline" / "p01"
+
+
+def _need_saline():
+    pytest.importorskip("hecras_bmi")
+    if not RAS_ENGINE.exists():
+        pytest.skip(f"no HEC-RAS Linux engine at {RAS_ENGINE} (set HECRAS_ENGINE)")
+    if shutil.which("docker") is None or shutil.which("prlctl") is None:
+        pytest.skip("HEC-RAS's water temperature runs RasUnsteady through Docker and RasWaterQuality.exe in a "
+                    "Parallels VM here, and one of them is missing")
+    if not (SALINE / "Saline.p01.tmp.hdf").exists():
+        pytest.skip(f"the Saline plan isn't staged in {SALINE}: uv run python examples/hec/saline/build.py")
+
+
+def _run_days(path: Path, name: str, days: int | None = None):
+    from basinledger.driver import Basin
+    os.environ.setdefault("HECRAS_ENGINE", str(RAS_ENGINE))
+    cfg = C.load(path)
+    cfg.run_folder = RUNS
+    if days is not None:
+        cfg.days = days
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        b = Basin(cfg, run=name)
+    try:
+        b.run()
+        b.write_outputs()
+    finally:
+        b.finalize()
+    return b
+
+
+@pytest.fixture(scope="module")
+def saline():
+    _need_saline()
+    return _run_days(EX / "saline_baseline.toml", "saline-baseline")
+
+
+@pytest.mark.slow
+def test_saline_reproduces_the_unbroken_run(saline):
+    """The study's baseline through Basin Ledger (99 daily windows, the weather written from the run's forcing) against
+    hecras-bmi's own unbroken run of the same plan and .bc##: every cell's hourly temperature within the wrapper's
+    daily-window tolerance (the study's check: 0.0068 C at most), and the end state too."""
+    import pandas as pd
+    from hecras_bmi import HecRasBmi
+    b = saline
+    sub = pd.read_csv(b.folder / "hecras_temperature_subdaily.csv", index_col=0)
+    run = b.folder / "unbroken"
+    toml = run / "bmi.toml"
+    run.mkdir(exist_ok=True)
+    toml.write_text(f'plan = "{SALINE / "Saline.p01.tmp.hdf"}"\nengine = "{RAS_ENGINE}"\nrunner = "auto"\n'
+                    f'run_dir = "{run / "run"}"\ntime_step = {b.days * 86400}\nthreads = 1\n\n[water_quality]\n'
+                    f'bc = "{b.ras.bc_path}"\nstep = 60\nrunner = "parallels"\nvm = "Windows 11"\n')
+    m = HecRasBmi()
+    m.initialize(str(toml))
+    try:
+        m.update()
+        times, values = m.wq_series()
+        end = np.asarray(m.get_value_ptr("channel_water__temperature"), float).copy()
+        cells = m.object_ids(m.get_var_grid("channel_water__temperature"))
+    finally:
+        m.finalize()
+    assert list(sub.columns) == cells and len(sub) == len(times) == 24 * b.days
+    d = np.abs(sub.to_numpy() - values)
+    print(f"hourly: max {d.max():.5f} C, mean {d.mean():.6f} C")
+    assert d.max() <= 0.007 and d.mean() <= 1e-3
+    state = pd.read_csv(b.folder / "hecras_temperature.csv", index_col=0).to_numpy()[-1]
+    assert np.max(np.abs(state - end)) <= 0.007
+
+
+@pytest.mark.slow
+def test_saline_heat_books(saline):
+    """No routes: every boundary's own heat in, the outlet's heat out onto its route at the day's mean temperature
+    above it, the difference RAS's remainder; the outlet's series is that temperature."""
+    b = saline
+    heat_in, out, rem = _t(b, "ras:heat:in"), _t(b, "ras:heat:out"), _t(b, "ras:heat:remainder")
+    assert np.allclose(heat_in, out + rem, rtol=1e-12)
+    x = "Saline River/Campus-Maple/97"
+    assert np.array_equal(out, _t(b, f"ras:outlet:{x}:heat"))
+    assert np.array_equal(_t(b, "route:outfall:maple:heat_m3C"), out)
+    t = np.asarray(b.series[f"temperature:ras:{x}"], float)
+    assert np.allclose(out, _t(b, f"ras:outlet:{x}") * t, rtol=1e-12) and np.all((t > 5) & (t < 35))
+
+
+@pytest.mark.slow
+def test_saline_dewatering_carries_its_heat():
+    """A user returns 681 gpm at 11 C into the zero-flow lateral below the outfall: HEC-RAS takes its water, less the
+    .b##'s rounding, at the stated temperature (heat sent = taken + rounding, within the bound), the water quality
+    engine's lateral carries it, and the cell below cools against the baseline's first week, every day."""
+    _need_saline()
+    b = _run_days(EX / "saline_dewatering.toml", "saline-dewatering", days=7)
+    r = "route:ras:dewater:"
+    sent, taken, rnd = _t(b, r + "heat_sent"), _t(b, r + "heat_taken"), _t(b, r + "heat_rounding")
+    assert np.allclose(sent, taken + rnd, rtol=0, atol=1e-9) and np.all(_t(b, r + "heat_rounding_excess") == 0)
+    assert np.allclose(sent, 11.0 * _t(b, r + "requested"), rtol=1e-12)
+    assert np.allclose(taken, 11.0 * _t(b, r + "delivered"), rtol=1e-12)
+    assert np.all(_t(b, r + "rounding_excess") == 0)
+    import pandas as pd
+    base = _run_days(EX / "saline_baseline.toml", "saline-baseline-week", days=7)
+    cell = "Saline River/Campus-Maple/18097 - 17947"
+    day = [pd.read_csv(r.folder / "hecras_temperature_subdaily.csv", index_col=0)[cell].to_numpy().reshape(7, 24)
+           .mean(axis=1) for r in (b, base)]
+    assert np.all(day[0] < day[1] - 0.5)

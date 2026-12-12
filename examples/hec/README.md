@@ -12,6 +12,13 @@ nothing: they show the links running and balancing.
   (Tifton, built the way hechms-bmi builds its snow sample), on a made-up winter week: snow on two cold days, then a
   thaw with rain. The run's forcing gives both the rain and the air temperature.
 
+- `saline_baseline.toml`: the Saline-Raisin study's HEC-RAS water temperature model (18.9 km of the Saline River in
+  Michigan, 1D, Jun 24 to Oct 1, 2025; `saline/model/`, BSD-3 as the study), its weather the run's one forcing
+  (`weather/saline.csv`, the study's hourly series from gridMET, made by `saline/from_study.py`). No routes: it
+  reproduces the study's own run.
+- `saline_dewatering.toml`: the same with the study's scenario (c), construction dewatering of 681 gpm at 11 C [A], as
+  a water user (`ReportedUser`, `saline/dewatering.csv`) returning into the lateral below the campus outfall.
+
 The first two take three days of made-up hourly rain (`weather/tifton.csv`); the snow run a week of made-up rain and
 temperature (`weather/tifton_winter.csv`), both from `weather/make.py`.
 
@@ -29,3 +36,14 @@ uv run pytest tests/test_hec.py
 ```
 
 HEC-HMS takes about 100 s to start and 6 to 11 s a day; HEC-RAS about 2.5 s a day on this model.
+
+The Saline runs also need HEC-RAS's water quality engine, `RasWaterQuality.exe`, in a Parallels VM with HEC-RAS 7.0.1
+installed (or natively on Windows), and Ras.exe once to write the plan's `.bc01`:
+
+```bash
+uv run python examples/hec/saline/build.py           # Ras.exe in the VM; stages {cache}/hec/saline/p01
+uv run python -m basinledger run examples/hec/saline_baseline.toml
+```
+
+About 2.5 s a day for each, 99 days; the Saline tests in `tests/test_hec.py` run the baseline, hecras-bmi's unbroken
+run beside it (about a minute) and a week of the dewatering.

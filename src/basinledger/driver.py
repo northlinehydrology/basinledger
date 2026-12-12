@@ -893,6 +893,8 @@ class Basin:
         if self.ras is not None:  # each outlet section's flow and stage at the day's end, m3 s-1 and m
             for x in self.ras.outlets:
                 self.series.update({f"flow:ras:{x}": [], f"stage:ras:{x}": []})
+                if self.ras.temperature:  # the day's mean water temperature in the cell above it, deg C
+                    self.series[f"temperature:ras:{x}"] = []
         if self.aermod is not None:  # the day's highest hourly concentration at the fence, and the basin's deposition
             sp = self.aermod.sp
             self.series.update({f"conc:aermod:{sp}:fence": [], f"deposited:aermod:{sp}": []})
@@ -1391,7 +1393,7 @@ class Basin:
         rt = self.router
         if cfg.hecras is not None:
             from .coupling.hecras import RasSlot
-            self.ras = rt.ras = RasSlot(cfg.hecras, self.start, self.days, self.folder)
+            self.ras = rt.ras = RasSlot(cfg.hecras, self.start, self.days, self.folder, self._hourly)
         if cfg.hechms is not None:
             from .coupling.hechms import HmsSlot
             self.hms = rt.hms = HmsSlot(cfg.hechms, self.start, self.days, self.folder, self._hourly, L)
@@ -1428,6 +1430,8 @@ class Basin:
             for x in self.ras.outlets:
                 self.series[f"flow:ras:{x}"].append(self.ras.flow(x))
                 self.series[f"stage:ras:{x}"].append(self.ras.stage(x))
+                if self.ras.temperature:
+                    self.series[f"temperature:ras:{x}"].append(self.ras.outlet_temperature(x))
 
     def _start_grid(self, cfg, users: bool, saved, restart, L):
         """The grid slot: every demand user at a bus, every plant user at a generator, every generator at a basin bus
@@ -1925,10 +1929,11 @@ class Basin:
                 self._point_add(sp, route, d.loads[(o, pol)], d.outfalls[o])
         if s.temperature is not None:  # the outfalls' water at the stated temperature [A], flooded water's too
             t_c = s.temperature[(self.start + dt.timedelta(days=self.day)).month - 1]
-            for o, route in into:  # the heat, and the water it is for (beside water stated nowhere)
+            heated = into + [(o, r) for o, r in s.outfalls.items() if kind(r)[0] == "ras"]   # and HEC-RAS's boundaries
+            for o, route in heated:  # the heat, and the water it is for (beside water stated nowhere)
                 L.enter(f"route:{route}:heat_m3C", d.outfalls[o] * t_c)
                 L.enter(f"route:{route}:heat_m3", d.outfalls[o])
-            if d.terms["flooding"] and s.flooding and kind(s.flooding)[0] == "swat:point_source":
+            if d.terms["flooding"] and s.flooding and kind(s.flooding)[0] in ("swat:point_source", "ras"):
                 L.enter(f"route:{s.flooding}:heat_m3C", d.terms["flooding"] * t_c)
                 L.enter(f"route:{s.flooding}:heat_m3", d.terms["flooding"])
         if site.map is not None:

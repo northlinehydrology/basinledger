@@ -191,4 +191,25 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
    the same day (one-way inside the day), so a storm's peak reaches RAS (design note, decision 3).
 3. **The reaches' downstream ends** (which cross sections leave the model), so the slot can check that every one has
    a route, as it checks HEC-HMS's outlets.
+4. **Flow boundaries in cfs in the `.b##`, whatever the plan's units (a bug in 0.4.0 and earlier; found Dec 11,
+   2026).** HEC-RAS 7.0.1 holds the `.b##`'s flow hydrographs and lateral inflows in cfs in an SI plan too: Ras.exe
+   writes 1 m3 s-1 as 35.31467 (HEC's Nutrient example; the Saline-Raisin study's 0.04296 m3 s-1 dewatering as
+   1.517118), and RasUnsteady reads them so (0.042964 written into the Saline plan gave 0.0012166 m3 s-1 in its
+   results). hecras-bmi writes a flow set through `boundary_water__volume_flow_rate` in the plan's units and reports
+   a boundary's own volume (`boundary_water__volume_last_update`) from the `.b##` the same way, so in an SI plan both
+   are 35.3147 times off. Asked: convert at the `.b##` (m3 s-1 in and out of the BMI, as documented), in a minor
+   release (0.5) so a caller can tell. Until then the HEC-RAS slot corrects both for hecras-bmi below 0.5
+   (`coupling/hecras.py`, `b_correction`); a routed boundary's water is held to its rounding every day, so a wrong
+   factor stops the run.
+5. **A lateral inflow set through the BMI written into the `.bc##` too.** HEC-RAS's water quality engine takes a
+   lateral's inflow from the `.bc##`'s own lateral series, not from the hydraulics: the Saline-Raisin dewatering set
+   only in the `.b##` left the reach within 0.04 C of the baseline, against 2.5 C cooler with the same flow in the
+   `.bc##` too (Dec 11, 2026). hecras-bmi 0.4.0 writes a flow set through `boundary_water__volume_flow_rate` into
+   the `.b##` only. Until it writes both, the HEC-RAS slot sets each routed lateral's day flow into the `.bc##`
+   template it holds (`_set_laterals`, through `_wq.template`) and checks the window's `.bc##` for it.
+6. **Each water quality cell's volume and flow at each output** (the engine's `.wq##` holds both), so the slot books
+   the reach's change in stored heat and RAS's heat remainder is its exchange with the air and bed alone
+   (`ras:heat:remainder`, docs/design/hec-slots.md).
+7. **The water quality engine's own heat budget per window**, if the engine writes one (surface flux by term), so
+   the exchange is booked and checked rather than left as a remainder.
 

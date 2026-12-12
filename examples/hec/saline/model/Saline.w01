@@ -1,0 +1,203 @@
+WQ   Title=Saline River water temperature
+Program Version=6.00
+Model Temperature=1
+Model Nutrients=0
+Model TDG=0
+Model Arbitrary=0
+Constituent= Water Temperature
+BC=Saline River,Campus-Maple,18847,,,,,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,18697,,,,18397,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,18397,,,,18247,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,18247,,,,18097,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,18097,,,,16597,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,16597,,,,15847,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,15847,,,,15697,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,15697,,,,15547,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,15547,,,,13147,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,13147,,,,12997,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,12997,,,,12097,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,12097,,,,11947,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,11947,,,,10897,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,10897,,,,9997,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,9997,,,,7447,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,7447,,,,6997,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,6997,,,,6495,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,6410,,,,4747,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,4747,,,,4597,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+BC=Saline River,Campus-Maple,4597,,,,247,,,
+BC Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+IC Use Restart= 0
+Restart Filename= 
+Constituent=Water Temperature
+IC=Saline River,Campus-Maple,18847,,,,,,,
+IC Value=20
+Compute Dispersion=0
+Dispersion Factor=1
+Dispersion=Saline River,Campus-Maple,18847,,,,,,,
+Dispersion Value=0
+Use Shading=0
+Min Cell Length= 10
+Met Assignment=0
+Met Region=Saline
+Reference Elevation=230
+Longitude=83.81
+Latitude=42.16
+Nearest Meridian=75W
+Met Location(Schem Coord)=0.2,0.5
+Barometric Pressure Time Series
+Time Series Mode= 5 
+Observed Data=0
+End Time Series Data
+Air Temperature Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=20
+Constant Units= 1 
+End Time Series Data
+Humidity Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=15
+Constant Units= 4 
+End Time Series Data
+Short Wave Time Series
+Time Series Mode= 5 
+Observed Data=0
+End Time Series Data
+Short Wave Dust Coef=0.2
+Short Wave Interval=10MIN
+Cloudiness Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=0.5
+Constant Units= 1 
+End Time Series Data
+Wind Time Series
+Time Series Mode= 4 
+Observed Data=0
+Constant Value=2
+Constant Units= 1 
+End Time Series Data
+Wind Non standard gage height=0
+Wind Gage Height=
+Wind Surface Characteristic= 1 
+Use Bethic Algae = 0
