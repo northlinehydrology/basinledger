@@ -1074,6 +1074,70 @@ class RasSlot:
                 L.zero("ras:heat:residual_excess", atol=0.0)
                 L.zero("ras:wq:water:residual_excess", atol=0.0)
 
+    # ---------- saving and restarting (docs/design/hec-slots.md, "Saving and restarting") ----------
+    OUTPUTS = {"_daily": "hecras_temperature.csv", "_sub": "hecras_temperature_subdaily.csv",
+               "_budget": "hecras_heat_budget.csv", "_flux": "hecras_heat_flux.csv",
+               "_sub_csv": "hecras_boundaries_subdaily.csv"}
+
+    def save_state(self, folder: Path) -> None:
+        """Everything the slot carries from one day to the next, into ``folder/hecras``: hecras-bmi's own saved run
+        (``save_state``), the slot's values (the storage areas' volume, yesterday's flow above each withdrawal, the
+        day's temperatures it gives users and outlets, the heat budget's starting volumes and temperatures) and its
+        output files so far, which a restart carries on."""
+        out = folder / "hecras"
+        out.mkdir(parents=True)
+        self.bmi.save_state(out / "bmi")
+        arrays = {}
+        if getattr(self, "_v0", None) is not None:
+            arrays["v0"] = np.asarray(self._v0)
+        if getattr(self, "_t0", None) is not None:
+            arrays["t0"] = np.asarray(self._t0)
+        np.savez(out / "slot.npz", sa=np.array([np.nan if self._sa is None else self._sa]),
+                 sa_known=np.array([self._sa is not None]), **arrays)
+        import json
+        (out / "slot.json").write_text(json.dumps({
+            "above": {k: float(v).hex() for k, v in self._above.items()},
+            "day_w": {k: float(v).hex() for k, v in self.day_w.items()},
+            "day_out": {k: float(v).hex() for k, v in getattr(self, "day_out", {}).items()},
+            "outputs": sorted(n for k, n in self.OUTPUTS.items() if getattr(self, k, None) is not None)}))
+        for k, n in self.OUTPUTS.items():
+            f = getattr(self, k, None)
+            if f is not None:
+                f.flush()
+                shutil.copy2(self.folder / n, out / n)
+
+    def restore(self, folder: Path) -> None:
+        """Continue a run saved by ``save_state`` (folder is the saved run's): after the slot is set up and its routes
+        checked, before the first day. hecras-bmi checks the model is the one saved; the output files carry on from
+        where the saved run's stopped."""
+        import json
+        src = folder / "hecras"
+        if not (src / "slot.json").exists():
+            raise ValueError(f"the saved state in {folder} has no HEC-RAS slot: it was saved from a run without "
+                             "[hecras]")
+        meta = json.loads((src / "slot.json").read_text())
+        mine = sorted(n for k, n in self.OUTPUTS.items() if getattr(self, k, None) is not None)
+        if meta["outputs"] != mine:
+            raise ValueError(f"[hecras]: the saved run wrote {meta['outputs']} and this one writes {mine}; a restart "
+                             "takes the saved run's settings (temperature, budget, subdaily)")
+        self.bmi.load_state(src / "bmi")
+        with np.load(src / "slot.npz") as z:
+            self._sa = float(z["sa"][0]) if bool(z["sa_known"][0]) else None
+            if "v0" in z.files:
+                self._v0 = z["v0"].copy()
+            if "t0" in z.files:
+                self._t0 = z["t0"].copy()
+        self._above.update({k: float.fromhex(v) for k, v in meta["above"].items()})
+        self.day_w.update({k: float.fromhex(v) for k, v in meta["day_w"].items()})
+        if hasattr(self, "day_out"):
+            self.day_out.update({k: float.fromhex(v) for k, v in meta["day_out"].items()})
+        for k, n in self.OUTPUTS.items():
+            f = getattr(self, k, None)
+            if f is not None:
+                f.close()
+                shutil.copy2(src / n, self.folder / n)
+                setattr(self, k, open(self.folder / n, "a", newline=""))
+
     def finalize(self):
         for f in (getattr(self, k, None) for k in ("_daily", "_sub", "_budget", "_flux", "_sub_csv")):
             if f is not None and not f.closed:

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import math
 import os
 import shutil
 import warnings
@@ -515,6 +516,82 @@ def test_subdaily_series_and_shape():
     assert x["shape"] == pytest.approx(0.25, abs=1e-9)
     with pytest.raises(AssertionError, match="same points"):
         slot._series_day(rt, 0, {"S1": (t, q1, v1), "S2": (t + 1, q2, v2)})
+
+
+# ---------- saving and restarting (docs/design/hec-slots.md, "Saving and restarting") ----------
+class _SavingBmi:
+    """A wrapper's save_state and load_state, recorded."""
+    def __init__(self):
+        self.loaded = None
+
+    def save_state(self, folder):
+        Path(folder).mkdir(parents=True)
+        (Path(folder) / "manifest.json").write_text("{}")
+
+    def load_state(self, folder):
+        self.loaded = Path(folder)
+
+
+def _ras_to_save(folder, temperature=True):
+    from basinledger.coupling.hecras import RasSlot
+    slot = RasSlot.__new__(RasSlot)
+    slot.folder, slot.bmi = folder, _SavingBmi()
+    slot._sa, slot._above, slot.day_w, slot.day_out = None, {}, {}, {}
+    slot._v0 = slot._t0 = None
+    for k, n in RasSlot.OUTPUTS.items():
+        setattr(slot, k, None)
+    if temperature:
+        slot._daily = open(folder / "hecras_temperature.csv", "w", newline="")
+        slot._daily.write("time,a\n")
+    return slot
+
+
+def test_ras_slot_saves_what_it_carries(tmp_path):
+    """The values the RAS slot carries from one day to the next come back exactly (NaN and an unknown volume too),
+    hecras-bmi's own state is loaded from the saved folder, and the output files carry on from the saved run's."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir(), b.mkdir()
+    s = _ras_to_save(a)
+    s._sa, s._above, s.day_w = 1234.5678901234567, {"ras:intake": 0.1 + 0.2}, {"ras:intake": math.nan}
+    s.day_out = {"A/B/1": 21.123456789012345}
+    s._v0, s._t0 = np.array([1.0, np.nan, 3.5]), np.array([20.1, 20.2, 20.3])
+    s._daily.write("d1,20.5\n")
+    s.save_state(tmp_path / "state")
+    s._daily.write("d2,99\n")   # after the save: not the saved run's
+    s._daily.close()
+    r = _ras_to_save(b)
+    r.restore(tmp_path / "state")
+    assert r.bmi.loaded == tmp_path / "state" / "hecras" / "bmi"
+    assert r._sa == s._sa and r._above == {"ras:intake": 0.1 + 0.2} and math.isnan(r.day_w["ras:intake"])
+    assert r.day_out == s.day_out
+    assert np.array_equal(r._v0, s._v0, equal_nan=True) and np.array_equal(r._t0, s._t0)
+    r._daily.write("d2,20.6\n")
+    r._daily.close()
+    assert (b / "hecras_temperature.csv").read_text() == "time,a\nd1,20.5\nd2,20.6\n"
+    s2 = _ras_to_save(tmp_path / "a")
+    s2.save_state(tmp_path / "state2")
+    s2._daily.close()
+    r2 = _ras_to_save(b, temperature=False)
+    with pytest.raises(ValueError, match="takes the saved run's settings"):
+        r2.restore(tmp_path / "state2")
+    with pytest.raises(ValueError, match="no HEC-RAS slot"):
+        r2.restore(tmp_path)
+
+
+def test_hms_slot_saves_what_it_carries(tmp_path):
+    """The HMS slot's stores, reservoirs and snowpacks at the last midnight come back exactly; None stays None."""
+    from basinledger.coupling.hechms import HmsSlot
+    s = HmsSlot.__new__(HmsSlot)
+    s.bmi, s._stores, s._reservoirs, s._pack = _SavingBmi(), 1.0 / 3.0, None, {"HW": 0.012345678901234567}
+    s.save_state(tmp_path)
+    r = HmsSlot.__new__(HmsSlot)
+    r.bmi, r._stores, r._reservoirs, r._pack = _SavingBmi(), None, 5.0, {"HW": 0.0}
+    r.restore(tmp_path)
+    assert r.bmi.loaded == tmp_path / "hechms" / "bmi"
+    assert r._stores == 1.0 / 3.0 and r._reservoirs is None and r._pack == {"HW": 0.012345678901234567}
+    r._pack = {"KW": 0.0}
+    with pytest.raises(ValueError, match="snowpacks"):
+        r.restore(tmp_path)
 
 
 def test_met_covers_the_plan(tmp_path):
@@ -1068,3 +1145,92 @@ def test_saline_hms_hands_its_hours_to_ras():
     d = _run_days(path, "saline-hms-dewatering-daily", days=4, subdaily=[])
     assert np.array_equal(_t(d, "hms:outlet:HW"), _t(b, "hms:outlet:HW"))
     assert np.allclose(_t(d, r + "delivered"), got, rtol=1e-5)
+
+
+# ---------- saving and restarting on Saline (docs/design/hec-slots.md, "Saving and restarting") ----------
+def _hec_run(path: Path, name: str, days: int, cell_length: str, save: Path | None = None,
+             restart: Path | None = None, plan: Path | None = None, project: Path | None = None):
+    from basinledger.driver import Basin
+    os.environ.setdefault("HECRAS_ENGINE", str(RAS_ENGINE))
+    os.environ.setdefault("HECHMS_HOME", str(HMS_HOME))
+    cfg = C.load(path)
+    cfg.run_folder, cfg.days = RUNS, days
+    cfg.hecras["temperature"]["cell_length"] = cell_length
+    if plan is not None:
+        cfg.hecras["plan"] = str(plan)
+    if project is not None:
+        cfg.hechms["project"] = str(project)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        b = Basin(cfg, run=name, restart=restart)
+    try:
+        b.run()
+        b.write_outputs()
+        if save is not None:
+            b.save(save)
+    finally:
+        b.finalize()
+    return b
+
+
+def _same_files(a: Path, b: Path) -> list[str]:
+    """Every output file of run ``a`` against run ``b``'s, byte for byte (summary.json as data); the ones that differ."""
+    import filecmp
+    import json
+    files = sorted(p.relative_to(a) for p in [*a.glob("*.csv"), *(a / "outputs").glob("*")])
+    assert len(files) >= 5
+    bad = []
+    for f in files:
+        if not (b / f).exists():
+            bad.append(str(f))
+        elif not filecmp.cmp(a / f, b / f, shallow=False):
+            if f.name != "summary.json" or json.loads((a / f).read_text()) != json.loads((b / f).read_text()):
+                bad.append(str(f))
+    return bad
+
+
+def _need_saline_hms(example: str):
+    if "hms" in example:
+        pytest.importorskip("hechms_bmi")
+        if not HMS_HOME.exists():
+            pytest.skip(f"no HEC-HMS at {HMS_HOME} (set HECHMS_HOME)")
+        if not (STAGED / "saline_hms" / "saline_hw.hms").exists():
+            pytest.skip(f"the Saline HEC-HMS project isn't staged in {STAGED}: uv run python "
+                        "examples/hec/saline/build_hms.py")
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("example", ["saline_baseline", "saline_dewatering", "saline_intake", "saline_hms_dewatering"])
+@pytest.mark.parametrize("cell_length", ["engine", "channel"])
+def test_saline_restart_is_the_unbroken_run(example, cell_length):
+    """Four days unbroken against two, saved, and two more from the saved state: every output file byte for byte (the
+    ledger, the series, the summary and every HEC-RAS file), with the water quality engine's cell length either way;
+    on the baseline, a user returning to RAS, an intake held to yesterday's flow, and HEC-HMS handing RAS its hours
+    with the dewatering mixed in at each."""
+    _need_saline()
+    _need_saline_hms(example)
+    tag = f"restart-{example}-{cell_length}"
+    a = _hec_run(EX / f"{example}.toml", f"{tag}-unbroken", 4, cell_length)
+    _hec_run(EX / f"{example}.toml", f"{tag}-first", 2, cell_length, save=RUNS / f"{tag}-state")
+    b = _hec_run(EX / f"{example}.toml", f"{tag}-restarted", 4, cell_length, restart=RUNS / f"{tag}-state")
+    assert _same_files(a.folder, b.folder) == []
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("cell_length", ["engine", "channel"])
+def test_saline_restart_to_a_later_end(cell_length):
+    """Saved after 3 days on the plan and HEC-HMS control ending Jul 1 (7 days; not at their last window), continued on
+    the whole plan and control to day 8: every output file is the unbroken 8 days' on the whole plan, byte for byte."""
+    _need_saline()
+    _need_saline_hms("hms")
+    plan = STAGED / "saline_until_20250701" / "p01" / "Saline.p01.tmp.hdf"
+    project = STAGED / "saline_hms_until_20250701" / "saline_hw.hms"
+    if not plan.exists() or not project.exists():
+        pytest.skip("the Saline plan and HEC-HMS control ending Jul 1 aren't staged: examples/hec/saline/build.py "
+                    "--end 2025-07-01 and build_hms.py --end 2025-07-01")
+    tag = f"restart-later-{cell_length}"
+    ex = EX / "saline_hms_dewatering.toml"
+    a = _hec_run(ex, f"{tag}-unbroken", 8, cell_length)
+    _hec_run(ex, f"{tag}-first", 3, cell_length, save=RUNS / f"{tag}-state", plan=plan, project=project)
+    b = _hec_run(ex, f"{tag}-restarted", 8, cell_length, restart=RUNS / f"{tag}-state")
+    assert _same_files(a.folder, b.folder) == []

@@ -149,7 +149,7 @@ the study wrote it in; the study states it.
 - `coupling/hechms.py` (`HmsSlot`) and `coupling/hecras.py` (`RasSlot`); `[hechms]`, `[hecras]` in the config;
   routes `hms:` and `ras:`; the day's order above; outputs `flow:hms:<element>` and `stage:ras:<section>`.
 - Decisions 1 to 5 and 9 as proposed, 7's checks and remainders, MODFLOW 6 refused beside either (6 not built),
-  restarts refused (a later round: both wrappers keep their states in files a save can copy).
+  restarts refused (a later round: both wrappers keep their states in files a save can copy; built in 0.44.0).
 - Example: `examples/hec/` from HEC's samples, which aren't in the repository (`examples/hec/build.py` stages them):
   Tifton with a source and a diversion added (hechms-bmi's own test layout), and HEC-RAS's groundwater interflow
   example (Fall River and Butte Creek), on Sep 3 to 6, 1998, with Tifton's outlet as Butte Creek's upstream inflow.
@@ -635,9 +635,52 @@ hour (Aug 1, 00:00, in the storm, as the dewatering's share of the water changes
 daily mean (Jul 30); Maple Rd's by up to 0.16 C hourly and 0.007 C as a daily mean. The heat split's residual is at
 most 2.48e-3 of a day's heat in (the daily path's 2.42e-3).
 
+## Saving and restarting (decisions 3.1 to 3.3; built Dec 12, 2026, 0.44.0)
+
+Andrew's decisions of Dec 12, 2026: a restart is bit-identical to Basin Ledger's own unbroken run (3.1; the daily
+windows' floor against HEC's own unbroken run stays as measured, above); HEC-HMS's restarts come in the same release
+as HEC-RAS's (3.2); restarts were built last, after the sub-daily link (3.3).
+
+`Basin.save(folder)` and `Basin(..., restart=folder)` now take runs with `[hechms]` and `[hecras]`:
+
+- **What is saved.** Each wrapper's own saved run (`save_state`: hecras-bmi 0.10 with the water quality's state and
+  the hydraulic row it carries into the next window; hechms-bmi 0.3 with HEC-HMS's state file), into
+  `folder/hecras/bmi` and `folder/hechms/bmi`. With them, what each slot carries from one day to the next: RAS's
+  storage areas' volume at the last midnight, yesterday's flow above each withdrawal (its limit), the day's
+  temperatures it gives users and outlets, and the heat budget's volumes and temperatures at the last window's end;
+  HMS's stores, reservoirs and snowpacks at the last midnight. Floats are kept exactly (hex in JSON, arrays in npz).
+- **The output files.** `hecras_temperature.csv`, `hecras_temperature_subdaily.csv`, `hecras_heat_budget.csv`,
+  `hecras_heat_flux.csv` and `hecras_boundaries_subdaily.csv` are copied into the save, and a restart carries them
+  on, so its files are the unbroken run's. A restart whose settings write other files is refused.
+- **The weather in the `.bc##`.** Before 0.44.0 the run wrote the forcing's weather for its own days, so a run of 3
+  days and one of 6 had different `.bc##` files, and hecras-bmi's `load_state` refused the restart (the met series
+  differ over the plan's span). The slot now writes the weather over the plan's whole simulation, as far as every met
+  place's forcing covers it, and at least the run's days. The `.bc##` is then the same for any run of a plan on the
+  same forcing. A side effect: a run shorter than its plan reads the real weather after its last day where the
+  water quality engine reaches past a window's end, not a value held. The Saline examples, whose runs are their
+  plan's 99 days, are unchanged.
+- **A later end.** A run saved on a plan (or HEC-HMS control) ending earlier continues on the same model ending
+  later (hecras-bmi and hechms-bmi allow only that difference). With water quality, save before the plan's last
+  window (hecras-bmi's restart tests: the window ending at the old end can differ).
+- **Refused.** A restart with other HEC slots than the saved run's (either way), a different model (the wrappers
+  name what differs), and other settings that change the slot's output files.
+
+Both wrappers compare a stamp their programs write when they compute: Ras.exe's `Geometry/Geometry Time` in the plan
+HDF (set when the geometry is preprocessed) and HEC-HMS's `Last Modified` lines in the basin and met files. A plan or
+project staged a second time from its sources then differs from the saved one in that stamp alone, and the restart is
+refused. The Saline example stages its shorter plan from the whole plan's preprocessed folder and copies the HEC-HMS
+project with only the control's end changed (docs/requests.md, hechms-bmi 4 and hecras-bmi 14).
+
+Tested on Saline (Dec 12, 2026), each with `cell_length` `"engine"` and `"channel"`: the baseline, the dewatering
+return, the intake held to yesterday's flow, and HEC-HMS's hours into RAS with the dewatering mixed in. Each saved
+after 3 days of 6 (2 of 4 in the tests) and continued; every output file (the ledger, the series, the summary and
+the five HEC-RAS files; with HEC-HMS, its outflow too) is the unbroken run's, byte for byte, all eight cases. To a
+later end: HEC-HMS's hours into RAS with the dewatering, saved after 3 days on the plan and control ending Jul 1 and
+continued on the whole ones to day 8, byte for byte the unbroken 8 days, with either cell length.
+
 ## Flagged, not built
 
-- Other sub-daily links (decision 1.4), MODFLOW 6 (6), restarts, rules reading HMS's stores or
+- Other sub-daily links (decision 1.4), MODFLOW 6 (6), rules reading HMS's stores or
   RAS's stages, AERMOD (its own slot, apart from these).
 - HEC-HMS: ET gages and the other met inputs (no forcing column for them), lapse rates between a gage and the snow
   bands, gridded snow and temperature (hechms-bmi doesn't step them yet), and setting the snowpack.

@@ -524,6 +524,36 @@ class HmsSlot:
         if not self.cfg.get("recharge"):
             L.zero("hms:recharge", atol=1e-6)
 
+    # ---------- saving and restarting (docs/design/hec-slots.md, "Saving and restarting") ----------
+    def save_state(self, folder: Path) -> None:
+        """Everything the slot carries from one day to the next, into ``folder/hechms``: hechms-bmi's own saved run
+        (``save_state``) and the slot's values (the stores' and reservoirs' volume and each snowpack at the last
+        midnight)."""
+        import json
+        out = folder / "hechms"
+        out.mkdir(parents=True)
+        self.bmi.save_state(out / "bmi")
+        h = lambda v: None if v is None else float(v).hex()  # noqa: E731
+        (out / "slot.json").write_text(json.dumps({"stores": h(self._stores), "reservoirs": h(self._reservoirs),
+                                                   "pack": {k: h(v) for k, v in self._pack.items()}}))
+
+    def restore(self, folder: Path) -> None:
+        """Continue a run saved by ``save_state`` (folder is the saved run's): after the slot is set up, before the
+        first day. hechms-bmi checks the model is the one saved."""
+        import json
+        src = folder / "hechms"
+        if not (src / "slot.json").exists():
+            raise ValueError(f"the saved state in {folder} has no HEC-HMS slot: it was saved from a run without "
+                             "[hechms]")
+        meta = json.loads((src / "slot.json").read_text())
+        if sorted(meta["pack"]) != sorted(self._pack):
+            raise ValueError(f"[hechms]: the saved run's snowpacks are {sorted(meta['pack'])}, this run's "
+                             f"{sorted(self._pack)}")
+        self.bmi.load_state(src / "bmi")
+        f = lambda v: None if v is None else float.fromhex(v)  # noqa: E731
+        self._stores, self._reservoirs = f(meta["stores"]), f(meta["reservoirs"])
+        self._pack = {k: f(v) for k, v in meta["pack"].items()}
+
     def finalize(self):
         if getattr(self, "bmi", None) is not None:
             self.bmi.finalize()
