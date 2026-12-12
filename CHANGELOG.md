@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.42.0 (2026-12-12)
 
 - **Withdrawals from HEC-RAS** (`[[users]] withdrawal = "ras:<name>"`; docs/design/hec-slots.md, "Withdrawals from
   RAS"; Andrew's decisions 2.1 and 2.2, Dec 12, 2026). A user draws from a point or uniform lateral as a negative
