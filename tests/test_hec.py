@@ -848,7 +848,7 @@ def _need_saline():
         pytest.skip(f"the Saline plan isn't staged in {SALINE}: uv run python examples/hec/saline/build.py")
 
 
-def _run_days(path: Path, name: str, days: int | None = None, budget: bool | None = None):
+def _run_days(path: Path, name: str, days: int | None = None, budget: bool | None = None, subdaily=None):
     from basinledger.driver import Basin
     os.environ.setdefault("HECRAS_ENGINE", str(RAS_ENGINE))
     cfg = C.load(path)
@@ -857,6 +857,8 @@ def _run_days(path: Path, name: str, days: int | None = None, budget: bool | Non
         cfg.days = days
     if budget is not None:
         cfg.hecras["temperature"]["budget"] = budget
+    if subdaily is not None:
+        cfg.hechms["subdaily"] = subdaily
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         b = Basin(cfg, run=name)
@@ -1010,3 +1012,39 @@ def test_saline_intake_takes_its_water_and_heat():
     print("intake: delivered", got, "Maple Rd less", less)
     assert 0 < less[1] < got[1]   # the first day's water reaches Maple Rd in part (the reach's travel and storage)
     assert np.allclose(less[2:], got[2:], rtol=0.05)   # after it, each day's within 5% (3.3% at most on Jun 27-30)
+
+
+@pytest.mark.slow
+def test_saline_hms_hands_its_hours_to_ras():
+    """HEC-HMS's headwater above the Saline reach hands HEC-RAS its hourly points, with the dewatering returned at the
+    top at 11 C: the points HEC-RAS read are HEC-HMS's plus the dewatering's rate, to the .b##'s eight characters; the
+    route's water closes with its rounding and shape, each within its bound; the heat sent is taken but for the
+    points' rounding and the mix between points; and HEC-HMS itself runs the same with the link daily."""
+    import pandas as pd
+    _need_saline()
+    pytest.importorskip("hechms_bmi")
+    if not HMS_HOME.exists():
+        pytest.skip(f"no HEC-HMS at {HMS_HOME} (set HECHMS_HOME)")
+    if not (STAGED / "saline_hms" / "saline_hw.hms").exists():
+        pytest.skip(f"the Saline HEC-HMS project isn't staged in {STAGED}: uv run python examples/hec/saline/build_hms.py")
+    os.environ.setdefault("HECHMS_HOME", str(HMS_HOME))
+    path = EX / "saline_hms_dewatering.toml"
+    b = _run_days(path, "saline-hms-dewatering", days=4)
+    r = "route:ras:top:"
+    want, got, rnd, shape = (_t(b, r + k) for k in ("requested", "delivered", "rounding", "shape"))
+    assert np.allclose(want, got + rnd + shape, rtol=0, atol=1e-9)
+    assert np.all(_t(b, r + "rounding_excess") == 0) and np.all(_t(b, r + "shape_excess") == 0)
+    rate = _t(b, "user:dewatering:return")[0] / 86400
+    assert np.allclose(want, _t(b, "hms:outlet:HW") + rate * 86400, rtol=1e-12)
+    pts = pd.read_csv(b.folder / "hecras_boundaries_subdaily.csv")
+    assert len(pts) == 4 * 25
+    q = pts["flow:ras:top"].to_numpy()
+    assert np.all(q > rate) and q.std() > 0   # HEC-HMS's water on top of the dewatering's, changing over the day
+    sent, taken, hr, mix = (_t(b, r + k) for k in ("heat_sent", "heat_taken", "heat_rounding", "heat_mix"))
+    assert np.allclose(sent, taken + hr + mix, rtol=0, atol=1e-6)
+    assert np.all(_t(b, r + "heat_rounding_excess") == 0) and np.all(np.abs(mix) < 1e-6 * sent)
+    t = pts["temperature:ras:top"].to_numpy()
+    assert np.all((t > 11) & (t < 30))
+    d = _run_days(path, "saline-hms-dewatering-daily", days=4, subdaily=[])
+    assert np.array_equal(_t(d, "hms:outlet:HW"), _t(b, "hms:outlet:HW"))
+    assert np.allclose(_t(d, r + "delivered"), got, rtol=1e-5)
