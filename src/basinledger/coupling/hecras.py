@@ -15,9 +15,10 @@ The config::
 
 **Routes into it.** ``ras:<name>`` is a flow boundary (an upstream, internal or lateral inflow, or a 2D boundary-line
 inflow): the day's requests on it (HEC-HMS's outlets, users' returns, a site's outfall) are set as its flow, constant
-over the day. HEC-RAS writes the value in its own units into eight characters (the .b##), so what it takes is the
-request rounded there: booked as ``route:ras:<name>:rounding`` (requested = delivered + rounding), and held to a
-relative 2e-6 of the request (``rounding_excess`` stays zero). What it delivered is HEC-RAS's own volume through the
+over the day. HEC-RAS holds the value in cfs in eight characters (the .b##; b_correction), so what it takes is the
+request rounded there: booked as ``route:ras:<name>:rounding`` (requested = delivered + rounding), and held to half a
+unit in the field's last place and single precision's 2e-6 of the request (``rounding_bound``; ``rounding_excess``
+stays zero). What it delivered is HEC-RAS's own volume through the
 boundary over the day. A flow boundary no route names keeps the plan's own series: its water is booked as coming
 from outside the run (``ras:boundary:<HEC-RAS name>:own``). Withdrawals from HEC-RAS aren't built: it takes a negative
 inflow without a cap.
@@ -47,7 +48,41 @@ XS_STAGE = "cross_section_water_surface__elevation"          # m
 XS_FLOW = "cross_section_water__volume_flow_rate"            # m3 s-1
 SA_VOLUME = "storage_area_water__volume"                     # m3
 INTERFLOW = "groundwater_interflow_water__volume_last_update"   # m3, positive into the ground
-ROUNDING = 2e-6  # eight characters in the .b##, and HEC-RAS's single precision: the rounding allowed, relative
+ROUNDING = 2e-6  # HEC-RAS's single precision: the rounding allowed, relative, beside the .b##'s eight characters
+
+
+CFS = 0.028316846592  # m3 s-1 in a cubic foot a second, exactly
+
+
+def b_correction(bmi) -> np.ndarray:
+    """What each flow boundary's value, as hecras-bmi sets and reports it, is to be multiplied by for the flow HEC-RAS
+    uses, in the order of the flow boundaries' grid.
+
+    HEC-RAS 7.0.1 holds the .b##'s flows in cfs whatever the plan's unit system: Ras.exe writes 1 m3 s-1 as 35.31467
+    in an SI plan's .b## (HEC's Nutrient example; the Saline-Raisin study's 0.04296 m3 s-1 dewatering as 1.517118),
+    and the engine reads them so (0.042964 written into the Saline plan's .b## gave a lateral inflow of 0.0012166
+    m3 s-1 in its results, Dec 11, 2026). hecras-bmi 0.4.0 and earlier write and read them in the plan's units, so in
+    an SI plan a flow it sets is taken as cfs, and a boundary's own volume it reports is in cubic feet: both
+    35.3147 times off. Until hecras-bmi converts (docs/requests.md, asked for its 0.5), the slot sets flow / this and
+    reads volume x this. 1 for a U.S. customary plan, for a 2D boundary line (its series is in the plan HDF, in the
+    plan's units) and for a hecras-bmi that converts. A wrong factor can't pass unseen: a routed boundary's water is
+    held to its rounding every day (``rounding_excess``), and the run stops."""
+    from importlib.metadata import version
+
+    items = bmi._bnd.get("flow", [])   # hecras-bmi's flow boundaries, in their grid's order
+    v = tuple(int(x) for x in version("hecras-bmi").split(".")[:2] if x.isdigit())
+    if v >= (0, 5):
+        return np.ones(len(items))
+    return np.array([CFS / bmi.units.flow if bd.b_header else 1.0 for bd in items])
+
+
+def rounding_bound(q: float, factor: float = 1.0) -> float:
+    """The most a day's volume (m3) at a constant ``q`` (m3 s-1) may lose to HEC-RAS's writing it: what its
+    eight-character field in the .b## drops, in the plan's units (``factor`` m3 s-1 each; six decimals at most:
+    .042964 cfs for 0.0429644 m3 s-1, a relative 1e-5), and single precision (2e-6 of it), over the day."""
+    from hecras_bmi.plan import fmt8
+
+    return (abs(float(fmt8(q / factor)) * factor - q) + ROUNDING * abs(q)) * DAY
 
 
 class RasSlot:
@@ -71,6 +106,7 @@ class RasSlot:
         if b.get_end_time() < days * DAY - 1e-6:
             raise ValueError(f"[hecras] the plan's simulation is {b.get_end_time() / DAY:g} days; the run needs {days}")
         names = b.get_output_var_names()
+        self.b_corr = b_correction(b)   # the .b## holds cfs (hecras-bmi below 0.5: see b_correction)
         self.flow_names = b.object_ids(b.get_var_grid(FLOW)) if FLOW in b.get_input_var_names() else []
         unknown = {k: v for k, v in cfg["boundaries"].items() if v not in self.flow_names}
         if unknown:
@@ -87,6 +123,12 @@ class RasSlot:
         self._sa: float | None = None   # the storage areas' volume at the last midnight (NaN before the first day)
         self.routes: set[str] = set()
 
+    def field(self, route: str) -> float:
+        """A routed boundary's value in its eight characters is in units of this many m3 s-1: cfs in the .b##, the
+        plan's flow unit for a 2D boundary line."""
+        bd = self.bmi._bnd["flow"][self.boundary[route]]
+        return CFS if bd.b_header else self.bmi.units.flow
+
     def check_route(self, route: str) -> int:
         if route not in self.boundary:
             raise KeyError(f"route {route!r}: [hecras] boundaries names {sorted(self.boundary)}; give the flow boundary "
@@ -101,11 +143,12 @@ class RasSlot:
         for route in sorted(self.routes):
             i = self.boundary[route]
             idx.append(i)
-            q.append(rt.req.get(route, 0.0) / DAY)
+            q.append(rt.req.get(route, 0.0) / DAY / self.b_corr[self.boundary[route]])
         if idx:
             b.set_value_at_indices(FLOW, np.array(idx), np.array(q))
         b.update()
-        took = np.asarray(b.get_value_ptr(BOUNDARY_VOLUME), float) if self.flow_names else np.zeros(0)
+        took = (np.asarray(b.get_value_ptr(BOUNDARY_VOLUME), float) * self.b_corr if self.flow_names
+                else np.zeros(0))
         for route in sorted(self.routes):
             r = f"route:{route}:"
             want = rt.req.get(route, 0.0)
@@ -113,7 +156,7 @@ class RasSlot:
             L.enter(r + "requested", want)
             L.enter(r + "delivered", got)
             L.enter(r + "rounding", want - got)
-            L.enter(r + "rounding_excess", max(abs(want - got) - ROUNDING * abs(want) - 1e-3, 0.0))
+            L.enter(r + "rounding_excess", max(abs(want - got) - rounding_bound(want / DAY, self.field(route)) - 1e-3, 0.0))
         routed = {self.boundary[r] for r in self.routes}
         for i, n in enumerate(self.flow_names):
             if i not in routed:  # the plan's own series: water from outside the run

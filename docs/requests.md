@@ -191,4 +191,14 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
    the same day (one-way inside the day), so a storm's peak reaches RAS (design note, decision 3).
 3. **The reaches' downstream ends** (which cross sections leave the model), so the slot can check that every one has
    a route, as it checks HEC-HMS's outlets.
+4. **Flow boundaries in cfs in the `.b##`, whatever the plan's units (a bug in 0.4.0 and earlier; found Dec 11,
+   2026).** HEC-RAS 7.0.1 holds the `.b##`'s flow hydrographs and lateral inflows in cfs in an SI plan too: Ras.exe
+   writes 1 m3 s-1 as 35.31467 (HEC's Nutrient example; the Saline-Raisin study's 0.04296 m3 s-1 dewatering as
+   1.517118), and RasUnsteady reads them so (0.042964 written into the Saline plan gave 0.0012166 m3 s-1 in its
+   results). hecras-bmi writes a flow set through `boundary_water__volume_flow_rate` in the plan's units and reports
+   a boundary's own volume (`boundary_water__volume_last_update`) from the `.b##` the same way, so in an SI plan both
+   are 35.3147 times off. Asked: convert at the `.b##` (m3 s-1 in and out of the BMI, as documented), in a minor
+   release (0.5) so a caller can tell. Until then the HEC-RAS slot corrects both for hecras-bmi below 0.5
+   (`coupling/hecras.py`, `b_correction`); a routed boundary's water is held to its rounding every day, so a wrong
+   factor stops the run.
 

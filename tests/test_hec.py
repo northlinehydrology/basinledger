@@ -204,6 +204,31 @@ def test_forcing_energy_columns(tmp_path):
             Hourly(tmp_path / "b.csv")
 
 
+def test_rounding_bound_in_cfs():
+    """HEC-RAS's .b## holds cfs in eight characters: 681 gpm (0.0429644 m3/s, 1.517274 cfs) is written .042964 if
+    set in m3/s, and the bound is what the field drops, with single precision's 2e-6."""
+    from basinledger.coupling.hecras import CFS, DAY, ROUNDING, rounding_bound
+    q = 681 * 0.003785411784 / 60
+    assert rounding_bound(q, 1.0) == pytest.approx((abs(0.042964 - q) + ROUNDING * q) * DAY, rel=1e-9)
+    assert rounding_bound(q, CFS) == pytest.approx((abs(1.517274 * CFS - q) + ROUNDING * q) * DAY, rel=1e-6)
+    assert rounding_bound(1.0, 1.0) == pytest.approx(ROUNDING * DAY, rel=1e-12)
+
+
+def test_b_correction():
+    """hecras-bmi below 0.5 sets and reads an SI plan's .b## flows as if in m3/s; HEC-RAS holds them in cfs. A 2D
+    boundary line's series is in the plan HDF, in the plan's units."""
+    from types import SimpleNamespace as N
+    from basinledger.coupling.hecras import CFS, b_correction
+    pytest.importorskip("hecras_bmi")
+    from importlib.metadata import version
+    bnd = {"flow": [N(b_header="Lateral Inflow - River: A"), N(b_header=None)]}
+    si, us = N(units=N(flow=1.0), _bnd=bnd), N(units=N(flow=CFS), _bnd=bnd)
+    assert np.array_equal(b_correction(us), [1.0, 1.0])
+    old = tuple(int(x) for x in version("hecras-bmi").split(".")[:2]) < (0, 5)
+    assert np.array_equal(b_correction(si), [CFS, 1.0] if old else [1.0, 1.0])
+    assert b_correction(N(units=N(flow=1.0), _bnd={})).size == 0
+
+
 # ---------- the runs ----------
 def _need_hms():
     if not HMS_HOME.exists():
