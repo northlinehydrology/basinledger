@@ -64,3 +64,12 @@ uv run python -m basinledger run examples/hec/saline_hms.toml
 
 About 2.5 s a day for each, 99 days; the Saline tests in `tests/test_hec.py` run the baseline, hecras-bmi's unbroken
 run beside it (about a minute) and a week of the dewatering.
+
+The restart tests also continue a saved run on a plan and a control that end later. Stage both ending Jul 1, after the
+whole ones above (the plan is run again in Ras.exe from the whole plan's folder; the HEC-HMS project is copied with its
+control's end changed, nothing else):
+
+```bash
+uv run python examples/hec/saline/build.py --end 2025-07-01       # {cache}/hec/saline_until_20250701
+uv run python examples/hec/saline/build_hms.py --end 2025-07-01   # {cache}/hec/saline_hms_until_20250701
+```

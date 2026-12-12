@@ -181,6 +181,11 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
    with `engine.Engine.write` and `project.edit_file`, and would rather call one documented function, which would
    also handle a gage's `Variant` block of start and end times).
 
+4. **Leave HEC-HMS's `Last Modified Date` and `Last Modified Time` lines out of a saved run's fingerprint** (asked
+   Dec 12, 2026, by Basin Ledger 0.44.0's restart to a later end). HEC-HMS stamps the basin and met files with the
+   time it last computed them, so two stagings of the same project (a spin-up each) differ only there, and
+   `load_state` refuses the second. The Saline example copies its staged project and changes only the control's end.
+
 ## hecras-bmi (asked Dec 10, 2026, by the HEC slots)
 
 1. **HEC-RAS's own volume accounting per window** (the plan HDF's summary of volume in, out and error), so RAS's own
@@ -249,3 +254,9 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
     0.43.0). `set_series` checks that each point falls on the plan's Base Output Interval with a private
     `_output_interval`; the slot reads the same attribute from the plan HDF (`Plan Data/Plan Information`) itself to
     refuse a HEC-HMS interval it doesn't divide before the first day. A public property would keep the two in step.
+14. **`Geometry/Geometry Time` as bookkeeping in a saved run's fingerprint** (asked Dec 12, 2026, by Basin Ledger
+    0.44.0's restart to a later end). Ras.exe writes the time it preprocessed the geometry into the plan HDF; staging
+    a plan again from the project's files (without the preprocessed `.g##.hdf`) preprocesses it again, and
+    `load_state` then refuses the later plan though only that attribute differs (beside the end and the series). The
+    Saline example stages its plan ending earlier from the whole plan's preprocessed folder to keep the same time;
+    leaving the attribute out of the fingerprint, as `Date Processed` is, would let any two stagings match.
