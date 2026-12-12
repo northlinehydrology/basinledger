@@ -207,7 +207,7 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   users' returns sent to RAS's flow boundaries and RAS's outlets onto routes, users' withdrawals from its laterals
   held to a share of the river's flow (or a passby) and their heat leaving at the cell's temperature, every link
   booked and closed; water
-  temperature through HEC-RAS 1D (`[hecras.temperature]`, hecras-bmi 0.6 or later): the energy budget's weather
+  temperature through HEC-RAS 1D (`[hecras.temperature]`, hecras-bmi 0.10 or later): the energy budget's weather
   written from the run's forcing, each route's water at its stated temperature (a sewer plant, dewatering, a cooling
   return), the cells' temperatures daily and sub-daily, the heat at RAS's door paired and closed every day, and RAS's
   own heat split each day into its change in storage, its exchange with the air and the heat its engine's water
@@ -329,7 +329,7 @@ The extras:
 - **`grid`:** pypsa-bmi (0.1.2 or later), for the grid slot (`[grid]`): a PyPSA network dispatched a day at a time.
 - **`aermod`:** aermod-bmi (0.2 or later), for AERMOD in the run (`[aermod]`), with its AERMOD and AERMET builds
   (`aermod-bmi build --aermet`, gfortran).
-- **`hechms`, `hecras`:** hechms-bmi (0.2 or later) and hecras-bmi (0.6 or later), for the HEC slots, with HEC's
+- **`hechms`, `hecras`:** hechms-bmi (0.3 or later) and hecras-bmi (0.10 or later), for the HEC slots, with HEC's
   own programs (HEC-HMS; HEC-RAS's Linux engine, and its water quality engine on Windows or in a Parallels VM).
 
 Elsewhere (macOS 14 or older, an Intel Mac, Linux on ARM or with an older glibc), pip installs the packages without
