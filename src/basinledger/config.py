@@ -420,6 +420,13 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     boundaries = {upper = "River: A  Reach: B  RS: 10.4"}   # flow boundaries' short names, for ras:<name> routes
     outlets = {"A/B/0.1" = "outfall:river"}                # where its water leaves, to a route
 
+    [hecras.temperature]                # optional: water temperature (1D; hecras-bmi 0.3; docs/design/hec-slots.md)
+    met = {Reach = "forcing:campus"}    # every met dataset of the plan's .bc##, from a [forcing] place with
+                                        #   temperature, humidity, shortwave, cloud, wind and pressure
+    shade = {Reach = 0.4}               # share of shortwave trees block [A] (default 0)
+    step = 60                           # the water quality engine's fixed step, s (default the .bc's)
+    runner = "parallels"                # RasWaterQuality.exe natively on Windows or in a Parallels VM (vm = ...)
+
     [[sites]]                          # optional: a nested SWMM site (coupling/swmm.py; needs basinledger[swmm]),
                                         #   as many as a study has, each in a worker process (coupling/site_worker.py)
     name = "campus"
@@ -922,14 +929,14 @@ def _grid(path: Path, base: Path, c: dict, users: list) -> dict | None:
 
 
 def _return_temperature(path: Path, u: dict) -> list | None:
-    """A user's stated return temperature: only for a return to a SWAT+ point source, the one route whose heat reaches
-    a stream (a sewer's water leaves at its plant's temperature, a site's at the site's)."""
+    """A user's stated return temperature: only for a return to a SWAT+ point source or a HEC-RAS boundary, the routes
+    whose heat reaches a stream (a sewer's water leaves at its plant's temperature, a site's at the site's)."""
     where = f"{path}: user {u.get('name')!r} return_temperature"
     t = stated_temperature(where, u.get("return_temperature"))
-    if t is not None and not str(u.get("return", "")).startswith("swat:point_source:"):
+    if t is not None and not str(u.get("return", "")).startswith(("swat:point_source:", "ras:")):
         raise ValueError(f"{where}: stated for a return to {u.get('return')!r}; only a return to a SWAT+ point source "
-                         "carries its heat to a stream (a sewer's water takes its plant's temperature, a utility's "
-                         "temperature)")
+                         "or a HEC-RAS boundary (ras:) carries its heat to a stream (a sewer's water takes its plant's "
+                         "temperature, a utility's temperature)")
     return t
 
 
@@ -1693,7 +1700,7 @@ def _hecras(path: Path, base: Path, c: dict) -> dict | None:
     if "hecras" not in c:
         return None
     r = c["hecras"]
-    keys = {"plan", "engine", "runner", "threads", "boundaries", "outlets"}
+    keys = {"plan", "engine", "runner", "threads", "boundaries", "outlets", "temperature"}
     where = f"{path}: [hecras]"
     if set(r) - keys:
         raise ValueError(f"{where} unknown settings {sorted(set(r) - keys)} (it takes {', '.join(sorted(keys))})")
@@ -1717,7 +1724,44 @@ def _hecras(path: Path, base: Path, c: dict) -> dict | None:
         raise ValueError(f"{where} outlets: RAS's outflow goes to an outfall: or offsite: route (into HEC-HMS or RAS "
                          "again would be routed twice)")
     return {"plan": _path(base, r["plan"]), "engine": _path(base, engine), "runner": r.get("runner", "auto"),
-            "threads": int(r.get("threads", 1)), "boundaries": dict(bnd), "outlets": outlets}
+            "threads": int(r.get("threads", 1)), "boundaries": dict(bnd), "outlets": outlets,
+            "temperature": _hecras_temperature(path, base, c, r.get("temperature"))}
+
+
+def _hecras_temperature(path: Path, base: Path, c: dict, t) -> dict | None:
+    """``[hecras.temperature]``: water temperature through HEC-RAS 1D's water quality engine (hecras-bmi 0.3 or later;
+    docs/design/hec-slots.md, "Water temperature through HEC-RAS 1D")."""
+    if t is None:
+        return None
+    where = f"{path}: [hecras.temperature]"
+    keys = {"met", "shade", "bc", "step", "runner", "vm", "exe", "kinetics"}
+    if not isinstance(t, dict) or set(t) - keys:
+        raise ValueError(f"{where} unknown settings {sorted(set(t) - keys) if isinstance(t, dict) else t!r} (it takes "
+                         f"{', '.join(sorted(keys))})")
+    met = t.get("met")
+    if not isinstance(met, dict) or not met or not all(isinstance(v, str) and v.startswith("forcing:")
+                                                      for v in met.values()):
+        raise ValueError(f"{where} met maps each met dataset of the plan's .bc## to a [forcing] place, "
+                         '{"<dataset>" = "forcing:<place>"}; got ' + repr(met))
+    for n, v in met.items():
+        if v[len("forcing:"):] not in c.get("forcing", {}):
+            raise ValueError(f"{where} met: dataset {n!r} takes {v!r}, which isn't a [forcing] place")
+    shade = t.get("shade", {})
+    if not isinstance(shade, dict) or not all(isinstance(x, (int, float)) and not isinstance(x, bool) and 0 <= x < 1
+                                              for x in shade.values()):
+        raise ValueError(f"{where} shade maps a met dataset to the share of shortwave trees block, 0 to below 1 [A]; "
+                         f"got {shade!r}")
+    step = t.get("step")
+    if step is not None and (not isinstance(step, (int, float)) or isinstance(step, bool) or step <= 0
+                             or 86400 % step):
+        raise ValueError(f"{where} step is the water quality engine's fixed step in seconds, dividing a day; got "
+                         f"{step!r}")
+    out = {"met": dict(met), "shade": {k: float(v) for k, v in shade.items()}, "step": step,
+           "runner": t.get("runner", "auto"), "vm": t.get("vm", "Windows 11")}
+    for k in ("bc", "kinetics"):
+        out[k] = _path(base, t[k]) if t.get(k) else None
+    out["exe"] = t.get("exe")
+    return out
 
 
 def _kettles(path: Path, base: Path, c: dict) -> dict | None:

@@ -191,6 +191,52 @@ def test_ras_outflow_goes_somewhere(tmp_path):
 
 
 # ---------- water temperature through HEC-RAS (docs/design/hec-slots.md) ----------
+RAS_T = BASE + '''[hecras]
+plan = "p.tmp.hdf"
+engine = "/e"
+boundaries = {up = "River: A  Reach: B  RS: 9"}
+outlets = {"A/B/1" = "outfall:river"}
+'''
+
+
+@pytest.mark.parametrize("extra, match", [
+    ('[hecras.temperature]\nmet = {M = "tifton"}\n', "maps each met dataset"),
+    ('[hecras.temperature]\nmet = {M = "forcing:elsewhere"}\n', "isn't a \\[forcing\\] place"),
+    ('[hecras.temperature]\nmet = {M = "forcing:tifton"}\nshade = {M = 1.0}\n', "share of shortwave"),
+    ('[hecras.temperature]\nmet = {M = "forcing:tifton"}\nstep = 7\n', "dividing a day"),
+    ('[hecras.temperature]\nmet = {M = "forcing:tifton"}\nsun = 1\n', "unknown settings"),
+])
+def test_ras_temperature_refusals(tmp_path, extra, match):
+    with pytest.raises(ValueError, match=match):
+        C.load(_write(tmp_path, RAS_T + extra))
+
+
+def test_ras_temperature_config(tmp_path):
+    c = C.load(_write(tmp_path, RAS_T + '[hecras.temperature]\nmet = {M = "forcing:tifton"}\nshade = {M = 0.4}\n'
+                      'step = 60\nrunner = "parallels"\n'))
+    t = c.hecras["temperature"]
+    assert t["met"] == {"M": "forcing:tifton"} and t["shade"] == {"M": 0.4} and t["step"] == 60
+    assert t["runner"] == "parallels" and t["vm"] == "Windows 11" and t["bc"] is None
+    assert C.load(_write(tmp_path, RAS_T)).hecras["temperature"] is None
+
+
+def test_return_temperature_to_ras(tmp_path):
+    """A user's stated return temperature reaches a stream through a HEC-RAS boundary; not through HEC-HMS."""
+    user = '''
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticUser"
+config = "user.toml"
+withdrawal = "offsite:ground"
+return = "{r}"
+return_temperature = 11.0
+'''
+    c = C.load(_write(tmp_path, RAS_T + user.format(r="ras:up")))
+    assert c.users[0].return_temperature == [11.0] * 12
+    with pytest.raises(ValueError, match="HEC-RAS boundary"):
+        C.load(_write(tmp_path, RAS_T + user.format(r="hms:In")))
+
+
 def test_forcing_energy_columns(tmp_path):
     """The energy budget's columns are read in their units, and a value outside them is refused."""
     from basinledger.forcing import Hourly
@@ -202,6 +248,43 @@ def test_forcing_energy_columns(tmp_path):
         (tmp_path / "b.csv").write_text(head + "2000-01-01T00:00,10,50," + bad + "\n")
         with pytest.raises(ValueError, match="runs"):
             Hourly(tmp_path / "b.csv")
+
+
+def test_met_values_units(tmp_path):
+    """The .bc's met from the forcing: hourly from the first midnight to the hour after the last, humidity as vapour
+    pressure in mb (e = RH es(T)), shortwave less the shade, pressure in mb; the last hour held past the forcing."""
+    import datetime as dt
+    from basinledger.coupling.hecras import met_values
+    from basinledger.forcing import Hourly, saturation_vapor_pressure
+    rows = ["time,temperature,humidity,shortwave,cloud,wind,pressure"]
+    rows += [f"2000-01-01T{h:02d}:00,{h},80,{100 * h},0.25,3,100000" for h in range(24)]
+    rows += ["2000-01-02T00:00,24,80,2400,0.25,3,100000"]   # the run's end, which the last step reaches
+    (tmp_path / "a.csv").write_text("\n".join(rows) + "\n")
+    m = met_values(Hourly(tmp_path / "a.csv"), dt.date(2000, 1, 1), 1, 0.4)
+    assert all(v.size == 26 for v in m.values())
+    assert np.array_equal(m["Air Temperature"][:25], np.arange(25.0)) and m["Air Temperature"][25] == 24
+    assert np.allclose(m["Humidity"][:24], 0.8 * saturation_vapor_pressure(np.arange(24.0)) / 100, rtol=1e-15)
+    assert np.allclose(m["Short Wave"][:24], 60.0 * np.arange(24), rtol=1e-15)
+    assert np.all(m["Barometric Pressure"] == 1000.0) and np.all(m["Cloudiness"] == 0.25)
+    (tmp_path / "b.csv").write_text("\n".join(rows[:-1]) + "\n")
+    with pytest.raises(ValueError, match="needs every hour"):
+        met_values(Hourly(tmp_path / "b.csv"), dt.date(2000, 1, 1), 1, 0.0)
+
+
+def test_daily_means_exact():
+    """A .bc series' daily mean is its exact time mean: linear between points, held beyond them."""
+    from basinledger.coupling.hecras import daily_means
+    pairs = [(0.0, 10.0), (0.5, 20.0), (1.25, 10.0), (1.5, 10.0)]
+    at1 = 20 - 10 * 0.5 / 0.75   # the value at the first day's end
+    want = [15 * 0.5 + (20 + at1) / 2 * 0.5, (at1 + 10) / 2 * 0.25 + 10 * 0.75, 10.0]
+    assert np.allclose(daily_means(pairs, 3), want, rtol=1e-14)
+
+
+def test_temperature_boundary_names():
+    from basinledger.coupling.hecras import _temperature_id
+    assert _temperature_id("River: Saline River  Reach: Campus-Maple  RS: 18247 to 18097") == \
+        "Saline River/Campus-Maple/18247 - 18097"
+    assert _temperature_id("River: A  Reach: B  RS: 9") == "A/B/9"
 
 
 def test_rounding_bound_in_cfs():
@@ -405,3 +488,4 @@ def test_route_needs_its_slot(tmp_path):
     rt.hec = {"ras"}
     rt.check("ras:butte")  # its boundary is checked once the slot exists
     assert dataclasses.is_dataclass(C.ExampleConfig)
+

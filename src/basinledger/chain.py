@@ -240,12 +240,12 @@ def _customers(system: str, c: dict, base: Path | None) -> Customers:
 
 
 def _plant_temperature(name: str, c: dict) -> list | None:
-    """A utility's stated plant outflow temperature: only for an outfall to a SWAT+ point source, where its heat
-    reaches a stream."""
+    """A utility's stated plant outflow temperature: only for an outfall to a SWAT+ point source or a HEC-RAS boundary,
+    where its heat reaches a stream."""
     t = stated_temperature(f"utility {name}: temperature", c.get("temperature"))
-    if t is not None and not str(c.get("outfall", "")).startswith("swat:point_source:"):
+    if t is not None and not str(c.get("outfall", "")).startswith(("swat:point_source:", "ras:")):
         raise ValueError(f"utility {name}: temperature is stated for an outfall to {c.get('outfall')!r}; only an "
-                         "outfall to a SWAT+ point source carries its heat to a stream")
+                         "outfall to a SWAT+ point source or a HEC-RAS boundary (ras:) carries its heat to a stream")
     return t
 
 
