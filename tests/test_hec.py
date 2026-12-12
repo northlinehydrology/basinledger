@@ -412,6 +412,126 @@ def test_rounding_bound_in_cfs():
     assert rounding_bound(-1.0) == rounding_bound(1.0)
 
 
+# ---------- HEC-HMS's hydrograph into HEC-RAS (docs/design/hec-slots.md, "HEC-HMS's hydrograph into HEC-RAS") ----------
+SUB = BASE.replace('outlets = {"Station I" = "outfall:creek"}', 'outlets = {"Station I" = "ras:butte"}') + """
+[hecras]
+plan = "ras/model.p01.tmp.hdf"
+engine = "/nowhere/ras"
+boundaries = {butte = "River: Butte Cr.  Reach: Butte Cr.  RS: 0.4"}
+outlets = {"Fall River/Lower Reach/9.3" = "outfall:fall"}
+"""
+
+
+def test_subdaily_config(tmp_path):
+    """``[hechms] subdaily`` lists outlets whose hydrograph goes to RAS: none by default (the day's volume at a
+    constant rate, as before); each an outlet into a ras: boundary, in a run with [hecras]."""
+    assert C.load(_write(tmp_path, SUB)).hechms["subdaily"] == []
+    sub = SUB.replace('recharge', 'subdaily = ["Station I"]\nrecharge') if "recharge" in SUB else SUB.replace(
+        'outlets = {"Station I" = "ras:butte"}', 'outlets = {"Station I" = "ras:butte"}\nsubdaily = ["Station I"]')
+    assert C.load(_write(tmp_path, sub)).hechms["subdaily"] == ["Station I"]
+    for text, match in (
+            (sub.replace('subdaily = ["Station I"]', 'subdaily = ["Station J"]'), "isn't one of the outlets"),
+            (sub.replace('subdaily = ["Station I"]', 'subdaily = "Station I"'), "lists HEC-HMS outlets"),
+            (sub.replace('"ras:butte"}\nsubdaily', '"outfall:creek"}\nsubdaily'), "to a HEC-RAS boundary"),
+            (sub.split("[hecras]")[0], "no \\[hecras\\]")):
+        with pytest.raises(ValueError, match=match):
+            C.load(_write(tmp_path, text))
+
+
+def test_series_helpers():
+    """A series' volume is the trapezoid of its points; its rounding bound is the constant's for a constant; HEC-RAS's
+    intervals in seconds; the mix at each point carries the stated heat at its constant rate and the rest at the
+    boundary's own temperature; heat on the engine's steps is exact for a constant."""
+    from basinledger.coupling.hecras import (DAY, interval_seconds, mix_points, rounding_bound, series_rounding_bound,
+                                             step_heat, trapezoid)
+    t = np.arange(25) * 3600.0
+    q = 0.2 + 0.1 * np.sin(t / DAY * np.pi)
+    assert trapezoid(t, q) == pytest.approx(float(np.sum((q[1:] + q[:-1]) / 2) * 3600), rel=1e-15)
+    assert series_rounding_bound(t, np.full(25, 0.3)) == pytest.approx(rounding_bound(0.3), rel=1e-12)
+    assert [interval_seconds(x) for x in ("1HOUR", "15MIN", "1DAY", "30SEC")] == [3600, 900, 86400, 30]
+    with pytest.raises(ValueError):
+        interval_seconds("1MONTH")
+    own = 20 + np.cos(t / DAY * 2 * np.pi)
+    assert np.array_equal(mix_points(q, own, 0.0, 0.0), own)   # nothing stated: its own
+    heat, water = 11.0 * 3700.0, 3700.0                           # 681 gpm at 11 C, about
+    m = mix_points(q, own, heat, water)
+    assert np.allclose(q * m, heat / DAY + (q - water / DAY) * own, rtol=1e-14)
+    assert np.array_equal(mix_points(np.zeros(25), own, heat, water), own)   # no flow: its own
+    assert step_heat(0.0, 1440, (t, np.full(25, 0.3)), (t, np.full(25, 15.0))) == pytest.approx(0.3 * 15 * DAY,
+                                                                                                    rel=1e-13)
+    # the routes' heat (stated, and the rest at its own) against the mix set at the points: apart only between them
+    sent = step_heat(0.0, 1440, (t, q), (t, own), stated=(heat, water))
+    meant = step_heat(0.0, 1440, (t, q), (t, m))
+    assert 0 < abs(sent - meant) < 1e-4 * sent   # 3e-5 here: a flow up 50% in the day, its own 2 C swing
+
+
+def _sub_slot(interval=3600.0):
+    from basinledger.coupling.hecras import RasSlot
+    slot = _withdrawal_slot()
+    slot.withdrawals, slot.routes = set(), {"ras:up", "ras:lat"}
+    slot.subdaily, slot.output_interval, slot.temperature, slot._sub_csv = {}, interval, False, None
+    return slot, RasSlot
+
+
+class _Hms:
+    def __init__(self, interval=3600.0):
+        self.subdaily, self.outlets, self.interval = ["S1", "S2"], {"S1": "ras:up", "S2": "ras:up"}, interval
+
+
+def test_subdaily_needs_the_output_interval_to_divide_hms(tmp_path):
+    """HEC-HMS's points go across as they are (decision 1.1): the plan's output interval must divide HEC-HMS's; a
+    route users draw from takes no hydrograph."""
+    slot, _ = _sub_slot(1800.0)
+    slot.folder = tmp_path
+    slot.take_subdaily(_Hms(3600.0))
+    assert slot.subdaily == {"ras:up": ["S1", "S2"]}
+    slot.finalize = None
+    slot._sub_csv.close()
+    for ras, hms in ((3600.0, 1800.0), (2400.0, 3600.0)):
+        slot, _ = _sub_slot(ras)
+        slot.folder = tmp_path
+        with pytest.raises(ValueError, match="must divide HEC-HMS's"):
+            slot.take_subdaily(_Hms(hms))
+    slot, _ = _sub_slot()
+    slot.withdrawals, slot.routes = {"ras:up"}, set()
+    with pytest.raises(ValueError, match="which users draw from"):
+        slot.take_subdaily(_Hms())
+
+
+def test_subdaily_series_and_shape():
+    """A route's series: HEC-HMS's points summed over its outlets, plus the route's other water at its constant rate;
+    ``:shape`` is HEC-HMS's day volume less the trapezoid of its points."""
+    from basinledger.coupling.hecras import DAY, trapezoid
+    slot, _ = _sub_slot()
+    slot.subdaily = {"ras:up": ["S1", "S2"]}
+    t = np.arange(25) * 3600.0
+    q1, q2 = 0.1 + 0.01 * np.arange(25), np.full(25, 0.05)
+    v1, v2 = trapezoid(t, q1) + 0.25, trapezoid(t, q2)
+    rt = type("Rt", (), {})()
+    rt.req = {"ras:up": v1 + v2 + 0.01 * DAY}   # HEC-HMS's two and a user's return of 0.01 m3 s-1
+    x = slot._series_day(rt, 0, {"S1": (t, q1, v1), "S2": (t, q2, v2)})["ras:up"]
+    assert np.allclose(x["q"], q1 + q2 + 0.01, rtol=0, atol=1e-15)
+    assert x["shape"] == pytest.approx(0.25, abs=1e-9)
+    with pytest.raises(AssertionError, match="same points"):
+        slot._series_day(rt, 0, {"S1": (t, q1, v1), "S2": (t + 1, q2, v2)})
+
+
+def test_hms_points_are_the_days():
+    """HEC-HMS's points for an outlet are the day's, both ends, at its interval, and their volume is the outlet's."""
+    from basinledger.coupling.hechms import DAY, HmsSlot
+    slot = HmsSlot.__new__(HmsSlot)
+    slot.interval = 3600.0
+    t = DAY + np.arange(25) * 3600.0
+    s = type("S", (), {"times": t, "values": np.full(25, 0.2), "volume": 0.2 * DAY})()
+    slot.bmi = type("B", (), {"series": lambda self, e: s})()
+    pts = slot._points("Out", 1, 0.2 * DAY)
+    assert np.array_equal(pts[0], np.arange(25) * 3600.0) and pts[2] == 0.2 * DAY
+    with pytest.raises(AssertionError, match="outflow volume"):
+        slot._points("Out", 1, 0.2 * DAY + 1)
+    with pytest.raises(AssertionError, match="25 points"):
+        slot._points("Out", 0, 0.2 * DAY)
+
+
 def test_heat_budget_terms():
     """rho c is 4.186e6 J m-3 K-1; a flux into the water warms it (positive); a lateral's water is exact on a linear
     series and its heat the midpoint rule; the water error carries the reach's volume-weighted temperature."""

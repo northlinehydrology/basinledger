@@ -45,6 +45,12 @@ outflow. A source or diversion no route names reads its own gage: its water is b
 **Outlets.** Each element with nothing downstream hands its day's outflow volume to its route: a ``ras:`` boundary
 (HEC-RAS's day takes it the same day), ``outfall:`` or ``offsite:``. Nothing leaves silently.
 
+**Its hydrograph inside the day** (``subdaily = ["Station I"]``; hechms-bmi 0.3; docs/design/hec-slots.md, "HEC-HMS's
+hydrograph into HEC-RAS"). An outlet listed goes to its ``ras:`` boundary as HEC-HMS's own points over the day (its
+``FLOW`` at the control's interval, the day's start and end included, not resampled), not as the day's volume at a
+constant rate, so a storm's peak reaches HEC-RAS. The volume requested on the route stays HEC-HMS's own over the day
+(``FLOW-CUMULATIVE``); the RAS slot books how it differs from the trapezoid of the points.
+
 **Checks.** Each junction's outflow equals what flows into it, every day (``hms:junctions:residual``, held to zero).
 The land column isn't closed: hechms-bmi doesn't report soil evapotranspiration, the groundwater layers' outflows or
 water in transit in transforms, baseflow reservoirs and reaches (docs/requests.md). The terms it reports are booked,
@@ -263,7 +269,8 @@ class HmsSlot:
         prj = Project(copy / src.hms.name)
         run = cfg["run"]
         prj.run(run)
-        t0, end, _ = prj.window(run)
+        t0, end, minutes = prj.window(run)
+        self.interval = 60.0 * minutes   # s, the control's interval: HEC-HMS's points inside the day
         first = dt.datetime.combine(start, dt.time())
         if t0 != first:
             raise ValueError(f"[hechms] the control of run {run!r} starts {t0}; the run's first midnight is {first} "
@@ -283,6 +290,8 @@ class HmsSlot:
                              + (f"{extra} aren't outlets" if extra else "")
                              + " (nothing leaves HEC-HMS silently: docs/design/hec-slots.md, decision 2)")
         self.outlets = dict(cfg["outlets"])
+        self.subdaily = list(cfg.get("subdaily") or [])   # outlets whose points over the day go to HEC-RAS
+        self.today: dict[str, tuple[np.ndarray, np.ndarray, float]] = {}   # outlet -> (s from the day's start, m3 s-1, m3)
 
         # the rain and air temperature: every gage the met model's subbasins read, from the run's forcing
         met = read_met(prj.met_file(run))
@@ -434,6 +443,7 @@ class HmsSlot:
             L.enter(f"hms:outlet:{e}", v)
             rt.request(route, v)
             out[e] = v
+        self.today = {e: self._points(e, d, out[e]) for e in self.subdaily}
         # aquifer recharge, leaving HEC-HMS
         rch = 0.0
         if RECHARGE in b.get_output_var_names():
@@ -458,6 +468,24 @@ class HmsSlot:
         L.enter("hms:land:remainder", rain + sources - et - rch - diverted - sum(out.values()) - ds - dr)
         self._stores, self._reservoirs = stores, res
         return out
+
+    def _points(self, element: str, d: int, volume: float) -> tuple[np.ndarray, np.ndarray, float]:
+        """An outlet's day as HEC-HMS computed it: its ``FLOW`` points at the control's interval (s from the day's
+        start, 0 to a day, both ends; m3 s-1) and its volume over the day (m3, ``FLOW-CUMULATIVE``), checked to be the
+        day's and the volume the outlet's route was given."""
+        s = self.bmi.series(element)
+        t = np.asarray(s.times, float) - d * DAY
+        q = np.asarray(s.values, float)
+        n = round(DAY / self.interval)
+        if t.size != n + 1 or np.max(np.abs(t - self.interval * np.arange(n + 1))) > 1e-6:
+            raise AssertionError(f"day {d}: HEC-HMS's {element} series isn't the day's {n + 1} points at its "
+                                 f"{self.interval:g} s interval")
+        if not np.all(np.isfinite(q)):
+            raise ValueError(f"day {d}: HEC-HMS wrote missing flows at {element}; its hydrograph can't go to HEC-RAS")
+        if s.volume is None or s.volume != volume:
+            raise AssertionError(f"day {d}: HEC-HMS's {element} series' volume {s.volume!r} m3 isn't its outflow "
+                                 f"volume over the day, {volume!r} m3")
+        return np.round(t / self.interval) * self.interval, q, float(s.volume)
 
     def air(self, subbasin: str) -> float:
         """A subbasin's mean air temperature over the day, degC (NaN where it has none)."""

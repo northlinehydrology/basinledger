@@ -407,6 +407,8 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     temperature = {"Thermo" = "forcing:campus"}  # with snow or Hamon ET: every air temperature gage it reads
     outlets = {"Outlet" = "ras:upper"}  # every element with nothing downstream, to a route
     recharge = "offsite:deep"           # its aquifer recharge (outfall: or offsite:, until MODFLOW 6 is linked)
+    subdaily = ["Outlet"]               # outlets whose hydrograph goes to their ras: boundary as HEC-HMS's own points
+                                        #   over the day, not the day's volume at a constant rate (default none)
 
     [aermod]                            # optional, with [grid]: AERMOD through aermod-bmi (coupling/aermod.py;
     input = "air/nox.inp"               #   basinledger[aermod]; docs/design/aermod-slot.md); the study's input
@@ -1664,7 +1666,7 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
     if "hechms" not in c:
         return None
     h = c["hechms"]
-    keys = {"project", "run", "hms", "runner", "heap", "rain", "temperature", "outlets", "recharge"}
+    keys = {"project", "run", "hms", "runner", "heap", "rain", "temperature", "outlets", "recharge", "subdaily"}
     where = f"{path}: [hechms]"
     if set(h) - keys:
         raise ValueError(f"{where} unknown settings {sorted(set(h) - keys)} (it takes {', '.join(sorted(keys))})")
@@ -1696,10 +1698,23 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
         if not recharge.startswith(("outfall:", "offsite:")):
             raise ValueError(f"{where} recharge: HEC-HMS's aquifer recharge goes to an outfall: or offsite: route until "
                              "the MODFLOW 6 link is built (docs/design/hec-slots.md, decision 6)")
+    subdaily = h.get("subdaily", [])
+    if not isinstance(subdaily, list) or not all(isinstance(e, str) for e in subdaily) or len(set(subdaily)) < len(
+            subdaily):
+        raise ValueError(f"{where} subdaily lists HEC-HMS outlets (element names, once each) whose hydrograph goes to "
+                         f"HEC-RAS as a series; got {subdaily!r}")
+    for e in subdaily:
+        if e not in outlets:
+            raise ValueError(f"{where} subdaily: {e!r} isn't one of the outlets ({sorted(outlets)})")
+        if not outlets[e].startswith("ras:"):
+            raise ValueError(f"{where} subdaily: outlet {e!r} goes to {outlets[e]!r}; a hydrograph inside the day goes "
+                             "to a HEC-RAS boundary (ras:<name>) only (docs/design/hec-slots.md, decision 1.4)")
+    if subdaily and "hecras" not in c:
+        raise ValueError(f"{where} subdaily: HEC-HMS's hydrograph goes to HEC-RAS; this run has no [hecras]")
     return {"project": _path(base, h["project"]), "run": h["run"], "hms": _path(base, hms),
             "runner": h.get("runner", "auto"), "heap": h.get("heap", "2g"), "rain": gages["rain"],
             "temperature": gages["temperature"], "outlets": outlets,
-            "recharge": recharge}
+            "recharge": recharge, "subdaily": list(subdaily)}
 
 
 def _hecras(path: Path, base: Path, c: dict) -> dict | None:

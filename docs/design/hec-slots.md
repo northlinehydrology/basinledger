@@ -80,7 +80,8 @@ Proposed against: it changes a model's structure, and HMS's reaches would then s
 rounding, booked; below), and the hydrograph's shape inside the day is lost: a storm's peak at RAS's door is
 flattened to the day's mean. That matters for the floods RAS 2D is for. *Flagged, not built:* the same link handing
 RAS HMS's own hourly hydrograph for the same day. It is one-way inside the day (RAS gives nothing back to HMS), so it
-needs no sub-daily feedback, only hecras-bmi taking a series over a window rather than one value (a request).
+needs no sub-daily feedback, only hecras-bmi taking a series over a window rather than one value (a request). *Built in
+0.43.0* as an opt in per outlet (below, "HEC-HMS's hydrograph into HEC-RAS").
 
 **4. HMS's rain is the run's one forcing, written hourly into each gage.** For each gage in `rain`, Basin Ledger
 writes the place's hourly precipitation into a DSS file in the run's copy of the project and points the gage there,
@@ -546,9 +547,46 @@ decided on Dec 12, 2026: the default stays HEC-RAS's own, byte-matched; the corr
   study's choice. Their numbers in the sections above were measured with the engine's own lengths, before the setting
   existed.
 
+## HEC-HMS's hydrograph into HEC-RAS (decision 3; built Dec 12, 2026, 0.43.0)
+
+Andrew's decisions of Dec 12, 2026: HEC-HMS's own points cross, unresampled, and a run whose RAS output interval
+doesn't divide HEC-HMS's is refused (1.1); HEC-HMS's day volume is booked against the trapezoid of its points as
+`:shape`, bounded, and HEC-HMS is never rescaled (1.2); the temperature is mixed at each point, and where none is
+stated the boundary keeps its own series (1.3); other sub-daily links come later (1.4).
+
+- `[hechms] subdaily = ["Outlet", ...]`: outlets whose day goes to their `ras:` boundary as HEC-HMS's `FLOW` points
+  (hechms-bmi 0.3 `series`: the control's interval, the day's start and end, 25 points for an hourly day), through
+  hecras-bmi 0.10's `set_series` for that update only. Each must be an outlet into a `ras:` boundary that no user
+  draws from. An outlet not listed hands its day's volume at a constant rate, as before.
+- The route's other water that day (users' returns, other outlets' volumes) is added at its constant rate, so the
+  series' points are HEC-HMS's summed over the route's listed outlets, plus that rate.
+- **Interval.** HEC-HMS's interval must be a whole number of the plan's Base Output Interval: the water quality engine
+  reads a boundary's flow from the hydraulics' output, so it sees HEC-HMS's hydrograph only if every point is an
+  output time. Refused otherwise, naming both intervals.
+- **Water, per route and day.** `requested` (the route's volume: HEC-HMS's `FLOW-CUMULATIVE` plus the rest) =
+  `delivered` (HEC-RAS's trapezoid of the points as written, `boundary_water__volume_last_update`) + `rounding` (the
+  `.b##`'s eight characters in cfs; `rounding_excess` against the series' bound, held to zero) + `shape` (HEC-HMS's
+  volume less the trapezoid of its own points; `shape_excess` against 1e-9 of the day's volume plus 1e-9 m3, held to
+  zero). HEC-HMS integrates `FLOW-CUMULATIVE` by the trapezoid of the same points, so the shape is round-off; if a
+  later HEC-HMS integrates differently the run stops rather than rescale its flows.
+- **Temperature.** Stated heat on the route (a user's return, an outfall) enters at its constant rate; the rest of the
+  water at the boundary's own series at that point: `T_i = (H/86400 + (q_i - V/86400) * T_own,i) / q_i`, set as a
+  series on the boundary's `.bc##` temperature. Nothing stated: the boundary's own series stays.
+- **Heat, on the engine's steps** (the water quality step, or the `.bc##`'s Max time step): `heat_sent` (the stated
+  heat and the rest at the boundary's own temperature, both on the points' linear flow), `heat_taken` (the flow and
+  temperature HEC-RAS read, its `.b##` and `.bc##` as `boundary_series` gives them, linear between points, midpoint
+  rule), `heat_rounding` (the mix as set against as read: the flow's eight characters and the temperature's twelve,
+  bounded; `heat_rounding_excess` held to zero) and `heat_mix` (reported: a ratio of linear flows set at the points
+  and taken as linear between them). `heat_sent = heat_taken + heat_rounding + heat_mix`. RAS's heat split (0.41)
+  takes `heat_taken` as the route's heat in, unchanged.
+- Output `hecras_boundaries_subdaily.csv`: each subdaily route's flow and temperature at each of HEC-HMS's points, as
+  HEC-RAS read them.
+- Withdrawals (0.42) are untouched: a withdrawal lateral can't take a series, and the limits read yesterday's flows
+  at the section above, which now carry HEC-HMS's peaks.
+
 ## Flagged, not built
 
-- Sub-daily HMS to RAS (decision 3), MODFLOW 6 (6), restarts, rules reading HMS's stores or
+- Other sub-daily links (decision 1.4), MODFLOW 6 (6), restarts, rules reading HMS's stores or
   RAS's stages, AERMOD (its own slot, apart from these).
 - HEC-HMS: ET gages and the other met inputs (no forcing column for them), lapse rates between a gage and the snow
   bands, gridded snow and temperature (hechms-bmi doesn't step them yet), and setting the snowpack.
