@@ -202,6 +202,12 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   users' hourly emissions, books what it was given against what the grid booked and the deposition onto the basin
   by subbasin, checks its weather against the run's forcing, and gives the fence's highest hour to a rule
   (`air_quality`) that holds a plant the next day;
+- HEC-HMS and HEC-RAS (`[hechms]`, `[hecras]`, `basinledger[hechms,hecras]`; docs/design/hec-slots.md): HEC's
+  programs stepped a day at a time through hechms-bmi and hecras-bmi, on the run's one forcing, HMS's outlets and
+  users' returns sent to RAS's flow boundaries and RAS's outlets onto routes, every link booked and closed; water
+  temperature through HEC-RAS 1D (`[hecras.temperature]`, hecras-bmi 0.3 or later): the energy budget's weather
+  written from the run's forcing, each route's water at its stated temperature (a sewer plant, dewatering, a cooling
+  return), the cells' temperatures daily and sub-daily, and the heat at RAS's door paired and closed every day;
 - any of these models alone or with the others, the surface model optional (`[run] start` and `days` give the
   run's clock without one; `[run] utc_offset` states its days against UTC, and NextGen's hours and SWAT+'s days made
   hourly are put on it): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone (their weather
@@ -319,6 +325,8 @@ The extras:
 - **`grid`:** pypsa-bmi (0.1.2 or later), for the grid slot (`[grid]`): a PyPSA network dispatched a day at a time.
 - **`aermod`:** aermod-bmi (0.2 or later), for AERMOD in the run (`[aermod]`), with its AERMOD and AERMET builds
   (`aermod-bmi build --aermet`, gfortran).
+- **`hechms`, `hecras`:** hechms-bmi (0.2 or later) and hecras-bmi (0.3 or later), for the HEC slots, with HEC's
+  own programs (HEC-HMS; HEC-RAS's Linux engine, and its water quality engine on Windows or in a Parallels VM).
 
 Elsewhere (macOS 14 or older, an Intel Mac, Linux on ARM or with an older glibc), pip installs the packages without
 the models, and they come separately, once:
@@ -572,6 +580,7 @@ and returns that share the next day. See [docs/design.md](docs/design.md#water-u
 | The grid slot | the network's energy balance closes every day; the users' electricity is the grid's added load; a plant's dispatch is what it made plus what it couldn't; its fuel closes on its heat, its latent heat on the water it evaporated and its sensible heat on its return's; a campus's load is served or shed MWh for MWh; derating reaches the grid a day late; fuel by generator sums to the carriers'; restarts to the byte with storage and unit commitment |
 | Capture | a well's pumping equals the extra release from storage, the water the streams lose and the extra boundary inflow, every day |
 | Depletion | MODFLOW 6 through the coupling within 2% of Glover and Balmer (1954) for a well beside a straight river |
+| Water temperature through HEC-RAS | the study's baseline through daily windows matches hecras-bmi's unbroken run within the wrapper's tolerance (0.007 C); the weather written from the forcing reads back value for value; a route's heat sent = taken by RAS + rounding within its bound, at the stated temperature; RAS's heat in = out + remainder; a cooler return cools the reach below; missing weather or a boundary without a temperature refused |
 | Stream temperature | each reach's heat balance closes, and the reaches' heat in the ledger every day; a return mixes at its own temperature, and returned water with none stated enters at the ground's temperature; a temperature, heat or input that isn't a finite number stops the day, naming the reach; during the run equals the after-run module to the printed files' rounding; a rule runs a user dry the day after its reach is warmer than stated; restarts carry it |
 | Salt | for each of two species, the land's store, every water body and the whole system (with GWT's storage) close every day; conductance from both species; each calendar year's road salt and each source's amount applied whole, on its days; multipliers scale an input group's mass; land to streams, recharge to GWT, the streams' losses to the aquifer's source and the soil link sent = received; the precipitation's concentration (raised by evapotranspiration, as the chloride mass balance has it) and a uniform inflow concentration reached at steady state; recharge mass placed on the cells as the water is; a pulse of road salt arrives in the stream and the rest stays in the land and the aquifer, the difference from a run without it adding to the pulse every day; gains reach the stream the next day; lakes at a fixed stage carry it; restarts bit for bit |
 | Replay | from a float64 record, the coupled run's concentrations, salt, transport and user lines bit for bit every day (dry cells too); from float32, within 1e-6; from 16 bits, every pair within the record's booked precision and every account closed; a salt multiplier changes only the salt; porosity and weathering may change; a SWAT+ or MODFLOW 6 parameter, the flow model's files, the users, starting heads or too many days refused; restarts bit for bit, from a replay's state or a full run's; a recording run restarted carries its record on day for day; the forward model replays |

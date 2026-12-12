@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- **Water temperature through HEC-RAS 1D** (`[hecras.temperature]`; docs/design/hec-slots.md, designed and built Dec
+  11): hecras-bmi runs HEC's water quality engine on each day's hydraulics. The energy budget's six met series per
+  dataset are written hourly into the run's copy of the plan's `.bc##` from the run's one forcing, read back and
+  checked; `[forcing]` takes four new columns for it (`shortwave` W m-2, `cloud` fraction, `wind` m s-1, `pressure`
+  Pa), and `shade` takes a share of shortwave off per dataset [A]. A missing column or met dataset is refused, not
+  filled. Each `ras:` route's water carries its stated heat (users' `return_temperature`, a site's `temperature`, a
+  utility plant's `temperature`, now allowed on `ras:` routes; water with none stated at the boundary's own `.bc`
+  series, its daily mean [A]), set as the boundary's temperature for the day; heat sent = taken + rounding, held to
+  its bound, every day, and the engine's own `.bc` checked for the mix. RAS's heat in, out (each outlet's water at
+  the day's mean temperature in the cell above it, onto its route) and remainder (storage and exchange with air and
+  bed, not checked) are booked. Outputs: `hecras_temperature.csv` (each cell's state at each day's end),
+  `hecras_temperature_subdaily.csv` (the engine's output interval, from `wq_series`) and `temperature:ras:<outlet>`.
+  The `hecras` extra needs hecras-bmi 0.3 or later.
+- **HEC-RAS's `.b##` holds flows in cfs in an SI plan** (found Dec 11): hecras-bmi 0.4.0 and earlier set and read them
+  in the plan's units, 35.3147 times off in an SI plan. The slot corrects both for hecras-bmi below 0.5 (asked of
+  hecras-bmi, docs/requests.md). U.S. customary plans (every earlier example) are unchanged. A routed boundary's
+  rounding is now held to what its eight characters actually drop, with single precision's 2e-6.
+- **HEC-RAS's water quality engine takes a lateral's inflow from the `.bc##`** (found Dec 11), not from the
+  hydraulics, and hecras-bmi 0.4.0 writes a flow set through the BMI into the `.b##` only. The slot writes each
+  routed lateral's day flow into the `.bc##` too and checks the engine's window for it (asked of hecras-bmi).
+- Example `examples/hec/saline_baseline.toml` and `saline_dewatering.toml`: the Saline-Raisin study's HEC-RAS model
+  (BSD-3), its weather as a `[forcing]` place, and its construction dewatering as a `ReportedUser` at 11 C.
 ## 0.39.1 (2026-12-11)
 
 - `uv.lock` has hechms-bmi 0.2.3 (was 0.2.0) and hecras-bmi 0.4.0 (was 0.1.1). hechms-bmi 0.2.1 moves long series

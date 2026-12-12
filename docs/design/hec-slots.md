@@ -2,7 +2,7 @@
 
 Status: proposed; a minimal working path is built (below) so the decisions can be judged on something that runs.
 Andrew decides the numbered decisions before anything is built beyond it. Water temperature through HEC-RAS 1D was
-designed on Dec 11, 2026 (its own section).
+designed and built on Dec 11, 2026 (its own section).
 
 ## Why
 
@@ -172,8 +172,8 @@ the study wrote it in; the study states it.
 
 ## Water temperature through HEC-RAS 1D (designed Dec 11, 2026, before the build)
 
-Status: designed, proposals to be built as written. Decisions marked **Andrew's** are built as proposed so they can
-be judged on a run; each says what changes if he decides otherwise. Asked by the Saline-Raisin study, whose HEC-RAS model of
+Status: designed and built Dec 11, 2026 (as built, below). Decisions marked **Andrew's** are built as proposed so
+they can be judged on a run; each says what changes if he decides otherwise. Asked by the Saline-Raisin study, whose HEC-RAS model of
 18.9 km of the Saline River (Jul-Sep 2025) asks whether a campus's sanitary outfall and its construction dewatering
 show up downstream.
 
@@ -302,6 +302,46 @@ no routes, must give the hecras-bmi daily-window run's temperatures, and match t
 wrapper's own daily-window tolerance (largest hourly difference 0.0068 C at 126 cells in the study's pass check). A
 second run puts the construction dewatering (681 gpm at 11 C) in as a user on plan 01's zero-flow lateral, against the
 study's scenario (c), its own plan with the flow written in.
+
+### As built (Dec 11)
+
+- `coupling/hecras.py` (`RasSlot`, `met_values`, `write_met`, `daily_means`), `[hecras.temperature]` in config.py,
+  the four forcing columns in forcing.py (each held to its range), and `ras:` allowed for users', sites' and
+  utilities' stated temperatures. Examples `examples/hec/saline_baseline.toml` and `saline_dewatering.toml`, the
+  study's model in `examples/hec/saline/model/` (BSD-3, as the study), staged by `examples/hec/saline/build.py`.
+- **The `.b##` holds cfs, in an SI plan too.** Found building this: HEC-RAS 7.0.1 reads a `.b##`'s flows in cfs
+  whatever the plan's units (Ras.exe writes 1 m3 s-1 as 35.31467; 0.042964 written into the Saline plan gave 0.0012166
+  m3 s-1). hecras-bmi 0.4.0 and earlier set and read them in the plan's units, so in an SI plan Basin Ledger's routed
+  water went in 35.3147 times too small and a boundary's own volume came back in cubic feet. The slot corrects both
+  for hecras-bmi below 0.5 (`b_correction`; asked of hecras-bmi, docs/requests.md 4). The earlier examples are U.S.
+  customary and unchanged. The routed water's rounding is now held to what its eight characters actually drop (in
+  cfs, six decimals at most: a relative 1e-5 at 681 gpm), with single precision's 2e-6.
+- **The water quality engine takes a lateral's inflow from the `.bc##`.** Also found building this: with the
+  dewatering set only in the `.b##` (as hecras-bmi 0.4.0 sets a flow), the hydraulics carried it and the reach's
+  temperature stayed within 0.04 C of the baseline on average; the study's own plan (c), with the flow in the `.bc##`
+  as Ras.exe writes it, runs 2.5 C cooler in the cell below. The slot now writes each routed lateral's day flow, as
+  the `.b##` holds it, into the `.bc##` it hands hecras-bmi (`_set_laterals`) and checks the engine's window for it
+  (asked of hecras-bmi, docs/requests.md 5). An upstream flow boundary has no `.bc##` flow series; the engine takes
+  it from the hydraulics.
+- **The reproduction (decision 5's check).** The baseline through Basin Ledger, 99 daily windows, weather from the
+  forcing: every one of 2,376 hours at all 126 cells equals the study's hecras-bmi daily-window run (p01_daily) to
+  the bit, and each day's end state too. Against the study's unbroken run (p01_unbroken): largest hourly difference
+  0.0068 C (Aug 28, 13:00, cell 6410 - 6247), mean 0.00005 C; the end state within 0.00035 C. The written met series
+  equal the study's `.bc01` at all 2,378 points of all six. About 2.9 s a day (283 s for 99 days; the dewatering 334 s) on this Mac.
+- **The dewatering (decision 5's second run).** 681 gpm at 11 C as a `ReportedUser` into plan 01's empty lateral,
+  99 days, against the study's plan (c) run unbroken: largest hourly difference 0.0101 C, mean 0.0001 C (the daily
+  windows' 0.007 C and the flow: 0.0429644 m3/s here, 0.042960 in the study's plan). Against Basin Ledger's own
+  baseline, the cell below the outfall runs 2.58 C cooler on average (5.78 C at most; 0.92 C warmer at some hours),
+  as the study found; at Maple Rd the difference is gone (mean -0.003 C, -0.23 to +0.35 C). Heat sent 4.0425e6 m3 C
+  over the run, taken 4.0425e6, the largest day's rounding 0.008 m3 C, within its bound every day.
+- **Heat.** RAS's heat in = out + remainder every day (paired). Over the baseline, 1.76e8 m3 C in and 1.94e8 out:
+  the reach gains 10% over what comes in, from the sun and air, in the remainder. The outlet at Maple Rd runs 15.1 to
+  27.2 C (mean 22.7) as daily means.
+- The tests (`tests/test_hec.py`): the refusals, the forcing's units, the met conversion, exact daily means, the
+  boundary names, the rounding bound and the cfs correction, everywhere; with the engine and the VM (slow), the
+  baseline against hecras-bmi's own unbroken run of the same `.bc` (within 0.007 C hourly and at the end), the heat
+  books, and a week of the dewatering: heat sent = taken + rounding within its bound at 11 C, and the cell below the
+  outfall more than 0.5 C cooler each day than the baseline's.
 
 ### Not in this round
 
