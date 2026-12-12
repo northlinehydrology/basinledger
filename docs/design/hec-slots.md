@@ -312,17 +312,20 @@ study's scenario (c), its own plan with the flow written in.
 - **The `.b##` holds cfs, in an SI plan too.** Found building this: HEC-RAS 7.0.1 reads a `.b##`'s flows in cfs
   whatever the plan's units (Ras.exe writes 1 m3 s-1 as 35.31467; 0.042964 written into the Saline plan gave 0.0012166
   m3 s-1). hecras-bmi 0.4.0 and earlier set and read them in the plan's units, so in an SI plan Basin Ledger's routed
-  water went in 35.3147 times too small and a boundary's own volume came back in cubic feet. The slot corrects both
-  for hecras-bmi below 0.5 (`b_correction`; asked of hecras-bmi, docs/requests.md 4). The earlier examples are U.S.
-  customary and unchanged. The routed water's rounding is now held to what its eight characters actually drop (in
-  cfs, six decimals at most: a relative 1e-5 at 681 gpm), with single precision's 2e-6.
+  water went in 35.3147 times too small and a boundary's own volume came back in cubic feet. Basin Ledger 0.40.0
+  corrected both in the slot (`b_correction`); hecras-bmi 0.5.0 (Dec 12) converts at the file (docs/requests.md 4),
+  and 0.40.1 dropped the correction and needs it. The earlier examples are U.S. customary and unchanged. The routed
+  water's rounding is held to what its eight characters in cfs can drop (half a unit in the sixth decimal below
+  1 cfs, five parts in a million above), with single precision's 2e-6 (`rounding_bound`).
 - **The water quality engine takes a lateral's inflow from the `.bc##`.** Also found building this: with the
   dewatering set only in the `.b##` (as hecras-bmi 0.4.0 sets a flow), the hydraulics carried it and the reach's
   temperature stayed within 0.04 C of the baseline on average; the study's own plan (c), with the flow in the `.bc##`
-  as Ras.exe writes it, runs 2.5 C cooler in the cell below. The slot now writes each routed lateral's day flow, as
-  the `.b##` holds it, into the `.bc##` it hands hecras-bmi (`_set_laterals`) and checks the engine's window for it
-  (asked of hecras-bmi, docs/requests.md 5). An upstream flow boundary has no `.bc##` flow series; the engine takes
-  it from the hydraulics.
+  as Ras.exe writes it, runs 2.5 C cooler in the cell below. Basin Ledger 0.40.0 wrote each routed lateral's day flow
+  into the `.bc##` itself (`_set_laterals`, through hecras-bmi's internals); hecras-bmi 0.5.0 writes a lateral's flow
+  into each window's `.bc##` as the hydraulics take it and reads it back (docs/requests.md 5), and since 0.40.1 the
+  slot only finds each routed boundary's lateral series (by location, from the `.bc##`'s layout) and checks the
+  engine's window for the day's flow as hecras-bmi reports it. An upstream flow boundary has no `.bc##` flow series;
+  the engine takes it from the hydraulics.
 - **The reproduction (decision 5's check).** The baseline through Basin Ledger, 99 daily windows, weather from the
   forcing: every one of 2,376 hours at all 126 cells equals the study's hecras-bmi daily-window run (p01_daily) to
   the bit, and each day's end state too. Against the study's unbroken run (p01_unbroken): largest hourly difference
@@ -334,11 +337,17 @@ study's scenario (c), its own plan with the flow written in.
   baseline, the cell below the outfall runs 2.58 C cooler on average (5.78 C at most; 0.92 C warmer at some hours),
   as the study found; at Maple Rd the difference is gone (mean -0.003 C, -0.23 to +0.35 C). Heat sent 4.0425e6 m3 C
   over the run, taken 4.0425e6, the largest day's rounding 0.008 m3 C, within its bound every day.
+- **On hecras-bmi 0.5.0 (Basin Ledger 0.40.1, Dec 12).** Both 99-day runs again, the slot's workarounds gone: every
+  hour at all 126 cells bit-identical to 0.40.0's runs (so to p01_daily as before; against p01_unbroken 0.0068 C and
+  against p03_unbroken 0.0101 C at most, as above; the cell below the outfall 2.58 C cooler on average). The ledgers
+  agree with 0.40.0's to 2e-9 m3 and m3 C (the conversion to cfs now in hecras-bmi), and the dewatering's rounding
+  over the run is 0.0740 m3 in both.
 - **Heat.** RAS's heat in = out + remainder every day (paired). Over the baseline, 1.76e8 m3 C in and 1.94e8 out:
   the reach gains 10% over what comes in, from the sun and air, in the remainder. The outlet at Maple Rd runs 15.1 to
   27.2 C (mean 22.7) as daily means.
 - The tests (`tests/test_hec.py`): the refusals, the forcing's units, the met conversion, exact daily means, the
-  boundary names, the rounding bound and the cfs correction, everywhere; with the engine and the VM (slow), the
+  boundary names and the rounding bound (against hecras-bmi's own eight-character field over flows of either sign),
+  everywhere; with the engine and the VM (slow), the
   baseline against hecras-bmi's own unbroken run of the same `.bc` (within 0.007 C hourly and at the end), the heat
   books, and a week of the dewatering: heat sent = taken + rounding within its bound at 11 C, and the cell below the
   outfall more than 0.5 C cooler each day than the baseline's.
