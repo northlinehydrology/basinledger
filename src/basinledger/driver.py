@@ -423,6 +423,7 @@ class Basin:
 
         # MODFLOW 6 (optional): built (or copied) for the run, or for the days left after a restart
         self.mf6 = None
+        self.mf6_recorder = None  # [modflow6_record] (mf6_record.py)
         if cfg.has_modflow6:
             if cfg.surface == "nextgen" and "soil_water_table__recharge_rate" not in self.swat.get_output_var_names():
                 raise NotImplementedError("MODFLOW 6 with NextGen needs CFE's percolation (SOIL_TO_GW_FLUX) in the "
@@ -537,6 +538,18 @@ class Basin:
                                           stacklevel=2)
             elif heads is not None:
                 self.mf6.set_heads(np.asarray(heads, float))
+            # the record of MODFLOW 6's daily inputs, to run it alone ([modflow6_record]; mf6_record.py): attached
+            # before anything else writes into MODFLOW 6, so the links' start values are its start state
+            if cfg.mf6_record is not None and _problems is None:
+                if self.mf6_steps is not None:
+                    raise ValueError('[modflow6_record] records one-day steps; with [modflow6] steps = "own" it '
+                                     "isn't built")
+                from .mf6_record import Recorder as Mf6Recorder
+                self.mf6_recorder = Mf6Recorder(
+                    self.mf6, cfg.mf6_record, precision=cfg.mf6_record_precision,
+                    start=self.start + dt.timedelta(days=self.day), length_units=cfg.mf6_length_units,
+                    time_units=cfg.mf6_time_units, source=f"{cfg.path} (run {run})",
+                    chunk_days=cfg.mf6_record_chunk_days)
             if self.mf6.end < self.days - self.day - 1e-9:
                 self._problem(ValueError(f"MODFLOW 6 simulation is {self.mf6.end} days; the run needs "
                                          f"{self.days - self.day}"))
@@ -5707,6 +5720,8 @@ class Basin:
         steps = []
         if getattr(self, "recorder", None) is not None:
             steps.append(self.recorder.close)
+        if getattr(self, "mf6_recorder", None) is not None:
+            steps.append(self.mf6_recorder.close)
         steps += [wu.finalize for _, wu in self.users] + [site.finalize for site in self.sites]
         steps += [wu.finalize for wu in getattr(self, "system_components", {}).values()]
         if getattr(self, "grid", None) is not None:
@@ -5718,6 +5733,11 @@ class Basin:
             try:
                 step()
             except Exception as e:      # noqa: PERF203
+                first = first or e
+        if getattr(self, "mf6_recorder", None) is not None:  # the coupled run's observations, complete now
+            try:
+                self.mf6_recorder.after_finalize()
+            except Exception as e:  # noqa: BLE001
                 first = first or e
         if first is not None:
             raise first
@@ -5785,7 +5805,7 @@ class Basin:
         15% of its recharge). Returns the heads and each cycle's storage release and recharge, m3."""
         report = []
         import dataclasses
-        cfg = dataclasses.replace(cfg, replay_record=None)  # a warm-up's cycles are no record (replay.py)
+        cfg = dataclasses.replace(cfg, replay_record=None, mf6_record=None)  # a warm-up's cycles are no record
         for i in range(cycles):
             b = cls(cfg, run=f"{run}-{i}", users=users, days=days, prepare=prepare, heads=heads)
             try:

@@ -755,14 +755,14 @@ def run_forward_model(config: str | Path, parameters: Path | None, observations:
     Base flow comes from the ledger or the rivers (``base_flow_series``); ET from SWAT+'s daily files, which the run
     is asked to print when an observation needs them (``swatplus_et``).
     ``replay``: a record of the flow (replay.py), to run only the salt from it; the parameters may then be salt's
-    only. A forward run never records ([replay] record is for ``basinledger run``): its workers would overwrite one
-    record."""
+    only. A forward run never records ([replay] record and [modflow6_record] are for ``basinledger run``): its workers
+    would overwrite one record."""
     from . import config as C
     from .driver import Basin
     from .temperature import print_daily
 
     cfg = C.load(config)
-    cfg.replay_record = None
+    cfg.replay_record = cfg.mf6_record = None
     if run_folder is not None:
         cfg.run_folder = Path(run_folder).resolve()
     obs = read_observations(observations)

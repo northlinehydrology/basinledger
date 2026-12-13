@@ -119,13 +119,17 @@ def entries_at(package: str, package_nodes: np.ndarray, nodes) -> np.ndarray:
 
 
 class Modflow6:
+    # a recorder of the day's inputs (mf6_record.Recorder): told before a day is prepared and after it is solved
+    hooks = None
+
     def __init__(self, workspace: str | Path, model: str = "gwf", library: str | None = None,
                  length_units: str | None = None, time_units: str | None = None):
         """``length_units``, ``time_units``: the model's, where its DIS or TDIS leaves them undefined (``[modflow6]``
         in the config); a unit stated that differs from the model's own is refused."""
         self.ws = Path(workspace).resolve()
         self.model = model.upper()
-        self.api = ModflowApi(str(find_library(library)), working_directory=str(self.ws))
+        self.library = find_library(library)
+        self.api = ModflowApi(str(self.library), working_directory=str(self.ws))
         self.api.initialize()
         self.day = 0
         # the step just solved, days: 1 when every step is a day; at its own steps (round D) what simvals and the
@@ -412,6 +416,8 @@ class Modflow6:
     # ---------- the day ----------
     def prepare_day(self):
         # MODFLOW 6 takes its step length from TDIS (known only once the step is prepared), so it is checked after
+        if self.hooks is not None:
+            self.hooks.before_prepare()
         self.api.prepare_time_step(1.0)
         dt = self.api.get_time_step() * self.days
         if abs(dt - 1.0) > 1e-12:
@@ -420,6 +426,8 @@ class Modflow6:
 
     def prepare_step(self) -> float:
         """Prepare MODFLOW 6's own next time step, as its TDIS gives it, and return its length in days."""
+        if self.hooks is not None:
+            self.hooks.before_prepare()
         self.api.prepare_time_step(0.0)
         self.step_days = float(self.api.get_time_step() * self.days)
         return self.step_days
@@ -462,6 +470,8 @@ class Modflow6:
 
         A simulation with transport models (``coupling/transport.py``) has a solution for each, solved after the
         flow's: ``do_time_step`` solves them all, and with a callback they are solved here once the flow is done."""
+        if self.hooks is not None:
+            self.hooks.before_solve()
         if callback is None:
             self.api.do_time_step()
             self._check_finite("the day's solve")
@@ -488,6 +498,8 @@ class Modflow6:
                 self._solve(sol)
         self.api.finalize_time_step()
         self.day += 1
+        if self.hooks is not None:
+            self.hooks.after_solve()
 
     def _check_finite(self, where: str):
         """Stop at the first non-finite head. A linear solver that breaks down (a modified ILU preconditioner, IMS

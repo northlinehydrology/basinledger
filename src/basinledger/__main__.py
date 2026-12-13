@@ -10,6 +10,8 @@
     python -m basinledger increments PROJECT AREA=CHANNEL [AREA=CHANNEL ...] --out areas.csv
     python -m basinledger diagnose MASTER CASE parameters.csv [--json OUT]
     python -m basinledger compare OLD_RUN NEW_RUN [--json OUT]
+    python -m basinledger mf6-alone RECORD [--days N] [--start DAY] [--weekly] [--edit MODULE:FUNCTION] [--out DIR]
+                                           [--check [--tolerance X]]
 
 ``run`` steps the example's models through its period (or ``--days``), checking the ledger every day, and writes
 ledger.csv, series.csv and summary.json to the run's outputs folder. ``--baseline`` runs it without its water users.
@@ -31,7 +33,11 @@ outlet of, the channels and reservoirs upstream of it in the SWAT+ project, less
 ``MASTER``, against the parameter table it was set up with, and names the parameters pinned at a bound and the
 spreads that collapsed (calibration.diagnose); it exits with 1 if the last iteration has any. ``compare`` says
 whether two runs' ``series.csv`` and ``ledger.csv`` are the same to the bit (reproduce.py), e.g. a study's run
-before and after a new version of the tools; it exits with 1 if they aren't.
+before and after a new version of the tools; it exits with 1 if they aren't. ``mf6-alone`` runs MODFLOW 6 alone on
+a record of a coupled run's daily inputs (``[modflow6_record]``, mf6_record.py), after ``--edit``'s function has
+changed the workspace's files; ``--weekly`` takes the surrogate's 7-day steps; ``--check`` compares the replay's
+budget, observations and end heads with the coupled run's and exits with 1 if any differs by more than
+``--tolerance``.
 """
 
 from __future__ import annotations
@@ -116,7 +122,20 @@ def main(argv=None) -> int:
     q.add_argument("old")
     q.add_argument("new")
     q.add_argument("--json", default=None, help="write the comparison here")
+    m6 = sub.add_parser("mf6-alone", help="MODFLOW 6 alone on a record of a coupled run's daily inputs")
+    m6.add_argument("record", help="the folder a run with [modflow6_record] wrote")
+    m6.add_argument("--days", type=int, default=None, help="days to run (default: the rest of the record)")
+    m6.add_argument("--start", type=int, default=0, help="the first day: 0, or a chunk's first day")
+    m6.add_argument("--weekly", action="store_true", help="a surrogate: 7-day steps from the record's weekly means")
+    m6.add_argument("--edit", default=None, help="module:function or file.py:function, called with the workspace")
+    m6.add_argument("--out", default=None, help="where MODFLOW 6 runs (default: a new temporary folder)")
+    m6.add_argument("--check", action="store_true", help="compare with the coupled run the record was made from")
+    m6.add_argument("--tolerance", type=float, default=1e-6, help="for --check: the largest difference allowed")
     a = ap.parse_args(argv)
+
+    if a.cmd == "mf6-alone":
+        from .mf6_record import cli
+        return cli(a)
 
     if a.cmd == "compare":
         from .reproduce import main as compare

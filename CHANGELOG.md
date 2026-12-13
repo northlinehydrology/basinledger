@@ -2,6 +2,23 @@
 
 ## 0.44.0 (2026-12-12)
 
+- **MODFLOW 6 alone on a coupled run's record** (`[modflow6_record]`, `basinledger mf6-alone`, `mf6_record.py`;
+  docs/design/modflow6-record.md; asked by the Rappahannock study for a MODFLOW-only pre-calibration, Dec 12, 2026).
+  A coupled run records what it feeds MODFLOW 6 each day, at the values in effect at convergence (a within-day
+  callback's last word included): every address a link writes into libmf6, and every per-entry input of the standard
+  boundary packages, each kept only on a day it changed, at float32 (default) or float64, in compressed chunks of a
+  year that each stand on their own; with the workspace as built, the start state, the heads at each chunk's start,
+  the coupled run's daily budget, observations and end heads, and a manifest (versions, libmf6's checksum, dates,
+  units, every variable's source, the days a callback moved an input). `run_alone` (and `mf6-alone`) runs MODFLOW 6
+  alone from it over all or part of the days, after an `edit(ws)` of the workspace, with `on_day` for a recorded
+  input; it returns the heads, each day's budget (closure held within 1e-6) and the observations, and names what it
+  can't carry: the surface model's answer to a changed aquifer (a stream's depth and so its stage, the soil's uptake,
+  the riparian demand, supply-capped pumping). From a float64 record it is the coupled run bit for bit on the examples
+  whose links set inputs before the solve, and within the solver's closure after the exchange's stage limit first
+  moves a stage inside a solve; `--check` compares any record. `weekly=True` (`--weekly`) is a surrogate, labelled so:
+  7-day steps inside each stress period from the record's means, every input's volume kept (recharge, pumping, ET
+  demand), daily extremes approximated. `Modflow6` gains `hooks` (told before a day is prepared, before the solve,
+  after it) and `library`.
 - **Saving and restarting with HEC-HMS and HEC-RAS** (docs/design/hec-slots.md, "Saving and restarting"; Andrew's
   decisions 3.1 to 3.3, Dec 12, 2026). `Basin.save` and `restart=` take `[hechms]` and `[hecras]`: each wrapper's own
   saved run (hecras-bmi 0.10 and hechms-bmi 0.3 `save_state`), what each slot carries between days (kept exactly), and

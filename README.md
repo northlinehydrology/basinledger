@@ -152,6 +152,12 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 - replay (`[replay] record`, `--replay`): a coupled run's flow side recorded once, compactly, and the salt run again
   from it as often as a calibration needs, with MODFLOW 6's flow model left unsolved and no SWAT+: bit for bit from a
   float64 record, to float32's rounding from the default; anything that would change the flow refused;
+- MODFLOW 6 alone on a record (`[modflow6_record] record`, `basinledger mf6-alone`): what a coupled run fed MODFLOW 6
+  each day recorded at convergence, and MODFLOW 6 run again from it without the surface model or the users, after an
+  edit to its workspace (a parameter or a structure under test): the coupled run bit for bit from a float64 record
+  where no within-day callback moves a boundary, within the solver's closure where one does; the surface model's
+  answer to a changed aquifer held as recorded, and said so; weekly steps from 7-day means as a labelled surrogate
+  that keeps every input's volume (docs/design/modflow6-record.md);
 - NextGen as the surface model: a finished NGIAB run replayed day by day, with users on its own hourly forcing;
 - MODFLOW 6 recharge from NextGen (CFE's percolation), used as interim recharge in the Plaster Creek example;
 - the ledger and the command line, with `check`: every problem an example's start-up finds, without running a day
@@ -385,6 +391,7 @@ uv run python -m basinledger forward basin.toml parameters.csv observations.csv 
 uv run python -m basinledger diagnose master basin parameters.csv   # PEST++ IES's ensembles: pinned, collapsed
 uv run python -m basinledger compare runs/old runs/new               # two runs' outputs, bit for bit
 uv run python -m basinledger run examples/synthetic/salt.toml --replay runs/flow-record   # the salt alone, from a record
+uv run python -m basinledger mf6-alone runs/mf6-record --edit study.py:k --check   # MODFLOW 6 alone, from a record
 uv run python -m basinledger increments TxtInOut lower=cha1029 upper=cha0295 --out areas.csv  # areas between gages
 uv run python -m basinledger block block.toml      # a block of a finished run for Basinworks' cutaway (block.py)
 ```
@@ -395,6 +402,12 @@ With `[budget] areas = "areas.csv"` in the config, the ledger gets each area's g
 A run with `[replay] record = "runs/flow-record"` in its config records its flow side; `--replay` (on `run` and
 `forward`) then runs only the salt from it, with the salt's settings and parameters changed and nothing else
 (docs/design.md, Replay).
+
+A run with `[modflow6_record] record = "runs/mf6-record"` records what it feeds MODFLOW 6 each day; `mf6-alone` (or
+`mf6_record.run_alone`) then runs MODFLOW 6 alone from it, after `--edit`'s function has changed the workspace,
+returning heads, budgets and observations. The surface model's answer to a changed aquifer (a stream's stage, the
+soil's uptake, supply-capped pumping) stays as recorded; `--weekly` is a surrogate on 7-day means
+(docs/design/modflow6-record.md).
 
 `forward` is the forward model PEST++ runs. `calibration.write_pest_files(basin.toml, parameters.csv,
 observations.csv, folder)` writes the control file, the template and the instructions that call it. How to calibrate
@@ -589,6 +602,7 @@ and returns that share the next day. See [docs/design.md](docs/design.md#water-u
 | Stream temperature | each reach's heat balance closes, and the reaches' heat in the ledger every day; a return mixes at its own temperature, and returned water with none stated enters at the ground's temperature; a temperature, heat or input that isn't a finite number stops the day, naming the reach; during the run equals the after-run module to the printed files' rounding; a rule runs a user dry the day after its reach is warmer than stated; restarts carry it |
 | Salt | for each of two species, the land's store, every water body and the whole system (with GWT's storage) close every day; conductance from both species; each calendar year's road salt and each source's amount applied whole, on its days; multipliers scale an input group's mass; land to streams, recharge to GWT, the streams' losses to the aquifer's source and the soil link sent = received; the precipitation's concentration (raised by evapotranspiration, as the chloride mass balance has it) and a uniform inflow concentration reached at steady state; recharge mass placed on the cells as the water is; a pulse of road salt arrives in the stream and the rest stays in the land and the aquifer, the difference from a run without it adding to the pulse every day; gains reach the stream the next day; lakes at a fixed stage carry it; restarts bit for bit |
 | Replay | from a float64 record, the coupled run's concentrations, salt, transport and user lines bit for bit every day (dry cells too); from float32, within 1e-6; from 16 bits, every pair within the record's booked precision and every account closed; a salt multiplier changes only the salt; porosity and weathering may change; a SWAT+ or MODFLOW 6 parameter, the flow model's files, the users, starting heads or too many days refused; restarts bit for bit, from a replay's state or a full run's; a recording run restarted carries its record on day for day; the forward model replays |
+| MODFLOW 6 alone | from a float64 record, every day's heads, budget and observations bit for bit on the examples whose links set MODFLOW 6's inputs before the solve (one-way, SFR, UZF, no surface model, the soil drain and riparian strip); where the exchange's stage limit moves stages inside the solve, bit for bit to the first such day and within 1e-6 m after; float32 within 1e-4 m; part of the days and a start at a chunk bit for bit; a start between chunks or past UZF's state refused; an edit changes the heads, one that moves a recorded package's entries is refused; weekly steps keep every input's volume and close every step |
 | Weather | a series equal to the files' records gives the files' run bit for bit; a run's first days are written into its files, other columns kept; a change reaches SWAT+'s records from the run's first day; a case from a warm-up takes its own weather from the first day that can be set; users read the series; a series that ends early stops the run |
 | Groundwater into the soil | for each rule and cap, what leaves MODFLOW 6's cells is what SWAT+'s layers receive the next day; the whole basin closes; a restart carries what is due; a water table below every profile changes nothing, bit for bit |
 | Recirculation | net recharge is gross less what came up; the groups add up and the split follows the soil's water; each HRU's sums agree with the ledger; the ledger is the same to the bit with the table on; a restart carries the sums |

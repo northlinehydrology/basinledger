@@ -275,6 +275,12 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # specific_discharge = false        # leave it out (dispersion's only use, 38% of a record): replays without
                                         #   dispersion (add_transport's dispersivity None) only
 
+    [modflow6_record]                   # optional: record what the run feeds MODFLOW 6 each day, at the values in
+    record = "../../runs/mf6-record"    #   effect at each day's convergence, to run MODFLOW 6 alone from it
+    precision = "float32"               #   (mf6_record.py; basinledger mf6-alone). float32 (default) or float64
+                                        #   (the coupled run bit for bit); only what changes is kept [A]
+    # chunk_days = 365                  # days per file; a replay may start on each file's first day [A]
+
     [rivers]                            # optional: MODFLOW 6 river cells by flowpath, for stage and base flow out
     package = "riv"
     map = "maps/river_cells.csv"        # object (flowpath or channel), layer, row, col (or layer, icell2d)
@@ -1024,6 +1030,9 @@ class ExampleConfig:
     replay_precision: str = "float32"   # of MODFLOW 6's flows in the record: float32 or float64
     replay_mantissa_bits: int | None = None  # float32's mantissa rounded to these bits (replay.Precision)
     replay_specific_discharge: bool = True  # recorded, for dispersion
+    mf6_record: Path | None = None   # [modflow6_record] record: the folder MODFLOW 6's daily inputs go to (mf6_record.py)
+    mf6_record_precision: str = "float32"  # of the record's real values: float32 or float64
+    mf6_record_chunk_days: int = 365  # days per file of the record, each a day a replay may start on
     budget_areas: list = field(default_factory=list)  # [budget] areas: files of areas, a budget for each (budget.py)
     riparian_et: dict | None = None  # [riparian_et]: cells (a path), width_m, extinction_depth, package, leaf_on (riparian.py)
     kettles: dict | None = None  # [kettles]: depressions, map (paths), share by class (coupling/kettles.py)
@@ -1178,7 +1187,7 @@ def load(path: str | Path) -> ExampleConfig:
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
              "groundwater_to_soil", "irrigation", "lakes", "salt", "replay", "ground", "transfers", "land",
              "soil_cover", "soil_hold", "budget", "riparian_et", "sites", "forcing", "kettles", "grid", "checks", "hechms", "hecras",
-             "aermod"}
+             "aermod", "modflow6_record"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
     mf = c.get("modflow6", {})
@@ -1203,7 +1212,7 @@ def load(path: str | Path) -> ExampleConfig:
     if steps == "own":
         # links that feed back each day stay daily (docs/components-and-links.md, section 7)
         daily_only = [s for s in ("exchange", "rivers", "transport", "groundwater_to_soil", "irrigation", "lakes",
-                                  "ground", "riparian_et", "budget", "salt", "replay") if s in c]
+                                  "ground", "riparian_et", "budget", "salt", "replay", "modflow6_record") if s in c]
         if daily_only:
             raise ValueError(f"{path}: {', '.join(f'[{s}]' for s in daily_only)} exchange with MODFLOW 6 every day; "
                              "with [modflow6] steps = \"own\" only one-way links (recharge, wells) step with it")
@@ -1492,6 +1501,17 @@ def load(path: str | Path) -> ExampleConfig:
         raise ValueError(f"{path}: [replay] precision is \"float32\" or \"float64\"")
     if rp and ("swatplus" not in c or "modflow6" not in c):
         raise ValueError(f"{path}: [replay] records a coupled SWAT+ and MODFLOW 6 run; it needs both")
+    mr = c.get("modflow6_record", {})
+    if "modflow6_record" in c and (set(mr) - {"record", "precision", "chunk_days"} or "record" not in mr):
+        raise ValueError(f"{path}: [modflow6_record] takes record (a folder), precision (float32 or float64) and "
+                         "chunk_days")
+    if not isinstance(mr.get("chunk_days", 365), int) or isinstance(mr.get("chunk_days"), bool) \
+            or mr.get("chunk_days", 365) < 1:
+        raise ValueError(f"{path}: [modflow6_record] chunk_days is a whole number of days (365 by default)")
+    if mr.get("precision", "float32") not in ("float32", "float64"):
+        raise ValueError(f"{path}: [modflow6_record] precision is \"float32\" or \"float64\"")
+    if mr and "modflow6" not in c:
+        raise ValueError(f"{path}: [modflow6_record] records MODFLOW 6's inputs; the run has no [modflow6]")
     ex_lakes = c.get("exchange", {}).get("lakes")
     if ex_lakes is not None and (not isinstance(ex_lakes, dict) or set(ex_lakes) != {"package", "map"}):
         raise ValueError(f"{path}: [exchange] lakes is {{package = \"<a RIV package>\", map = \"<a map>\"}}")
@@ -1598,6 +1618,9 @@ def load(path: str | Path) -> ExampleConfig:
         replay_precision=rp.get("precision", "float32"),
         replay_mantissa_bits=rp.get("mantissa_bits"),
         replay_specific_discharge=_flag(path, "[replay] specific_discharge", rp.get("specific_discharge", True)),
+        mf6_record=_path(base, mr["record"]) if mr.get("record") else None,
+        mf6_record_precision=mr.get("precision", "float32"),
+        mf6_record_chunk_days=mr.get("chunk_days", 365),
         budget_areas=[_path(base, x) for x in files] if "budget" in c else [],
         riparian_et=riparian,
         kettles=kettles,
