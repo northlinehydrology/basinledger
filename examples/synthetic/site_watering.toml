@@ -1,0 +1,33 @@
+name = "synthetic-site-watering"
+description = """The synthetic campus alone (site_alone.toml) with water put on its subcatchments: its lawn watered at
+dawn five mornings a week, and leaks and indoor water that reach no sewer under all its unpaved ground, from a file of
+daily volumes (water from outside the basin). Each watered subcatchment takes the water on a gage of its own in the
+run's copy of the .inp, beside the run's rain, so SWMM puts it on the land as it puts the rain. For the engine's tests
+only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/synthetic-site-watering"
+start = 2010-01-01
+days = 60
+
+[[sites]]
+name = "campus"
+inp = "site/campus.inp"
+rain = {RG1 = "forcing:campus"}        # the run's one forcing
+outfalls = {OUT1 = "outfall:creek"}
+flooding = "outfall:creek"
+
+[[sites.watering]]                      # the lawn's water: one depth over LAWN, 04:00 to 08:00
+name = "lawn"
+subcatchments = ["LAWN"]
+file = {file = "site/watering.csv", column = "lawn"}
+hours = [4, 5, 6, 7]
+
+[[sites.watering]]                      # leaks and unsewered water: a fixed share on each unpaved subcatchment
+name = "yard"
+subcatchments = {LAWN = 0.8, LOT = 0.2}
+file = {file = "site/watering.csv", column = "yard"}
+hours = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+
+[forcing]                               # hourly, from Osu_1hru's records (weather/campus.py)
+campus = "weather/campus.csv"

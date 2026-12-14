@@ -487,6 +487,11 @@ is where its hours are added up; and every component of a run agrees on both.
   unit water is also put into (SWMM books a node's lateral flow net), and a variable routing step. Works with the
   site alone, over MODFLOW 6 and beside SWAT+, and a restart replays the withdrawals set. Example
   `examples/synthetic/site_reuse.toml`; tests `tests/test_site_withdrawal.py`.
+- **Onto its subcatchments (Dec 14, 2026).** `[[sites.watering]]` puts a file's dated volumes on named
+  subcatchments as SWMM's rain is: each watered subcatchment on a gage of its own in the run's copy, its gage's rain
+  plus its water, booked apart from the forcing's rain (`site:<n>:watering`), so the rain checks still hold the rain
+  alone (docs/design.md, Water put on a site's subcatchments). A user's or system's delivery onto them waits on
+  epaswmm-bmi (docs/requests.md, epaswmm-bmi 1): its inputs can't put water on a subcatchment during the run exactly.
 - Not yet: rules setting model inputs directly. A rule acts on water through a user's controls, as here; a transfer
   from any source route to a `swmm:` node, scheduled by a rule, is the next step there.
 

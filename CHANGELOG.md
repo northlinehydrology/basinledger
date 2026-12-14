@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Water put on a site's subcatchments** (`[[sites.watering]]`, `coupling/swmm.py`; docs/design.md, Water put on a
+  site's subcatchments; asked Dec 14, 2026, for the Little River study's towns' lawns, reclaimed water, leaks and
+  unsewered indoor water). A group names some of a site's subcatchments (one depth over them by area, or each its
+  share) and a file of its dated volumes, m3: a day's, over the group's `hours`, or an hour's. Each watered
+  subcatchment goes onto a gage of its own in the run's copy of the .inp, carrying its gage's rain from the run's
+  forcing plus its water as a depth on SWMM's own area, so SWMM ponds, evaporates, infiltrates and runs it off as it
+  does rain there. Booked each day: each group's `from_outside` (the file's water, from outside the basin) = its
+  `set`; the site's `watering`, an inflow of its own in its balance, = `watering:swmm`, what SWMM put on the watered
+  subcatchments beyond their rain; and `precipitation` stays the forcing's rain, so `rain:set` and the rain beside
+  SWAT+ are compared as before. A site without groups books as before, to the byte. A restart keeps the warm-up's
+  water. Refused: an unknown subcatchment, a site keeping its .inp's own rain, a site with snow ([TEMPERATURE]), and
+  water from a user's or water system's delivery (`land:<site>:<group>`), which needs epaswmm-bmi to put water on a
+  subcatchment during the run exactly: its gage rain set through the BMI lost 15% of the first watered hour and an
+  outfall's runon 5.8% of the water on the synthetic campus (docs/requests.md, epaswmm-bmi 1). Example
+  `examples/synthetic/site_watering.toml`; tests `tests/test_site_watering.py`.
+
 - **Fixed: streams in several groundwater models stopped on the first day** (found by the Little River study's first
   coupled run, Dec 14, 2026). Since `[rivers] exchange_in_stage` (b6352c5) the driver calls the exchange's
   `limit(available, today)`; `StreamExchanges`, the exchange over several models, still took one argument,
@@ -22,6 +38,7 @@
   recall.con and recall.rec. Now only the point sources Basin Ledger adds are set (by index), the project's own keep
   their records and come first in the files, a route can't name one, and a name Basin Ledger adds can't repeat
   one. `tests/test_own_point_sources.py`.
+
 
 ## 0.45.0 (2026-12-13)
 
