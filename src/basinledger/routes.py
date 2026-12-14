@@ -132,6 +132,11 @@ class Router:
                     self.ledger.pair(r + "requested", r + "delivered")
             return
         k, name = kind(route)
+        if k == "land" and ":" in name:
+            raise ValueError(f"route {route!r}: water from a user or a water system onto a SWMM site's subcatchments "
+                             "isn't built: SWMM would need to take it onto them during the run, which epaswmm-bmi "
+                             "0.4.0 can't do exactly (docs/requests.md, epaswmm-bmi: water put on a subcatchment "
+                             "during the run). A site's [[sites.watering]] group takes its water from a file for now")
         if (k.startswith("swat:") or k == "land") and self.swat is None:
             raise ValueError(f"route {route!r} needs a surface model ([swatplus]); this run has none")
         if k in ("well", "ground") and self.mf6 is None:
