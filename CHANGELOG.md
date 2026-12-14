@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.47.0 (2026-12-14)
 
 - **HEC-HMS's ET gages from a daily reference ET series** (`[hechms] et`; docs/design/hec-slots.md, "ET gages"; asked
   by the Saline-Raisin study, whose met model reads gridMET reference ET through Specified ET gages and which 0.45.0
