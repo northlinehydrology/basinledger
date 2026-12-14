@@ -65,6 +65,7 @@ EXAMPLES = {
     "monthly": ("swatplus",),
     "site_user": ("swmm",),
     "site_reuse": ("swmm",),
+    "site_watering": ("swmm",),
     "campuses": ("swatplus", "swmm"),
     "campus_handover": ("swatplus", "swmm"),
 }
