@@ -910,7 +910,12 @@ class StreamExchanges:
         for p, x in zip(self.parts, state or [None] * len(self.parts)):
             p.set_limit_state(x)
 
-    def limit(self, available: dict[str, float]):
+    def limit(self, available: dict[str, float], today: StageToday | None = None):
+        """``StreamExchange.limit`` over every model's exchange, called as the driver calls one model's. ``today``
+        ([rivers] exchange_in_stage = "today") is one model's stages and isn't split by model yet: refused."""
+        if today is not None:
+            raise ValueError("[rivers] exchange_in_stage = \"today\" with streams in several groundwater models isn't "
+                             "built yet: give \"yesterday\"")
         callbacks = [p.limit(available) for p in self.parts]
 
         def callback() -> bool:

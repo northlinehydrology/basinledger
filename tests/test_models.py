@@ -185,7 +185,7 @@ def test_streams_in_both_models(libmf6):
         for day, have in enumerate(({"cha01": 1e6, "cha02": 1e6}, {"cha01": 1e6, "cha02": 0.0})):
             if day:
                 m.prepare_day()
-            m.solve_day(ex.limit(have))
+            m.solve_day(ex.limit(have, None))  # as the driver calls it (0.45.0 passed today to a one-argument limit)
             free[day] = ex.after_solve()
             lowered = ex.lowered
             ex.end_day()
@@ -195,6 +195,8 @@ def test_streams_in_both_models(libmf6):
         assert free[1]["cha02"] >= -8 * 10.0 * STAGE_TOLERANCE_M and free[1]["cha02"] > free[0]["cha02"] / 100
         assert lowered["cha02"] > 0 and lowered["cha01"] == 0.0
         assert np.isfinite(free[1]["cha01"])
+        with pytest.raises(ValueError, match="several groundwater models"):
+            ex.limit(have, object())
     finally:
         m.finalize()
 

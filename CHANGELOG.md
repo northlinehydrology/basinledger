@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed: streams in several groundwater models stopped on the first day** (found by the Little River study's first
+  coupled run, Dec 14, 2026). Since `[rivers] exchange_in_stage` (b6352c5) the driver calls the exchange's
+  `limit(available, today)`; `StreamExchanges`, the exchange over several models, still took one argument,
+  so any run with an exchange map naming more than one model failed with a TypeError. It now takes `today`
+  and refuses `exchange_in_stage = "today"` with several models (one model's stages, not yet split by model).
+  The test calls it as the driver does.
+
 ## 0.45.0 (2026-12-13)
 
 - **SWAT2012's plant-ET curve number on SWAT+** (`[plant_et_cn]`, `coupling/plantcn.py`; docs/design.md, The
