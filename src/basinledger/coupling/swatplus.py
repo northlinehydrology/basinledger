@@ -197,31 +197,45 @@ def add_point_sources(project: Path, sources: list[tuple[str, str]]):
         if obj not in objects[typ]:
             raise ValueError(f"point source {name}: no {'channel' if typ == 'cha' else 'reservoir'} {obj!r} in the "
                              f"SWAT+ project ({'chandeg.con' if typ == 'cha' else 'reservoir.con'})")
-    if not (project / "recall.con").exists():
+    created = not (project / "recall.con").exists()
+    if created:
         _no_recalls_yet(project, next((d for _, d in sources if place_source(d)[0] == "cha"), objects["cha"][0]))
     con = (project / "recall.con").read_text().splitlines()
     hdr = con[:2]
     template = con[2].split()
-    rows = []
+    # the project's own point sources (its recall objects, e.g. sewer plants from their records) stay as they are,
+    # first; Basin Ledger's are added after them. Only those object.cnt counts are SWAT+'s (a project may carry a
+    # recall.con it doesn't use, object.cnt's rec 0, as Osu_1hru does)
+    cnt = (project / "object.cnt").read_text().splitlines()
+    n_own = int(cnt[2].split()[11])
+    own = [] if created else [ln for ln in con[2:] if ln.split()][:n_own]
+    own_rec = ([ln for ln in (project / "recall.rec").read_text().splitlines()[2:] if ln.split()]
+               if own else [])
+    clash = sorted({ln.split()[1] for ln in own} & {n for n, _ in sources})
+    if clash:
+        raise ValueError(f"point sources {clash} are already the SWAT+ project's own (recall.con): Basin Ledger's "
+                         "need other names")
+    rows = list(own)
     for i, (name, dest) in enumerate(sources, 1):
         f = list(template)
         typ, obj = place_source(dest)
-        f[0], f[1], f[2], f[7] = str(i), name, str(i), str(i)
+        k = len(own) + i
+        f[0], f[1], f[2], f[7] = str(k), name, str(k), str(len(own_rec) + i)
         f[13], f[14] = ("sdc" if typ == "cha" else "res"), str(objects[typ].index(obj) + 1)
         rows.append("  ".join(f))
     (project / "recall.con").write_text("\n".join(hdr + rows) + "\n")
-    cnt = (project / "object.cnt").read_text().splitlines()
     f = cnt[2].split()  # name ls_area tot_area obj hru lhru rtu mfl aqu cha res rec ...
     old = int(f[11])
-    f[3] = str(int(f[3]) + len(sources) - old)
-    f[11] = str(len(sources))
+    f[3] = str(int(f[3]) + len(own) + len(sources) - old)
+    f[11] = str(len(own) + len(sources))
     cnt[2] = "  ".join(f)
     (project / "object.cnt").write_text("\n".join(cnt) + "\n")
-    rec = ["recall.rec: daily point sources (Basin Ledger)", "NUM     NAME    TYPE     FNAME"]
+    rec = ((project / "recall.rec").read_text().splitlines()[:2] + own_rec if own
+           else ["recall.rec: daily point sources (Basin Ledger)", "NUM     NAME    TYPE     FNAME"])
     for i, (name, dest) in enumerate(sources, 1):
         typ, ch = place_source(dest)
         typ = "sdc" if typ == "cha" else "res"
-        rec.append(f"   {i}    {name}      1    {name}.rec")
+        rec.append(f"   {len(own_rec) + i}    {name}      1    {name}.rec")
         lines = [f"{name}.rec: daily point source, zero in the file; set daily through BMI", "14",
                  "jday mo day_mo yr ob_typ ob_name flo sed orgn sedp no3 solp chla nh3 no2 "
                  "cbod dox san sil cla sag lag grv temp"]
@@ -547,6 +561,10 @@ class Swat:
 
     def set(self, var, values: np.ndarray):
         self.bmi.set_value(var, np.asarray(values, np.float32))
+
+    def set_at(self, var, indices, values: np.ndarray):
+        """Only the objects at ``indices`` (0-based); the others keep their own input (a point source its file)."""
+        self.bmi.set_value_at_indices(var, np.asarray(indices, np.int64), np.asarray(values, np.float32))
 
 
 # ---------- a nested site's land, handed from SWAT+ to SWMM (coupling/swmm.py, footprint) ----------

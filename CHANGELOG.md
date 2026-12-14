@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed: streams in several groundwater models stopped on the first day** (found by the Little River study's first
+  coupled run, Dec 14, 2026). Since `[rivers] exchange_in_stage` (b6352c5) the driver calls the exchange's
+  `limit(available, today)`; `StreamExchanges`, the exchange over several models, still took one argument,
+  so any run with an exchange map naming more than one model failed with a TypeError. It now takes `today`
+  and refuses `exchange_in_stage = "today"` with several models (one model's stages, not yet split by model).
+  The test calls it as the driver does.
+- **Fixed: a river stage at its bottom in a model in feet** (the same run, the Trinity's rivers). The supply limit
+  lowers a stage to the river's bottom in meters; converted back to feet it came out a roundoff under the bottom, and
+  MODFLOW 6 stopped (RIVER STAGE IS LESS THAN RIVER BOTTOM). `Modflow6.set` now holds a stage that is under its
+  bottom only by roundoff (1e-9 of the bottom) at the bottom; a stage truly under it still goes to MODFLOW 6.
+- **Fixed: a package left as the model's whose entries grow** (the same run: the Northern Trinity GAM adds wells
+  in later stress periods). The groundwater accounts kept each package's first-day mask of coupled entries, and a
+  well package that grew stopped the run with an IndexError. The new entries are the model's too, booked with the
+  rest; a package a link sets must keep its first day's entries, and says so if it doesn't.
+- **Fixed: the SWAT+ project's own point sources were turned off** (the same study: its 13 sewer plants, 1.35
+  m3/s, vanished from the coupled run). The router set every recall object's flow through the BMI each day, zero
+  where no route named it, overwriting the project's records; and adding point sources replaced the project's
+  recall.con and recall.rec. Now only the point sources Basin Ledger adds are set (by index), the project's own keep
+  their records and come first in the files, a route can't name one, and a name Basin Ledger adds can't repeat
+  one. `tests/test_own_point_sources.py`.
+
 ## 0.45.0 (2026-12-13)
 
 - **SWAT2012's plant-ET curve number on SWAT+** (`[plant_et_cn]`, `coupling/plantcn.py`; docs/design.md, The

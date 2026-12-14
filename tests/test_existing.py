@@ -326,6 +326,21 @@ def test_monthly_steps_growing_give_the_daily_models_run(runs):
         assert t[k] == pytest.approx(v, rel=1e-12, abs=1e-12), k
 
 
+def test_a_package_the_model_keeps_may_grow(swatplus):
+    """A well package left as the model's with one well on the first day and two after (the Northern Trinity GAM adds
+    wells year by year): the new entries are the model's too, booked with the rest (0.45.0 stopped: its mask kept the
+    first day's length; the Little River study, Dec 14, 2026)."""
+    from basinledger.driver import Basin
+    with pytest.warns(Warning):
+        b = Basin(config(growing_wells=True), run="existing-run-growing", days=40)  # monthly periods: Feb 1 adds one
+    try:
+        b.run()
+        t = b.ledger.totals()
+    finally:
+        b.finalize()
+    assert t["groundwater:boundary:wel_farms"] == pytest.approx(-(3.0 * 31 + 2 * 3.0 * 9), rel=1e-9)
+
+
 def test_a_models_own_folder_with_its_own_start_date(swatplus):
     """A model handed over as a folder (``workspace``), its periods monthly and its dates two years after the run's:
     the check rewrites its steps and notes that its stress periods fall before its dates."""

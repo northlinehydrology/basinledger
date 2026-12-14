@@ -88,7 +88,7 @@ def build(workspace: str | Path, days: int, start: dt.date, grid: str = "dis", d
           neighbor: bool = False, lake: bool = False, neighbor_recharge: bool = False,
           neighbor_river: bool | str = False, maw: bool = False, steady: str | None = None,
           neighbor_drains: bool = False, neighbor_lake: bool = False, soil: bool = False,
-          riparian: bool = True, land: float | None = None) -> Path:
+          riparian: bool = True, land: float | None = None, growing_wells: bool = False) -> Path:
     if grid not in ("dis", "disv"):
         raise ValueError("grid is dis or disv")
     if neighbor and grid != "dis":
@@ -158,6 +158,10 @@ def build(workspace: str | Path, days: int, start: dt.date, grid: str = "dis", d
     flopy.mf6.ModflowGwfwel(gwf, stress_period_data={i: [(c(CITY_WELLS[0]), u(-40.0, *Q)),
                                                          (c(CITY_WELLS[1]), u(-25.0, *Q))] for i in range(nper)},
                             pname="wel_city", filename="kzoo.wel_city.wel")
+    if growing_wells:  # a package left as the model's whose wells grow from one to two after the first period
+        farm = [(c(CITY_WELLS[0]), u(-3.0, *Q)), (c(CITY_WELLS[1]), u(-3.0, *Q))]
+        flopy.mf6.ModflowGwfwel(gwf, stress_period_data={0: farm[:1], 1: farm}, pname="wel_farms",
+                                filename="kzoo.wel_farms.wel")
     if riparian:  # left out for groundwater up into the soil, which SWAT+'s plants take ET from
         flopy.mf6.ModflowGwfevt(gwf, stress_period_data={0: [(c(x), u(TOP - 11.0), u(0.002, *LT), u(2.0))
                                                              for x in RIPARIAN]},

@@ -75,6 +75,25 @@ def test_units_read_from_the_model_and_their_factors(libmf6):
         mf.finalize()
 
 
+def test_a_stage_at_the_river_bottom_stays_there_in_feet(libmf6):
+    """The supply limit lowers a stage to its river's bottom in meters; in a model in feet the conversion back left it
+    a roundoff under the bottom, and MODFLOW 6 stopped (RIVER STAGE IS LESS THAN RIVER BOTTOM; the Little River
+    study's Trinity model, Dec 14, 2026). Within roundoff it is held at the bottom; a stage truly under it is still
+    passed on, for MODFLOW 6 to refuse."""
+    ws = E.build(RUNS / "units-stage-floor", 31, START, length_units="feet")
+    mf = Modflow6(ws, "kzoo")
+    try:
+        mf.prepare_day()
+        rbot_m = mf.get("RBOT", mf.model, "RIV_CREEK")
+        raw_bot = mf.get_model_units("RBOT", mf.model, "RIV_CREEK")
+        mf.set("STAGE", "riv_creek", rbot_m * (1 - 1e-15) - 1e-13)
+        assert np.array_equal(mf.get_model_units("STAGE", mf.model, "RIV_CREEK")[:raw_bot.size], raw_bot)
+        mf.set("STAGE", "riv_creek", rbot_m - 0.01)
+        assert np.all(mf.get_model_units("STAGE", mf.model, "RIV_CREEK")[:raw_bot.size] < raw_bot)
+    finally:
+        mf.finalize()
+
+
 def test_meters_and_days_convert_nothing(libmf6):
     ws = E.build(RUNS / "units-si", 31, START)
     mf = Modflow6(ws, "kzoo")
