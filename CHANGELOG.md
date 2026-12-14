@@ -12,6 +12,10 @@
   lowers a stage to the river's bottom in meters; converted back to feet it came out a roundoff under the bottom, and
   MODFLOW 6 stopped (RIVER STAGE IS LESS THAN RIVER BOTTOM). `Modflow6.set` now holds a stage that is under its
   bottom only by roundoff (1e-9 of the bottom) at the bottom; a stage truly under it still goes to MODFLOW 6.
+- **Fixed: a package left as the model's whose entries grow** (the same run: the Northern Trinity GAM adds wells
+  in later stress periods). The groundwater accounts kept each package's first-day mask of coupled entries, and a
+  well package that grew stopped the run with an IndexError. The new entries are the model's too, booked with the
+  rest; a package a link sets must keep its first day's entries, and says so if it doesn't.
 
 ## 0.45.0 (2026-12-13)
 

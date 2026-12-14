@@ -5295,6 +5295,14 @@ class Basin:
             net = gross = 0.0
             for p, m in pkgs.items():
                 q = mf.simvals(p)
+                if len(q) > len(m):
+                    # a package left as the model's that has more entries in a later stress period (wells added
+                    # year by year, as in the Northern Trinity GAM): the new entries are the model's as well; a
+                    # package a link sets keeps its first day's entries, or the link would miss the new ones
+                    if m.any():
+                        raise ValueError(f"MODFLOW 6's {pre}{p.lower()} has {len(q)} entries today, {len(m)} on the "
+                                         "first day, and a link sets some of them: its entries must stay as they are")
+                    m = pkgs[p] = np.zeros(len(q), bool)
                 L.enter(f"groundwater:boundary:{pre}{p.lower()}", float(q[~m[: len(q)]].sum()))
                 net += float(q.sum())
                 gross += float(np.abs(q).sum())
