@@ -128,8 +128,13 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     temperature_c = 0.1                 #   before SWAT+'s (coupling/soilhold.py): a layer at or below this [A], in an
     snow_m = 0.010                      #   HRU with more snow water (m) than this [A], is set to it. Both default as
                                         #   shown. Off without this section
+    [plant_et_cn]                       # optional, SWAT+ only: SWAT2012's plant-ET curve number (ICN = 1), each HRU's
+    cncoef = 1.0                        #   curve number set each day from a retention that rises with PET and falls
+    # initial = 0.9                     #   with the water reaching the soil (coupling/plantcn.py). cncoef [A] (SWAT2012
+    # cap = 1.0                         #   default 1.0); initial, S's start as a share of S_max (0.9); cap, S held
+                                        #   to cap x S_max (ICN = 2's bound; none by default). Off without this section
 
-    [budget]                            # optional: a groundwater budget for each area, every day, in the ledger
+    [budget]                           # optional: a groundwater budget for each area, every day, in the ledger
     areas = "areas.csv"                 #   (budget:<area>:<term>; budget.py): a CSV of areas as cells (area, layer,
                                         #   row, col; area, row, col a column of cells; area, layer, icell2d; area,
                                         #   node) or SWAT+ channels and reservoirs (area, channel: the columns under
@@ -1011,6 +1016,7 @@ class ExampleConfig:
     channel_surface: str | None = None  # [swatplus] channel_surface: swatplus-bmi's ("swat", "land"); None unset
     soil_cover: object | None = None   # soilcover.Settings: the soil cover SWAT+'s soil evaporation sees
     soil_hold: object | None = None    # soilhold.Settings: soil layers held above freezing under snow; off if None
+    plant_et_cn: object | None = None  # plantcn.Settings: SWAT2012's plant-ET curve number each day; off if None
     mf6_length_units: str | None = None  # the model's, where its DIS leaves them undefined (coupling/modflow6.py)
     mf6_time_units: str | None = None
     mf6_models: list[str] = field(default_factory=list)  # several groundwater models coupled together, the first first
@@ -1186,7 +1192,7 @@ def load(path: str | Path) -> ExampleConfig:
     known = {"name", "description", "run", "swatplus", "modflow6", "recharge", "wells", "users", "calibration",
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
              "groundwater_to_soil", "irrigation", "lakes", "salt", "replay", "ground", "transfers", "land",
-             "soil_cover", "soil_hold", "budget", "riparian_et", "sites", "forcing", "kettles", "grid", "checks", "hechms", "hecras",
+             "soil_cover", "soil_hold", "plant_et_cn", "budget", "riparian_et", "sites", "forcing", "kettles", "grid", "checks", "hechms", "hecras",
              "aermod", "modflow6_record"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
@@ -1260,7 +1266,8 @@ def load(path: str | Path) -> ExampleConfig:
         if start is None or not int(run.get("days", 0)) > 0:
             raise ValueError(f"{path}: a run without a surface model gives [run] start and days")
         needs = [s for s in ("exchange", "rivers", "transport", "weather", "groundwater_to_soil", "irrigation", "lakes",
-                             "salt", "transfers", "land", "soil_cover", "soil_hold", "riparian_et", "replay") if s in c]
+                             "salt", "transfers", "land", "soil_cover", "soil_hold", "plant_et_cn", "riparian_et",
+                             "replay") if s in c]
         if needs:
             raise ValueError(f"{path}: {', '.join(f'[{s}]' for s in needs)} need a surface model ([swatplus] or "
                              "[nextgen]); this run has none")
@@ -1379,6 +1386,12 @@ def load(path: str | Path) -> ExampleConfig:
         if "swatplus" not in c:
             raise ValueError(f"{path}: [soil_hold] sets SWAT+'s soil temperature; a replayed NextGen run has none")
         soil_hold = hold_settings(str(path), c["soil_hold"])
+    plant_et_cn = None
+    if "plant_et_cn" in c:
+        from .coupling.plantcn import settings as plant_cn_settings
+        if "swatplus" not in c:
+            raise ValueError(f"{path}: [plant_et_cn] sets SWAT+'s daily curve number; a replayed NextGen run has none")
+        plant_et_cn = plant_cn_settings(str(path), c["plant_et_cn"])
     transport = c.get("transport", {})
     salt = {}
     salt_conductance = None
@@ -1610,6 +1623,7 @@ def load(path: str | Path) -> ExampleConfig:
         channel_surface=sw.get("channel_surface"),
         soil_cover=soil_cover,
         soil_hold=soil_hold,
+        plant_et_cn=plant_et_cn,
         irrigation=irrigation,
         lakes=lakes,
         ground=[_ground(path, g) for g in c.get("ground", [])],

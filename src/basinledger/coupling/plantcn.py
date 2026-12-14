@@ -38,9 +38,13 @@ tag ``rev.692``, ``src/``) and checked against the theory document (Neitsch et a
   0.5 to 2.
 
 This module holds the rule as functions of the day's values (``initial``, ``rescale``, ``update``, ``retention``,
-``curve_number``) and the config's section (``Settings``, ``settings``). The rule moves no water: it sets the curve
-number SWAT+ splits the day's water reaching the soil with, into surface runoff and infiltration, and SWAT+ keeps its
-own balance.
+``curve_number``), the config's section (``Settings``, ``settings``) and the rule on SWAT+ each day (``PlantEtCn``):
+before SWAT+'s day it sets every HRU's curve number for the day through swatplus-bmi (its settable
+``land_surface_water__runoff_curve_number``, which replaces ``cnday`` after ``sq_dailycn`` for that day only), and
+after the day it carries S on from SWAT+'s own day. Frozen is layer 2 at the end of yesterday, since SWAT+ computes
+today's soil temperature inside its day. An HRU whose ``surface`` doesn't run (a wetland or paddy) takes no curve
+number; its S is kept. The rule moves no water: it sets the curve number SWAT+ splits the day's water reaching the
+soil with, into surface runoff and infiltration, and SWAT+ keeps its own balance.
 
 Kannan, N., Santhi, C., Williams, J.R., Arnold, J.G., 2008. Development of a continuous soil moisture accounting
 procedure for curve number methodology and its behaviour with different evapotranspiration methods. Hydrological
@@ -59,6 +63,10 @@ import numpy as np
 FLOOR = 3.0              # mm, the least retention (dailycn.f 80 and 84; SWAT+'s sq_dailycn.f90 the same)
 CN_FROZ = 0.000862       # SWAT+'s and SWAT2012's cn_froz when the input leaves it unset
 CN_FROZ_COLUMN = 26      # parameters.bsn: SWAT+ reads bsn_prm list-directed, cn_froz its 27th value (basin_module.f90)
+
+
+class StartNote(UserWarning):
+    """A restart from a state saved without ``[plant_et_cn]``: S starts again at ``initial * S_max``."""
 
 
 @dataclass(frozen=True)
@@ -134,3 +142,113 @@ def curve_number(r) -> np.ndarray:
     """CN from the retention (dailycn.f 86; theory eq. 2:1.1.11)."""
     return 25400.0 / (np.asarray(r, float) + 254.0)
 
+
+# ---------- each day, on SWAT+ through swatplus-bmi ----------
+
+# swatplus-bmi's names. The settable curve number and the read of smx: its patch 0008 (exch_hru_cn, after sq_dailycn
+# and before sq_volq; a set is for the next day only, and replaces SWAT+'s frozen-soil adjustment too), CN_SINCE
+CN = "land_surface_water__runoff_curve_number"                         # 1, per HRU, settable for the next day
+SMX = "land_surface_water__runoff_curve_number_max_retention_depth"   # m, per HRU: S_max (smx), as curno last set it
+TEMPERATURE = "soil_layer__temperature"                                # degC, per HRU layer (hru:layer)
+# m s-1, per HRU: the water reaching the soil surface (SWAT+'s precip_eff, SWAT2012's precipday), kept at the hook;
+# NaN on a day surface didn't run (a wetland or paddy: hru(j)%dbs%surf_stor), which took no curve number
+WATER = "land_surface_water__effective_precipitation_rate"
+# the day's printed records (hru_control.f90 737-765), mm: SWAT2012's terms by their source
+DAY = {"pet": "hru_wb:pet",          # pet_day
+       "qsurf": "hru_wb:surq_gen",   # qday: surface runoff reaching the channel after the lag (sq_surfst.f90 47-49)
+       "qtile": "hru_wb:qtile",      # qtile
+       "qlat": "hru_wb:latq",        # latq
+       "perc": "hru_wb:perc"}        # sepbtm: percolation out of the profile's bottom
+CN_SINCE = "0.24.0"
+
+
+class PlantEtCn:
+    """The rule on SWAT+ (``sw``, the driver's ``swatplus.Swat`` view of swatplus-bmi). ``before_swat()`` sets each
+    HRU's curve number for the day from S; ``after_swat()`` carries S to the day's end. ``saved``: a restart's
+    ``state()``, or None to start S at ``initial * S_max``. ``frozen`` and ``cn`` are the day's frozen HRUs and curve
+    numbers set."""
+
+    def __init__(self, sw, s: Settings, froz: float, saved: dict | None = None):
+        need = [CN, SMX, TEMPERATURE, WATER, *DAY.values()]  # swatplus-bmi CN_SINCE
+        missing = [v for v in need if not sw.has(v)]
+        if missing or CN not in set(sw.bmi.get_input_var_names()):
+            import swatplus_bmi
+            raise ValueError(f"[plant_et_cn] needs swatplus-bmi's settable daily curve number and the day's water "
+                             f"({', '.join(missing or [CN])}), which swatplus-bmi {swatplus_bmi.__version__} doesn't "
+                             f"have (swatplus-bmi {CN_SINCE} or later)")
+        self.sw, self.s, self.froz = sw, s, float(froz)
+        self.hrus = sw.names(CN)
+        at = {h: i for i, h in enumerate(self.hrus)}
+        self._order = {}  # each variable read: its values in self.hrus's order
+        for v in (SMX, WATER, *DAY.values()):
+            names = sw.names(v)
+            if names != self.hrus:
+                try:
+                    where = {h: i for i, h in enumerate(names)}
+                    self._order[v] = np.array([where[h] for h in self.hrus])
+                except KeyError as e:
+                    raise ValueError(f"[plant_et_cn] HRU {e} has a curve number but no {v}") from None
+        layers = sw.names(TEMPERATURE)
+        second = {n.rpartition(":")[0]: i for i, n in enumerate(layers) if n.rpartition(":")[2] == "2"}
+        # an HRU with one soil layer: SWAT+ tests layer 2 all the same (soil(j)%phys(2)%tmp); swatplus-bmi has none to
+        # read, so it is never frozen here [A]
+        self._layer2 = np.array([second.get(h, -1) for h in self.hrus])
+        self._has2 = self._layer2 >= 0
+        self._t = np.empty(int(self._has2.sum()), dtype=sw.bmi.get_var_type(TEMPERATURE))
+        smx = self._read(SMX) * 1000.0  # m -> mm
+        if saved is None:
+            self.S, self.smx = initial(smx, s.initial), smx
+        else:
+            if saved["hrus"] != self.hrus:
+                raise ValueError("[plant_et_cn] the saved state's HRUs aren't this run's")
+            self.S, self.smx = np.array(saved["s"], float), np.array(saved["smx"], float)
+            self._smx(smx)  # a warm start with new parameters: S keeps its share of the new S_max (curno.f 96)
+        self.frozen = np.zeros(len(self.hrus), bool)
+        self.cn = np.full(len(self.hrus), np.nan)
+        self.skipped = 0  # the HRUs whose surface didn't run on the last day (a wetland or paddy): S kept
+
+    def _read(self, var) -> np.ndarray:
+        v = self.sw.get(var)
+        v = v[self._order[var]] if var in self._order else v
+        if not np.isfinite(v).all():
+            raise ValueError(f"[plant_et_cn]: SWAT+ made no record of {var} for the day (print.prt's nyskip years)")
+        return v
+
+    def _smx(self, smx):
+        """S after an HRU's CN2 changed (a planting, harvest, tillage or calibration: curno), its share of S_max
+        kept (curno.f 96)."""
+        self.S = rescale(self.S, self.smx, smx)
+        self.smx = smx
+
+    def before_swat(self, held=()) -> int:
+        """Set each HRU's curve number for the day; the number of HRUs on frozen soil. Frozen is layer 2 at or below
+        0 C at the end of yesterday (only layer 2 is read), or not where ``held`` (soil layers ``[soil_hold]`` set
+        above 0 for today, as indices of the temperature grid) has it."""
+        self._smx(self._read(SMX) * 1000.0)
+        frozen = np.zeros(len(self.hrus), bool)
+        if self._has2.any():
+            idx = self._layer2[self._has2]
+            self.sw.bmi.get_value_at_indices(TEMPERATURE, self._t, idx)
+            cold = self._t <= 0.0   # sq_dailycn.f90 and dailycn.f 83: the second layer at or below 0 C
+            if len(held):
+                cold &= ~np.isin(idx, np.asarray(held))
+            frozen[self._has2] = cold
+        self.frozen = frozen
+        self.cn = curve_number(retention(self.S, self.smx, frozen, self.froz))
+        self.sw.set(CN, self.cn)
+        return int(frozen.sum())
+
+    def after_swat(self):
+        """S at the day's end from the day's water (subbasin.f 283-284), after any change of S_max today. An HRU whose
+        surface didn't run today (a wetland or paddy; its water reads NaN) took no curve number: its S is kept."""
+        self._smx(self._read(SMX) * 1000.0)
+        d = {k: self._read(v) for k, v in DAY.items()}
+        water = self.sw.get(WATER)
+        water = (water[self._order[WATER]] if WATER in self._order else water) * 86400000.0  # m s-1 -> mm
+        ran = np.isfinite(water)
+        self.skipped = int((~ran).sum())
+        new = update(self.S, self.smx, water=np.where(ran, water, 0.0), cncoef=self.s.cncoef, cap=self.s.cap, **d)
+        self.S = np.where(ran, new, self.S)
+
+    def state(self) -> dict:
+        return {"hrus": list(self.hrus), "s": self.S.tolist(), "smx": self.smx.tolist()}

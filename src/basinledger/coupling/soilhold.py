@@ -92,12 +92,13 @@ class SoilHold:
         # the hold temperature as SWAT+ stores it (4-byte reals): a layer held yesterday reads back at this
         self.ceiling = max(s.temperature_c, float(np.float32(s.temperature_c)))
         self.held = self.snowy = 0
+        self.layers = np.empty(0, int)  # the day's layers held (indices of the temperature grid), for [plant_et_cn]
 
     def before_swat(self) -> int:
         """Hold the layers under snow at or below the hold temperature, at it; the number held."""
         self._m.get_value(SNOW, self._snow)
         over = self._snow > self.s.snow_m
-        self.snowy, self.held = int(over.sum()), 0
+        self.snowy, self.held, self.layers = int(over.sum()), 0, np.empty(0, int)
         if not self.snowy:  # no snow over the threshold: the temperatures aren't read
             return 0
         self._m.get_value(TEMPERATURE, self._t)
@@ -105,4 +106,5 @@ class SoilHold:
         if len(hold):
             self._m.set_value_at_indices(TEMPERATURE, hold, np.full(len(hold), self.s.temperature_c))
         self.held = len(hold)
+        self.layers = hold
         return self.held
