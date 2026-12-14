@@ -1,178 +1,178 @@
 {
   "days": 15,
-  "recorded_at": "0a1ab53",
+  "recorded_at": "7494b39",
   "days_of": {
     "monthly": 90,
     "site_user": 40,
     "campus_handover": 40
   },
   "examples": {
-    "basin": "0a1ab53",
-    "surface": "0a1ab53",
-    "two_way": "0a1ab53",
-    "disv": "0a1ab53",
-    "existing": "0a1ab53",
-    "sfr": "0a1ab53",
-    "lakes": "0a1ab53",
-    "lakes_sfr": "0a1ab53",
-    "transport": "0a1ab53",
-    "nitrate": "0a1ab53",
-    "salt": "0a1ab53",
-    "town": "0a1ab53",
-    "site": "0a1ab53",
-    "groundwater": "0a1ab53",
-    "site_alone": "0a1ab53",
-    "site_groundwater": "0a1ab53",
-    "users_alone": "0a1ab53",
-    "monthly": "0a1ab53",
-    "site_user": "0a1ab53",
-    "site_reuse": "0a1ab53",
-    "campuses": "0a1ab53",
-    "campus_handover": "0a1ab53"
+    "basin": "7494b39",
+    "surface": "7494b39",
+    "two_way": "7494b39",
+    "disv": "7494b39",
+    "existing": "7494b39",
+    "sfr": "7494b39",
+    "lakes": "7494b39",
+    "lakes_sfr": "7494b39",
+    "transport": "7494b39",
+    "nitrate": "7494b39",
+    "salt": "7494b39",
+    "town": "7494b39",
+    "site": "7494b39",
+    "groundwater": "7494b39",
+    "site_alone": "7494b39",
+    "site_groundwater": "7494b39",
+    "users_alone": "7494b39",
+    "monthly": "7494b39",
+    "site_user": "7494b39",
+    "site_reuse": "7494b39",
+    "campuses": "7494b39",
+    "campus_handover": "7494b39"
   },
   "fingerprints": {
     "basin": {
       "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
       "platform": "darwin-arm64",
-      "swatplus": "fe349badc237b272c9ed2b65c8070a70f4c791be9339abd0cfd91756f9da2009",
+      "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
-        "swatplus-bmi": "0.23.0"
+        "swatplus-bmi": "0.24.0"
       }
     },
     "surface": {
       "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
       "platform": "darwin-arm64",
-      "swatplus": "fe349badc237b272c9ed2b65c8070a70f4c791be9339abd0cfd91756f9da2009",
+      "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
-        "swatplus-bmi": "0.23.0"
+        "swatplus-bmi": "0.24.0"
       }
     },
     "two_way": {
       "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
       "platform": "darwin-arm64",
-      "swatplus": "fe349badc237b272c9ed2b65c8070a70f4c791be9339abd0cfd91756f9da2009",
+      "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
-        "swatplus-bmi": "0.23.0"
+        "swatplus-bmi": "0.24.0"
       }
     },
     "disv": {
       "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
       "platform": "darwin-arm64",
-      "swatplus": "fe349badc237b272c9ed2b65c8070a70f4c791be9339abd0cfd91756f9da2009",
+      "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
-        "swatplus-bmi": "0.23.0"
+        "swatplus-bmi": "0.24.0"
       }
     },
     "existing": {
       "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
       "platform": "darwin-arm64",
-      "swatplus": "fe349badc237b272c9ed2b65c8070a70f4c791be9339abd0cfd91756f9da2009",
+      "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
-        "swatplus-bmi": "0.23.0"
+        "swatplus-bmi": "0.24.0"
       }
     },
     "sfr": {
       "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
       "platform": "darwin-arm64",
-      "swatplus": "fe349badc237b272c9ed2b65c8070a70f4c791be9339abd0cfd91756f9da2009",
+      "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
-        "swatplus-bmi": "0.23.0"
+        "swatplus-bmi": "0.24.0"
       }
     },
     "lakes": {
       "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
       "platform": "darwin-arm64",
-      "swatplus": "fe349badc237b272c9ed2b65c8070a70f4c791be9339abd0cfd91756f9da2009",
+      "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
-        "swatplus-bmi": "0.23.0"
+        "swatplus-bmi": "0.24.0"
       }
     },
     "lakes_sfr": {
       "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
       "platform": "darwin-arm64",
-      "swatplus": "fe349badc237b272c9ed2b65c8070a70f4c791be9339abd0cfd91756f9da2009",
+      "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
-        "swatplus-bmi": "0.23.0"
+        "swatplus-bmi": "0.24.0"
       }
     },
     "transport": {
       "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
       "platform": "darwin-arm64",
-      "swatplus": "fe349badc237b272c9ed2b65c8070a70f4c791be9339abd0cfd91756f9da2009",
+      "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
-        "swatplus-bmi": "0.23.0"
+        "swatplus-bmi": "0.24.0"
       }
     },
     "nitrate": {
       "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
       "platform": "darwin-arm64",
-      "swatplus": "fe349badc237b272c9ed2b65c8070a70f4c791be9339abd0cfd91756f9da2009",
+      "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
-        "swatplus-bmi": "0.23.0"
+        "swatplus-bmi": "0.24.0"
       }
     },
     "salt": {
       "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
       "platform": "darwin-arm64",
-      "swatplus": "fe349badc237b272c9ed2b65c8070a70f4c791be9339abd0cfd91756f9da2009",
+      "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
-        "swatplus-bmi": "0.23.0"
+        "swatplus-bmi": "0.24.0"
       }
     },
     "town": {
       "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
       "platform": "darwin-arm64",
-      "swatplus": "fe349badc237b272c9ed2b65c8070a70f4c791be9339abd0cfd91756f9da2009",
+      "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
-        "swatplus-bmi": "0.23.0"
+        "swatplus-bmi": "0.24.0"
       }
     },
     "site": {
       "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
       "platform": "darwin-arm64",
-      "swatplus": "fe349badc237b272c9ed2b65c8070a70f4c791be9339abd0cfd91756f9da2009",
+      "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
         "epaswmm-bmi": "0.4.0",
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
-        "swatplus-bmi": "0.23.0",
+        "swatplus-bmi": "0.24.0",
         "swmm-toolkit": "0.17.0"
       }
     },
@@ -213,12 +213,12 @@
     "monthly": {
       "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
       "platform": "darwin-arm64",
-      "swatplus": "fe349badc237b272c9ed2b65c8070a70f4c791be9339abd0cfd91756f9da2009",
+      "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
-        "swatplus-bmi": "0.23.0"
+        "swatplus-bmi": "0.24.0"
       }
     },
     "site_user": {
@@ -240,26 +240,26 @@
     "campuses": {
       "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
       "platform": "darwin-arm64",
-      "swatplus": "fe349badc237b272c9ed2b65c8070a70f4c791be9339abd0cfd91756f9da2009",
+      "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
         "epaswmm-bmi": "0.4.0",
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
-        "swatplus-bmi": "0.23.0",
+        "swatplus-bmi": "0.24.0",
         "swmm-toolkit": "0.17.0"
       }
     },
     "campus_handover": {
       "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
       "platform": "darwin-arm64",
-      "swatplus": "fe349badc237b272c9ed2b65c8070a70f4c791be9339abd0cfd91756f9da2009",
+      "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
         "epaswmm-bmi": "0.4.0",
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
-        "swatplus-bmi": "0.23.0",
+        "swatplus-bmi": "0.24.0",
         "swmm-toolkit": "0.17.0"
       }
     }

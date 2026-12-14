@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.45.0 (2026-12-13)
 
 - **SWAT2012's plant-ET curve number on SWAT+** (`[plant_et_cn]`, `coupling/plantcn.py`; docs/design.md, The
   plant-ET curve number; approved by Andrew Dec 13, 2026, for the Rappahannock study's seasonal runoff and base flow
@@ -15,8 +15,8 @@
   starts S again, with a note. Frozen soil is layer 2 at the end of yesterday (SWAT2012 used today's). The rule moves
   no water: it sets the curve number SWAT+ splits the water reaching the soil with, and each HRU's balance closes as
   off's does (tested). A wetland or paddy HRU, where SWAT+ doesn't run `surface`, keeps its S. Needs swatplus-bmi
-  0.24.0's settable curve number, S_max and effective precipitation (its PR 35, unreleased: the floor moves with its
-  release). `[soil_hold]`'s `SoilHold` now keeps the day's held layers (`layers`).
+  0.24.0's settable curve number, S_max and effective precipitation: the floor is now swatplus-bmi 0.24.0, and the
+  reference runs are recorded again on it. `[soil_hold]`'s `SoilHold` now keeps the day's held layers (`layers`).
 
 ## 0.44.0 (2026-12-12)
 

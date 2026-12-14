@@ -75,7 +75,7 @@ wheels = [
 
 [[package]]
 name = "basinledger"
-version = "0.44.0"
+version = "0.45.0"
 source = { editable = "." }
 dependencies = [
     { name = "bmipy" },
@@ -172,7 +172,7 @@ requires-dist = [
     { name = "rasterio", marker = "extra == 'checks'", specifier = ">=1.3" },
     { name = "shapely", marker = "extra == 'checks'", specifier = ">=2" },
     { name = "shapely", marker = "extra == 'gis'", specifier = ">=2" },
-    { name = "swatplus-bmi", specifier = ">=0.23.0" },
+    { name = "swatplus-bmi", specifier = ">=0.24.0" },
     { name = "waterledger-models", marker = "extra == 'users'", specifier = ">=3.11" },
 ]
 provides-extras = ["users", "nextgen", "gis", "swmm", "grid", "hechms", "hecras", "aermod", "checks"]
@@ -3539,7 +3539,7 @@ wheels = [
 
 [[package]]
 name = "swatplus-bmi"
-version = "0.23.0"
+version = "0.24.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bmipy" },
@@ -3547,12 +3547,12 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ae/75/6eeeaf109104d3f25c3c6facc662a4f08f3c3b070f13b08a27be8f4590cf/swatplus_bmi-0.23.0.tar.gz", hash = "sha256:d2aece547fc6090b833ff78837079b5105d565ddb63e68de0e9f743c625ae3d9", size = 868534, upload-time = "2026-12-09T17:39:51.598Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/60/d2/400b41bae6c86797d4e461b5a7e50e4226f8170aea4a0cd5657053111516/swatplus_bmi-0.24.0.tar.gz", hash = "sha256:c900682baf6df467924f39538a4724ea16ab149ce898553608807a94f1c3f4d4", size = 879696, upload-time = "2026-12-14T05:32:26.167Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5f/9b/77156c0a99e2401c7c34a51f8c81ed96ed646d84bcfe16fbf6af5fa1645a/swatplus_bmi-0.23.0-py3-none-any.whl", hash = "sha256:74bbf44ef55bf9c7a24c6a82a9569e18faad54c350951b7875d348c56814e4f3", size = 168970, upload-time = "2026-12-09T17:39:43.086Z" },
-    { url = "https://files.pythonhosted.org/packages/a1/e3/482987273615f15c25fe35b86c4eeb61846f9b9839eb9d4b705e0b609b27/swatplus_bmi-0.23.0-py3-none-macosx_15_0_arm64.whl", hash = "sha256:52b3d63fdbb9106b72e89e556ce3bf17b570339ad5e83de32a560724c172fdbe", size = 4700073, upload-time = "2026-12-09T17:39:44.876Z" },
-    { url = "https://files.pythonhosted.org/packages/59/72/f9993c6a9e15897700d0d83e30e40e33fcadd2af33e88f95d9e463c57a61/swatplus_bmi-0.23.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:7911b8d8903b041d902e57ec2fb93a69921aa43b862b6f30c349690bd4ad4285", size = 5695186, upload-time = "2026-12-09T17:39:46.802Z" },
-    { url = "https://files.pythonhosted.org/packages/75/ef/923d9f53dcf9bdf9d122355d8aaa4a1add34c48a420d02dab93d853516b6/swatplus_bmi-0.23.0-py3-none-win_amd64.whl", hash = "sha256:4d2ac460fca5e7ee30e2909c26eb74248595b948fa0dd5491432bb74ab1f6afe", size = 5522379, upload-time = "2026-12-09T17:39:49.97Z" },
+    { url = "https://files.pythonhosted.org/packages/cf/15/0f43acb7a36abbfceee9807a4e817ddf25832ee44bd2090acb770e5c785e/swatplus_bmi-0.24.0-py3-none-any.whl", hash = "sha256:2e2f2a1457524ed98701c378b27e52a7878165112a339a08f94d1a867edee6bb", size = 172099, upload-time = "2026-12-14T05:32:18.185Z" },
+    { url = "https://files.pythonhosted.org/packages/53/f9/de7938f6d895cbae60534d17d108d40e2b6293d68c8c3cb09c5224fb2eeb/swatplus_bmi-0.24.0-py3-none-macosx_15_0_arm64.whl", hash = "sha256:779652d518700e4ecd28acf5c4c11eeb8e36187cc0b4a014b3491f793f0f3831", size = 4705727, upload-time = "2026-12-14T05:32:20.006Z" },
+    { url = "https://files.pythonhosted.org/packages/a5/59/98f5762c26b84f34f230de2b6ac9f0d31d96ef56fac55310d77225946fca/swatplus_bmi-0.24.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:ca5b1e71e4e4cf3f5cbc20be68ccb3d94abc066542b1fd7632b55051e531e88a", size = 5699748, upload-time = "2026-12-14T05:32:21.962Z" },
+    { url = "https://files.pythonhosted.org/packages/35/79/c00556c89bc34a97da5776ba25d88fcd92ad2310de3dd7a4d40e38df31b2/swatplus_bmi-0.24.0-py3-none-win_amd64.whl", hash = "sha256:979c0355450bb7d3bdba6e4b72bc06453344a6e0a84a83f6bd5862c9ea0ca8c9", size = 5528286, upload-time = "2026-12-14T05:32:24.303Z" },
 ]
 
 [[package]]

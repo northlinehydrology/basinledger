@@ -196,12 +196,7 @@ def off(swatplus):
 
 @pytest.fixture(scope="module")
 def on(swatplus):
-    try:
-        return _run("plantcn-on", Settings(), save=SAVE)
-    except ValueError as e:
-        if "[plant_et_cn] needs swatplus-bmi" in str(e):
-            pytest.skip(str(e))
-        raise
+    return _run("plantcn-on", Settings(), save=SAVE)
 
 
 def _residual(rec) -> np.ndarray:
