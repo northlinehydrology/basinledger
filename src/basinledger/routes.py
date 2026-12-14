@@ -86,7 +86,8 @@ class _Replacing:
 
 class Router:
     def __init__(self, swat: S.Swat, mf6, wells: dict[str, tuple[str, int]], ledger,
-                 grounds: dict[str, tuple[str, int]] | None = None, lands: dict | None = None):
+                 grounds: dict[str, tuple[str, int]] | None = None, lands: dict | None = None,
+                 points: list[str] | None = None):
         self.swat, self.mf6, self.wells, self.ledger = swat, mf6, wells, ledger
         self.grounds = grounds or {}  # returns to the ground: name -> (WEL package, node)
         # water onto the fields: name -> (LandConfig, [(HRU index in SWAT+'s hru grid, weight)])
@@ -96,7 +97,14 @@ class Router:
         # an entry of its own above (<name>#1, #2, ...), and the route's request is split among them by weight
         self.groups: dict[str, list[tuple[str, float]]] = {}
         self.places = swat.names(S.DEMAND) if swat is not None and swat.has(S.DEMAND) else []
-        self.points = swat.names(S.POINT) if swat is not None and swat.has(S.POINT) else []
+        # SWAT+'s point sources Basin Ledger added (``points``, [swatplus] point_sources and the like), in SWAT+'s
+        # order, and their places on its grid: only these are set daily; the project's own recall objects (sewer
+        # plants from their records) keep their files
+        grid = swat.names(S.POINT) if swat is not None and swat.has(S.POINT) else []
+        mine = set(grid if points is None else points)
+        self.points = [n for n in grid if n in mine]
+        self.point_index = [i for i, n in enumerate(grid) if n in mine]
+        self.own_points = [n for n in grid if n not in mine]
         self.req: dict[str, float] = defaultdict(float)
         self.used: set[str] = set()
         # MODFLOW 6 at its own steps (round D): wells' requests held over a step, then pumped at the step's mean rate
@@ -132,6 +140,11 @@ class Router:
                     self.ledger.pair(r + "requested", r + "delivered")
             return
         k, name = kind(route)
+        if k == "land" and ":" in name:
+            raise ValueError(f"route {route!r}: water from a user or a water system onto a SWMM site's subcatchments "
+                             "isn't built: SWMM would need to take it onto them during the run, which epaswmm-bmi "
+                             "0.4.0 can't do exactly (docs/requests.md, epaswmm-bmi: water put on a subcatchment "
+                             "during the run). A site's [[sites.watering]] group takes its water from a file for now")
         if (k.startswith("swat:") or k == "land") and self.swat is None:
             raise ValueError(f"route {route!r} needs a surface model ([swatplus]); this run has none")
         if k in ("well", "ground") and self.mf6 is None:
@@ -152,6 +165,9 @@ class Router:
                 slot.check_route(route)
         known = {"well": self.wells, "swat:place_of_use": self.places, "swat:point_source": self.points,
                  "ground": self.grounds, "land": self.lands}.get(k)
+        if k == "swat:point_source" and name in self.own_points:
+            raise KeyError(f"route {route!r}: {name!r} is the SWAT+ project's own point source (its recall record); "
+                           "a route returns water through a point source of [swatplus] point_sources")
         if known is not None and name not in known:
             raise KeyError(f"route {route!r}: no {k} named {name!r}")
         if k in KINDS and route not in self.used:
@@ -238,7 +254,10 @@ class Router:
             p = np.zeros(len(self.points))
             for i, n in enumerate(self.points):
                 p[i] = self.req.get(f"swat:point_source:{n}", 0.0) / DAY
-            self.swat.set(S.POINT, p)
+            if self.own_points:
+                self.swat.set_at(S.POINT, self.point_index, p)
+            else:
+                self.swat.set(S.POINT, p)
 
     def read_swat(self, again: bool = False):
         """What SWAT+ took and gave on the day just run, into the ledger. ``again``: only what it gave the places of
@@ -280,7 +299,7 @@ class Router:
                     for x in ("delivered", "shortfall"):
                         L.enter(r + x, sum(L.today(f"route:{s}:{x}") for s, _ in subs))
         if self.points and not again:
-            got = self.swat.get(S.POINT) * DAY
+            got = self.swat.get(S.POINT)[self.point_index] * DAY
             for i, n in enumerate(self.points):
                 r = f"swat:point_source:{n}"
                 if r in self.used:

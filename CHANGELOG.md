@@ -17,6 +17,45 @@
   restart is the unbroken run byte for byte (tests/test_hec.py). `forcing.daily_reference_et` reads a reference ET
   column as the file holds it; users' `reference_et` reads through the same code, unchanged.
 
+## 0.46.0 (2026-12-14)
+
+- **Water put on a site's subcatchments** (`[[sites.watering]]`, `coupling/swmm.py`; docs/design.md, Water put on a
+  site's subcatchments; asked Dec 14, 2026, for the Little River study's towns' lawns, reclaimed water, leaks and
+  unsewered indoor water). A group names some of a site's subcatchments (one depth over them by area, or each its
+  share) and a file of its dated volumes, m3: a day's, over the group's `hours`, or an hour's. Each watered
+  subcatchment goes onto a gage of its own in the run's copy of the .inp, carrying its gage's rain from the run's
+  forcing plus its water as a depth on SWMM's own area, so SWMM ponds, evaporates, infiltrates and runs it off as it
+  does rain there. Booked each day: each group's `from_outside` (the file's water, from outside the basin) = its
+  `set`; the site's `watering`, an inflow of its own in its balance, = `watering:swmm`, what SWMM put on the watered
+  subcatchments beyond their rain; and `precipitation` stays the forcing's rain, so `rain:set` and the rain beside
+  SWAT+ are compared as before. A site without groups books as before, to the byte. A restart keeps the warm-up's
+  water. Refused: an unknown subcatchment, a site keeping its .inp's own rain, a site with snow ([TEMPERATURE]), and
+  water from a user's or water system's delivery (`land:<site>:<group>`), which needs epaswmm-bmi to put water on a
+  subcatchment during the run exactly: its gage rain set through the BMI lost 15% of the first watered hour and an
+  outfall's runon 5.8% of the water on the synthetic campus (docs/requests.md, epaswmm-bmi 1). Example
+  `examples/synthetic/site_watering.toml`; tests `tests/test_site_watering.py`.
+
+- **Fixed: streams in several groundwater models stopped on the first day** (found by the Little River study's first
+  coupled run, Dec 14, 2026). Since `[rivers] exchange_in_stage` (b6352c5) the driver calls the exchange's
+  `limit(available, today)`; `StreamExchanges`, the exchange over several models, still took one argument,
+  so any run with an exchange map naming more than one model failed with a TypeError. It now takes `today`
+  and refuses `exchange_in_stage = "today"` with several models (one model's stages, not yet split by model).
+  The test calls it as the driver does.
+- **Fixed: a river stage at its bottom in a model in feet** (the same run, the Trinity's rivers). The supply limit
+  lowers a stage to the river's bottom in meters; converted back to feet it came out a roundoff under the bottom, and
+  MODFLOW 6 stopped (RIVER STAGE IS LESS THAN RIVER BOTTOM). `Modflow6.set` now holds a stage that is under its
+  bottom only by roundoff (1e-9 of the bottom) at the bottom; a stage truly under it still goes to MODFLOW 6.
+- **Fixed: a package left as the model's whose entries grow** (the same run: the Northern Trinity GAM adds wells
+  in later stress periods). The groundwater accounts kept each package's first-day mask of coupled entries, and a
+  well package that grew stopped the run with an IndexError. The new entries are the model's too, booked with the
+  rest; a package a link sets must keep its first day's entries, and says so if it doesn't.
+- **Fixed: the SWAT+ project's own point sources were turned off** (the same study: its 13 sewer plants, 1.35
+  m3/s, vanished from the coupled run). The router set every recall object's flow through the BMI each day, zero
+  where no route named it, overwriting the project's records; and adding point sources replaced the project's
+  recall.con and recall.rec. Now only the point sources Basin Ledger adds are set (by index), the project's own keep
+  their records and come first in the files, a route can't name one, and a name Basin Ledger adds can't repeat
+  one. `tests/test_own_point_sources.py`.
+
 ## 0.45.0 (2026-12-13)
 
 - **SWAT2012's plant-ET curve number on SWAT+** (`[plant_et_cn]`, `coupling/plantcn.py`; docs/design.md, The

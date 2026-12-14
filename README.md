@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.45.0).** Built and tested:
+**Status: early (0.46.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -171,6 +171,10 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 - scenarios across a calibration's ensemble, as paired differences: each realization's own warm-up and cases, and
   each change's spread across the ensemble beside the spread of the flow itself (`ensemble.py`);
 - calibration records per model. An example is a screening run unless every model it runs is calibrated;
+- water put on a SWMM site's subcatchments (`[[sites.watering]]`): a file's dated volumes (lawn watering, reclaimed
+  water, leaks, indoor water that reaches no sewer) on named subcatchments as SWMM's rain is, each on a gage of its own
+  carrying its gage's rain plus its water, booked apart from the forcing's rain so the rain checks still compare the
+  rain alone. Water from a user's or system's delivery waits on epaswmm-bmi (docs/requests.md);
 - a SWMM site's own aquifers beside MODFLOW 6 (`[[sites]] aquifer_leakance`, epaswmm-bmi 0.4, Linux and macOS):
   MODFLOW 6's water table under each subcatchment's aquifer, their exchange as the site's recharge, and an outfall
   onto MODFLOW 6's recharge;
