@@ -64,7 +64,9 @@ Two more configs use the same SWAT+ project:
   source, its infiltration and seepage onto the aquifer's cells under it. `campuses.toml` adds a second campus
   (`site/campus_east.inp`, the same land with nitrate and phosphorus), each in a worker process of its own, each on its
   own point source and cells. `site_alone.toml`, `site_groundwater.toml`, `site_user.toml` and `site_reuse.toml` run a
-  campus without SWAT+.
+  campus without SWAT+. `site_watering.toml` is `site_alone.toml` with water put on its subcatchments
+  (`[[sites.watering]]`, from `site/watering.csv`): the lawn watered at dawn five mornings a week, and leaks under its
+  unpaved ground every hour.
 - **`grid_alone.toml`** and **`grid.toml`:** the grid slot (`[grid]`, `basinledger[grid]`; docs/power-and-grid.md).
   PyPSA's own `ac_dc_meshed` example network, its capacities fixed and its 10 hours tiled to 60 days from the run's
   first day (`grid/build_network.py`, written to `grid/meshed.nc`), dispatched a day at a time. The synthetic user is
