@@ -419,7 +419,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     et = {"ET 1" = {file = "weather/eto.csv", column = "campus"}}  # with Specified ET: every ET gage it reads, from
                                         #   a daily reference ET CSV (date, a column per place, mm a day, as a
                                         #   user's reference_et), spread evenly over the day's hours
-    outlets = {"Outlet" = "ras:upper"}  # every element with nothing downstream, to a route
+    outlets = {"Outlet" = "ras:upper"}  # every element with nothing downstream, to a route, or to routes by share
+                                        #   ({"J1" = {"ras:d1" = 0.4, "ras:d2" = 0.6}}, summing to 1: its water each
+                                        #   day split among them, the last route taking what the others leave)
     recharge = "offsite:deep"           # its aquifer recharge (outfall: or offsite:, until MODFLOW 6 is linked)
     subdaily = ["Outlet"]               # outlets whose hydrograph goes to their ras: boundary as HEC-HMS's own points
                                         #   over the day, not the day's volume at a constant rate (default none)
@@ -1730,8 +1732,8 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
     outlets = h.get("outlets", {})
     if not isinstance(outlets, dict):
         raise ValueError(f"{where} outlets maps each element with nothing downstream to a route")
-    outlets = {e: _hec_route(path, f"[hechms] outlets {e!r}", r) for e, r in outlets.items()}
-    if any(r.startswith("hms:") for r in outlets.values()):
+    outlets = {e: _hechms_outlet(path, e, r) for e, r in outlets.items()}
+    if any(r.startswith("hms:") for v in outlets.values() for r, _ in outlet_parts(v)):
         raise ValueError(f"{where} outlets: an outlet into HEC-HMS again would be routed twice; not built")
     recharge = h.get("recharge")
     if recharge is not None:
@@ -1747,15 +1749,46 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
     for e in subdaily:
         if e not in outlets:
             raise ValueError(f"{where} subdaily: {e!r} isn't one of the outlets ({sorted(outlets)})")
-        if not outlets[e].startswith("ras:"):
-            raise ValueError(f"{where} subdaily: outlet {e!r} goes to {outlets[e]!r}; a hydrograph inside the day goes "
-                             "to a HEC-RAS boundary (ras:<name>) only (docs/design/hec-slots.md, decision 1.4)")
+        for r, _ in outlet_parts(outlets[e]):
+            if not r.startswith("ras:"):
+                raise ValueError(f"{where} subdaily: outlet {e!r} goes to {r!r}; a hydrograph inside the day goes to a "
+                                 "HEC-RAS boundary (ras:<name>) only (docs/design/hec-slots.md, decision 1.4)")
     if subdaily and "hecras" not in c:
         raise ValueError(f"{where} subdaily: HEC-HMS's hydrograph goes to HEC-RAS; this run has no [hecras]")
     return {"project": _path(base, h["project"]), "run": h["run"], "hms": _path(base, hms),
             "runner": h.get("runner", "auto"), "heap": h.get("heap", "2g"), "rain": gages["rain"],
             "temperature": gages["temperature"], "et": et, "outlets": outlets,
             "recharge": recharge, "subdaily": list(subdaily)}
+
+
+SHARES_SUM = 1e-9   # how far an outlet's shares may sum from 1 (a study's weights written out in full)
+
+
+def _hechms_outlet(path: Path, element: str, v) -> str | dict[str, float]:
+    """An ``[hechms] outlets`` entry: one route, or routes by share (``{"ras:d1" = 0.25, "ras:d2" = 0.75}``), each
+    share a number above zero, the shares summing to 1 (within SHARES_SUM), each route at most once."""
+    where = f"[hechms] outlets {element!r}"
+    if isinstance(v, str):
+        return _hec_route(path, where, v)
+    if not isinstance(v, dict) or not v:
+        raise ValueError(f"{path}: {where}: a route, or routes by share {{\"ras:a\" = 0.25, \"ras:b\" = 0.75}}; "
+                         f"got {v!r}")
+    out = {}
+    for r, w in v.items():
+        r = _hec_route(path, where, r)
+        if isinstance(w, bool) or not isinstance(w, (int, float)) or not math.isfinite(w) or w <= 0:
+            raise ValueError(f"{path}: {where}: route {r!r}'s share is {w!r}; a share is a number above 0")
+        out[r] = float(w)
+    total = math.fsum(out.values())
+    if abs(total - 1.0) > SHARES_SUM:
+        raise ValueError(f"{path}: {where}: the shares sum to {total!r}; they sum to 1 (within {SHARES_SUM:g}): "
+                         "every drop of the outlet goes somewhere, once")
+    return out
+
+
+def outlet_parts(v: str | dict[str, float]) -> list[tuple[str, float]]:
+    """An HEC-HMS outlet's routes and their shares, in the config's order: one route takes 1."""
+    return [(v, 1.0)] if isinstance(v, str) else list(v.items())
 
 
 def _hechms_et(where: str, base: Path, m) -> dict[str, dict]:

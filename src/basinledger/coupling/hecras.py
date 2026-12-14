@@ -371,7 +371,7 @@ class RasSlot:
         with h5py.File(cfg["plan"], "r") as h:   # the plan's output interval: a series' points must fall on it
             v = h["Plan Data/Plan Information"].attrs["Base Output Interval"]
             self.output_interval = interval_seconds(v.decode() if isinstance(v, bytes) else v)
-        self.subdaily: dict[str, list[str]] = {}   # route -> the HEC-HMS outlets that hand it their points
+        self.subdaily: dict[str, list[tuple[str, str]]] = {}   # route -> the HEC-HMS outlets' parts handing it points
         self._sub_csv = None                       # hecras_boundaries_subdaily.csv
         if self.temperature:
             self._start_temperature(folder)
@@ -814,11 +814,11 @@ class RasSlot:
         HEC-HMS's own points go across, unresampled, and the water quality engine reads the boundary's flow from the
         hydraulics' output, so it sees the same hydrograph only if every point is an output)."""
         for e in hms.subdaily:
-            route = hms.outlets[e]
-            if route in self.withdrawals or route not in self.routes:
-                raise ValueError(f"[hechms] subdaily: outlet {e!r} goes to {route!r}, which users draw from; HEC-HMS's "
-                                 "hydrograph goes into an inflow")
-            self.subdaily.setdefault(route, []).append(e)
+            for route, _ in hms.parts[e]:   # each route the outlet's water goes to, by its share
+                if route in self.withdrawals or route not in self.routes:
+                    raise ValueError(f"[hechms] subdaily: outlet {e!r} goes to {route!r}, which users draw from; "
+                                     "HEC-HMS's hydrograph goes into an inflow")
+                self.subdaily.setdefault(route, []).append((e, route))
         if not self.subdaily:
             return
         k = hms.interval / self.output_interval

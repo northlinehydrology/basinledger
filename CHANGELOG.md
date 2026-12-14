@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A HEC-HMS outlet split among routes by shares** (`[hechms] outlets = {"J-AUS" = {"ras:d1" = 0.25, "ras:d2" =
+  0.75}}`; docs/design/hec-slots.md, "An outlet split by shares"; asked by the Saline-Raisin study, whose HEC-RAS plan
+  spreads the land's inflow over 16 diffuse laterals by drainage area). Shares above 0, summing to 1 within 1e-9;
+  with `subdaily`, every route a `ras:` boundary. Each route but the last takes the day's volume times its share and
+  the last what they leave, so the parts are the outlet's water (`hms:outlet:<e>:to:<route>`, paired;
+  `:split_residual` held to zero); with `subdaily` each route gets HEC-HMS's points times its share. Each part takes
+  its boundary's own water temperature where no heat is stated. HEC-HMS runs as unsplit (tested: its outlet to the
+  bit, the parts sum to the unsplit route's water bit for bit, a restart byte for byte; `saline_hms_split.toml`).
 - **HEC-HMS's ET gages from a daily reference ET series** (`[hechms] et`; docs/design/hec-slots.md, "ET gages"; asked
   by the Saline-Raisin study, whose met model reads gridMET reference ET through Specified ET gages and which 0.45.0
   refused at load). A met model with `Evapotranspiration Method: Specified ET` is now taken: every ET gage its
