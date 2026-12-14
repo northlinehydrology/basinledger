@@ -416,6 +416,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     run = "Simulation 1"                #   control starts on the run's first midnight
     rain = {"Gage 1" = "forcing:campus"}  # every precipitation gage the met model reads, from a [forcing] place
     temperature = {"Thermo" = "forcing:campus"}  # with snow or Hamon ET: every air temperature gage it reads
+    et = {"ET 1" = {file = "weather/eto.csv", column = "campus"}}  # with Specified ET: every ET gage it reads, from
+                                        #   a daily reference ET CSV (date, a column per place, mm a day, as a
+                                        #   user's reference_et), spread evenly over the day's hours
     outlets = {"Outlet" = "ras:upper"}  # every element with nothing downstream, to a route
     recharge = "offsite:deep"           # its aquifer recharge (outfall: or offsite:, until MODFLOW 6 is linked)
     subdaily = ["Outlet"]               # outlets whose hydrograph goes to their ras: boundary as HEC-HMS's own points
@@ -1703,7 +1706,7 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
     if "hechms" not in c:
         return None
     h = c["hechms"]
-    keys = {"project", "run", "hms", "runner", "heap", "rain", "temperature", "outlets", "recharge", "subdaily"}
+    keys = {"project", "run", "hms", "runner", "heap", "rain", "temperature", "et", "outlets", "recharge", "subdaily"}
     where = f"{path}: [hechms]"
     if set(h) - keys:
         raise ValueError(f"{where} unknown settings {sorted(set(h) - keys)} (it takes {', '.join(sorted(keys))})")
@@ -1723,6 +1726,7 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
             if v[len("forcing:"):] not in c.get("forcing", {}):
                 raise ValueError(f"{where} {k}: gage {g!r} takes {v!r}, which isn't a [forcing] place")
         gages[k] = dict(m)
+    et = _hechms_et(where, base, h.get("et", {}))
     outlets = h.get("outlets", {})
     if not isinstance(outlets, dict):
         raise ValueError(f"{where} outlets maps each element with nothing downstream to a route")
@@ -1750,8 +1754,29 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
         raise ValueError(f"{where} subdaily: HEC-HMS's hydrograph goes to HEC-RAS; this run has no [hecras]")
     return {"project": _path(base, h["project"]), "run": h["run"], "hms": _path(base, hms),
             "runner": h.get("runner", "auto"), "heap": h.get("heap", "2g"), "rain": gages["rain"],
-            "temperature": gages["temperature"], "outlets": outlets,
+            "temperature": gages["temperature"], "et": et, "outlets": outlets,
             "recharge": recharge, "subdaily": list(subdaily)}
+
+
+def _hechms_et(where: str, base: Path, m) -> dict[str, dict]:
+    """``[hechms] et``: each ET gage (a met model's Specified ET) to a daily reference ET CSV, as a user's
+    ``reference_et`` (forcing.reference_et: ``date``, then a column per place, mm a day): ``{file, column}``, or the
+    file alone, its column the gage's name. Made ``{gage: {file, column}}``, the file's path absolute."""
+    if not isinstance(m, dict):
+        raise ValueError(f"{where} et maps each ET gage to a daily reference ET CSV, "
+                         '{"<gage>" = {file = "<csv>", column = "<column>"}}; got ' + repr(m))
+    out = {}
+    for g, r in m.items():
+        if isinstance(r, str) and r.startswith("forcing:"):
+            raise ValueError(f"{where} et: gage {g!r} takes {r!r}; a [forcing] place has no reference ET column, so an "
+                             'ET gage reads a daily CSV, {file = "<csv>", column = "<column>"} (mm a day)')
+        r = {"file": r} if isinstance(r, str) else r
+        if not isinstance(r, dict) or set(r) - {"file", "column"} or not isinstance(r.get("file"), str) or not \
+                isinstance(r.get("column", g), str):
+            raise ValueError(f"{where} et: gage {g!r} reads a daily reference ET CSV (mm a day), "
+                             f'{{file = "<csv>", column = "<column>"}} or the file alone (its column {g!r}); got {r!r}')
+        out[g] = {"file": _path(base, r["file"]), "column": r.get("column", g)}
+    return out
 
 
 def _hecras(path: Path, base: Path, c: dict) -> dict | None:

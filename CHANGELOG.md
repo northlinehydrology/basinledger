@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **HEC-HMS's ET gages from a daily reference ET series** (`[hechms] et`; docs/design/hec-slots.md, "ET gages"; asked
+  by the Saline-Raisin study, whose met model reads gridMET reference ET through Specified ET gages and which 0.45.0
+  refused at load). A met model with `Evapotranspiration Method: Specified ET` is now taken: every ET gage its
+  subbasins read is given in `et`, each from a daily CSV in the layout a user's `reference_et` reads (`date`, a
+  column per place, mm a day): `{file, column}`, or the file alone for the column named as the gage. Each day's value
+  goes into the gage as `v / 24` mm in each hour (period-cumulative, at each hour's end), as a study writes its own
+  gages from a daily series. Refused: a gage the met model reads and `et` doesn't give (or the other way), a
+  subbasin with other than one ET gage, an ET gage not of type Evapotranspiration, a run day missing from the CSV,
+  and `forcing:<place>` (a `[forcing]` place has no reference ET column). Booked each day: each subbasin's gage day
+  (`hms:et:<subbasin>:set`), times its canopy's crop coefficient (`:crop`), paired with HEC-HMS's potential ET
+  (`:taken`). On the new example (`examples/hec/hms_et.toml`, staged by `examples/hec/build.py`), the series HEC-HMS
+  reads and the outlet's flow at each day's end are HEC-HMS's own unbroken native run's to the bit, and a save and
+  restart is the unbroken run byte for byte (tests/test_hec.py). `forcing.daily_reference_et` reads a reference ET
+  column as the file holds it; users' `reference_et` reads through the same code, unchanged.
+
 ## 0.45.0 (2026-12-13)
 
 - **SWAT2012's plant-ET curve number on SWAT+** (`[plant_et_cn]`, `coupling/plantcn.py`; docs/design.md, The

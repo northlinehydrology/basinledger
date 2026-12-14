@@ -16,6 +16,10 @@ What it builds, as a study would build its own models before a run (Basin Ledger
   a gage and Hamon ET, its control moved to Jan 5 to 11, 1998, the way hechms-bmi's own snow sample is built
   (hechms-bmi's scripts/snow_sample.py; HEC-HMS 4.14's spellings in its docs/hechms-notes.md). The temperature gage
   ``Thermo`` points nowhere until a run writes the run's own temperature into it.
+- ``hec/tifton_et``: HEC's Tifton project reading ET from an ET gage (``Specified ET``, a crop coefficient of 1.2 on
+  its canopy, as a study's gridMET reference ET is read), its control moved to Sep 3 to 6, 1998. The gage ``PET``
+  reads the project's own series in ``et.dss``: ``weather/tifton_eto.csv``'s daily values spread evenly over each
+  day's hours, so the project run natively is the run the example links (tests/test_hec.py).
 - ``hec/ras/groundwater``: HEC-RAS's groundwater interflow example (Fall River and Butte Creek), preprocessed.
 """
 
@@ -178,6 +182,53 @@ def tifton_snow(samples: Path, out: Path) -> Path:
     return prj.hms
 
 
+PET = """
+Gage: PET
+     Gage: PET
+     Gage Type: Evapotranspiration
+     Reference Height Units: Feet
+     Reference Height: 32808
+     Data Source Type: External DSS
+     Filename: et.dss
+     Pathname: /NATIVE/PET/ET-POTENTIAL//1HOUR/OBS/
+End:
+"""
+
+
+def tifton_et(samples: Path, hms: Path, out: Path) -> Path:
+    """Tifton with ET from an ET gage (Specified ET) and a crop coefficient of 1.2, on Sep 3 to 6, 1998; its gage's
+    series written here from weather/tifton_eto.csv, independently of the slot (each day's mm / 24 in each hour)."""
+    import csv
+
+    from hechms_bmi.engine import Engine
+    from hechms_bmi.project import Project, edit_file, hec_minutes
+
+    if out.exists():
+        shutil.rmtree(out)
+    shutil.copytree(samples / "tifton", out)
+    prj = Project.find(out)
+    (prj.folder / prj.run(RUN)["DSS File"]).unlink(missing_ok=True)
+    prj.set_window(RUN, START, START + dt.timedelta(days=DAYS))
+    prj.gage_file.write_text(prj.gage_file.read_text() + PET)
+    edit_file(prj.basin_file(RUN), "Subbasin", "74006", {"Crop Coefficient": "1.2"})
+    met = prj.met_file(RUN)
+    m = re.sub(r"(?m)^     Evapotranspiration Method: .*$", "     Evapotranspiration Method: Specified ET",
+               met.read_text(), count=1)
+    m = re.sub(r"Evapotranspiration Method Parameters: .*\n(?:.*\n)*?End:\n",
+               "Evapotranspiration Method Parameters: Specified ET\nEnd:\n", m, count=1)
+    m = re.sub(r"     Begin Et: .*\n(?:.*\n)*?     End Et:\n",
+               "     Begin ET: Specified ET\n     ET Gage: PET\n     End ET:\n", m, count=1)
+    met.write_text(m.replace("Set Missing Data to Default: Yes", "Set Missing Data to Default: No", 1))
+    with open(Path(__file__).with_name("weather") / "tifton_eto.csv", newline="") as f:
+        days = [(dt.date.fromisoformat(r["date"]), float(r["tifton"])) for r in csv.DictReader(f)]
+    t0 = dt.datetime.combine(days[0][0], dt.time())
+    times = [hec_minutes(t0 + dt.timedelta(hours=h)) for h in range(1, 24 * len(days) + 1)]
+    with Engine(hms, mounts=[out]) as eng:
+        eng.write(out / "et.dss", "/NATIVE/PET/ET-POTENTIAL//1HOUR/OBS/", times,
+                  [v / 24 for _, v in days for _ in range(24)], "MM", "PER-CUM")
+    return prj.hms
+
+
 def ras_groundwater(models: Path, out: Path) -> Path:
     if out.exists():
         shutil.rmtree(out)
@@ -193,6 +244,7 @@ def main():
     root = cache_dir() / "hec"
     print(tifton_user(samples, hms, root / "tifton_user"))
     print(tifton_snow(samples, root / "tifton_snow"))
+    print(tifton_et(samples, hms, root / "tifton_et"))
     print(ras_groundwater(models, root / "ras" / "groundwater"))
 
 

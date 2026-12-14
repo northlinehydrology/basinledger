@@ -303,6 +303,21 @@ def swatplus_inputs(project: Path, station: str, run_start: dt.datetime, utc_off
 def reference_et(path: Path, column: str, run_start: dt.datetime, days: int) -> DailyToHourly:
     """A user's reference ET from a daily CSV (``date``, then a column per station, cell or place; mm a day, as
     gridMET's ETo), as its rate, m s-1, the day's mean all day [A]. Every day of the run must be in it."""
+    days_ = read_daily_et(path, column, run_start.date(), days)
+    return DailyToHourly(days_, run_start,
+                         lambda day, before, rec, after, hour: rec[0] / 86_400_000.0)  # mm a day -> m s-1
+
+
+def daily_reference_et(path: Path, column: str, start: dt.date, days: int) -> np.ndarray:
+    """A column of a daily reference ET CSV (as ``reference_et`` reads it) over the run's days, mm a day, as the file
+    holds them (each value parsed once, nothing rounded)."""
+    rows = read_daily_et(path, column, start, days)
+    return np.array([rows[start + dt.timedelta(days=i)][0] for i in range(days)], dtype=np.float64)
+
+
+def read_daily_et(path: Path, column: str, first: dt.date, days: int) -> dict[dt.date, list[float]]:
+    """Every day of a daily reference ET CSV's column (``date``, then a column per station, cell or place; mm a day),
+    each ``[value]``, checked finite and not below zero, with every one of the run's days in it."""
     import csv
     path = Path(path)
     with open(path, newline="", encoding="utf-8-sig") as f:
@@ -321,13 +336,11 @@ def reference_et(path: Path, column: str, run_start: dt.datetime, days: int) -> 
         if not np.isfinite(v) or v < 0:
             raise ValueError(f"{path}, line {n}: reference ET {v} on {d}; mm a day, finite and not below zero")
         days_[d] = [v]
-    first = run_start.date()
     missing = [first + dt.timedelta(days=i) for i in range(days) if first + dt.timedelta(days=i) not in days_]
     if missing:
         raise ValueError(f"{path}: column {column!r} has no reference ET for {missing[0]}"
                          + (f" and {len(missing) - 1} more of the run's days" if len(missing) > 1 else ""))
-    return DailyToHourly(days_, run_start,
-                         lambda day, before, rec, after, hour: rec[0] / 86_400_000.0)  # mm a day -> m s-1
+    return days_
 
 
 class Hourly:

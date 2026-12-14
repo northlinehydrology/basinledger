@@ -212,7 +212,8 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   by subbasin, checks its weather against the run's forcing, and gives the fence's highest hour to a rule
   (`air_quality`) that holds a plant the next day;
 - HEC-HMS and HEC-RAS (`[hechms]`, `[hecras]`, `basinledger[hechms,hecras]`; docs/design/hec-slots.md): HEC's
-  programs stepped a day at a time through hechms-bmi and hecras-bmi, on the run's one forcing, HMS's outlets and
+  programs stepped a day at a time through hechms-bmi and hecras-bmi, on the run's one forcing (HMS's ET gages from
+  a daily reference ET series, `[hechms] et`), HMS's outlets and
   users' returns sent to RAS's flow boundaries and RAS's outlets onto routes, users' withdrawals from its laterals
   held to a share of the river's flow (or a passby) and their heat leaving at the cell's temperature, an HMS outlet's
   own hydrograph inside the day handed to RAS where asked (`[hechms] subdaily`), every link booked and closed; water

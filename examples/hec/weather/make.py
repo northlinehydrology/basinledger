@@ -27,3 +27,9 @@ for k in range(6 * 24 + 1):
     t = mean + 4.0 * math.sin(2 * math.pi * (h - 9) / 24)
     lines.append(f"1998-01-{5 + d:02d}T{h:02d}:00,{snow.get((d, h), 0.0)},{t:.3f}")
 Path(__file__).with_name("tifton_winter.csv").write_text("\n".join(lines) + "\n")
+
+# weather/tifton_eto.csv: made-up daily reference ET for the Specified ET example (Sep 3 to 5, 1998), mm a day, in the
+# layout a study's gridMET ETo comes in (date, a column per place). Values that 24 doesn't divide evenly in binary, so
+# spreading them over the hours is checked to the bit. The numbers mean nothing.
+lines = ["date,tifton"] + [f"1998-09-{3 + d:02d},{v}" for d, v in enumerate((4.37, 5.21, 3.93))]
+Path(__file__).with_name("tifton_eto.csv").write_text("\n".join(lines) + "\n")

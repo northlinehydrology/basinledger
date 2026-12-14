@@ -1,0 +1,20 @@
+name = "hec-hms-et"
+description = """HEC-HMS alone reading ET from an ET gage (HEC's Tifton sample with Specified ET and a crop coefficient
+of 1.2, examples/hec/build.py), its rain from the run's one forcing and its ET gage from a daily reference ET series,
+as a study's gridMET ETo. For the engine's tests only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/hec-hms-et"
+start = 1998-09-03
+days = 3
+
+[forcing]
+tifton = "weather/tifton.csv"
+
+[hechms]                                   # HEC-HMS from $HECHMS_HOME (or hms = "<its install>")
+project = "{cache}/hec/tifton_et/tifton.hms"
+run = "1970 simulation"
+rain = {"Gage 38" = "forcing:tifton"}
+et = {"PET" = {file = "weather/tifton_eto.csv", column = "tifton"}}
+outlets = {"Station I" = "outfall:creek"}
+recharge = "offsite:deep"
