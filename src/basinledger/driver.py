@@ -307,6 +307,8 @@ class Basin:
                 S.records_every_year(swat_dir)  # each HRU's day, read from SWAT+'s daily records (balance.HruWater)
             if cfg.channel_water != "off":
                 S.records_every_year(swat_dir)  # rain and evaporation on the channels, from SWAT+'s daily records
+            if cfg.plant_et_cn is not None:
+                S.records_every_year(swat_dir)  # each HRU's day for the plant-ET retention (coupling/plantcn.py)
             problems = S.coupling_problems(swat_dir, two_way=bool(ex))
             if problems:
                 self._problem(ValueError("SWAT+ isn't set up to be coupled:\n- " + "\n- ".join(problems)))
@@ -411,6 +413,18 @@ class Basin:
                 # [exchange] timing = "same_day": the probe as it was (a warm start with this run's parameters forks
                 # it from the run's SWAT+ instead, so its land is the run's)
                 self._saved_probe = (Path(restart) / "surface_probe", saved["probe_due"])
+        self.plant_cn = None  # [plant_et_cn]: SWAT2012's plant-ET curve number (coupling/plantcn.py), from SWAT+'s
+        if cfg.plant_et_cn is not None and swat_dir is not None:  # S_max after a restart's load
+            from .coupling import plantcn as PC
+            kept = (saved or {}).get("plant_et_cn")
+            if saved is not None and kept is None:
+                warnings.warn(f"[plant_et_cn]: the saved state in {restart} was run without it, so each HRU's "
+                              f"retention starts at {cfg.plant_et_cn.initial} x S_max on the restart's first day",
+                              PC.StartNote, stacklevel=3)
+            try:
+                self.plant_cn = PC.PlantEtCn(self.sw, cfg.plant_et_cn, PC.cn_froz(swat_dir / "parameters.bsn"), kept)
+            except ValueError as e:
+                self._problem(e)
         # weather into SWAT+'s gage records, from the first day it hasn't read (weather.py): a fresh run's first days
         # are already in its files; a restart keeps the warm-up's records up to then. A change is on the project's
         # own records, not the run's copy, whose first days hold it already
@@ -4682,7 +4696,14 @@ class Basin:
         if hold is not None:  # soil layers held above freezing under snow, last before SWAT+'s day (soilhold.py)
             L.enter("soil_hold:held_layers", float(hold.before_swat()))
             L.enter("soil_hold:snowy_hrus", float(hold.snowy))
+        if getattr(self, "plant_cn", None) is not None:  # the day's curve numbers from the plant-ET retention
+            L.enter("plant_et_cn:frozen_hrus",
+                    float(self.plant_cn.before_swat(hold.layers if hold is not None else ())))
+            L.enter("plant_et_cn:cn_mean", float(np.mean(self.plant_cn.cn)))
         self.swat.update()
+        if getattr(self, "plant_cn", None) is not None:  # the retention carried to the day's end (subbasin.f)
+            self.plant_cn.after_swat()
+            L.enter("plant_et_cn:surface_not_run", float(self.plant_cn.skipped))  # wetlands, paddies: S kept
         rt.read_swat()
         if self.kettles is not None:  # what SWAT+ took from the kettle channels, for MODFLOW 6's day
             L.enter("kettles:taken", self.kettles.after_swat())
@@ -5521,6 +5542,7 @@ class Basin:
             **({"sites": sites} if sites else {}),
             **({"hru_area_prev": self._hru_area_prev.tolist()} if getattr(self, "_area_index", None) else {}),
             **({"hru_water": self.hru_water.state()} if getattr(self, "hru_water", None) is not None else {}),
+            **({"plant_et_cn": self.plant_cn.state()} if getattr(self, "plant_cn", None) is not None else {}),
             **({"channel_water": self.channel_water.state()}
                if getattr(self, "channel_water", None) is not None else {}),
             **({"temperature": self.stream_temperature.state()} if self.stream_temperature is not None else {}),
@@ -5655,6 +5677,19 @@ class Basin:
                                     "snow_m": self.soil_hold.s.snow_m,
                                     "held_layer_days": float(np.nansum(held)),
                                     "days_held": int(np.sum(held > 0)), "days_read": int(np.sum(snowy > 0))}
+        if getattr(self, "plant_cn", None) is not None:  # [plant_et_cn] (coupling/plantcn.py)
+            t = self.ledger.table()
+            pc = self.plant_cn
+            summary["plant_et_cn"] = {"cncoef": pc.s.cncoef, "initial": pc.s.initial, "cap": pc.s.cap,
+                                      "cn_froz": pc.froz, "hrus": len(pc.hrus),
+                                      "cn_mean": float(np.nanmean(np.asarray(t.get("plant_et_cn:cn_mean", []), float)))
+                                      if len(t.get("plant_et_cn:cn_mean", [])) else float("nan"),
+                                      "frozen_hru_days": float(np.nansum(np.asarray(
+                                          t.get("plant_et_cn:frozen_hrus", []), float))),
+                                      "surface_not_run_hru_days": float(np.nansum(np.asarray(
+                                          t.get("plant_et_cn:surface_not_run", []), float))),
+                                      "retention_mm_end": {"min": float(pc.S.min()), "mean": float(pc.S.mean()),
+                                                           "max": float(pc.S.max())}}
         if getattr(self, "riparian", None) is not None:  # riparian groundwater ET (docs/design.md)
             tot = self.ledger.totals()
             summary["riparian_et"] = {**self.riparian.summary(),

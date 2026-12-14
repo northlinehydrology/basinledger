@@ -81,6 +81,9 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   residue, not its wood (`[soil_cover] rule = "leaves"`; swatplus-bmi 0.16.0);
 - soil layers held above freezing under lasting snow, which SWAT+ 62.0.1 lets freeze hard (`[soil_hold]`, through
   swatplus-bmi's settable soil temperature; SWAT+ stays stock);
+- SWAT2012's plant-ET curve number (ICN = 1), which SWAT+ dropped: each HRU's curve number set each day from a
+  retention that rises with potential ET and falls with the water reaching the soil, taken from SWAT2012's source
+  (`[plant_et_cn]`, through swatplus-bmi's settable daily curve number; SWAT+ stays stock);
 - a water-table link (`rule = "water_table"`, built Nov 27, 2026, on swatplus-bmi 0.17.0's held soil layers): SWAT+'s
   layers below MODFLOW 6's water table held, filled from a drain at the profile's bottom (MODFLOW 6's top, checked per
   cell or per HRU), rain on a full profile spilling as saturation excess, and drain water the held layers can't take
@@ -514,6 +517,10 @@ land_uses = ["frst_lum"]       #   and/or hrus = ["hru0001"]
 [soil_hold]                    # optional: soil layers held above freezing under snow, each day before SWAT+'s
 temperature_c = 0.1            #   a layer at or below this [A], in an HRU with more snow water than snow_m [A],
 snow_m = 0.010                 #   is set to it; temperatures read only on days with such snow. Defaults as shown
+
+[plant_et_cn]                  # optional: SWAT2012's plant-ET curve number (ICN = 1), set each day for every HRU
+cncoef = 1.0                   #   [A] SWAT2012's default; initial = 0.9 (S's start, a share of S_max); cap, S held
+                               #   to cap x S_max (ICN = 2's bound), none by default
 ```
 
 A scenario changes the weather from a shared warm-up:

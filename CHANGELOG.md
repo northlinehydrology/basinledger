@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **SWAT2012's plant-ET curve number on SWAT+** (`[plant_et_cn]`, `coupling/plantcn.py`; docs/design.md, The
+  plant-ET curve number; approved by Andrew Dec 13, 2026, for the Rappahannock study's seasonal runoff and base flow
+  split). Off by default. With the section, every HRU's curve number is set each day through swatplus-bmi's settable
+  daily curve number from SWAT2012's ICN = 1 retention, taken from its source (rev 681 and 692, identical):
+  `S = S_prev + E0 exp(-cncoef S_prev / S_max) - P + Q_surf + Q_tile + Q_lat + W_perc` at each day's end
+  (`subbasin.f` 283-284; the theory document's eq. 2:1.1.9 has the first three terms only), the day's curve number
+  `25400 / (r + 254)` with `r` held to 3 mm and the frozen-soil adjustment with the run's `cn_froz` (`dailycn.f`
+  80-86), S starting at 0.9 S_max (`curno.f` 94) and keeping its share of S_max when CN2 changes (`curno.f` 96).
+  `cncoef` 1.0 [A] by default; `initial` (0.9) and `cap` (ICN = 2's bound, none by default) are settings. ICN = 1
+  has no upper bound on S, as in SWAT2012. S is saved with a run; a restart from a state saved without the option
+  starts S again, with a note. Frozen soil is layer 2 at the end of yesterday (SWAT2012 used today's). The rule moves
+  no water: it sets the curve number SWAT+ splits the water reaching the soil with, and each HRU's balance closes as
+  off's does (tested). A wetland or paddy HRU, where SWAT+ doesn't run `surface`, keeps its S. Needs swatplus-bmi
+  0.24.0's settable curve number, S_max and effective precipitation (its PR 35, unreleased: the floor moves with its
+  release). `[soil_hold]`'s `SoilHold` now keeps the day's held layers (`layers`).
+
 ## 0.44.0 (2026-12-12)
 
 - **MODFLOW 6 alone on a coupled run's record** (`[modflow6_record]`, `basinledger mf6-alone`, `mf6_record.py`;
