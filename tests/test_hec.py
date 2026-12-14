@@ -139,8 +139,8 @@ def test_met_model_gages(tmp_path):
 
 
 @pytest.mark.parametrize("kw, match", [
-    ({"et": "Specified ET"}, "an ET gage or radiation isn't in the forcing"),
-    ({"et": "Priestley Taylor"}, "an ET gage or radiation isn't in the forcing"),
+    ({"et": "Priestley Taylor"}, "radiation and the other met inputs aren't in the forcing"),
+    ({"et": "Specified ET"}, "subbasin 'A' names 0 ET gages"),
     ({"air": "None"}, "Hamon takes the run's temperature through a gage"),
     ({"air": "Gridded"}, "air temperature method is 'Gridded'"),
     ({"shortwave": "Gage"}, "shortwave radiation method is 'Gage'"),
@@ -150,6 +150,61 @@ def test_met_model_refusals(tmp_path, kw, match):
     from basinledger.coupling.hechms import read_met
     with pytest.raises(ValueError, match=match):
         read_met(_met(tmp_path, **kw))
+
+
+def test_met_model_et_gages(tmp_path):
+    """Specified ET (in any case, as HEC-HMS reads it): each subbasin's one ET gage."""
+    pytest.importorskip("hechms_bmi")
+    from basinledger.coupling.hechms import read_met
+    p = _met(tmp_path, air="None", et="specified et")
+    p.write_text(p.read_text().replace("     Gage: Rain A\n", "     Gage: Rain A\n     Begin ET: Specified ET\n"
+                                       "     ET Gage: PET A\n     End ET:\n"))
+    m = read_met(p)
+    assert m.et == "Specified ET" and m.et_gages == {"A": "PET A"} and m.rain == {"A": ["Rain A"]}
+    assert read_met(_met(tmp_path, air="None", et="Monthly Evaporation")).et_gages == {}
+
+
+def test_et_gages_config(tmp_path):
+    """[hechms] et: each ET gage to a daily reference ET CSV, {file, column} or the file alone (column: the gage)."""
+    (tmp_path / "weather").mkdir()
+    shutil.copy(EX / "weather" / "tifton_eto.csv", tmp_path / "weather" / "tifton_eto.csv")
+    cfg = C.load(_write(tmp_path, BASE + 'et = {"PET" = {file = "weather/tifton_eto.csv", column = "tifton"}, '
+                        'tifton = "weather/tifton_eto.csv"}\n'))
+    assert cfg.hechms["et"] == {"PET": {"file": tmp_path / "weather" / "tifton_eto.csv", "column": "tifton"},
+                                "tifton": {"file": tmp_path / "weather" / "tifton_eto.csv", "column": "tifton"}}
+    assert C.load(_write(tmp_path, BASE)).hechms["et"] == {}
+
+
+@pytest.mark.parametrize("et, match", [
+    ('{"PET" = "forcing:tifton"}', "a \\[forcing\\] place has no reference ET column"),
+    ('{"PET" = {file = "e.csv", station = "x"}}', "gage 'PET' reads a daily reference ET CSV"),
+    ('{"PET" = 3}', "gage 'PET' reads a daily reference ET CSV"),
+    ('"weather/eto.csv"', "et maps each ET gage"),
+])
+def test_et_gages_refusals(tmp_path, et, match):
+    with pytest.raises(ValueError, match=match):
+        C.load(_write(tmp_path, BASE + f"et = {et}\n"))
+
+
+def test_et_hours_are_the_day_over_24():
+    """A day's reference ET spread over its hours: v / 24 in each, to the bit (what a study writes into its gage)."""
+    from basinledger.coupling.hechms import et_hours
+    h = et_hours(np.array([4.37, 5.21, 0.0]))
+    assert h.shape == (3, 24)
+    assert all(x == 4.37 / 24 for x in h[0]) and all(x == 5.21 / 24 for x in h[1]) and not h[2].any()
+
+
+def test_daily_reference_et_is_the_file(tmp_path):
+    """The values as the file holds them, every run day needed; users' reference ET reads the same file the same way."""
+    import datetime as dt
+    from basinledger.forcing import daily_reference_et, reference_et
+    f = EX / "weather" / "tifton_eto.csv"
+    v = daily_reference_et(f, "tifton", dt.date(1998, 9, 4), 2)
+    assert v.tolist() == [5.21, 3.93]
+    with pytest.raises(ValueError, match="no reference ET for 1998-09-06"):
+        daily_reference_et(f, "tifton", dt.date(1998, 9, 4), 3)
+    rate = reference_et(f, "tifton", dt.datetime(1998, 9, 4), 2)
+    assert rate is not None
 
 
 def test_start_pack_from_the_bands():
@@ -890,6 +945,139 @@ def test_hms_snow_refused_without_its_temperature(tmp_path):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             Basin(cfg, run="refused")
+
+
+# ---------- ET from ET gages (Specified ET) ----------
+def _need_et():
+    pytest.importorskip("hechms_bmi")
+    _need_hms()
+    if not (STAGED / "tifton_et" / "tifton.hms").exists():
+        pytest.skip(f"HEC's samples aren't staged in {STAGED}: uv run python examples/hec/build.py")
+
+
+@pytest.fixture(scope="module")
+def hms_et():
+    _need_et()
+    return _run(EX / "hms_et.toml", "hec-hms-et")
+
+
+def _native_et(folder: Path) -> dict:
+    """The staged Specified ET project run natively by HEC-HMS, unbroken over its control (Sep 3 to 6, 1998): its
+    rain gage on the run's hourly rain, written here (mm in each hour, at each hour's end), its ET gage on the
+    project's own series (build.py: the daily CSV's mm / 24 in each hour). Its results by parameter, as read."""
+    import csv
+
+    from hechms_bmi.engine import Engine
+    from hechms_bmi.project import Project, edit_file, hec_minutes
+    out = folder / "tifton_et"
+    shutil.rmtree(out, ignore_errors=True)
+    shutil.copytree(STAGED / "tifton_et", out)
+    prj = Project.find(out)
+    with open(EX / "weather" / "tifton.csv", newline="") as f:
+        mm = [float(r["precipitation"]) for r in csv.DictReader(f)]
+    t0 = dt.datetime(1998, 9, 3)
+    path = "/NATIVE/GAGE38/PRECIP-INC//1HOUR/OBS/"
+    run = "1970 simulation"
+    with Engine(HMS_HOME, mounts=[out]) as eng:
+        eng.write(out / "rain.dss", path, [hec_minutes(t0 + dt.timedelta(hours=h + 1)) for h in range(len(mm))], mm,
+                  "MM", "PER-CUM")
+        edit_file(prj.gage_file, "Gage", "Gage 38", {"Data Source Type": "External DSS", "Filename": "rain.dss",
+                                                     "Pathname": path})
+        eng.compute(prj.hms, run)
+        want = {k: f"//{e}/{k.split(':')[1]}//1Hour/RUN:{run}/" for k, e in (
+            ("out:FLOW", "Station I"), ("sub:FLOW", "74006"), ("sub:ET-POTENTIAL", "74006"),
+            ("sub:ET-CANOPY", "74006"), ("sub:ET-SURFACE", "74006"))}
+        got = eng.read(out / prj.run(run)["DSS File"], list(want.values()))
+    return {k: got[p] for k, p in want.items()}
+
+
+@pytest.mark.slow
+def test_hms_et_is_the_native_run(hms_et, tmp_path):
+    """The linked run, its ET gage fed each day from the daily reference ET CSV, against HEC-HMS's own unbroken run of
+    the same project on the same ET series. The series HEC-HMS reads is the native one to the bit (times, values,
+    units and type); the subbasin's potential ET (the gage's times its crop coefficient, 1.2) and its canopy's and
+    surface's ET each day are the native run's but for the order of summing hours (1e-16 relative), and the outlet's
+    flow at each day's end is the native run's to the bit."""
+    from hechms_bmi.engine import Engine
+    b = hms_et
+    n = _native_et(tmp_path)
+    mine = b.folder / "hechms" / "project"
+    with Engine(HMS_HOME, mounts=[mine, STAGED / "tifton_et"]) as eng:
+        (got,) = eng.read(mine / "basinledger_forcing.dss", ["/BASINLEDGER/PET/ET-POTENTIAL//1HOUR/FORCING/"]).values()
+        (want,) = eng.read(STAGED / "tifton_et" / "et.dss", ["/NATIVE/PET/ET-POTENTIAL//1HOUR/OBS/"]).values()
+    assert got == want
+    inch, cfs = 0.0254, 0.028316846592
+    area = b.hms.area[0]
+    assert n["sub:ET-POTENTIAL"]["units"] == "IN" and n["out:FLOW"]["units"] == "CFS"
+    pet = np.asarray(n["sub:ET-POTENTIAL"]["values"]).reshape(b.days, 24)
+    assert np.all(pet == pet[:, :1])   # the day's value in every hour, times the crop coefficient
+    assert np.allclose(pet[:, 0], [v / 24 * 1.2 / 25.4 for v in (4.37, 5.21, 3.93)], rtol=1e-15, atol=0)
+    assert np.allclose(_t(b, "hms:et:74006:taken"), pet.sum(axis=1) * inch * area, rtol=1e-14, atol=0)
+    assert np.allclose(_t(b, "hms:et:74006:set") * 1.2, _t(b, "hms:et:74006:taken"), rtol=1e-14, atol=0)
+    actual = sum(np.asarray(n[f"sub:{k}"]["values"]).reshape(b.days, 24).sum(axis=1)
+                 for k in ("ET-CANOPY", "ET-SURFACE"))
+    assert np.allclose(_t(b, "hms:evaporation"), actual * inch * area, rtol=1e-14, atol=0)   # no ET-SOIL in Tifton
+    assert _t(b, "hms:evaporation")[1] == _t(b, "hms:et:74006:taken")[1]   # the wet canopy at its potential
+    q = np.asarray(n["out:FLOW"]["values"])[24::24] * cfs
+    assert np.array_equal(np.asarray(b.series["flow:hms:Station I"], float), q)
+
+
+def _hms_et_run(name: str, days: int, save: Path | None = None, restart: Path | None = None):
+    from basinledger.driver import Basin
+    os.environ.setdefault("HECHMS_HOME", str(HMS_HOME))
+    cfg = C.load(EX / "hms_et.toml")
+    cfg.run_folder, cfg.days = RUNS, days
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        b = Basin(cfg, run=name, restart=restart)
+    try:
+        b.run()
+        b.write_outputs()
+        if save is not None:
+            b.save(save)
+    finally:
+        b.finalize()
+    return b
+
+
+@pytest.mark.slow
+def test_hms_et_restart_is_the_unbroken_run():
+    """Three days unbroken against one, saved, and two more from the saved state: the ledger (ET's books among it), the
+    series and the summary, byte for byte."""
+    import filecmp
+    import json
+    _need_et()
+    a = _hms_et_run("restart-hms-et-unbroken", 3)
+    _hms_et_run("restart-hms-et-first", 1, save=RUNS / "restart-hms-et-state")
+    b = _hms_et_run("restart-hms-et-restarted", 3, restart=RUNS / "restart-hms-et-state")
+    files = sorted(p.name for p in (a.folder / "outputs").glob("*"))
+    assert {"ledger.csv", "series.csv", "summary.json"} <= set(files)
+    for f in files:
+        x, y = a.folder / "outputs" / f, b.folder / "outputs" / f
+        if f == "summary.json":
+            assert json.loads(x.read_text()) == json.loads(y.read_text())
+        else:
+            assert filecmp.cmp(x, y, shallow=False), f
+
+
+@pytest.mark.slow
+def test_hms_et_refused_without_its_gage(tmp_path):
+    """A met model that reads an ET gage needs it from a daily reference ET series, and only it."""
+    _need_et()
+    from basinledger.driver import Basin
+    os.environ.setdefault("HECHMS_HOME", str(HMS_HOME))
+    shutil.copytree(EX / "weather", tmp_path / "weather")
+    line = 'et = {"PET" = {file = "weather/tifton_eto.csv", column = "tifton"}}\n'
+    for change, match in (((line, ""), r"et gives gages \[\]; the met model's subbasins read \['PET'\]"),
+                          ((line, line.replace('"PET"', '"Other"')), r"et gives gages \['Other'\]")):
+        p = tmp_path / "hms_et.toml"
+        p.write_text((EX / "hms_et.toml").read_text().replace(*change))
+        cfg = C.load(p)
+        cfg.run_folder = tmp_path / "runs"
+        with pytest.raises(ValueError, match=match):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                Basin(cfg, run="refused")
 
 
 @pytest.mark.slow

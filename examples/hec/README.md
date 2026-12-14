@@ -12,6 +12,11 @@ nothing: they show the links running and balancing.
   (Tifton, built the way hechms-bmi builds its snow sample), on a made-up winter week: snow on two cold days, then a
   thaw with rain. The run's forcing gives both the rain and the air temperature.
 
+- `hms_et.toml`: HEC-HMS alone reading ET from an ET gage (Tifton with `Specified ET` and a crop coefficient of 1.2,
+  `examples/hec/build.py`), its gage from a daily reference ET series (`weather/tifton_eto.csv`, mm a day, as a
+  study's gridMET ETo) through `[hechms] et`. The tests run HEC-HMS's own unbroken run of the staged project beside
+  it, and a save and restart.
+
 - `saline_baseline.toml`: the Saline-Raisin study's HEC-RAS water temperature model (18.9 km of the Saline River in
   Michigan, 1D, Jun 24 to Oct 1, 2025; `saline/model/`, BSD-3 as the study), its weather the run's one forcing
   (`weather/saline.csv`, the study's hourly series from gridMET, made by `saline/from_study.py`). No routes: it
@@ -29,7 +34,8 @@ nothing: they show the links running and balancing.
 - `saline_hms_dewatering.toml`: the same with the dewatering returned at the top of the reach [A: 600 m above the
   study's lateral, so the top's temperature is mixed at each hour].
 
-The first two take three days of made-up hourly rain (`weather/tifton.csv`); the snow run a week of made-up rain and
+The first two and the ET run take three days of made-up hourly rain (`weather/tifton.csv`; the ET run also
+`weather/tifton_eto.csv`); the snow run a week of made-up rain and
 temperature (`weather/tifton_winter.csv`), both from `weather/make.py`.
 
 ## Running

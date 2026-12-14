@@ -162,8 +162,9 @@ the study wrote it in; the study states it.
   place's `temperature` column. Each gets the place's hourly temperature as an instantaneous series at each hour's
   start, with the hour after the run's last (held from the last hour where the forcing ends there). HEC-HMS takes each
   hour as the mean of the stamps at its ends, so its daily mean is the forcing's to 4e-15 degC on the example.
-- **ET from what the forcing gives.** None, monthly evaporation or Hamon (from that temperature). An ET gage, and the
-  met inputs the forcing has no column for (pressure, dew point, wind, radiation), are refused: not built.
+- **ET from what the forcing gives.** None, monthly evaporation or Hamon (from that temperature). ET gages from
+  0.47.0 (below). The met inputs the forcing has no column for (pressure, dew point, wind, radiation) are refused:
+  not built.
 - **The snowpack in the balance.** A subbasin's pack holds its water equivalent and its liquid water; both are in
   `hms:stores_change`. The pack closes on its own every day (`hms:snow:<subbasin>:change` against
   `:in_less_out`, the canopy's throughfall less the liquid water reaching the ground), from the basin file's bands at
@@ -678,9 +679,39 @@ the five HEC-RAS files; with HEC-HMS, its outflow too) is the unbroken run's, by
 later end: HEC-HMS's hours into RAS with the dewatering, saved after 3 days on the plan and control ending Jul 1 and
 continued on the whole ones to day 8, byte for byte the unbroken 8 days, with either cell length.
 
+## ET gages (Specified ET; built Dec 14, 2026)
+
+Asked by the Saline-Raisin study, whose HEC-HMS model reads gridMET's daily grass reference ET through one ET gage per
+subbasin (`Evapotranspiration Method: Specified ET`); 0.45.0 refused the met model at the config's load.
+
+- **The config.** `[hechms] et = {"ET-HW" = {file = "forcing/eto.csv", column = "HW"}}`: every ET gage the met model's
+  subbasins read, each from a daily reference ET CSV (`date`, then a column per place, mm a day), the layout a
+  user's `reference_et` already reads (forcing.py), so a study's users and its HEC-HMS can read one file. The file
+  alone (`"ET-HW" = "forcing/eto.csv"`) reads the column named as the gage. A `[forcing]` place has no reference ET
+  column, so `"forcing:<place>"` is refused with that reason (an hourly reference ET column is not built: reference
+  ET comes daily, from gridMET or a station's ETo).
+- **What HEC-HMS reads.** Each day's value spread evenly over its hours, `v / 24` mm in each, period-cumulative,
+  stamped at each hour's end, as the rain, in the run's copy's `basinledger_forcing.dss`, the gage pointed there
+  before HEC-HMS starts. This is how a study writes its own ET gages from a daily series (the Saline study's
+  `hms/scripts/build_project.py`: `x / 24` in `MM`, `PER-CUM`, `1HOUR`), so a study's own series and the linked
+  run's are the same values to the bit where the daily values are the same doubles.
+- **Validation.** Every ET gage the subbasins read is given, and no other (at the slot's start); each subbasin names
+  exactly one ET gage; each is of `Gage Type: Evapotranspiration` in the gage file (hechms-bmi skips a gage of another
+  type silently); every run day is in the CSV, finite and not below zero; `et` given to a met model on another method
+  is refused by the same check. The method is read in any case, as HEC-HMS reads it.
+- **The books.** Each day each subbasin's gage day (`hms:et:<subbasin>:set`, m3 over the subbasin) times its canopy's
+  crop coefficient (`:crop`; `Crop Coefficient` in the basin file, 1 without one) is paired with HEC-HMS's own
+  potential ET (`:taken`, `ET-POTENTIAL`) at 1e-9: HEC-HMS applies the crop coefficient to the gage's ET.
+- **Faithful.** On the example (`examples/hec/hms_et.toml`: Tifton with Specified ET and a crop coefficient of 1.2,
+  its gage's own series written by `examples/hec/build.py` from the same CSV), HEC-HMS's unbroken native run of the
+  staged project against the linked run: the ET series HEC-HMS reads is the native one to the bit (times, values,
+  units, type); the outlet's flow at each day's end is the native run's to the bit; potential ET and the canopy's and
+  surface's ET each day agree to 1e-16 relative (summing hours in another order). Saved after one day and restarted
+  to three, the ledger, series and summary are the unbroken run's byte for byte.
+
 ## Flagged, not built
 
 - Other sub-daily links (decision 1.4), MODFLOW 6 (6), rules reading HMS's stores or
   RAS's stages, AERMOD (its own slot, apart from these).
-- HEC-HMS: ET gages and the other met inputs (no forcing column for them), lapse rates between a gage and the snow
+- HEC-HMS: the other met inputs (no forcing column for them), an hourly reference ET column, lapse rates between a gage and the snow
   bands, gridded snow and temperature (hechms-bmi doesn't step them yet), and setting the snowpack.
