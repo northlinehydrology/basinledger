@@ -16,6 +16,12 @@
   in later stress periods). The groundwater accounts kept each package's first-day mask of coupled entries, and a
   well package that grew stopped the run with an IndexError. The new entries are the model's too, booked with the
   rest; a package a link sets must keep its first day's entries, and says so if it doesn't.
+- **Fixed: the SWAT+ project's own point sources were turned off** (the same study: its 13 sewer plants, 1.35
+  m3/s, vanished from the coupled run). The router set every recall object's flow through the BMI each day, zero
+  where no route named it, overwriting the project's records; and adding point sources replaced the project's
+  recall.con and recall.rec. Now only the point sources Basin Ledger adds are set (by index), the project's own keep
+  their records and come first in the files, a route can't name one, and a name Basin Ledger adds can't repeat
+  one. `tests/test_own_point_sources.py`.
 
 ## 0.45.0 (2026-12-13)
 

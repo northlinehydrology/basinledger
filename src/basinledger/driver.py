@@ -283,6 +283,7 @@ class Basin:
             places = list(cfg.places_of_use) + [(f"seep_{c}", c) for c in via_routes]
             self._place_source = dict(places)  # place of use -> its channel, or "res:<reservoir>"
             points = list(cfg.point_sources) + [(f"gw_{c}", c) for c in via_routes]
+            self._bl_points = [n for n, _ in points]  # Basin Ledger's point sources; the project's own keep their files
             if places:
                 for problem in S.places_of_use_problems(places):
                     self._problem(ValueError(problem))
@@ -669,7 +670,7 @@ class Basin:
             self._part("[[land]]", lambda: lands.update(self._lands(cfg, swat_dir)))
         for name, subs in cfg.place_groups.items():  # a place over several channels (B14): its intakes by weight
             groups[f"swat:place_of_use:{name}"] = [(f"swat:place_of_use:{s}", w) for s, w in subs]
-        self.router = Router(self.sw, self.mf6, wells, L, grounds, lands)
+        self.router = Router(self.sw, self.mf6, wells, L, grounds, lands, points=getattr(self, "_bl_points", None))
         self.router.groups = groups
         self.router.hec = {k for k, c in (("hms", cfg.hechms), ("ras", cfg.hecras)) if c is not None}
         if getattr(self, "mf6_steps", None):
