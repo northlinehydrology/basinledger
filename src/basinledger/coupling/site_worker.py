@@ -6,8 +6,8 @@ epaswmm-bmi's model and ``SwmmSite`` (coupling/swmm.py) and nothing of the other
 ``SiteWorker``, a stand-in with the site's fixed facts and the maps that need MODFLOW 6 (``SiteMaps``), and exchanges
 with the worker every day:
 
-- at start-up, in: the site's config, the run's start, length and folder, whether MODFLOW 6 is coupled and each gage's
-  hourly rain; out: the site's fixed facts (``SwmmSite.facts``);
+- at start-up, in: the site's config, the run's start, length and folder, whether MODFLOW 6 is coupled, each gage's
+  hourly rain and each watering group's hourly water; out: the site's fixed facts (``SwmmSite.facts``);
 - each day, in: the day, each node route's inflow rate and each storage unit's withdrawal rate (routes.py), and the
   head under each SWMM aquifer where the site keeps its own beside MODFLOW 6; out: the day as SWMM booked it
   (``SiteDay``), with each storage unit's depth at midnight;
@@ -102,7 +102,7 @@ class SiteWorker(SiteMaps):
     """A site's stand-in in the driver: its fixed facts, its maps, and its worker process (see the module's note)."""
 
     def __init__(self, cfg: SiteConfig, start: dt.date, days: int, folder: Path, modflow: bool,
-                 rain: dict[str, np.ndarray] | None = None):
+                 rain: dict[str, np.ndarray] | None = None, watering: dict[str, np.ndarray] | None = None):
         import importlib.util
         if importlib.util.find_spec("epaswmm_bmi") is None:
             raise ImportError("a [[sites]] SWMM model needs epaswmm-bmi: pip install 'basinledger[swmm]'")
@@ -131,7 +131,7 @@ class SiteWorker(SiteMaps):
         _binary(self._proc.stdin.fileno())
         _binary(self._proc.stdout.fileno())
         try:
-            facts = self._call("start", (cfg, start, days, Path(folder), modflow, rain), "at start-up")
+            facts = self._call("start", (cfg, start, days, Path(folder), modflow, rain, watering), "at start-up")
         except BaseException:
             self.close()
             raise

@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 13, 2026, release 0.45.0). Built and tested on synthetic examples:
+Status (Dec 14, 2026, release 0.46.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -75,7 +75,8 @@ Status (Dec 13, 2026, release 0.45.0). Built and tested on synthetic examples:
   docs/components-and-links.md, round B); its outfalls' loads into SWAT+'s point sources, its recharge's mass into
   MODFLOW 6's transport, its outfalls' heat at a stated temperature, and restarts that replay it (A nested site's
   mass and heat), and its outfalls' nitrate and soluble phosphorus into SWAT+'s point sources without transport
-  (Outfall loads into SWAT+'s point sources without transport); users drawing from its storage units;
+  (Outfall loads into SWAT+'s point sources without transport); users drawing from its storage units; water from a
+  file of dated volumes put on named subcatchments as SWMM's rain is (Water put on a site's subcatchments);
 - placing water users from a table on whatever models the run has, a footprint's land as a SWMM site, and a capture
   map (Placing water users); a block of a finished run for the cutaway (A block of a run for the cutaway);
 - any model alone or with others: the surface model optional, a run giving its own clock, MODFLOW 6 at its own stress
@@ -1126,6 +1127,148 @@ values are not built yet.
 - rivers under the aquifers refused;
 - a restart to the byte;
 - an outfall onto the recharge.
+
+## Water put on a site's subcatchments (asked Dec 14, 2026, for the Little River study; built Dec 14)
+
+### Why
+
+Little River's SWMM models (`swmm/upper_brushy.py`, `swmm/users_swmm.py` in the study) put each town's water on its
+land: the houses' outdoor water on their lawns at dawn, skipped after rain; reclaimed water on the sites the utilities
+name; non-residential landscape water; and real leaks and indoor water that reaches no sewer under all the yards.
+The study did it by adding the water into those subcatchments' rain gage series (`rsta230_rr`, `_rry`, `_rrn`,
+`_cpr`). In a coupled run that can't stand: Basin Ledger sets every gage from the run's one forcing and refuses rain
+that differs from SWAT+'s (round C), and routes reach SWMM only at nodes (`swmm:<site>:<node>`). Nothing on main put
+water on a subcatchment: `land:` routes go to SWAT+'s HRUs, and a site's only inputs were its gages' rain, its nodes'
+inflow, its storage units' withdrawals and its aquifers' heads.
+
+### The setting
+
+```toml
+[[sites]]
+name = "upper_brushy"
+inp = "swmm/upper_brushy.inp"
+rain = {G230 = "forcing:rsta230", G231 = "forcing:rsta231"}
+# ...
+
+[[sites.watering]]                          # one group: its subcatchments and its water
+name = "rr_lawn"                            # booked as site:<site>:watering:rr_lawn:...
+subcatchments = ["W0412", "W0413"]          # one depth over all of them, by area
+file = {file = "water/towns.csv", column = "rr_lawn"}   # date, then m3 a day (or the column m3)
+hours = [4, 5, 6, 7]                        # a daily file's water, evenly over these hours of the run's clock
+
+[[sites.watering]]
+name = "rr_reuse"
+subcatchments = {R0101 = 0.6, R0102 = 0.4}  # each its share of the group's water (summing to 1)
+file = "water/rr_reuse_hourly.csv"          # time (the hour's start), then m3 in that hour: no hours
+```
+
+- `subcatchments`: a list (the group's water one depth over them, each taking its area's part), a table of
+  subcatchment = share (summing to 1 within 1e-6), or a CSV with a `subcatchment` column and, for shares, a `share`
+  column.
+- `file`: a CSV whose first column is `date` (a day's m3, spread by `hours`) or `time` (the hour's start on the run's
+  clock, ISO, no zone; the hour's m3), then the group's column (`m3` by default; `{file, column}` names another, so one
+  file can carry every group). Every day (or hour) of the site's days must be there; rows outside them are left alone.
+  A day with no water is a 0.
+- `hours`: a list of hours (0 to 23, each the hour from its start), the water evenly over them, or a table of
+  hour = weight (normalized). A daily file needs it; an hourly file refuses it.
+- A subcatchment may be in several groups (a lawn takes its town's lawn water and its yard water): its water is theirs
+  added.
+
+The study keeps its own rules for the volumes: the towns' monthly totals, `dry_days` skipping mornings after rain,
+the parts' areas. Basin Ledger takes the dated volumes as given.
+
+### How SWMM takes it
+
+Each watered subcatchment goes onto a rain gage of its own in the run's copy of the .inp (`BLW<n>_<gage>`, after its
+gage's line, with its gage's snow catch factor). Its series is its gage's rain from the run's forcing, hour by hour,
+plus its water as a depth rate: the group's m3 over the group's area (by area), or its share over its own area,
+summed over its groups. Subcatchments of one gage that take the same water share one such gage. The rest of the file,
+the other subcatchments and the gages' own lines are as before (`write_rain`).
+
+So SWMM has the water as rain on that subcatchment: on its pervious and impervious parts and its LIDs as rain is, held
+in depression storage, evaporated, infiltrated by its own infiltration model and run off by its own routing, and SWMM
+cuts its runoff steps where the series changes, as it does for any gage. The depth uses each area as SWMM holds it
+(the .inp's hectares or acres through SWMM's own factors; a hectare is 10,000.0043 m2 there), checked against SWMM's
+areas once it opens (to 1e-9).
+
+Why this and not epaswmm-bmi's inputs (0.4.0), each tried on the campus with 3 mm an hour on LAWN from 04:00 to 08:00:
+
+- **The gage's rain set through the BMI each hour** loses water: SWMM's dry runoff steps run on past the hour, so the
+  first set hour of each day took 82.9 of its 97.5 m3 (the runoff clock 9 minutes ahead at 04:00, its dry steps 15
+  minutes long). It is the loss that took the rain off the BMI in round C. A schedule of hours marked in the gage's
+  own series doesn't help: the hour set through the BMI is still missed.
+- **An outfall routed onto the subcatchment** (SWMM 5.2's runon from an outfall, fed through the node inflow) put 678
+  of 720 m3 on LAWN and booked the other 42 m3 (5.8%) as SWMM's own continuity error, so it isn't exact either, and
+  runon isn't rain on the subcatchment.
+- **A gage series in the .inp** put 720.0003 of 720.0003 m3 on LAWN, infiltrated 612 and ran off 100, as rain would.
+
+The cost: the water must be known when the site starts, since SWMM reads its series then. A file is. A Basin Ledger
+user's or water system's delivery is known only during the run, so water from one isn't built (below).
+
+### The ledger
+
+Each group, each day, under `site:<site>:watering:<group>:`:
+
+- `from_outside`: the file's m3 for the day, water from outside the basin;
+- `set`: what was written, as each hour's depth over each of its subcatchments' SWMM areas;
+- `from_outside` = `set`, paired (1e-9).
+
+For the site:
+
+- `site:<site>:watering` = the groups' `set`: an inflow of its own in the site's balance (`site:<site>:in`);
+- `site:<site>:watering:swmm`: what SWMM put on the watered subcatchments beyond the rain set there (their
+  precipitation since the day's mark, less their gages' rain on their areas), paired with `watering`: all of it landed
+  where it was put;
+- `site:<site>:precipitation` is SWMM's precipitation less the watering, so it stays the forcing's rain alone, and the
+  rain checks compare it as before: `rain:set` = `precipitation`, and beside SWAT+ `rain:set` = SWAT+'s rain on the
+  land within `rain:bound`. Together: SWMM's precipitation = the rain set + the water set, every day.
+
+A site without groups books as before, to the byte (no new accounts). On the campus alone, 30 days, two groups and
+1,830 m3 put on: each group's `set` equal to its file, `watering:swmm` within 1.2e-10 m3 of it on every day, the
+site's balance closing every day. Against the same run without water, the rain and the rain checks are identical,
+and the water went 63% to infiltration, 19% out the outfall, 8.5% to the pond's seepage, 8% to evaporation and 0.7%
+into storage.
+
+### Restarts
+
+A save keeps each group's water as set, m3 an hour, beside the rain (`site_<name>.npz`, `watering:<group>`). A restart
+writes the run's copy with the warm-up's water on the warm-up's days and the file's after (a scenario's change starts
+at the restart, as with the rain), and replays the site through it, so the restarted run is the unbroken run's to the
+byte. A restart whose groups differ from the warm-up's is refused.
+
+### Refused
+
+- A subcatchment the .inp doesn't have, or one without area.
+- A site keeping its .inp's own rain (no `rain`): the water is written into the gages the run sets.
+- A site whose .inp has air temperatures (`[TEMPERATURE]`, without `IGNORE_SNOWMELT YES`): below its dividing
+  temperature SWMM turns a gage's water to snow and scales it by the snow catch factor, and irrigation isn't snow.
+  Not built [A]; a winter study's site would need the water added after SWMM's snow split (epaswmm-bmi, below).
+- The config's own mistakes: a group without a name or with a colon in it, two groups of one name, shares not summing
+  to 1, a subcatchment or an hour named twice, hours outside 0 to 23, a daily file without hours, an hourly file with
+  them, a day or hour missing, water below zero.
+- **Water from a user or a water system** (a `land:<site>:<group>` route, or a group without a file): not built. It
+  needs epaswmm-bmi to take water onto a subcatchment during the run, exactly (docs/requests.md, epaswmm-bmi 1). Until
+  then a study writes its users' water to a file, as Little River's towns' is, and the town's own `land_to` stays
+  `offsite:` or `land:` on SWAT+'s HRUs so nothing is counted twice.
+
+### When epaswmm-bmi takes water onto a subcatchment
+
+The form for a delivery, for when it's built: a group without a file is a route, `land:<site>:<group>`, which a
+user's `land_return` and a water system's `land_to` name as they name a `land:` route now. The water is held overnight
+as a return to the land is and put on the next day at the group's `hours`; the route books `requested` and
+`delivered`, and the group books `from_route` in place of `from_outside`. The ledger's other terms stay as above.
+
+### Tests (`tests/test_site_watering.py`, 18)
+
+- the config form, read from TOML (a list, a CSV of shares, a daily file with hours, an hourly file's column);
+- each group's water lands and conserves every day; the site closes with it; the run's copy puts the watered
+  subcatchments on their own gages;
+- with and without: the rain and its checks the same, the water's difference in the site's outflows equal to the water;
+  a group with no water leaves the site as it is to the byte;
+- beside SWAT+ and MODFLOW 6: the rain still held to SWAT+'s, the water in MODFLOW 6's recharge;
+- a restart to the byte, keeping the warm-up's water when the file changed; other groups refused;
+- the refusals above, the route from a user among them;
+- the example `examples/synthetic/site_watering.toml`.
 
 ## Forcing: AORC
 

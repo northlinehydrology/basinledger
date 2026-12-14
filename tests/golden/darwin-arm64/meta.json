@@ -1,6 +1,6 @@
 {
   "days": 15,
-  "recorded_at": "7494b39",
+  "recorded_at": "ce8346f",
   "days_of": {
     "monthly": 90,
     "site_user": 40,
@@ -28,7 +28,8 @@
     "site_user": "7494b39",
     "site_reuse": "7494b39",
     "campuses": "7494b39",
-    "campus_handover": "7494b39"
+    "campus_handover": "7494b39",
+    "site_watering": "ce8346f"
   },
   "fingerprints": {
     "basin": {
@@ -260,6 +261,14 @@
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
         "swatplus-bmi": "0.24.0",
+        "swmm-toolkit": "0.17.0"
+      }
+    },
+    "site_watering": {
+      "platform": "darwin-arm64",
+      "packages": {
+        "epaswmm-bmi": "0.4.0",
+        "numpy": "2.4.6",
         "swmm-toolkit": "0.17.0"
       }
     }

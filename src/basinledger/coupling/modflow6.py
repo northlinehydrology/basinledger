@@ -283,7 +283,14 @@ class Modflow6:
         """A variable of the coupled model's package (or ``model``'s), given in meters and days."""
         m = (model or self.model).upper()
         values = np.asarray(values)
-        self.api.set_value(self.address(var, m, package.upper()), self._scale(values, var, m, package.upper(), True))
+        raw = self._scale(values, var, m, package.upper(), True)
+        if var == "STAGE" and raw is not values:
+            # a river's stage at its bottom, in meters, comes back a roundoff under it in feet, which MODFLOW 6
+            # refuses (RIVER STAGE IS LESS THAN RIVER BOTTOM): held at the bottom where it is within roundoff
+            rbot = self.get_model_units("RBOT", m, package.upper())[:raw.size]
+            near = (raw < rbot) & (rbot - raw <= 1e-9 * np.maximum(1.0, np.abs(rbot)))
+            raw = np.where(near, rbot, raw)
+        self.api.set_value(self.address(var, m, package.upper()), raw)
 
     # ---------- cells ----------
     def node(self, *cell: int, model: str | None = None, node: int | None = None) -> int:

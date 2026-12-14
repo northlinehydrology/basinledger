@@ -81,7 +81,7 @@ from .coupling import uzf as UZ
 from .coupling import uzt as UT
 from .coupling.modflow6 import Models, Modflow6, remaining_simulation
 from .coupling.recharge import RechargeLink
-from .coupling.swmm import RECHARGE_ROUTE
+from .coupling.swmm import RECHARGE_ROUTE, WATERING_SAVED, watering_volumes
 from .coupling.timesteps import daily_steps, start_date
 from .ledger import FLOAT32, Ledger, LinkNotClosed
 from .mapping import AreaMap
@@ -283,6 +283,7 @@ class Basin:
             places = list(cfg.places_of_use) + [(f"seep_{c}", c) for c in via_routes]
             self._place_source = dict(places)  # place of use -> its channel, or "res:<reservoir>"
             points = list(cfg.point_sources) + [(f"gw_{c}", c) for c in via_routes]
+            self._bl_points = [n for n, _ in points]  # Basin Ledger's point sources; the project's own keep their files
             if places:
                 for problem in S.places_of_use_problems(places):
                     self._problem(ValueError(problem))
@@ -669,7 +670,7 @@ class Basin:
             self._part("[[land]]", lambda: lands.update(self._lands(cfg, swat_dir)))
         for name, subs in cfg.place_groups.items():  # a place over several channels (B14): its intakes by weight
             groups[f"swat:place_of_use:{name}"] = [(f"swat:place_of_use:{s}", w) for s, w in subs]
-        self.router = Router(self.sw, self.mf6, wells, L, grounds, lands)
+        self.router = Router(self.sw, self.mf6, wells, L, grounds, lands, points=getattr(self, "_bl_points", None))
         self.router.groups = groups
         self.router.hec = {k for k, c in (("hms", cfg.hechms), ("ras", cfg.hecras)) if c is not None}
         if getattr(self, "mf6_steps", None):
@@ -1642,6 +1643,9 @@ class Basin:
                 raise ValueError(f"site {s.name}: from {s.start} is on or before the run's first day {self.start}: "
                                  "a site whose land is SWMM's from the start leaves from out")
             rain = {g: r[offset:] for g, r in rain.items()}   # the run's rain from the site's first day
+        # water put on its subcatchments, m3 in each hour of its days (Water put on a site's subcatchments)
+        watering = {w.name: watering_volumes(w, self.start + dt.timedelta(days=offset), max(0, self.days - offset))
+                    for w in s.watering}
         saved = self._sites_saved.get(s.name)
         if saved is not None:  # the warm-up's rain as it was set (a scenario's change starts at the restart)
             with np.load(self._restart_dir / f"site_{s.name}.npz") as z:
@@ -1650,11 +1654,20 @@ class Basin:
                         raise ValueError(f"site {s.name}: gage {g} has no rain in the saved state")
                     rain[g] = rain[g].copy()
                     rain[g][: saved["days"]] = z[f"rain:{g}"]
+                # the warm-up's watering as it was set, so the site replays what it was given
+                kept = {f[len(WATERING_SAVED):] for f in z.files if f.startswith(WATERING_SAVED)}
+                if kept != set(watering):
+                    raise ValueError(f"site {s.name}: the saved state's watering groups are {sorted(kept)}, and this "
+                                     f"run's {sorted(watering)}: a restart replays the warm-up's site, so the same "
+                                     "groups")
+                for g in watering:
+                    watering[g][: saved["days"]] = z[WATERING_SAVED + g]
                 if "aquifer_head" in z.files:   # the heads set under its aquifers, replayed with the rest
                     saved = dict(saved, aquifer_head=z["aquifer_head"])
         site = SiteWorker(s, s.start or self.start, max(0, self.days - offset), self.folder,
-                          modflow=self.mf6 is not None, rain=rain)
+                          modflow=self.mf6 is not None, rain=rain, watering=watering)
         site.offset = offset
+        site.watering_m3 = watering
         self.sites.append(site)
         if saved is not None:
             if saved["days"] != max(0, self.day - offset):
@@ -1700,6 +1713,15 @@ class Basin:
             raise ValueError(f"site {s.name}: MODFLOW 6 is coupled, so the site's infiltration goes to it: give the "
                              "site a recharge_map")
         site.declared = (AQUIFER_INFLOWS, AQUIFER_OUTFLOWS) if site.aquifers else (INFLOWS, OUTFLOWS)
+        if s.watering:
+            # water put on its subcatchments: each group's from its file (water from outside the basin) as set on
+            # SWMM's areas, and all of it what SWMM put on the watered subcatchments beyond their rain; an inflow of
+            # its own in the site's balance, apart from the forcing's rain
+            site.declared = (site.declared[0] + ("watering",), site.declared[1])
+            for w in s.watering:
+                L.pair(k + f"watering:{w.name}:from_outside", k + f"watering:{w.name}:set")
+            L.pair(k + "watering", [k + f"watering:{w.name}:set" for w in s.watering])
+            L.pair(k + "watering", k + "watering:swmm")
         if site.aquifers:
             self._site_rivers_checked = False
         site.rain_bound = None
@@ -1979,6 +2001,12 @@ class Basin:
             if s.outfalls[o] != RECHARGE_ROUTE:   # an outfall onto MODFLOW 6's cells goes with the site's recharge
                 rt.request(s.outfalls[o], v)
         L.enter(k + "outflow_elsewhere", d.terms["outflow"] - sum(d.outfalls.values()))
+        if s.watering:
+            day = self.day - site.offset
+            for w in s.watering:
+                L.enter(k + f"watering:{w.name}:from_outside", float(site.watering_m3[w.name][day].sum()))
+                L.enter(k + f"watering:{w.name}:set", d.watering[w.name])
+            L.enter(k + "watering:swmm", d.watering_swmm)
         if site.rain:
             L.enter(k + "rain:set", d.rain_set)
             if site.rain_bound is not None:
@@ -5295,6 +5323,14 @@ class Basin:
             net = gross = 0.0
             for p, m in pkgs.items():
                 q = mf.simvals(p)
+                if len(q) > len(m):
+                    # a package left as the model's that has more entries in a later stress period (wells added
+                    # year by year, as in the Northern Trinity GAM): the new entries are the model's as well; a
+                    # package a link sets keeps its first day's entries, or the link would miss the new ones
+                    if m.any():
+                        raise ValueError(f"MODFLOW 6's {pre}{p.lower()} has {len(q)} entries today, {len(m)} on the "
+                                         "first day, and a link sets some of them: its entries must stay as they are")
+                    m = pkgs[p] = np.zeros(len(q), bool)
                 L.enter(f"groundwater:boundary:{pre}{p.lower()}", float(q[~m[: len(q)]].sum()))
                 net += float(q.sum())
                 gross += float(np.abs(q).sum())
@@ -5516,7 +5552,8 @@ class Basin:
             sites[site.name] = meta
             from .coupling.swmm import AQUIFER_HEADS
             np.savez(folder / f"site_{site.name}.npz",
-                     **{(g if g == AQUIFER_HEADS else f"rain:{g}"): r for g, r in rain.items()})
+                     **{(g if g == AQUIFER_HEADS or g.startswith(WATERING_SAVED) else f"rain:{g}"): r
+                        for g, r in rain.items()})
         (folder / "basin.json").write_text(json.dumps({
             "day": self.day, "ledger": self.ledger.state(), "series": self.series,
             **({"hec": {"hecras": self.ras is not None, "hechms": self.hms is not None}}

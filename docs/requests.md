@@ -260,3 +260,30 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
     `load_state` then refuses the later plan though only that attribute differs (beside the end and the series). The
     Saline example stages its plan ending earlier from the whole plan's preprocessed folder to keep the same time;
     leaving the attribute out of the fingerprint, as `Date Processed` is, would let any two stagings match.
+
+## epaswmm-bmi (asked Dec 14, 2026, by water put on a site's subcatchments: docs/design.md)
+
+1. **Water put on a subcatchment during the run, as SWMM's rain is.** Basin Ledger puts a file's water on a site's
+   subcatchments by giving each watered subcatchment a gage of its own in the run's copy of the .inp (its gage's rain
+   plus the water), which is exact but needs the water when SWMM opens. Water from a Basin Ledger user or water system
+   (a town's lawn water through its `land_to`) is known only during the run, and none of 0.4.0's inputs takes it
+   exactly (measured on the synthetic campus, 3 mm an hour on LAWN from 04:00 to 08:00):
+   - the gage's rain set through the BMI applies from SWMM's next runoff step, and SWMM's dry runoff steps run past
+     the hour it was set at: the first set hour of each day put 82.9 of its 97.5 m3 on the land (the runoff clock 9
+     minutes ahead, 15-minute dry steps), and it replaces the gage's rain from the .inp for the rest of the run;
+   - a node inflow into an outfall routed onto the subcatchment put 678 of 720 m3 on it as runon, and SWMM booked the
+     other 42 m3 as its own continuity error (5.8%).
+
+   Wanted: a per-subcatchment input, say `subcatchment_water__added_volume_flux` (m s-1 over the subcatchment), that
+   - is added to the rain the subcatchment's gage gives it at each runoff step, after the gage's snow split, so it
+     lands on the subcatchment's parts and LIDs as rain does and is never snow;
+   - applies from the time it is set, exactly: the runoff step in progress ends at that time (SWMM's runoff clock may
+     not run past a set), as `update_until` already ends a routing step on the time asked;
+   - is booked apart from the precipitation, per subcatchment and for the land surface
+     (`subcatchment_water__added_volume` with `_since_mark`, and a term of its own in `continuity()`'s land surface),
+     so Basin Ledger's rain checks still compare the forcing's rain alone;
+   - is replayed by a restart as the other inputs are.
+
+   Until then Basin Ledger refuses a `land:<site>:<group>` route and a group without a file, and the study writes its
+   users' water to a file (docs/design.md, Water put on a site's subcatchments). With it, the group's water is set
+   each hour of the day after it was delivered, and the gages of its own in the .inp are no longer needed for it.
