@@ -8,6 +8,10 @@
   so any run with an exchange map naming more than one model failed with a TypeError. It now takes `today`
   and refuses `exchange_in_stage = "today"` with several models (one model's stages, not yet split by model).
   The test calls it as the driver does.
+- **Fixed: a river stage at its bottom in a model in feet** (the same run, the Trinity's rivers). The supply limit
+  lowers a stage to the river's bottom in meters; converted back to feet it came out a roundoff under the bottom, and
+  MODFLOW 6 stopped (RIVER STAGE IS LESS THAN RIVER BOTTOM). `Modflow6.set` now holds a stage that is under its
+  bottom only by roundoff (1e-9 of the bottom) at the bottom; a stage truly under it still goes to MODFLOW 6.
 
 ## 0.45.0 (2026-12-13)
 
