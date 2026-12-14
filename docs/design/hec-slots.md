@@ -163,7 +163,7 @@ the study wrote it in; the study states it.
   start, with the hour after the run's last (held from the last hour where the forcing ends there). HEC-HMS takes each
   hour as the mean of the stamps at its ends, so its daily mean is the forcing's to 4e-15 degC on the example.
 - **ET from what the forcing gives.** None, monthly evaporation or Hamon (from that temperature). ET gages from
-  0.46.0 (below). The met inputs the forcing has no column for (pressure, dew point, wind, radiation) are refused:
+  0.47.0 (below). The met inputs the forcing has no column for (pressure, dew point, wind, radiation) are refused:
   not built.
 - **The snowpack in the balance.** A subbasin's pack holds its water equivalent and its liquid water; both are in
   `hms:stores_change`. The pack closes on its own every day (`hms:snow:<subbasin>:change` against
