@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.46.0 (2026-12-14)
 
 - **Water put on a site's subcatchments** (`[[sites.watering]]`, `coupling/swmm.py`; docs/design.md, Water put on a
   site's subcatchments; asked Dec 14, 2026, for the Little River study's towns' lawns, reclaimed water, leaks and
