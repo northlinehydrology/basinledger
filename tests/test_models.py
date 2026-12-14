@@ -280,14 +280,17 @@ def test_a_recharge_package_added_in_both_models(swatplus):
     assert np.abs(t["groundwater:closure_share"]).max() < 1e-6
 
 
-def test_river_stages_in_both_models(swatplus, tmp_path):
+@pytest.mark.parametrize("spare", [0, 5])
+def test_river_stages_in_both_models(swatplus, tmp_path, spare):
     """``[rivers]`` with several models coupled: the stage of each model's river package (named alike, the
     neighbor's river ``riv_creek`` as kzoo's) set every day from SWAT+'s channel depth, on the cells the map's rows
-    give in each model, kzoo's creek also exchanging with SWAT+."""
+    give in each model, kzoo's creek also exchanging with SWAT+. With ``spare``, the neighbor's river package has a
+    MAXBOUND past its 8 entries (as the Edwards GAM's, 4,117 for 853 rivers), so MODFLOW 6 holds its arrays longer
+    than its entries: the stages are still set entry by entry (found by the Little River study, Dec 14, 2026)."""
     from basinledger.coupling import swatplus as S
     from basinledger.driver import Basin
     cfg = both()
-    cfg.mf6_builder_args = dict(cfg.mf6_builder_args, neighbor_river="riv_creek")
+    cfg.mf6_builder_args = dict(cfg.mf6_builder_args, neighbor_river="riv_creek", spare_bounds=spare)
     path = tmp_path / "rivers.csv"
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
@@ -297,7 +300,7 @@ def test_river_stages_in_both_models(swatplus, tmp_path):
     cfg.rivers = {"package": "riv_creek", "map": str(path), "stage": "surface_depth", "bed_thickness": 1.0}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        b = Basin(cfg, run="models-rivers", days=30)
+        b = Basin(cfg, run=f"models-rivers-{spare}", days=30)
         try:
             for _ in range(30):
                 b.step()
@@ -305,7 +308,9 @@ def test_river_stages_in_both_models(swatplus, tmp_path):
                 assert [mf.model for mf, *_ in b.rivers] == ["KZOO", "KZOO_EAST"]
                 for mf, pkg, cmap, rbot, stage0 in b.rivers:
                     on = cmap.entry_channel >= 0
-                    stage = mf.get("STAGE", mf.model, pkg.upper())
+                    full = mf.get("STAGE", mf.model, pkg.upper())
+                    assert len(full) == len(on) + (spare if mf.model == "KZOO_EAST" else 0)
+                    stage = full[:len(on)]
                     assert on.sum() == (10 if mf.model == "KZOO" else 8)
                     np.testing.assert_allclose(stage[on], rbot[on] + 1.0 + depth, atol=1e-5)
                     np.testing.assert_array_equal(stage[~on], stage0[~on])  # the tributary's, the model's own

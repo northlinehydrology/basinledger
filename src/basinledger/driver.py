@@ -3019,7 +3019,9 @@ class Basin:
                     f["raise"] += np.where(up, f["floor"] - stage, 0.0)
                     held, raised = held + int(up.sum()), raised + float(np.sum(f["floor"][up] - stage[up]))
                     stage = np.where(up, f["floor"], stage)
-                mf.set_stage(pkg, stage)
+                full = mf.get("STAGE", mf.model, pkg.upper()).astype(float)  # at MAXBOUND's length
+                full[:len(stage)] = stage
+                mf.set_stage(pkg, full)
             if self.river_floors is not None:
                 self.ledger.enter("rivers:stage_floor:cells", float(held))      # entries at their floor today
                 self.ledger.enter("rivers:stage_floor:raise_m", raised)         # m, summed over them
@@ -3158,8 +3160,8 @@ class Basin:
                                         first_model=self.mf6.model if several else None)
             if several and not (cmap.entry_channel >= 0).any():
                 continue  # the map has no rows in this model
-            self.rivers.append((v, pkg, cmap, v.get("RBOT", v.model, pkg.upper()).astype(float),
-                                v.get("STAGE", v.model, pkg.upper()).astype(float)))
+            # each entry's (MODFLOW 6 keeps the arrays at the package's MAXBOUND, which may be more than its entries)
+            self.rivers.append((v, pkg, cmap, v.entry_values("RBOT", pkg), v.entry_values("STAGE", pkg)))
         if not self.rivers:
             raise ValueError(f"[rivers]: the map has no rows in a coupled model with a package {pkg!r}")
         if "stage_floor" in rv:
