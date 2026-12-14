@@ -3638,6 +3638,120 @@ settings, `held_layer_days`, `days_held` and `days_read`.
     temperature, all at 0.1; they end the day at 0.1; a held layer stays held while the snow lasts; on the first held
     day the other layers end at SWAT+'s own; and every account matches off's before that day.
 
+## The plant-ET curve number: SWAT2012's ICN = 1 on SWAT+ (approved by Andrew Dec 13, 2026, for the Rappahannock study)
+
+**Why.** The Rappahannock's coupled run splits runoff and base flow wrongly by season: storms on dry summer soil
+make too much runoff, wet-season storms too little, and that water leaves later as fall and winter base flow. SWAT+'s
+daily curve number follows the profile's water (theory eq. 2:1.1.6), so a summer storm's first millimetres wet the
+profile and the curve number rises within the day's water. The soil-moisture tests (`cn3_swf`, AWC) didn't fix it.
+SWAT2012 had a second method for this, the curve number from plant ET (`ICN = 1`, Kannan et al. 2008), and SWAT+
+dropped it: codes.bsn's `cn` is "not used" in 61.0.2, 62.0.1 and main. SWAT+ stays stock, so the method runs in
+Basin Ledger and sets swatplus-bmi's daily curve number, as an option a study chooses.
+
+**The rule** (`[plant_et_cn]`, `coupling/plantcn.py`), from SWAT2012's source (rev 681 and rev 692, identical in
+these lines; github.com/swat-model/swat2012, tag `rev.692`) and checked against the theory document (Neitsch et al.
+2011, pp. 105-106):
+
+    [plant_et_cn]
+    cncoef = 1.0     # [A] SWAT2012's default (readbsn.f 662); its documented range 0.5 to 2
+    # initial = 0.9  # S at the start, a share of S_max (curno.f 94; theory p. 105)
+    # cap = 1.0      # S held to cap x S_max after each update (ICN = 2's smxco bound); none by default
+
+- At the end of each HRU's day (`subbasin.f` 283-284):
+  `S = S_prev + E0 exp(-cncoef S_prev / S_max) - P + Q_surf + Q_tile + Q_lat + W_perc`. `E0` is the day's potential
+  ET, `P` the water reaching the soil surface (SWAT2012's `precipday` after `snom.f` and `canopyint.f` and with
+  `ovrlnd` added: rain and melt less canopy interception, plus run-on), `Q_surf` the surface runoff reaching the
+  channel that day (`qday`, after the surface lag), and the three subsurface flows tile, lateral and percolation out
+  of the profile's bottom (`qtile`, `latq`, `sepbtm`), all mm; `S_max` is the CN1 retention (`smx`). The theory
+  document's eq. 2:1.1.9 has `E0`, `R_day` and `Q_surf` only. The source adds the three subsurface flows, and the
+  source is followed.
+- ICN = 1 has no upper bound on S. Only ICN = 2 holds S to `smxco x smx` (`subbasin.f` 288), so a long dry spell can
+  take S past S_max, and a wet day can take it below zero. `cap` is ICN = 2's bound, offered and off by default.
+- The day's curve number (`dailycn.f` 80, 83-84, 86; theory eqs. 2:1.1.10-11): `r = max(3, S)`; on frozen soil
+  (layer 2 at or below 0 C) `r = S_max (1 - exp(-cn_froz r))`; `r = max(3, r)`; `CN = 25400 / (r + 254)`. `cn_froz`
+  is the run's own, from SWAT+'s `parameters.bsn` (0.000862 when unset, as SWAT+'s `basin_prm_default.f90` 37 and
+  SWAT2012's `readbsn.f` 668). SWAT2012 holds S to 3 mm before the frozen step and again after it; SWAT+'s own
+  `sq_dailycn.f90` only after. The rule is SWAT2012's.
+- When an HRU's CN2 changes (a planting, harvest or tillage, or a warm start with new parameters), S keeps its share
+  of S_max: `S = S / S_max_old x S_max_new` (`curno.f` 96).
+
+**On SWAT+, each day.**
+- Before SWAT+'s day, last after `[soil_hold]`: S_max read
+  (`land_surface_water__runoff_curve_number_max_retention_depth`, m), S rescaled if it changed; layer 2's
+  temperature read (`soil_layer__temperature`, the HRUs' layer 2 only); the curve number set for every HRU
+  (`land_surface_water__runoff_curve_number`). Layers `[soil_hold]` sets above 0 today count as thawed, since SWAT+
+  uses the held value. A set is for that day only, and replaces SWAT+'s own frozen-soil step too, so the rule
+  applies it.
+- swatplus-bmi (0.24.0, its exchange patch 0008) puts the set value in place of SWAT+'s, after `sq_dailycn` and
+  before `sq_volq`; SWAT+ splits the day's water reaching the soil with it into surface runoff and infiltration, as
+  always. It refuses a set under Green-Ampt, which computes the curve number again in each step.
+- After SWAT+'s day: S_max read again (an operation today), then S carried to the day's end from SWAT+'s day: PET
+  (`hru_wb:pet`), the water reaching the soil (`land_surface_water__effective_precipitation_rate`, m s-1: SWAT+'s
+  `precip_eff`, kept where `surface` takes it), surface runoff to the channel (`hru_wb:surq_gen`, SWAT+'s `qday`
+  after the surface lag, not `surq_cont`, the runoff generated), tile, lateral and percolation (`hru_wb:qtile`,
+  `hru_wb:latq`, `hru_wb:perc`). The `hru_wb` reads are SWAT+'s daily records, so print.prt's `nyskip` is set to 0
+  (`records_every_year`) and a NaN read is refused. The gage's precipitation (`hru_wb:precip`) is the wrong term:
+  snowfall, melt and the canopy's catch aren't in it.
+
+**Where it differs from SWAT2012, and why.**
+- Frozen is layer 2 at the end of yesterday: the rule sets the curve number before SWAT+'s day, and SWAT+'s soil
+  temperature for today is computed inside it (`stmp_solt`, before `surface`). SWAT2012 used today's. A day that
+  freezes or thaws is a day late.
+- SWAT+ runs `mgt_operatn` before `surface`, SWAT2012 `operatn` after. A curve number change on an operation day
+  reaches S the same way in both (rescaled, then updated with the new S_max), but the day's curve number was set from
+  yesterday's S_max.
+- SWAT2012 kept `cncoef` per subbasin (`cncoef_sub`); here one value per study.
+- An HRU with one soil layer has no layer 2 to read through swatplus-bmi and is never frozen here [A].
+- A wetland or paddy HRU (`surf_stor` > 0) doesn't run `surface`, so the set isn't taken and its water reads NaN:
+  its S is kept as it was that day (`plant_et_cn:surface_not_run` counts them).
+
+**Water.** The rule moves no water: SWAT+ splits the water reaching the soil (`precip_eff`) into runoff (`surfq`) and
+infiltration (`inflpcp = precip_eff - surfq`), and only the split's curve number changes. S is an index, not a store.
+The test runs the synthetic example with the option on and closes each HRU's day from SWAT+'s own records.
+
+**Restarts.** S and the S_max it was last scaled to are saved (`basin.json`'s `plant_et_cn`). A restart from a state
+saved without the option starts S at `initial x S_max`, with a `plantcn.StartNote`. A warm start with new
+parameters rescales S to the new S_max.
+
+**Reports.** `plant_et_cn:frozen_hrus`, `plant_et_cn:cn_mean` (the HRUs' mean curve number set) and
+`plant_et_cn:surface_not_run` each day in `ledger.csv`; `summary.json`'s `plant_et_cn`: the settings, `cn_froz`, the
+HRUs, the mean curve number, the frozen and surface-not-run HRU-days and S at the end (min, mean, max).
+
+**Off** (no section): nothing is read or set, and the run is unchanged.
+
+**On the synthetic example's HRU as an upland forest** (Osu_1hru's paddy taken off, as the soil-cover tests do;
+2010-01-01 to 2011-02-04, 400 days, 1556 mm of rain, 1546 mm reaching the soil), against off:
+
+| | off (SWAT+'s soil moisture) | on (cncoef 1) |
+|---|---|---|
+| curve number, min / mean / max | 61.3 / 72.1 / 98.8 | 63.7 / 84.4 / 98.8 |
+| surface runoff generated (mm) | 770.7 | 835.5 |
+| percolation (mm) | 442.9 | 379.0 |
+| ET (mm) | 183.6 | 183.5 |
+| largest HRU balance residual (mm) | 0.335 | 0.335 |
+
+S_max is 160.6 mm. S ran from -179 mm (the monsoon, the curve number at its 98.8 ceiling) to 152 mm, and layer 2 was
+frozen on 51 days (Dec 16 to Feb 4). This HRU's monsoon makes the rule raise the runoff; on the Rappahannock the
+question is the season, not the total. The balance residual is SWAT+'s canopy storage, which the reads don't carry,
+and is the same on and off.
+
+**Tested** (`tests/test_plant_et_cn.py`):
+- the rule's functions against numbers worked by hand from SWAT2012's lines; the section, its defaults and refusals;
+  the run's `cn_froz` from `parameters.bsn`;
+- on SWAT+ (skipped on a swatplus-bmi without the settable curve number):
+  - off: no rule, nothing in the ledger or summary, and the rule's variables never read or set;
+  - on, the upland HRU: SWAT+ takes the curve number set each day (its printed `cn`); the curve number and S follow
+    SWAT2012's lines written out from SWAT+'s own day, frozen days included; the water is `precip_eff`, not the gage's;
+    the runoff changes and each HRU's balance closes as off's does; the reports;
+  - a restart is the unbroken run bit for bit, and one from a state saved without the option starts S again with a
+    note;
+  - the paddy: the water reads NaN, S is kept, and every account is off's to the bit.
+
+Kannan, N., Santhi, C., Williams, J.R., Arnold, J.G., 2008. Development of a continuous soil moisture accounting
+procedure for curve number methodology and its behaviour with different evapotranspiration methods. Hydrological
+Processes 22, 2114-2121. doi:10.1002/hyp.6811. Neitsch, S.L., Arnold, J.G., Kiniry, J.R., Williams, J.R., 2011. Soil
+and Water Assessment Tool Theoretical Documentation, Version 2009. TWRI Technical Report 406.
+
 ## The stage with today's exchange (asked Dec 8, 2026, from the Dowagiac study's coupled test J; built, released in 0.35.0)
 
 **Why.** With `[rivers] stage = "surface_depth"`, day *d*'s stage is the river bottom, plus the bed, plus SWAT+'s
