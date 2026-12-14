@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.44.0).** Built and tested:
+**Status: early (0.45.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -83,7 +83,7 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   swatplus-bmi's settable soil temperature; SWAT+ stays stock);
 - SWAT2012's plant-ET curve number (ICN = 1), which SWAT+ dropped: each HRU's curve number set each day from a
   retention that rises with potential ET and falls with the water reaching the soil, taken from SWAT2012's source
-  (`[plant_et_cn]`, through swatplus-bmi's settable daily curve number; SWAT+ stays stock);
+  (`[plant_et_cn]`, through swatplus-bmi 0.24.0's settable daily curve number; SWAT+ stays stock);
 - a water-table link (`rule = "water_table"`, built Nov 27, 2026, on swatplus-bmi 0.17.0's held soil layers): SWAT+'s
   layers below MODFLOW 6's water table held, filled from a drain at the profile's bottom (MODFLOW 6's top, checked per
   cell or per HRU), rain on a full profile spilling as saturation excess, and drain water the held layers can't take

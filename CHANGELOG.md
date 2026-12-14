@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.45.0 (2026-12-13)
 
 - **SWAT2012's plant-ET curve number on SWAT+** (`[plant_et_cn]`, `coupling/plantcn.py`; docs/design.md, The
   plant-ET curve number; approved by Andrew Dec 13, 2026, for the Rappahannock study's seasonal runoff and base flow
