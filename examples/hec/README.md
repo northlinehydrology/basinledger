@@ -31,6 +31,8 @@ nothing: they show the links running and balancing.
   made by `saline/hms_from_study.py`, staged and spun up from 2021 by `saline/build_hms.py`), its outflow at each hour
   the top of the reach's flow (`[hechms] subdaily`). Its rain and air temperature are the study's daily gridMET over
   HW spread over the hours (`weather/saline_hw.csv`) [A].
+- `saline_hms_split.toml`: the same headwater split by shares, 70% at the top of the reach and 30% into the campus
+  lateral [A], each part HEC-HMS's hourly points times its share (`[hechms] outlets` with shares).
 - `saline_hms_dewatering.toml`: the same with the dewatering returned at the top of the reach [A: 600 m above the
   study's lateral, so the top's temperature is mixed at each hour].
 

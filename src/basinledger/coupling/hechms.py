@@ -50,12 +50,19 @@ set (its outflow volume over the day); a diversion takes at most its inflow, and
 outflow. A source or diversion no route names reads its own gage: its water is booked as entering or leaving.
 
 **Outlets.** Each element with nothing downstream hands its day's outflow volume to its route: a ``ras:`` boundary
-(HEC-RAS's day takes it the same day), ``outfall:`` or ``offsite:``. Nothing leaves silently.
+(HEC-RAS's day takes it the same day), ``outfall:`` or ``offsite:``. Nothing leaves silently. An outlet may go to
+several routes by share (``{"J-AUS" = {"ras:d1" = 0.25, "ras:d2" = 0.75}}``, the shares summing to 1), as HEC-RAS
+spreads land's inflow over diffuse laterals by drainage area: each route but the last takes its share of the day's
+volume and the last what they leave, so the parts are the outlet's water (``hms:outlet:<element>:to:<route>``, paired
+with ``hms:outlet:<element>``; ``:split_residual``, the sum's rounding, held to zero). HEC-HMS itself runs as unsplit.
+Each part reaches its boundary as any routed water does, taking that boundary's own water temperature where no heat is
+stated (HEC-HMS's water has none).
 
 **Its hydrograph inside the day** (``subdaily = ["Station I"]``; hechms-bmi 0.3; docs/design/hec-slots.md, "HEC-HMS's
 hydrograph into HEC-RAS"). An outlet listed goes to its ``ras:`` boundary as HEC-HMS's own points over the day (its
 ``FLOW`` at the control's interval, the day's start and end included, not resampled), not as the day's volume at a
-constant rate, so a storm's peak reaches HEC-RAS. The volume requested on the route stays HEC-HMS's own over the day
+constant rate, so a storm's peak reaches HEC-RAS. An outlet split by shares hands each route HEC-HMS's points times
+its share, with its part's volume. The volume requested on the route stays HEC-HMS's own over the day
 (``FLOW-CUMULATIVE``); the RAS slot books how it differs from the trapezoid of the points.
 
 **Checks.** Each junction's outflow equals what flows into it, every day (``hms:junctions:residual``, held to zero).
@@ -74,6 +81,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..config import outlet_parts
 from ..forcing import daily_reference_et
 from ..units import DAY
 
@@ -273,6 +281,13 @@ def write_rain(prj, gages: dict[str, np.ndarray], start: dt.date, engine, part: 
                                              "Pathname": path})
 
 
+def split_volume(v: float, parts: list[tuple[str, float]]) -> list[float]:
+    """An outlet's day volume among its routes: each but the last its share of it, the last what they leave, so the
+    parts sum to the volume (to the last bit, but for rounding in the sum, which is booked). One route takes it all."""
+    out = [v * w for _, w in parts[:-1]]
+    return out + [v - sum(out)]
+
+
 def et_hours(mm_day: np.ndarray) -> np.ndarray:
     """A daily reference ET (mm a day) spread evenly over each day's hours: ``v / 24`` mm in each, days x 24."""
     v = np.asarray(mm_day, np.float64)
@@ -324,8 +339,10 @@ class HmsSlot:
                              + (f"{extra} aren't outlets" if extra else "")
                              + " (nothing leaves HEC-HMS silently: docs/design/hec-slots.md, decision 2)")
         self.outlets = dict(cfg["outlets"])
+        self.parts = {e: outlet_parts(v) for e, v in self.outlets.items()}   # outlet -> [(route, share)]
         self.subdaily = list(cfg.get("subdaily") or [])   # outlets whose points over the day go to HEC-RAS
-        self.today: dict[str, tuple[np.ndarray, np.ndarray, float]] = {}   # outlet -> (s from the day's start, m3 s-1, m3)
+        # (outlet, route) -> (s from the day's start, m3 s-1, m3): each part of a subdaily outlet's day
+        self.today: dict[tuple[str, str], tuple[np.ndarray, np.ndarray, float]] = {}
 
         # the rain and air temperature: every gage the met model's subbasins read, from the run's forcing
         met = read_met(prj.met_file(run))
@@ -391,6 +408,10 @@ class HmsSlot:
         self._stores: float | None = None
         self._reservoirs: float | None = None
         self._pack = {s: self.elements[s].snow for s in self.snowy}   # m, from the basin file's bands at the start
+
+    def out_routes(self) -> list[str]:
+        """Every route the outlets go to, in the config's order."""
+        return [r for parts in self.parts.values() for r, _ in parts]
 
     # ---------- routes ----------
     def check_route(self, route: str) -> Element:
@@ -494,13 +515,23 @@ class HmsSlot:
             self._pack[s] = now
 
         # the outlets, onto their routes
-        out = {}
-        for e, route in self.outlets.items():
+        out, split = {}, {}
+        for e in self.outlets:
             v = float(vol[self.index[e]])
             L.enter(f"hms:outlet:{e}", v)
-            rt.request(route, v)
+            split[e] = split_volume(v, self.parts[e])
+            for (route, _), part in zip(self.parts[e], split[e]):
+                if len(self.parts[e]) > 1:
+                    L.enter(f"hms:outlet:{e}:to:{route}", part)
+                rt.request(route, part)
+            if len(self.parts[e]) > 1:
+                L.enter(f"hms:outlet:{e}:split_residual", v - sum(split[e]))
             out[e] = v
-        self.today = {e: self._points(e, d, out[e]) for e in self.subdaily}
+        self.today = {}
+        for e in self.subdaily:   # each part's points: the outlet's times its share, its volume the part's
+            t, q, v = self._points(e, d, out[e])
+            for (route, w), part in zip(self.parts[e], split[e]):
+                self.today[(e, route)] = (t, q if w == 1.0 else q * w, part)
         # aquifer recharge, leaving HEC-HMS
         rch = 0.0
         if RECHARGE in b.get_output_var_names():
@@ -582,6 +613,10 @@ class HmsSlot:
             L.pair(f"hms:snow:{s}:change", f"hms:snow:{s}:in_less_out", rtol=1e-9)
         if not self.cfg.get("recharge"):
             L.zero("hms:recharge", atol=1e-6)
+        for e, parts in self.parts.items():   # an outlet split by shares: its parts are its water
+            if len(parts) > 1:
+                L.pair(f"hms:outlet:{e}", [f"hms:outlet:{e}:to:{r}" for r, _ in parts], rtol=1e-12)
+                L.zero(f"hms:outlet:{e}:split_residual", atol=1e-9)
 
     # ---------- saving and restarting (docs/design/hec-slots.md, "Saving and restarting") ----------
     def save_state(self, folder: Path) -> None:

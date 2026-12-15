@@ -94,6 +94,57 @@ def test_refusals(tmp_path, change, match):
         C.load(_write(tmp_path, BASE.replace(*change)))
 
 
+def test_outlet_by_shares_config(tmp_path):
+    """An outlet to routes by share: read in the config's order, the shares as floats; one route is share 1."""
+    from basinledger.config import outlet_parts
+    out = '{"Station I" = {"outfall:creek" = 0.25, "offsite:rest" = 0.75}}'
+    cfg = C.load(_write(tmp_path, BASE.replace('{"Station I" = "outfall:creek"}', out)))
+    assert cfg.hechms["outlets"] == {"Station I": {"outfall:creek": 0.25, "offsite:rest": 0.75}}
+    assert outlet_parts(cfg.hechms["outlets"]["Station I"]) == [("outfall:creek", 0.25), ("offsite:rest", 0.75)]
+    assert outlet_parts("outfall:creek") == [("outfall:creek", 1.0)]
+
+
+@pytest.mark.parametrize("out, match", [
+    ('{"outfall:a" = 0.25, "offsite:b" = 0.7}', "the shares sum to 0.95; they sum to 1"),
+    ('{"outfall:a" = 0.5, "offsite:b" = 0.5000001}', "the shares sum to"),
+    ('{"outfall:a" = 1.25, "offsite:b" = -0.25}', "share is -0.25; a share is a number above 0"),
+    ('{"outfall:a" = 1.0, "offsite:b" = 0}', "share is 0; a share is a number above 0"),
+    ('{"outfall:a" = "half", "offsite:b" = 0.5}', "share is 'half'"),
+    ('{"outfall:a" = true}', "share is True"),
+    ('{"outfall:a" = 0.5, "well:w" = 0.5}', "goes to a ras:"),
+    ('{"outfall:a" = 0.5, "hms:In" = 0.5}', "routed twice"),
+    ('{}', "routes by share"),
+])
+def test_outlet_by_shares_refusals(tmp_path, out, match):
+    with pytest.raises(ValueError, match=match):
+        C.load(_write(tmp_path, BASE.replace('"outfall:creek"}', f'{out}}}')))
+
+
+def test_outlet_by_shares_subdaily_goes_to_ras(tmp_path):
+    """A split outlet's hydrograph inside the day goes to HEC-RAS boundaries, every part of it."""
+    text = (BASE.replace('{"Station I" = "outfall:creek"}', '{"Station I" = {"ras:a" = 0.5, "outfall:b" = 0.5}}')
+            + 'subdaily = ["Station I"]\n[hecras]\nplan = "x.hdf"\nengine = "/nowhere"\n'
+            'boundaries = {a = "River: A  Reach: B  RS: 1"}\noutlets = {"A/B/0" = "outfall:river"}\n')
+    with pytest.raises(ValueError, match="outlet 'Station I' goes to 'outfall:b'; a hydrograph inside the day goes"):
+        C.load(_write(tmp_path, text))
+
+
+def test_split_volume_sums_to_the_outlet():
+    """Each part its share of the day's volume, the last what the others leave: the parts sum to the volume, bit for
+    bit on the study's 16 drainage-area weights over a range of volumes; one route takes the volume itself."""
+    from basinledger.coupling.hechms import split_volume
+    rng = np.random.default_rng(7)
+    areas = rng.uniform(0.5, 9.0, 16)
+    shares = [("ras:d%d" % i, float(a / areas.sum())) for i, a in enumerate(areas)]
+    for v in np.concatenate([rng.uniform(0, 5e5, 500), [0.0, 1e-300, 3.7e7]]):
+        parts = split_volume(float(v), shares)
+        assert len(parts) == 16 and sum(parts) == v
+        assert all(p >= 0 for p in parts)
+        assert all(abs(p - v * w) <= 1e-12 * v for p, (_, w) in zip(parts[:-1], shares))
+    assert split_volume(1234.5678, [("ras:top", 1.0)]) == [1234.5678]
+    assert split_volume(1000.0, [("a", 0.25), ("b", 0.75)]) == [250.0, 750.0]
+
+
 def test_temperature_gages_come_from_the_forcing(tmp_path):
     cfg = C.load(_write(tmp_path, BASE + 'temperature = {"Thermo" = "forcing:tifton"}\n'))
     assert cfg.hechms["temperature"] == {"Thermo": "forcing:tifton"}
@@ -533,6 +584,7 @@ def _sub_slot(interval=3600.0):
 class _Hms:
     def __init__(self, interval=3600.0):
         self.subdaily, self.outlets, self.interval = ["S1", "S2"], {"S1": "ras:up", "S2": "ras:up"}, interval
+        self.parts = {"S1": [("ras:up", 1.0)], "S2": [("ras:up", 1.0)]}
 
 
 def test_subdaily_needs_the_output_interval_to_divide_hms(tmp_path):
@@ -541,7 +593,7 @@ def test_subdaily_needs_the_output_interval_to_divide_hms(tmp_path):
     slot, _ = _sub_slot(1800.0)
     slot.folder = tmp_path
     slot.take_subdaily(_Hms(3600.0))
-    assert slot.subdaily == {"ras:up": ["S1", "S2"]}
+    assert slot.subdaily == {"ras:up": [("S1", "ras:up"), ("S2", "ras:up")]}
     slot.finalize = None
     slot._sub_csv.close()
     for ras, hms in ((3600.0, 1800.0), (2400.0, 3600.0)):
@@ -1080,6 +1132,67 @@ def test_hms_et_refused_without_its_gage(tmp_path):
                 Basin(cfg, run="refused")
 
 
+# ---------- an outlet split among routes by shares ----------
+SPLIT = {"Station I": {"outfall:creek": 0.0343, "offsite:rest": 0.9657}}
+
+
+def _hms_split_run(name: str, days: int = 3, save: Path | None = None, restart: Path | None = None):
+    """hms_alone with Station I split 3.43% to the creek and the rest offsite."""
+    from basinledger.driver import Basin
+    os.environ.setdefault("HECHMS_HOME", str(HMS_HOME))
+    cfg = C.load(EX / "hms_alone.toml")
+    cfg.run_folder, cfg.days = RUNS, days
+    cfg.hechms["outlets"] = SPLIT
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        b = Basin(cfg, run=name, restart=restart)
+    try:
+        b.run()
+        b.write_outputs()
+        if save is not None:
+            b.save(save)
+    finally:
+        b.finalize()
+    return b
+
+
+@pytest.mark.slow
+def test_hms_outlet_split_is_the_outlet(hms_alone):
+    """Split by shares, HEC-HMS runs as unsplit (its outlet's volume and flow the same to the bit), each part is its
+    share of the day's volume, the last what the others leave, and the parts delivered sum to the unsplit route's
+    water, bit for bit, every day."""
+    b = _hms_split_run("hec-hms-split")
+    a = hms_alone
+    out = _t(a, "hms:outlet:Station I")
+    assert np.array_equal(_t(b, "hms:outlet:Station I"), out)
+    assert np.array_equal(np.asarray(b.series["flow:hms:Station I"]), np.asarray(a.series["flow:hms:Station I"]))
+    creek, rest = _t(b, "route:outfall:creek:delivered"), _t(b, "route:offsite:rest:delivered")
+    assert np.array_equal(creek, out * 0.0343) and np.array_equal(rest, out - out * 0.0343)
+    assert np.array_equal(creek + rest, _t(a, "route:outfall:creek:delivered"))
+    assert np.array_equal(_t(b, "hms:outlet:Station I:to:outfall:creek"), creek)
+    assert np.all(_t(b, "hms:outlet:Station I:split_residual") == 0)
+
+
+@pytest.mark.slow
+def test_hms_outlet_split_restart_is_the_unbroken_run():
+    """Split by shares, three days unbroken against one, saved, and two more: every output byte for byte."""
+    import filecmp
+    import json
+    pytest.importorskip("hechms_bmi")
+    _need_hms()
+    a = _hms_split_run("restart-hms-split-unbroken")
+    _hms_split_run("restart-hms-split-first", 1, save=RUNS / "restart-hms-split-state")
+    b = _hms_split_run("restart-hms-split-restarted", restart=RUNS / "restart-hms-split-state")
+    files = sorted(p.name for p in (a.folder / "outputs").glob("*"))
+    assert {"ledger.csv", "series.csv", "summary.json"} <= set(files)
+    for f in files:
+        x, y = a.folder / "outputs" / f, b.folder / "outputs" / f
+        if f == "summary.json":
+            assert json.loads(x.read_text()) == json.loads(y.read_text())
+        else:
+            assert filecmp.cmp(x, y, shallow=False), f
+
+
 @pytest.mark.slow
 def test_hms_into_ras(hms_ras):
     """HMS's outlet and the user's return reach Butte Creek whole, less HEC-RAS's rounding, within its bound."""
@@ -1335,6 +1448,39 @@ def test_saline_hms_hands_its_hours_to_ras():
     assert np.allclose(_t(d, r + "delivered"), got, rtol=1e-5)
 
 
+@pytest.mark.slow
+def test_saline_hms_split_by_shares():
+    """HEC-HMS's headwater split 70/30 between the top of the reach and a lateral, each part as HEC-HMS's hourly points
+    times its share: HEC-HMS runs as unsplit (its outlet to the bit), the parts' volumes sum to it bit for bit and
+    to the unsplit top's request, each route's points are HEC-HMS's times its share (as HEC-RAS read them: eight
+    characters), each route closes with its rounding and shape within their bounds (the run stops otherwise), and each
+    part takes its boundary's own water temperature."""
+    import pandas as pd
+    _need_saline()
+    _need_saline_hms("hms")
+    os.environ.setdefault("HECHMS_HOME", str(HMS_HOME))
+    s = _run_days(EX / "saline_hms_split.toml", "saline-hms-split", days=4)
+    u = _run_days(EX / "saline_hms.toml", "saline-hms-unsplit", days=4)
+    out = _t(s, "hms:outlet:HW")
+    assert np.array_equal(out, _t(u, "hms:outlet:HW"))
+    top, lat = _t(s, "route:ras:top:requested"), _t(s, "route:ras:lateral:requested")
+    assert np.array_equal(top, out * 0.7) and np.array_equal(top + lat, out)
+    assert np.array_equal(top + lat, _t(u, "route:ras:top:requested"))
+    for r in ("top", "lateral"):
+        k = f"route:ras:{r}:"
+        assert np.allclose(_t(s, k + "requested"),
+                           _t(s, k + "delivered") + _t(s, k + "rounding") + _t(s, k + "shape"), rtol=0, atol=1e-9)
+        assert np.all(_t(s, k + "rounding_excess") == 0) and np.all(_t(s, k + "shape_excess") == 0)
+    ps = pd.read_csv(s.folder / "hecras_boundaries_subdaily.csv")
+    pu = pd.read_csv(u.folder / "hecras_boundaries_subdaily.csv")
+    assert len(ps) == len(pu) == 4 * 25
+    q = pu["flow:ras:top"].to_numpy()
+    assert np.allclose(ps["flow:ras:top"], 0.7 * q, rtol=1e-6) and np.allclose(ps["flow:ras:lateral"], 0.3 * q, rtol=1e-6)
+    assert np.allclose(ps["temperature:ras:top"], pu["temperature:ras:top"], rtol=0, atol=1e-9)   # the top's own
+    t = ps["temperature:ras:lateral"].to_numpy()
+    assert np.all((t > 5) & (t < 35))
+
+
 # ---------- saving and restarting on Saline (docs/design/hec-slots.md, "Saving and restarting") ----------
 def _hec_run(path: Path, name: str, days: int, cell_length: str, save: Path | None = None,
              restart: Path | None = None, plan: Path | None = None, project: Path | None = None):
@@ -1388,7 +1534,8 @@ def _need_saline_hms(example: str):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("example", ["saline_baseline", "saline_dewatering", "saline_intake", "saline_hms_dewatering"])
+@pytest.mark.parametrize("example", ["saline_baseline", "saline_dewatering", "saline_intake", "saline_hms_dewatering",
+                                     "saline_hms_split"])
 @pytest.mark.parametrize("cell_length", ["engine", "channel"])
 def test_saline_restart_is_the_unbroken_run(example, cell_length):
     """Four days unbroken against two, saved, and two more from the saved state: every output file byte for byte (the
