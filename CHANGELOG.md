@@ -17,6 +17,13 @@
   columns at its end. `HEAT_RESIDUAL` is unchanged. Tests: a rising lateral on a box under both transports, the
   lag's terms, and the laterals as the engine takes them.
 
+- **Fixed: `[rivers]` stopped on a river package with MAXBOUND past its entries** (found by the Little River
+  study, Dec 14, 2026: the Edwards GAM's river package says MAXBOUND 4,117 for its 853 rivers). MODFLOW 6 holds a
+  package's arrays at MAXBOUND's length; `[rivers]` read RBOT and STAGE at that length and matched them against
+  the map's entries, so the first day failed with an IndexError. It now reads each entry's values (as the exchange
+  already did) and sets the stages entry by entry. The several-models rivers test runs with 5 spare slots too
+  (`existing.build(spare_bounds=...)`).
+
 ## 0.49.0 (2026-12-15)
 
 - **A return's part to a HEC-RAS lateral, at its own temperature** (design 0028, B1; docs/design.md, Returns by
@@ -1599,7 +1606,6 @@ reservoirs (docs/design.md, "Scenarios of water users" and "Operating rules for 
 ## 0.8.0 (2026-11-15)
 
 Needs swatplus-bmi 0.11.0 (reservoirs and HRU irrigation).
-
 
 - Groundwater up into the soil splits each day's water among HRUs and layers for all map rows at once (`gwsoil.to_layers`, vectorized; the row-by-row version stays as `to_layers_loop`, the reference it is tested against to 1e-12). On a study basin (2,371 HRUs, 11,400 rows) the loop was half of a coupled day; a year went from 103 s to 68 s with the same results.
 
