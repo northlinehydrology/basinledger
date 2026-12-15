@@ -19,8 +19,13 @@ Each reach, each day, upstream first:
    (Edinger and others 1974) and coefficients [A], integrated exactly (an exponential approach to the equilibrium
    temperature) where ``ch_temp`` takes one explicit step that overshoots it on long reaches: the exchange coefficient from wind and temperature, the
    equilibrium temperature from solar and long-wave radiation and the dew point, the flow's depth from the channel's
-   geometry and ``hex_coef2``, travel time from the reach length and a Manning velocity at the Fuller and Peck peak
-   rate (SWAT+ takes it from its rating curve, which swatplus-bmi doesn't expose) [A]. The dew point is
+   geometry and ``hex_coef2``, travel time from the reach length and a Manning velocity at the day's inflow [A]
+   (``travel_flow = "day"``; Andrew, Dec 12, 2026, on a reviewer's point). ``ch_temp`` takes its travel time from
+   the rating curve at the Fuller and Peck peak rate (``sd_channel_sediment3.f90``, a sediment step's number), up to
+   3.7 times the day's flow on a 1 km2 headwater; water that fast passes through too soon, and the reach's
+   temperature moves too little toward the equilibrium (about a fifth of a summer day's warming lost on a headwater
+   reach, little on a large river). ``travel_flow = "peak"`` keeps SWAT+'s basis, with a Manning velocity in place of
+   the rating curve, which swatplus-bmi doesn't expose. The dew point is
    ``tave - (100 - RH%) / 5`` (Lawrence 2005); SWAT+'s ``tave - (1 - rhum) / 5`` takes RH as a fraction and sits
    about 100 times too close to the air temperature (``swat_dew_point`` uses it).
 3. **Energy.** ``reach_heat_balance`` returns the heat each source brings, the heat exchanged and the heat leaving,
@@ -58,11 +63,17 @@ class Coefficients:
     hex_coef1: float = 0.75       # dew point
     hex_coef2: float = 1.5        # channel geometry
     ssff: float = 0.5             # shade
-    pk_rto: float = 1.0           # SWAT+'s peak rate ratio (sd_ch%pk_rto) [A]
+    travel_flow: str = "day"      # the flow the travel time is taken at: "day" (the day's inflow) [A] or "peak"
+    #                               (SWAT+'s Fuller and Peck peak rate, as ch_temp)
+    pk_rto: float = 1.0           # SWAT+'s peak rate ratio (sd_ch%pk_rto), for travel_flow = "peak" [A]
     swat_dew_point: bool = False
     heat_exchange: bool = True    # off: the mixed temperature only, for checks
     humidity_if_generated: float = 0.7  # relative humidity (fraction) where SWAT+ generates it [A]
     seepage_as_runoff: bool = True  # drains' seepage reaches the stream over land, at the runoff's temperature [A]
+
+    def __post_init__(self):
+        if self.travel_flow not in ("day", "peak"):
+            raise ValueError(f"travel_flow is 'day' or 'peak'; got {self.travel_flow!r}")
 
 
 def print_daily(project: Path, objects: list[str]):
@@ -246,10 +257,13 @@ def reach_heat_balance(parts, tave: float, rhum: float, wind: float, solar: floa
     e_atm = 0.74 + 0.0065 * e_a * (1.0 + 0.17 * cloud ** 2)
     h_atm = 0.96 * e_atm * 5.67e-8 * (tave + 273.15) ** 4
     t_eq = tdx + h_sr / k_e + (h_atm - 305.5 - 4.48 * tdx) / k_e
-    pk = coef.pk_rto * (1.0 + 2.66 * (area_ha / 100.0) ** -0.3) * q_in     # Fuller and Peck peak rate, m3/s
+    if coef.travel_flow == "peak":                                          # Fuller and Peck peak rate, m3/s
+        q_v = coef.pk_rto * (1.0 + 2.66 * (area_ha / 100.0) ** -0.3) * q_in
+    else:
+        q_v = q_in                                                          # the day's inflow, m3/s [A]
     wd, dp, slp = geo["wd"], geo["dp"], geo["slp"]
-    dep = (max(pk, 1e-6) * geo["mann"] / (wd * math.sqrt(slp))) ** 0.6 if slp > 0 else 0.1
-    vc = max(0.01, max(pk, 1e-6) / (wd * max(dep, 1e-3)))                  # Manning velocity, m/s [A]
+    dep = (max(q_v, 1e-6) * geo["mann"] / (wd * math.sqrt(slp))) ** 0.6 if slp > 0 else 0.1
+    vc = max(0.01, max(q_v, 1e-6) / (wd * max(dep, 1e-3)))                 # Manning velocity, m/s [A]
     wid_chan = wd if wd >= 0.1 else wd * 0.25
     wid_flow = math.sqrt(((q_out / vc) * 2) / ((dp / coef.hex_coef2) / wid_chan)) if q_out > 0 else 0.0
     dep_flow = min(max(0.1, ((dp / coef.hex_coef2) / wid_chan) * wid_flow), dp * 2)

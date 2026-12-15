@@ -2197,7 +2197,9 @@ in at the transfer hydrograph's temperature, and it mixes HRU water yields in mm
   (the ledger's applied exchange, where positive) at a stated temperature, by default the station's mean annual air
   temperature over the run.
 - **Heat exchange with the air** over the reach's travel time, by `ch_temp`'s equilibrium-temperature method
-  (Edinger and others 1974) and coefficients [A], with a Manning velocity at the Fuller and Peck peak rate [A].
+  (Edinger and others 1974) and coefficients [A], with a Manning velocity at the day's inflow [A] (Andrew, Dec 12,
+  2026). `ch_temp` takes it at the Fuller and Peck peak rate, a sediment step's number that passes the water through
+  too soon and damps the reach's change, most on small streams; `Coefficients.travel_flow = "peak"` keeps that.
 - **Energy closes:** `reach_heat_balance` returns the heat the sources bring, the heat exchanged (surface flux x
   the parcel's surface x travel time) and the heat leaving, plus what the 0.001 C floor adds (ice isn't modelled);
   `tests/test_temperature.py` holds them equal.
