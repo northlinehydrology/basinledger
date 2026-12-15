@@ -1095,6 +1095,24 @@ def hms_ras_gas():
     return _run(EX / "hms_ras_gas.toml", "hec-hms-ras-gas")
 
 
+@pytest.fixture(scope="module")
+def hms_ras_air():
+    """HEC-HMS and HEC-RAS with a grid and AERMOD in one run (hms_ras_air.toml): the campus's emergency diesels as a
+    scheduled plant, AERMOD on a stack a unit."""
+    pytest.importorskip("hechms_bmi")
+    pytest.importorskip("hecras_bmi")
+    pytest.importorskip("pypsa_bmi")
+    pytest.importorskip("aermod_bmi")
+    from aermod_bmi.bmi import find_executable
+    try:
+        find_executable()
+    except Exception:  # noqa: BLE001
+        pytest.skip("no AERMOD with the exchange mode (aermod-bmi build)")
+    _need_hms()
+    _need_ras()
+    return _run(EX / "hms_ras_air.toml", "hec-hms-ras-air")
+
+
 def _t(b, k):
     return np.asarray(b.ledger.table()[k], float)
 
@@ -1151,6 +1169,23 @@ def test_hms_outlet_leaves_by_its_route(hms_alone):
     assert np.array_equal(out, _t(b, "route:outfall:creek:delivered"))
     assert out.min() > 0
     assert len(b.series["flow:hms:Station I"]) == b.days
+
+
+@pytest.mark.slow
+def test_aermod_runs_beside_hms_and_ras(hms_ras_air):
+    """[aermod] beside [hechms] and [hecras] (docs/design/aermod-slot.md, 13): every day's pairs close (the run stops
+    otherwise), AERMOD emits what the diesels booked, the water goes HEC-HMS to the user and on to HEC-RAS as without
+    the air, and the diesels' electricity nets at the campus's bus."""
+    b = hms_ras_air
+    assert b.hms is not None and b.ras is not None and b.aermod is not None
+    emitted, booked = _t(b, "air:nox:emitted"), _t(b, "air:nox:booked")
+    assert np.allclose(emitted, booked, rtol=1e-9) and emitted[1] > emitted[0] > 0 and emitted[2] == 0
+    assert np.allclose(booked, _t(b, "grid:scheduled:diesels:nox") * 1000.0, rtol=1e-12)
+    assert np.all(_t(b, "air:nox:deposited") <= emitted)
+    assert np.allclose(_t(b, "route:hms:Dv:delivered"), _t(b, "user:plant:withdrawal"), rtol=1e-9)
+    assert np.allclose(_t(b, "grid:load:users:gross") - _t(b, "grid:load:users"), _t(b, "heat:diesels:electricity"),
+                       rtol=1e-12)
+    assert len(b.series["flow:ras:Fall River/Lower Reach/9.3"]) == len(b.series["conc:aermod:nox:fence"]) == b.days
 
 
 @pytest.mark.slow

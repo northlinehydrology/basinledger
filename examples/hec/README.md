@@ -14,6 +14,10 @@ nothing: they show the links running and balancing.
   `air/make.py` writes the network, the weather, the receptors and the AERMOD input; it needs
   `basinledger[grid,aermod,users]` too.
 
+- `hms_ras_air.toml`: `hms_ras.toml` with a grid and AERMOD in the same run: the synthetic network on the same days
+  and the campus's emergency diesels as a scheduled plant at its bus, their NOx in AERMOD from a stack a unit, on
+  AERMET weather made from the run's own rain (the same `air/make.py`).
+
 - `hms_snow.toml`: HEC-HMS alone with temperature-index snow in two elevation bands, a temperature gage and Hamon ET
   (Tifton, built the way hechms-bmi builds its snow sample), on a made-up winter week: snow on two cold days, then a
   thaw with rain. The run's forcing gives both the rain and the air temperature.

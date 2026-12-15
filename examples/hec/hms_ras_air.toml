@@ -1,0 +1,61 @@
+name = "hec-hms-ras-air"
+description = """AERMOD beside HEC-HMS and HEC-RAS in one run: hms_ras.toml's HEC-HMS and HEC-RAS, with a grid (the
+synthetic network on the same days, air/make.py) and the campus's emergency diesels (the synthetic diesels) as a
+scheduled plant at the campus's bus, their NOx carried by AERMOD from a stack a unit, on AERMET weather made from the
+run's own rain. For the engine's tests only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/hec-hms-ras-air"
+start = 1998-09-03           # a Thursday
+days = 3
+
+[forcing]
+tifton = "weather/tifton.csv"
+
+[hechms]                                   # HEC-HMS from $HECHMS_HOME (or hms = "<its install>")
+project = "{cache}/hec/tifton_user/tifton.hms"
+run = "1970 simulation"
+rain = {"Gage 38" = "forcing:tifton"}
+outlets = {"Station I" = "ras:butte"}      # HEC-HMS ends where HEC-RAS starts
+recharge = "offsite:deep"
+
+[hecras]                                   # HEC's Linux engine from $HECRAS_ENGINE (or engine = "<its folder>")
+plan = "{cache}/hec/ras/groundwater/GroundwaterInterac.p01.tmp.hdf"
+boundaries = {butte = "River: Butte Cr.  Reach: Butte Cr.  RS: 0.4"}
+outlets = {"Fall River/Lower Reach/9.3" = "outfall:fall"}
+
+[grid]
+network = "air/meshed.toml"
+basin_buses = []
+
+[aermod]
+input = "air/diesel.inp"
+species = "nox"
+receptors = "air/receptors.csv"
+forcing = "forcing:tifton"
+
+[aermod.sources]             # a stack a unit
+G01 = {user = "diesels", unit = "G01"}
+G02 = {user = "diesels", unit = "G02"}
+G03 = {user = "diesels", unit = "G03"}
+FP1 = {user = "diesels", unit = "FP1"}
+
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticUser"
+config = "user.toml"
+withdrawal = "hms:Dv"
+return = "ras:butte"
+bus = "London"
+
+[[users]]
+name = "diesels"
+component = "basinledger.testing:SyntheticDiesel"
+config = "air/diesel.toml"
+withdrawal = "offsite:none"  # the engines take no water
+bus = "London"
+
+[users.schedule]
+units = {G01 = 2.0, G02 = 2.0, G03 = 2.0, FP1 = {mw = 0.3, input = "fire_pump__shaft_power_demand", part = "fire_pump"}}
+weekly = [{weekday = "thu", hour = 10, hours = 1, units = ["G01"]}, {weekday = "fri", hour = 9, hours = 1, units = ["FP1"]}]
+events = [{date = 1998-09-04, hour = 13, hours = 4, units = "all"}]

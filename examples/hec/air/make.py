@@ -1,14 +1,18 @@
-"""Writes what ``hms_ras_gas.toml`` needs beside HEC's staged samples: AERMOD in the same run as HEC-HMS and HEC-RAS,
-with a campus's on-site gas plant (waterledger-models' GasPlantBmi under ``[grid] onsite``) as its sources. For the
-engine's tests only: the places and numbers mean nothing.
+"""Writes what ``hms_ras_gas.toml`` and ``hms_ras_air.toml`` need beside HEC's staged samples: AERMOD in the same run
+as HEC-HMS and HEC-RAS, with a campus's on-site gas plant (waterledger-models' GasPlantBmi under ``[grid] onsite``) or
+its emergency diesels (a scheduled plant) as its sources. For the engine's tests only: the places and numbers mean
+nothing.
 
 - ``onsite.nc`` and ``onsite.toml``: the synthetic grid (examples/synthetic/grid/build_network.py) on the HEC runs'
   clock, from Sep 3, 1998 for 5 days, with a 100 MW on-site gas unit at London (``London Gas``, cheap so it runs) [A];
+- ``meshed.nc`` and ``meshed.toml``: the same grid without it, for the diesels;
 - ``tifton.sfc`` and ``tifton.pfl``: AERMET's surface and profile files from the run's own forcing
   (``weather/tifton.csv``, its rain), with made-up temperature, wind, humidity, pressure, cloud and mixing heights, as
   examples/synthetic/air/make.py makes them; the slot checks the rain against the forcing hour by hour;
 - ``gas.inp`` and ``receptors.csv``: examples/synthetic/air's two stacks, fence ring and basin grid on these weather
-  files, the stacks now the on-site plant's.
+  files, the stacks now the on-site plant's;
+- ``diesel.inp``: the synthetic diesels' stacks, one a unit (examples/synthetic/air/make.py's ``diesel_inp``), on the
+  same receptors and weather.
 
 Needs pypsa (Basin Ledger's grid extra) and aermod-bmi's AERMET (``aermod-bmi build --aermet``).
 
@@ -80,6 +84,9 @@ def aermet():
 def main():
     grid = _module(EXAMPLES / "synthetic" / "grid" / "build_network.py", "build_network")
     n = grid.build(days=NETWORK_DAYS, start=START.isoformat())
+    n.export_to_netcdf(HERE / "meshed.nc")
+    (HERE / "meshed.toml").write_text((EXAMPLES / "synthetic" / "grid" / "meshed.toml").read_text()
+                                      .replace("for the synthetic grid", "for hms_ras_air.toml: the synthetic grid"))
     n.add("Generator", "London Gas", **ONSITE)
     n.export_to_netcdf(HERE / "onsite.nc")
     (HERE / "onsite.toml").write_text(
@@ -92,6 +99,10 @@ def main():
                                   .replace("synthetic thermal plant", "on-site gas plant")
                                   .replace("campus.sfc", "tifton.sfc").replace("campus.pfl", "tifton.pfl")
                                   .replace("  2010", "  1998").replace("PROFBASE  280.0", "PROFBASE  110.0"))
+    air = _module(EXAMPLES / "synthetic" / "air" / "make.py", "air_make")
+    (HERE / "diesel.inp").write_text(air.diesel_inp(air.receptors()).replace("campus.sfc", "tifton.sfc")
+                                     .replace("campus.pfl", "tifton.pfl").replace("  2010", "  1998")
+                                     .replace("PROFBASE  280.0", "PROFBASE  110.0"))
     aermet()
     print(HERE)
 

@@ -269,3 +269,9 @@ FP1 = {user = "diesels", unit = "FP1"}
   unit and by share, a unit mapped twice or left out, and a day where the plant emits with no unit running or was asked
   beyond its rating (`grid:scheduled:<s>:not_made` above zero), since its units' shares aren't known then.
 - Share mapping is as before, and a scheduled plant can be mapped by shares too (one stack for all, say).
+
+**Beside the HEC slots.** `examples/hec/hms_ras_air.toml` runs `[aermod]` with `[hechms]`, `[hecras]` and `[grid]` in
+one config: HEC-HMS's Tifton into HEC-RAS's Butte Creek, the synthetic network on the same three days from Sep 3,
+1998, and the diesels as a scheduled plant at the campus's bus, on AERMET weather made from the run's own Tifton rain
+(`examples/hec/air/make.py`). `tests/test_hec.py::test_aermod_runs_beside_hms_and_ras` holds every pair closed:
+AERMOD's emitted equals the diesels' booked tonnes each day, and HEC-HMS's diversion delivers the user's withdrawal.
