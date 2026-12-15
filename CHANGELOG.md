@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.47.0 (2026-12-14)
 
+- **waterledger-models 3.32.0 is the floor** (`users` extra and the dev group; was 3.11). 3.32.0 closes the campus
+  heat tie at a grid bus: 3.31.0's `water_user__sensible_heat_to_water_power` counted only the cooling's blowdown,
+  while Basin Ledger's grid ties it to the whole return's heat above the intake (staff water and condensate
+  included), so a CoolingWaterBmi user at a `[grid]` bus stopped on day 0 in every design (found by the
+  Saline-Raisin study's linked run; waterledger #64). With the floor, a study can't pair this release with 3.31.0.
 - **HEC-HMS's ET gages from a daily reference ET series** (`[hechms] et`; docs/design/hec-slots.md, "ET gages"; asked
   by the Saline-Raisin study, whose met model reads gridMET reference ET through Specified ET gages and which 0.45.0
   refused at load). A met model with `Evapotranspiration Method: Specified ET` is now taken: every ET gage its
