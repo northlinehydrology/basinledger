@@ -77,6 +77,12 @@ Two more configs use the same SWAT+ project:
   (`grid/build_network.py --gas`, written to `grid/gas.nc`; docs/power-and-grid.md, Gas), with the synthetic plant
   at the Frankfurt Gas link and London Gas, a campus's own plant, under `[grid] onsite`. The set adds a 50 MW campus
   at London, with its own gas plant and on the grid alone, each against the grid without it.
+- **`grid_diesel.toml`** and **`grid_air_diesel.toml`:** a scheduled plant (`[users.schedule]`;
+  docs/power-and-grid.md, Scheduled plants) on `grid_alone.toml`: the campus's emergency diesels at London, three
+  generators and a fire pump (`SyntheticDiesel`, a stand-in with waterledger-models' `EmergencyDieselBmi` names, from
+  `grid/diesel.toml`), run in weekly tests and one load-shed event, never on dispatch. What they make nets from
+  London's load. `grid_air_diesel.toml` adds AERMOD with a stack a unit (`air/diesel.inp`, written by
+  `air/make.py`).
 - **`campus_handover.toml`:** the east campus's land handed from SWAT+ to SWMM on Feb 1, 2010 (`[[sites]] from`;
   docs/design.md, A dated handover of a site's land). Its SWAT+ project is Osu_1hru with a scenario table taking the
   3.25 ha out of the HRU that morning: `uv run python examples/synthetic/handover.py` writes it to

@@ -246,3 +246,26 @@ Sep 3, 1998 with a 100 MW gas unit at London under `[grid] onsite` (`examples/he
 made from the run's own rain. `tests/test_hec.py::test_on_site_gas_is_aermods_source_beside_hms_and_ras` holds every
 pair closed: AERMOD's NOx equals the plant's booked tonnes each day (58 to 66 kg), and HEC-HMS's diversion delivers the
 campus's withdrawal.
+
+## Unit sources: a stack a unit (Dec 15)
+
+Asked by the Saline-Raisin study (Round 4), whose only air source in the basin is the campus's emergency diesels,
+each engine with its own stack. A scheduled plant (docs/power-and-grid.md, Scheduled plants) reports its units' hours,
+so an AERMOD source can be one unit:
+
+```toml
+[aermod.sources]             # a subtable: TOML's inline tables can't span lines
+G01 = {user = "diesels", unit = "G01"}
+G02 = {user = "diesels", unit = "G02"}
+FP1 = {user = "diesels", unit = "FP1"}
+```
+
+- Each hour a unit's emission is its share of its group's MW (the units on one input) times the group's emission:
+  the plant's total less its parts for the units on the dispatch input, the part's own (the fire pump's
+  `fire_pump_<species>__emission_rate`) for the others. A unit that isn't running emits nothing.
+- `air:<sp>:emitted` is paired with the scheduled plant's own tonnes (`grid:scheduled:<s>:<sp>`, through
+  `GridSlot.booked`), as with a plant's.
+- Refused: a unit mapping on a user that isn't a scheduled plant, a unit not in its schedule, a user mapped both by
+  unit and by share, a unit mapped twice or left out, and a day where the plant emits with no unit running or was asked
+  beyond its rating (`grid:scheduled:<s>:not_made` above zero), since its units' shares aren't known then.
+- Share mapping is as before, and a scheduled plant can be mapped by shares too (one stack for all, say).

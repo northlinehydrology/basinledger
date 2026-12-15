@@ -237,3 +237,55 @@ def test_the_real_emergency_diesels(tmp_path):
     assert np.array_equal(k["units"][7]["FP1"]["nox"], k["pump"][7])
 
 
+# ---------- AERMOD on the units' stacks ----------
+def _aermod_built() -> bool:
+    try:
+        from aermod_bmi.bmi import find_executable
+        find_executable()
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
+needs_aermod = pytest.mark.skipif(not _aermod_built(), reason="no aermod-bmi with AERMOD built (aermod-bmi build)")
+
+
+@needs_aermod
+def test_aermod_emits_what_the_plant_booked_from_a_stack_a_unit():
+    """Each day AERMOD's emitted equals the diesels' booked tonnes; each hour's emitted is the plant's hour."""
+    b, out, k = _capture(config("grid_air_diesel.toml"), "grid-air-diesel", days=8)
+    t = table(b)
+    assert np.allclose(t["air:nox:emitted"], t["air:nox:booked"], rtol=1e-9)
+    assert np.allclose(t["air:nox:booked"], t["grid:scheduled:diesels:nox"] * 1000.0, rtol=1e-12)
+    assert t["air:nox:emitted"][7] > 0 and t["air:nox:emitted"][0] == 0
+    rows = list(csv.DictReader(open(out / "aermod_hourly.csv")))
+    for d in range(8):
+        got = np.array([float(r["emitted_kg"]) for r in rows if int(r["day"]) == d])
+        assert np.allclose(got, k["total"][d]["nox"] * 3600.0, rtol=1e-12, atol=1e-15)
+    assert np.all(t["air:nox:over"] == 0)
+
+
+@needs_aermod
+@pytest.mark.parametrize("sources, says", [
+    ({"G01": ("diesels", "G01"), "G02": ("diesels", "G02"), "G03": ("diesels", "G03"), "FP1": ("diesels", "G01")},
+     "every unit has one stack"),
+    ({"G01": ("diesels", "G01"), "G02": ("diesels", "G02"), "G03": ("diesels", "G03"), "FP1": ("diesels", "XX")},
+     "isn't a unit"),
+    ({"G01": ("diesels", 0.5), "G02": ("diesels", 0.5), "G03": ("diesels", "G03"), "FP1": ("diesels", "FP1")},
+     "by unit or by share"),
+])
+def test_aermod_unit_mapping_refusals(sources, says):
+    from basinledger.driver import Basin
+    cfg = config("grid_air_diesel.toml")
+    cfg = dataclasses.replace(cfg, aermod={**cfg.aermod, "sources": sources})
+    with pytest.raises(ValueError, match=says):
+        Basin(cfg, run="grid-air-diesel-refused", days=1).finalize()
+
+
+@needs_aermod
+def test_aermod_refuses_a_day_its_units_shares_are_unknown(tmp_path):
+    p = tmp_path / "diesel.toml"
+    p.write_text("units = 1\nunit_mw = 2.0\n")
+    cfg = with_users(config("grid_air_diesel.toml"), diesels={"config": p})
+    with pytest.raises(RuntimeError, match="couldn't make all its schedule asked"):
+        run(cfg, "grid-air-diesel-short", days=8)

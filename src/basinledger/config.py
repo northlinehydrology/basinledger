@@ -1707,13 +1707,16 @@ def _aermod(path: Path, base: Path, c: dict) -> dict | None:
             sources[s] = (v, 1.0)
         elif isinstance(v, dict) and set(v) == {"user", "share"} and share is not None:
             sources[s] = (str(v["user"]), float(share))
+        elif isinstance(v, dict) and set(v) == {"user", "unit"} and isinstance(v["unit"], str):
+            sources[s] = (str(v["user"]), str(v["unit"]))   # a scheduled plant's unit: its share each hour (grid.py)
         elif isinstance(v, dict) and set(v) in ({"generator"}, {"generator", "share"}) and share is not None \
                 and isinstance(v["generator"], str) and v["generator"]:
             # a generator of [grid]'s network, its emissions its hourly fuel at the network's rates
             sources[s] = (f"generator:{v['generator']}", float(share))
         else:
-            raise ValueError(f"{where} sources: {s!r} takes a plant user, {{user = \"...\", share = 0 to 1}} or a "
-                             f"grid generator, {{generator = \"...\", share = 0 to 1 (default 1)}}; got {v!r}")
+            raise ValueError(f"{where} sources: {s!r} takes a plant user, {{user = \"...\", share = 0 to 1}}, a "
+                             f"scheduled plant's unit, {{user = \"...\", unit = \"...\"}}, or a grid generator, "
+                             f"{{generator = \"...\", share = 0 to 1 (default 1)}}; got {v!r}")
     return {"input": _path(base, a["input"]), "species": a["species"], "sources": sources,
             "receptors": _path(base, a["receptors"]), "forcing": a["forcing"], "group": a.get("group", "ALL"),
             "executable": _path(base, a["executable"]) if a.get("executable") else None}
