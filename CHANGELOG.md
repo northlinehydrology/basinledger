@@ -10,6 +10,9 @@
   paired with the plant users' and generators' booked tonnes together. So a campus on grid power can carry its air at
   the grid's plants (Monroe's coal units on the study's MISO network, `tests/test_aermod_monroe.py`) beside a campus
   with its own plant. Plant-user sources and every run without a generator source are unchanged.
+- **AERMOD with on-site gas beside HEC-HMS and HEC-RAS**: `examples/hec/hms_ras_gas.toml` (GasPlantBmi under `[grid]
+  onsite` as AERMOD's source, its blowdown to HEC-RAS) and its test; every pair closes.
+
 ## 0.50.0 (2026-12-15)
 
 - **HEC-RAS's heat split counted a lateral's lag twice** (docs/design/hec-slots.md, "The laterals' lag"; found by

@@ -1,0 +1,8 @@
+# pypsa-bmi's config for hms_ras_gas.toml: the synthetic grid with an on-site gas unit at London (air/make.py)
+network = "onsite.nc"
+window_hours = 24
+lookahead_hours = 24
+
+[solver_options]
+output_flag = false
+threads = 1              # one thread, so a run and its restart solve the same way

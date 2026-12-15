@@ -8,6 +8,12 @@ nothing: they show the links running and balancing.
 - `hms_ras.toml`: the same HEC-HMS project draining into Butte Creek in HEC-RAS's groundwater interflow example
   (Fall River, 1D, with storage areas and groundwater interflows); the user returns to Butte Creek.
 
+- `hms_ras_gas.toml`: `hms_ras.toml` with a grid and AERMOD in the same run: the synthetic network on the same days
+  with a 100 MW gas unit at London under `[grid] onsite`, waterledger-models' `GasPlantBmi` as its plant user (its
+  blowdown to Butte Creek), and its NOx in AERMOD from two stacks, on AERMET weather made from the run's own rain.
+  `air/make.py` writes the network, the weather, the receptors and the AERMOD input; it needs
+  `basinledger[grid,aermod,users]` too.
+
 - `hms_snow.toml`: HEC-HMS alone with temperature-index snow in two elevation bands, a temperature gage and Hamon ET
   (Tifton, built the way hechms-bmi builds its snow sample), on a made-up winter week: snow on two cold days, then a
   thaw with rain. The run's forcing gives both the rain and the air temperature.

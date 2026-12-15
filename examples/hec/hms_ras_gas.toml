@@ -1,0 +1,55 @@
+name = "hec-hms-ras-gas"
+description = """AERMOD beside HEC-HMS and HEC-RAS in one run, on a campus's on-site gas plant: hms_ras.toml's HEC-HMS and
+HEC-RAS, with a grid (the synthetic network on the same days with a 100 MW gas unit at London, air/make.py) and
+waterledger-models' GasPlantBmi as the plant user at that unit under [grid] onsite, its blowdown returned to Butte
+Creek and its NOx carried by AERMOD from two stacks, on AERMET weather made from the run's own rain. For the engine's
+tests only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/hec-hms-ras-gas"
+start = 1998-09-03
+days = 3
+
+[forcing]
+tifton = "weather/tifton.csv"
+
+[hechms]                                   # HEC-HMS from $HECHMS_HOME (or hms = "<its install>")
+project = "{cache}/hec/tifton_user/tifton.hms"
+run = "1970 simulation"
+rain = {"Gage 38" = "forcing:tifton"}
+outlets = {"Station I" = "ras:butte"}      # HEC-HMS ends where HEC-RAS starts
+recharge = "offsite:deep"
+
+[hecras]                                   # HEC's Linux engine from $HECRAS_ENGINE (or engine = "<its folder>")
+plan = "{cache}/hec/ras/groundwater/GroundwaterInterac.p01.tmp.hdf"
+boundaries = {butte = "River: Butte Cr.  Reach: Butte Cr.  RS: 0.4"}
+outlets = {"Fall River/Lower Reach/9.3" = "outfall:fall"}
+
+[grid]
+network = "air/onsite.toml"
+basin_buses = ["London"]                  # the campus and its plant are in the basin
+onsite = ["London Gas"]                    # runs only with its plant user
+
+[aermod]
+input = "air/gas.inp"
+species = "nox"
+sources = {STK1 = {user = "onsite", share = 0.5}, STK2 = {user = "onsite", share = 0.5}}
+receptors = "air/receptors.csv"
+forcing = "forcing:tifton"
+
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticUser"
+config = "user.toml"
+withdrawal = "hms:Dv"
+return = "ras:butte"
+bus = "London"                             # the campus: its electricity is load at London
+
+[[users]]
+name = "onsite"
+component = "waterledger_models.gas.bmi:GasPlantBmi"
+config = "air/gas.yaml"
+withdrawal = "offsite:utility"
+return = "ras:butte"                       # its blowdown to Butte Creek, in HEC-RAS
+generator = "London Gas"
+inputs = {atmosphere_bottom_air__temperature = 25.0, "atmosphere_bottom_air_water_vapor__relative_saturation" = 60.0}   # [A] a warm, humid hour, every hour

@@ -238,3 +238,11 @@ ONS = {user = "onsite", share = 1.0}                  # a plant user, as before
   its pypsa-bmi config (it skips otherwise): on Jun 24 and 25, 2025, with a campus at the Saline bus, they dispatched
   27.4 and 29.3 GWh, and AERMOD's NOx equalled the grid's booked tonnes each day (11.9 and 12.8 t at a test rate of
   0.15 kg per MWh of fuel [A]; stacks and weather made up).
+
+**On-site gas beside the HEC slots.** `examples/hec/hms_ras_gas.toml` runs `[aermod]` with `[hechms]`, `[hecras]` and
+`[grid]` in one config: HEC-HMS's Tifton into HEC-RAS's Butte Creek; the synthetic network on the same three days from
+Sep 3, 1998 with a 100 MW gas unit at London under `[grid] onsite` (`examples/hec/air/make.py`); waterledger-models'
+`GasPlantBmi` as its plant user, its blowdown returned to Butte Creek; and AERMOD on its two stacks, on AERMET weather
+made from the run's own rain. `tests/test_hec.py::test_on_site_gas_is_aermods_source_beside_hms_and_ras` holds every
+pair closed: AERMOD's NOx equals the plant's booked tonnes each day (58 to 66 kg), and HEC-HMS's diversion delivers the
+campus's withdrawal.
