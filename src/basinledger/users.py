@@ -20,6 +20,8 @@ food plant's sewer, spray field and stream) reports the parts of its return by d
 
     <dest>_return water_user_water__<dest>_return_volume_flux                m3 s-1   the part of return to <dest>
     <dest> constituents water_user_<dest>_return_water_<name>__mass_flux     kg s-1   the part of each in it
+    <dest>_temperature water_user_<dest>_return_water__temperature          degC     optional: the part's own; else it
+                                                                                      is at the return's mean
 
 A user a water system's plant feeds (``outfall = "user:<name>"``, chain.py: a lagoon) reports what it received apart
 from what it withdrew, and Basin Ledger sets what the plant sends:
@@ -106,6 +108,7 @@ SOIL_INPUTS = {"soil_water__depth": "water",                      # m above the 
                "soil_top_layer__temperature": "temperature"}       # C, the top layer's
 DESTINATIONS = ("sewer", "stream", "ground", "land")  # a return's parts by where they go (design 0028, B1)
 PART_CONSTITUENT = "water_user_{}_return_water_{}__mass_flux"
+PART_TEMPERATURE = "water_user_{}_return_water__temperature"  # degC, a part's own, optional (else the return's mean)
 GROUND_CONSTITUENT = "water_user_ground_return_water_{}__mass_flux"
 
 
@@ -132,6 +135,8 @@ class DailyUse:
     constituents: dict[str, float] = field(default_factory=dict)  # kg returned
     parts: dict[str, float] = field(default_factory=dict)  # the parts of returned by destination (DESTINATIONS)
     part_constituents: dict[str, dict[str, float]] = field(default_factory=dict)  # kg of constituents in each
+    part_heat: dict[str, float] = field(default_factory=dict)  # m3 C of each part at its own temperature, where its
+    #                                                            component reports one (else it is at the return's mean)
     return_temperature: float | None = None  # flow-weighted mean, degC
     energy: float | None = None  # MWh
     reported: dict[str, float] = field(default_factory=dict)  # other outputs the example asked for (``report``)
@@ -217,6 +222,16 @@ class WaterUser:
             d: {c: PART_CONSTITUENT.format(d, c) for c in self.constituents if PART_CONSTITUENT.format(d, c) in outs}
             for d in self.parts}
         self.ground_constituents = self.part_constituents.get("ground", {})
+        # each part's own temperature, where the component reports one (or the example maps one,
+        # variables.<dest>_temperature); a part without one is at the return's mean
+        self.part_temperature: dict[str, str] = {}
+        for d in self.parts:
+            v = (variables or {}).get(f"{d}_temperature", PART_TEMPERATURE.format(d))
+            if v in outs:
+                self.part_temperature[d] = v
+            elif variables and f"{d}_temperature" in variables:
+                raise KeyError(f"{name}: {v!r} (role {d}_temperature) is not an output of "
+                               f"{self.bmi.get_component_name()}")
         # the plant's outflow into it, for a user a water system's outfall feeds (None: the component takes none)
         v = (variables or {}).get("inflow_input", INFLOW)
         self.inflow_var = v if v in ins else None
@@ -256,6 +271,8 @@ class WaterUser:
         for d, cs in self.part_constituents.items():
             for c, v in cs.items():
                 self._factor[f"p:{d}:{c}"] = U.factor(U.MASS_FLUX, self.bmi.get_var_units(v), v)
+        for d, v in self.part_temperature.items():
+            self._factor[f"t:{d}"] = U.factor(U.TEMPERATURE, self.bmi.get_var_units(v), v)
         self._buf = np.zeros(1, dtype=np.float64)
         self._hourly: dict[str, tuple[str, float]] = {}
         self._integrals: dict[str, tuple[str, float]] = {}
@@ -371,6 +388,9 @@ class WaterUser:
                     if x < -self.rtol * scale or x > r + self.rtol * scale:
                         raise BalanceError(f"{self.name}: {d} return {x} outside 0 to the return {r} at t={t0}")
                     out.parts[d] = out.parts.get(d, 0.0) + x * dt
+                    if d in self.part_temperature:
+                        t_d = self._get(self.part_temperature[d]) + self._factor[f"t:{d}"]
+                        out.part_heat[d] = out.part_heat.get(d, 0.0) + x * dt * t_d
                     total += x
                 if total > r + self.rtol * scale:
                     raise BalanceError(f"{self.name}: its returns by destination ({total}) above the return {r} at "

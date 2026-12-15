@@ -85,6 +85,11 @@ class SyntheticUser(Bmi):
         self._parts = {d: float(x) for d, x in cfg.pop("parts", {}).items()}
         if set(self._parts) - {"sewer", "stream", "ground", "land"} or sum(self._parts.values()) > 1.0 + 1e-12:
             raise ValueError(f"parts: shares of the return to sewer, stream, ground or land; got {self._parts}")
+        # a part's own temperature, C (part_temperatures = {stream = 12.0}): reported as
+        # water_user_<dest>_return_water__temperature, the return's mean staying the return's (a campus's condensate)
+        self._part_t = {d: float(x) for d, x in cfg.pop("part_temperatures", {}).items()}
+        if set(self._part_t) - set(self._parts):
+            raise ValueError(f"part_temperatures: for parts it has; got {self._part_t}")
         for c in self._intake:
             self._inputs[f"water_user_intake_water_{c}__mass_concentration"] = "kg m-3"
             self._outputs[f"water_user_return_water_{c}__mass_flux"] = "kg s-1"
@@ -92,6 +97,8 @@ class SyntheticUser(Bmi):
             self._outputs[f"water_user_water__{d}_return_volume_flux"] = "m3 s-1"
             for c in ["dissolved_solids", *self._intake]:
                 self._outputs[f"water_user_{d}_return_water_{c}__mass_flux"] = "kg s-1"
+        for d in self._part_t:
+            self._outputs[f"water_user_{d}_return_water__temperature"] = "degC"
         self._v.update({k: np.zeros(1) for k in [*self._outputs, *self._inputs] if k not in self._v})
         unknown = set(cfg) - set(self.p)
         if unknown:
@@ -134,6 +141,8 @@ class SyntheticUser(Bmi):
             for c in ["dissolved_solids", *self._intake]:
                 self._v[f"water_user_{d}_return_water_{c}__mass_flux"][0] = \
                     x * self._v[f"water_user_return_water_{c}__mass_flux"][0]
+        for d, t in getattr(self, "_part_t", {}).items():
+            self._v[f"water_user_{d}_return_water__temperature"][0] = t
 
     def update_until(self, time):
         while self._t + self._dt <= time + 1e-9:

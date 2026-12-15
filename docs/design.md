@@ -371,16 +371,21 @@ A component with a daily or other step works the same way. The driver only asks 
 - `utility:<name>`: the utility chain.
 
 **Returns by destination** (design 0028, B1). A user may send the parts of its return its component reports by
-destination to their own routes: `sewer_return` (a `utility:` route), `stream_return` (a `swat:point_source:` or an
-`outfall:`), `ground_return` (a `ground:` route) and `land_return` (a `land:` route), each apart from `return` and
+destination to their own routes: `sewer_return` (a `utility:` route), `stream_return` (a `swat:point_source:`, an
+`outfall:` or a HEC-RAS lateral, `ras:<name>`), `ground_return` (a `ground:` route) and `land_return` (a `land:` route), each apart from `return` and
 from the others. The rest goes to `return`; a part its component reports with no route stays in the rest. A part its
 component doesn't report is refused, and so is a part without its share of each constituent the return reports (its
 mass couldn't be split). Each route gets `user:<n>:return_to:<route>` and `user:<n>:<sp>:kg_to:<route>`, and
 `return` (or, held, `return_sent`) = the sum of the `return_to`. Where the user's return is held overnight (a user on
 an intake, a water system or a site's storage, or putting water on the land), its parts are held with it at the share
 delivered and leave the next day together; a user on a system returning to its sewer is held whole once it has a
-part, since the parts leave before the system's share is known. Held water's heat goes to each part by its volume
-[A]. A land part is held as a return to the land is, and carries what its component reports in it, or its water at
+part, since the parts leave before the system's share is known. A part's heat is the return's mean temperature by its
+volume [A], unless its component reports the part's own (`water_user_<dest>_return_water__temperature`, or mapped,
+`variables.<dest>_temperature`): then that part's route carries its water at its own temperature, held overnight at
+the share as its water is, and the return's route carries the rest of the return's heat, so the routes carry the
+return's heat once and the grid's sensible tie, on the whole return, is unchanged (Dec 14, 2026, for the Saline-Raisin
+campus: its condensate at 15 C to a stormwater outlet's lateral, its staff water to the sanitary outfall's). With no
+part reporting its own temperature every route is at the mean, as before, to the bit. A land part is held as a return to the land is, and carries what its component reports in it, or its water at
 the `[[land]]` entry's or its source's concentration [A]; a user has one land route. `[salt]` reads a point source's
 part (`kg_to`), so a user returning there and to the ground is no longer refused. Each route gets `requested` and
 `delivered` accounts in the ledger, paired every day.

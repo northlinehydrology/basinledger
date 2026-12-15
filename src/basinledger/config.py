@@ -379,11 +379,12 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     #                                   flux, a pond's seepage, a septic field) to a ground: route (or offsite:<name>,
     #                                   leaving the area, as land_return may); the rest to return
     # sewer_return = "utility:city"   the same for the sewer (water_user_water__sewer_return_volume_flux), to a
-    #                                   water system's sewer; stream_return = "swat:point_source:..." or "outfall:..."
-    #                                   (__stream_return_volume_flux); land_return = "land:..." (__land_return_
-    #                                   volume_flux), held overnight as a return to the land is. Each part carries the
-    #                                   mass its component reports in it (water_user_<dest>_return_water_<name>__
-    #                                   mass_flux)
+    #                                   water system's sewer; stream_return = "swat:point_source:...", "outfall:..."
+    #                                   or "ras:<lateral>" (__stream_return_volume_flux); land_return = "land:..."
+    #                                   (__land_return_volume_flux), held overnight as a return to the land is. Each
+    #                                   part carries the mass its component reports in it (water_user_<dest>_return_
+    #                                   water_<name>__mass_flux), and its own temperature where it reports one
+    #                                   (water_user_<dest>_return_water__temperature), else the return's mean
     # points = "homes_points.csv"     wells as arrays (design 0028, B7), for a component reporting each well's
     #                                   withdrawal (water_user_well_water__withdrawal_volume_flux, one value a well,
     #                                   HomeWellsBmi): each well's cell (layer,row,col or layer,icell2d; one of its
@@ -814,9 +815,10 @@ def _user_forcing(path: Path, base: Path, u: dict) -> dict | None:
 
 # a return's parts by destination (design 0028, B1): each one's key, <dest>_return, and the routes it may take
 RETURN_PARTS = ("sewer", "stream", "ground", "land")
-PART_ROUTES = {"sewer": ("utility:",), "stream": ("swat:point_source:", "outfall:"), "ground": ("ground:", "offsite:"),
-               "land": ("land:", "offsite:")}  # offsite: leaves the area (a service area outside the models, or none)
-_PART_WHAT = {"sewer": "a water system's sewer (utility:)", "stream": "a SWAT+ point source or an outfall",
+PART_ROUTES = {"sewer": ("utility:",), "stream": ("swat:point_source:", "outfall:", "ras:"),
+               "ground": ("ground:", "offsite:"), "land": ("land:", "offsite:")}  # offsite: leaves the area (a service area outside the models, or none)
+_PART_WHAT = {"sewer": "a water system's sewer (utility:)",
+              "stream": "a SWAT+ point source, an outfall or a HEC-RAS lateral (ras:)",
               "ground": "a ground: route ([[ground]]) or offsite:", "land": "a land: route ([[land]]) or offsite:"}
 
 
