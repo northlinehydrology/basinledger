@@ -17,6 +17,9 @@
   `[grid]` bus with its condensate on its own route, its heat tie closed every day.
 - **waterledger-models 3.33.0 is the floor** (`users` extra and the dev group; was 3.32.0): 3.33.0's `CoolingWaterBmi` reports
   its return by destination (`returns`), each part at its own temperature (waterledger #66).
+
+## 0.48.0 (2026-12-14)
+
 - **A HEC-HMS outlet split among routes by shares** (`[hechms] outlets = {"J-AUS" = {"ras:d1" = 0.25, "ras:d2" =
   0.75}}`; docs/design/hec-slots.md, "An outlet split by shares"; asked by the Saline-Raisin study, whose HEC-RAS plan
   spreads the land's inflow over 16 diffuse laterals by drainage area). Shares above 0, summing to 1 within 1e-9;
