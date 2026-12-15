@@ -24,6 +24,15 @@
   already did) and sets the stages entry by entry. The several-models rivers test runs with 5 spare slots too
   (`existing.build(spare_bounds=...)`).
 
+- **Changed: stream temperature's travel time at the day's inflow** (`Coefficients.travel_flow`, default `"day"`;
+  Andrew, Dec 12, 2026, on a reviewer's point; #113). `reach_heat_balance` took each reach's travel time from a
+  Manning velocity at the Fuller and Peck peak rate, as SWAT+'s `ch_temp` does; that rate is up to 3.7 times the
+  day's flow on a 1 km2 headwater (1.7x at 100 km2, 1.3x at 1,000 km2), so water passed through too soon and a
+  reach's temperature moved too little toward the equilibrium. It now takes the day's inflow; `travel_flow =
+  "peak"` keeps SWAT+'s basis (`pk_rto`). Stream temperatures change, most on headwater reaches, and so can when
+  `temperature_dry_mode` and `temperature_curtailment` act: results from this module need rerunning. The
+  reference runs are unchanged (none of their examples computes stream temperature).
+
 ## 0.49.0 (2026-12-15)
 
 - **A return's part to a HEC-RAS lateral, at its own temperature** (design 0028, B1; docs/design.md, Returns by
