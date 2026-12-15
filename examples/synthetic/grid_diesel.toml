@@ -1,0 +1,48 @@
+name = "synthetic-grid-diesel"
+description = """A scheduled plant on the grid example (grid_alone.toml): the campus's emergency diesels at the London bus
+(three generators and a fire pump; the synthetic diesels, standing in for waterledger-models' EmergencyDieselBmi) run in
+their weekly tests and one load-shed event, never on dispatch. What they make nets from the campus's load at London, so
+the grid serves less in those hours. For the engine's tests only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/synthetic-grid-diesel"
+start = 2010-01-01           # a Friday
+days = 15
+
+[grid]
+network = "grid/meshed.toml"
+basin_buses = ["Frankfurt"]
+without_water = ["Frankfurt Wind"]
+
+[[users]]
+name = "campus"
+component = "basinledger.testing:SyntheticUser"
+config = "user.toml"
+withdrawal = "offsite:supply"
+return = "outfall:creek"
+bus = "London"
+
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticPlant"
+config = "grid/plant.toml"
+withdrawal = "offsite:river"
+return = "outfall:river"
+generator = "Frankfurt Gas"
+
+[[users]]
+name = "diesels"
+component = "basinledger.testing:SyntheticDiesel"
+config = "grid/diesel.toml"
+withdrawal = "offsite:none"  # the engines take no water
+bus = "London"               # what they make nets from the campus's load here
+
+[users.schedule]             # on the run's clock; hour h is the hour starting at h:00 [A: the study's test plan]
+units = {G01 = 2.0, G02 = 2.0, G03 = 2.0, FP1 = {mw = 0.3, input = "fire_pump__shaft_power_demand", part = "fire_pump"}}
+weekly = [
+    {weekday = "tue", hour = 10, hours = 1, units = ["G01"]},
+    {weekday = "tue", hour = 11, hours = 1, units = ["G02"], every = 2},
+    {weekday = "thu", hour = 14, hours = 2, units = ["G03"], load = 0.5},
+    {weekday = "wed", hour = 9, hours = 1, units = ["FP1"]},
+]
+events = [{date = 2010-01-08, hour = 13, hours = 4, units = "all"}]   # a load shed: every unit, four hours

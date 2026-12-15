@@ -401,6 +401,10 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     # bus = "London"                    with a [grid]: a demand user's bus, where its hourly electricity is load
     # generator = "Frankfurt Gas"       with a [grid]: a plant user's generator, whose dispatch sets its generation
     #                                   (its roles: grid.PLANT and grid.HEAT, mapped under variables like the others)
+    # schedule = {units = {G01 = 2.75}, weekly = [{weekday = "tue", hour = 10, hours = 1, units = ["G01"]}]}
+    #                                   with a [grid] and a bus: a scheduled plant (emergency diesels), run in its
+    #                                   schedule's hours, never on dispatch; its electricity nets from the bus's load
+    #                                   (schedule.py, grid.py)
 
     [grid]                              # optional: a PyPSA network through pypsa-bmi (grid.py; basinledger[grid])
     network = "grid/meshed.toml"        # pypsa-bmi's config (window_hours = 24), or a network file; first snapshot
@@ -430,8 +434,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     [aermod]                            # optional, with [grid]: AERMOD through aermod-bmi (coupling/aermod.py;
     input = "air/nox.inp"               #   basinledger[aermod]; docs/design/aermod-slot.md); the study's input
     species = "nox"                     # the plant users' species it carries
-    sources = {ENG1 = "plant"}          # every AERMOD source to the plant user it emits for (or {user, share}), or
-                                        #   a grid generator, {generator = "...", share = ...}
+    sources = {ENG1 = "plant"}          # every AERMOD source to the plant user it emits for (or {user, share}, or a
+                                        #   scheduled plant's unit, {user, unit}), or a grid generator,
+                                        #   {generator = "...", share = ...}
     receptors = "air/receptors.csv"     # x, y, area_m2 in the basin, subbasin, fence (0 or 1)
     forcing = "forcing:campus"          # the place AERMOD's weather was made from, checked hour by hour
 
@@ -537,6 +542,8 @@ class UserConfig:
     soil: dict | None = None                     # B6: its fields' soil as inputs, {hrus = [...]} or {land = "<name>"}
     bus: str | None = None                       # [grid]: a demand user's bus, where its electricity is load (grid.py)
     generator: str | None = None                 # [grid]: a plant user's generator, whose dispatch sets its generation
+    schedule: object | None = None               # [grid]: a scheduled plant's hours (schedule.Schedule), with a bus:
+                                                 #   it runs on them, never on dispatch, and its electricity nets there
 
     @property
     def parts(self) -> dict[str, str]:
@@ -772,7 +779,21 @@ def _user(path: Path, base: Path, u: dict) -> UserConfig:
         return_temperature=_return_temperature(path, u),
         **{f"{d}_return": _return_part(path, u, d) for d in RETURN_PARTS},
         points=_points(path, base, u), soil=_soil(path, u),
-        bus=_name(path, u, "bus"), generator=_name(path, u, "generator"))
+        bus=_name(path, u, "bus"), generator=_name(path, u, "generator"), schedule=_schedule(path, u))
+
+
+def _schedule(path: Path, u: dict):
+    """A scheduled plant's ``schedule`` (schedule.py): with a bus, whose load its electricity nets from, and no generator."""
+    if "schedule" not in u:
+        return None
+    where = f"{path}: user {u.get('name')!r}"
+    if u.get("generator") is not None:
+        raise ValueError(f"{where}: a scheduled plant runs on its schedule, not a generator's dispatch; give it a bus, "
+                         "not a generator")
+    if u.get("bus") is None:
+        raise ValueError(f"{where}: a scheduled plant's electricity nets from the load at its bus; give it a bus")
+    from .schedule import Schedule
+    return Schedule(where, u["schedule"])
 
 
 def _soil(path: Path, u: dict) -> dict | None:
