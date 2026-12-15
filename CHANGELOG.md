@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.48.0 (2026-12-14)
 
 - **A HEC-HMS outlet split among routes by shares** (`[hechms] outlets = {"J-AUS" = {"ras:d1" = 0.25, "ras:d2" =
   0.75}}`; docs/design/hec-slots.md, "An outlet split by shares"; asked by the Saline-Raisin study, whose HEC-RAS plan
