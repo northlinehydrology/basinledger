@@ -311,22 +311,31 @@ def water_error_heat(error: np.ndarray, volume: np.ndarray, temperature: np.ndar
     return float(np.sum(rest * t)) + float(lag_at_cells)
 
 
-def lateral_lag(q_bc: np.ndarray, q_eng: np.ndarray, t_lat: np.ndarray, t_cells: np.ndarray,
-                dt: float) -> tuple[np.ndarray, float, float]:
-    """The water the .bc##'s laterals hold that the engine's laterals didn't carry, and its heat (docs/design/
-    hec-slots.md, "The laterals' lag"). Each ``[step, lateral]``: the .bc##'s flow (``q_bc``, m3 s-1, negative a
-    withdrawal), the flow the engine took (``q_eng``), the lateral's own temperature (``t_lat``) and its cells'
-    (``t_cells``, deg C). The hydraulics' volumes take the .bc##'s water, so what the engine's lateral lacks shows in
-    its continuity error, in the lateral's cells.
+def lateral_lag(lag: np.ndarray, q_bc: np.ndarray, q_rows: np.ndarray, t_lat: np.ndarray,
+                t_cells: np.ndarray) -> tuple[np.ndarray, float, float]:
+    """The heat of the .bc##'s lateral water that the engine's laterals didn't carry (docs/design/hec-slots.md, "The
+    laterals' lag"). ``lag`` (m3, each step) is the engine's own: the .bc##'s laterals' water less its summary's
+    lateral water. The hydraulics' volumes take the .bc##'s water, so what the engine's laterals lack shows in its
+    continuity error, in the laterals' cells. Which laterals lag, each ``[step, lateral]``: where the .bc##'s flow
+    (``q_bc``, m3 s-1, negative a withdrawal) and the hydraulics' rows the engine reads (``q_rows``) differ, in
+    proportion to the difference [A: the rows' ramp is not the engine's in size, only in where and when]; in a step
+    where no lateral's rows differ from its .bc## there is no lag, and what the summary shows is its printing.
+    ``t_lat`` is each lateral's own temperature and ``t_cells`` its cells' (deg C).
 
-    Returns (the lag each step, m3, summed over the laterals; its heat as the laterals would have brought it, m3 C:
-    an inflow at its own temperature, a withdrawal at its cells'; the same water at its cells' temperature, m3 C).
-    The books take the first heat out of the boundaries' heat in (``ras:heat:lateral_lag``, its negative) and the
-    second is the lag's part of the water error's heat."""
-    w = (np.asarray(q_bc, float) - np.asarray(q_eng, float)) * dt
+    Returns (the lag each step, m3; its heat as the laterals would have brought it, m3 C: an inflow at its own
+    temperature, a withdrawal at its cells'; the same water at its cells' temperature, m3 C). The books take the
+    first heat out of the boundaries' heat in (``ras:heat:lateral_lag``, its negative) and the second is the lag's
+    part of the water error's heat."""
+    q_bc, q_rows = np.asarray(q_bc, float), np.asarray(q_rows, float)
+    m = np.abs(q_bc - q_rows)
+    m[m <= 1e-5 * np.abs(q_bc) + 1e-9] = 0.0       # the rows' single precision against the .bc##'s digits
+    total = m.sum(axis=1)
+    on = total > 0
+    lag = np.where(on, np.asarray(lag, float), 0.0)
+    w = np.divide(m, total[:, None], out=np.zeros_like(m), where=on[:, None]) * lag[:, None]
     tc = np.asarray(t_cells, float)
-    carried = np.where(np.asarray(q_bc, float) >= 0, np.asarray(t_lat, float), tc)
-    return w.sum(axis=1), float(np.sum(w * carried)), float(np.sum(w * tc))
+    carried = np.where(q_bc >= 0, np.asarray(t_lat, float), tc)
+    return lag, float(np.sum(w * carried)), float(np.sum(w * tc))
 
 
 def cells_temperature(volume: np.ndarray, temperature: np.ndarray, cells: list[list[int]]) -> np.ndarray:
@@ -797,12 +806,14 @@ class RasSlot:
 
     def _laterals_day(self, window, n: int) -> dict | None:
         """Each lateral of the .bc## the engine read (``window``) at the end of each of its ``n`` steps: the .bc##'s
-        flow and temperature, the flow the engine took, and its cells (docs/design/hec-slots.md, "The laterals'
-        lag"). Found on Saline (Jul 31, 2025, S0): a lateral over more than one cell the engine takes from the
-        hydraulics' ``Flow Lateral`` rows at the plan's output interval, linear between them, at each step's end; one
-        within a single cell (a point lateral too) from the .bc## itself. A window's first row is the last of the
-        window before (hecras-bmi's start-row carry), so a lateral whose flow changes at midnight reaches the engine
-        over the first output interval, while the hydraulics' volumes take it from the start."""
+        flow and temperature, its flow in the hydraulics' rows the engine reads, and its cells (docs/design/
+        hec-slots.md, "The laterals' lag"). Found on Saline (S0, Jul 14 and 31, 2025): the engine takes a lateral
+        over more than one cell from the hydraulics' ``Flow Lateral`` rows at the plan's output interval, linear
+        between them; one within a single cell (a point lateral too) from the .bc## itself. A window's first row is
+        the last of the window before (hecras-bmi's start-row carry), so a lateral whose flow changes at midnight
+        reaches the engine over the first output interval, while the hydraulics' volumes take it from the start.
+        The ramp starts between the row's value and the .bc##'s (on Jul 31 near the row's, on Jul 14 at 0.3 of the
+        way from the .bc##'s): the rows say which laterals lag and when, the engine's summary how much."""
         import h5py
         from hecras_bmi.wq import TS, layout
 
@@ -831,7 +842,7 @@ class RasSlot:
             raise AssertionError(f"the hydraulics' cross sections don't hold the water quality face {e}") from None
         if abs(th[0]) > 1e-3 or th[-1] < DAY - 1e-3:
             raise AssertionError(f"the hydraulics the engine read run {th[0]:g} to {th[-1]:g} s, not the window's day")
-        q_bc, q_eng, t_lat, cells = [], [], [], []
+        q_bc, q_rows, t_lat, cells = [], [], [], []
         for lab in lay.laterals:
             loc = lab.split(": ", 1)[1]
             where = norm(loc)
@@ -847,12 +858,12 @@ class RasSlot:
                 raise ValueError(f"the .bc##'s lateral {lab!r} has no {tlab!r}: its water would bring no heat")
             qb = series_at([(x, float(v)) for x, v in ser[lab].pairs(window.lines)], ends / DAY)
             q_bc.append(qb)
-            q_eng.append(np.interp(ends, th, fl[:, cols[i0:i1]].sum(axis=1)) if i1 - i0 > 1 else qb)
+            q_rows.append(np.interp(ends, th, fl[:, cols[i0:i1]].sum(axis=1)) if i1 - i0 > 1 else qb)
             t_lat.append(series_at([(x, float(v)) for x, v in ser[tlab].pairs(window.lines)], ends / DAY))
             cells.append([c for c, (u, _) in enumerate(lay.cell_faces) if i0 <= u - 1 < i1])
             if not cells[-1]:
                 raise ValueError(f"the .bc##'s lateral {lab!r} lies in no water quality cell")
-        return {"labels": list(lay.laterals), "q_bc": np.array(q_bc).T, "q_eng": np.array(q_eng).T,
+        return {"labels": list(lay.laterals), "q_bc": np.array(q_bc).T, "q_rows": np.array(q_rows).T,
                 "t_lat": np.array(t_lat).T, "cells": cells}
 
     def _book_budget(self, L, d: int, eng: dict, values: np.ndarray, state: np.ndarray, heat_in: float,
@@ -868,7 +879,8 @@ class RasSlot:
         lat = eng.get("laterals")
         if lat is not None:   # the laterals' lag: their water the engine's laterals didn't carry, in its error
             t_cells = cells_temperature(eng["volume"], values, lat["cells"])
-            lag, lag_heat, lag_at_cells = lateral_lag(lat["q_bc"], lat["q_eng"], lat["t_lat"], t_cells, eng["dt"])
+            gap = lat["q_bc"].sum(axis=1) * eng["dt"] - (s["lateral_in"] - s["lateral_out"])   # the engine's own
+            lag, lag_heat, lag_at_cells = lateral_lag(gap, lat["q_bc"], lat["q_rows"], lat["t_lat"], t_cells)
         else:
             lag, lag_heat, lag_at_cells = np.zeros(len(s["error"])), 0.0, 0.0
         werr = 0.0 if self.conservative else water_error_heat(s["error"], eng["volume"], values, lag, lag_at_cells)
@@ -900,13 +912,12 @@ class RasSlot:
         L.enter("ras:wq:water:residual", w_res)
         L.enter("ras:wq:water:residual_bound", w_bound)
         L.enter("ras:wq:water:residual_excess", max(abs(w_res) - w_bound, 0.0) if math.isfinite(w_res) else math.nan)
-        # the lag as the hydraulics' rows give it, and as the engine's summary does: the .bc##'s laterals' water
-        # less the summary's lateral water (reported beside it, not checked: the summary's print)
+        # the lag's water (the summary's, in the steps the rows lag), and as the hydraulics' rows would make it
+        # (reported beside it, not used: the engine doesn't take the first row as it stands)
         w_lag = float(np.sum(lag))
         L.enter("ras:wq:lateral_lag", w_lag)
         if lat is not None:
-            bc_net = float(np.sum(lat["q_bc"]) * eng["dt"])
-            L.enter("ras:wq:lateral_lag_summary", bc_net - float(np.sum(s["lateral_in"]) - np.sum(s["lateral_out"])))
+            L.enter("ras:wq:lateral_lag_rows", float(np.sum(lat["q_bc"] - lat["q_rows"]) * eng["dt"]))
         row = [heat_in, heat_out, stored, surface["q_net"], bed, werr, residual, *(surface[p] for p in SURFACE[1:]),
                w_in, w_out, w_err, w_stored, w_res, -lag_heat, w_lag]
         csv.writer(self._budget).writerow([str(self.start + dt.timedelta(days=d)), *map(repr, row)])
