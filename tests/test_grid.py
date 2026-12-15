@@ -520,7 +520,7 @@ days = 3
 [forcing]
 campus = "weather.csv"
 [grid]
-network = "{SYNTHETIC / 'grid' / 'meshed.toml'}"
+network = "{(SYNTHETIC / 'grid' / 'meshed.toml').as_posix()}"
 basin_buses = []
 [[users]]
 name = "campus"
