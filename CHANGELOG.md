@@ -2,6 +2,19 @@
 
 ## 0.49.0 (2026-12-15)
 
+- **HEC-RAS's heat split counted a lateral's lag twice** (docs/design/hec-slots.md, "The laterals' lag"; found by
+  the Saline-Raisin study, whose 99-day S0 and S1 stopped on Jul 31, 2025, a storm's first day, with
+  `ras:heat:residual_excess` 845 and 823). HEC-RAS 7.0.1's water quality engine takes a lateral over several cells
+  from the hydraulics' rows, and a window's first row is the window before's last, so a lateral that steps up at
+  midnight reaches the engine over the first output interval while the hydraulics' volumes take it at once; what the
+  lateral lacks is the engine's continuity error, filled at the cells' temperature. The heat in counted the
+  lateral's whole water at its own temperature and the water error's heat counted the lag again. Now
+  `ras:heat:lateral_lag` takes the lag's heat out (an inflow at its own temperature, a withdrawal at its cells'), the
+  error's lag part is at the lateral's own cells, and `ras:wq:lateral_lag` (from the hydraulics' rows) and
+  `:lateral_lag_summary` (from the engine's summary) give its water. Jul 31's residual: 40,199 m3 C (0.766% of the
+  heat in) to -770 (-0.015%). The model's inputs and state are unchanged; `hecras_heat_budget.csv` gains two
+  columns at its end. `HEAT_RESIDUAL` is unchanged. Tests: a rising lateral on a box under both transports, the
+  lag's terms, and the laterals as the engine takes them.
 - **A return's part to a HEC-RAS lateral, at its own temperature** (design 0028, B1; docs/design.md, Returns by
   destination; asked Dec 14, 2026, for the Saline-Raisin study: Andrew's decision that the campus's air-handler
   condensate goes back through the site's stormwater path, basin 2C's outlet, and its staff water through the
