@@ -709,6 +709,31 @@ subbasin (`Evapotranspiration Method: Specified ET`); 0.45.0 refused the met mod
   surface's ET each day agree to 1e-16 relative (summing hours in another order). Saved after one day and restarted
   to three, the ledger, series and summary are the unbroken run's byte for byte.
 
+## An outlet split by shares (built Dec 14, 2026)
+
+Asked by the Saline-Raisin study. Its HEC-RAS plan spreads the land between its top and Maple Rd over 16 diffuse
+laterals by drainage-area weight. HEC-HMS can't split a flow by shares: a diversion with Divert To breaks the junction
+check, and cutting subbasins into pieces leaves each subbasin's users and the town wells on one piece too small to carry
+them. So the split is Basin Ledger's, after HEC-HMS's day:
+
+- **The config.** `[hechms] outlets = {"J-AUS" = {"ras:d1" = 0.0343, "ras:d2" = 0.1230, ...}}`: an outlet to routes
+  by share, beside outlets to one route. Each share is a number above 0, the shares sum to 1 within 1e-9, each route a
+  `ras:`, `outfall:` or `offsite:` route (not `hms:`), and with `subdaily` every one a `ras:` boundary.
+- **The water.** Each day each route but the last (in the config's order) takes the outlet's volume times its share,
+  and the last what they leave, so the parts sum to the outlet's volume; the sum's rounding is booked
+  (`hms:outlet:<e>:split_residual`, held to 1e-9 m3; zero on every day of the tests and on the study's 16 weights over
+  500 volumes). Each part is booked (`hms:outlet:<e>:to:<route>`) and paired with `hms:outlet:<e>` at 1e-12.
+  HEC-HMS runs as unsplit: nothing in it changes.
+- **Inside the day.** With `subdaily`, each route gets HEC-HMS's own points times its share and its part's volume;
+  each route's rounding and shape are booked and bounded as before, each with its own bound.
+- **Temperature.** Each part is routed water at its boundary: with no heat stated on HEC-HMS's water, it takes the
+  boundary's own water temperature, mixed with any water that states its own, as before.
+- **Tested.** `hms_alone` with Station I split 3.43% / 96.57%: HEC-HMS's outlet and flow are the unsplit run's to
+  the bit, the parts sum to the unsplit route's water bit for bit every day, and a save and restart is the unbroken
+  run byte for byte. `saline_hms_split.toml` (HW 70% at the top, 30% into the campus lateral, hourly): the parts'
+  requests sum to the unsplit top's bit for bit, each route's points are HEC-HMS's times its share as HEC-RAS read
+  them, and the Saline restart tests take it too.
+
 ## Flagged, not built
 
 - Other sub-daily links (decision 1.4), MODFLOW 6 (6), rules reading HMS's stores or

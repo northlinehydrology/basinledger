@@ -1211,7 +1211,7 @@ class Basin:
                 r for x in self.cfg.utilities for r in [x.get("outfall")] + [
                     o.get("route") for o in x.get("outfalls", []) if isinstance(o, dict)] if r]
             if self.cfg.hechms is not None:
-                into += list(self.cfg.hechms["outlets"].values())
+                into += [r for v in self.cfg.hechms["outlets"].values() for r, _ in C.outlet_parts(v)]
             into += [r for st in self.cfg.sites for r in [*st.outfalls.values(), st.flooding] if r]
             if u.withdrawal in into:
                 raise ValueError(f"user {u.name}: withdrawal from {u.withdrawal}, which water is also put into; one "
@@ -1467,7 +1467,7 @@ class Basin:
             elif k == "ras":
                 self.ras.check_route(r)
         if self.hms is not None:
-            for r in list(self.hms.outlets.values()) + ([cfg.hechms["recharge"]] if cfg.hechms["recharge"] else []):
+            for r in self.hms.out_routes() + ([cfg.hechms["recharge"]] if cfg.hechms["recharge"] else []):
                 rt.check(r)
         if self.ras is not None:
             for _, r in self.ras.outlets.values():
