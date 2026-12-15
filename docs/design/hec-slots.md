@@ -403,12 +403,24 @@ Saline, 1,440 a day):
   energy budget's terms are all atmospheric. A plan with it on is refused with the budget: which pathway the engine
   writes for the bed hasn't been read (docs/requests.md, hecras-bmi 8). `budget = false` runs it with 0.40's books.
 - **The engine's water error** (`ras:heat:water_error`): under `Non Conservative` transport (Saline's), each step,
-  the engine's continuity error (m3; its cells gained that much more water than its flows brought) times the reach's
-  volume-weighted temperature that step [A]. Found building this (below): the non-conservative scheme changes its
-  cells' heat by the error at their own temperatures. The engine reports the error for the reach, not by cell, hence
-  the reach's mean. Under `Conservative` transport the engine's heat follows its flows and the error changes its
-  temperatures instead, so none is booked (zero); the slot reads the method from the `.bc##`.
-- **Residual** (`ras:heat:residual`) = in - out + surface + bed + water error - stored. Held to a bound: at most
+  the engine's continuity error (m3; its cells gained that much more water than its flows brought) at its cells'
+  temperatures. Found building this (below): the non-conservative scheme changes its cells' heat by the error at
+  their own temperatures. The part of the error that is the laterals' lag (next) is at each lagging lateral's own
+  cells (their volume-weighted temperature, each step); the engine reports the rest for the reach, not by cell, so
+  it is at the reach's volume-weighted temperature that step [A]. Under `Conservative` transport the engine's heat
+  follows its flows and the error changes its temperatures instead, so none is booked (zero); the slot reads the
+  method from the `.bc##`.
+- **The laterals' lag** (`ras:heat:lateral_lag`; after 0.49.0, below "The laterals' lag"): the heat of the
+  `.bc##`'s lateral water that the engine's laterals didn't carry, negative where they carried less. Each step, the
+  lag's water is the engine's own: the `.bc##`'s laterals' water less the summary's lateral water. It is shared among
+  the laterals whose hydraulics' rows (as the engine reads them) differ from their `.bc##` that step, as they differ
+  [A], and is none in a step where no lateral's rows differ (what the summary shows then is its printing). Each
+  lateral's share is at its own temperature (a withdrawal: at its cells', as the engine takes one). The heat in
+  counts each lateral's whole `.bc##` water; this takes out what never came in as the lateral's. Booked under either
+  transport. `ras:wq:lateral_lag` is its water; `ras:wq:lateral_lag_rows`, reported beside it, what the rows alone
+  would make it.
+- **Residual** (`ras:heat:residual`) = in - out + surface + bed + water error + laterals' lag - stored. Held to a
+  bound: at most
   `HEAT_RESIDUAL` = 7.5e-3 of the day's heat in (`ras:heat:residual_bound`; `ras:heat:residual_excess` stays zero),
   twice the largest day's on Saline (below, decision 5.1).
 
@@ -733,6 +745,66 @@ them. So the split is Basin Ledger's, after HEC-HMS's day:
   run byte for byte. `saline_hms_split.toml` (HW 70% at the top, 30% into the campus lateral, hourly): the parts'
   requests sum to the unsplit top's bit for bit, each route's points are HEC-HMS's times its share as HEC-RAS read
   them, and the Saline restart tests take it too.
+
+## The laterals' lag (found Dec 15, 2026; after 0.49.0)
+
+Found by the Saline-Raisin study's linked run (HEC-HMS's hourly hydrograph into plan (a), S0 and S1, 99 days): both
+stopped on day 37 (Jul 31, 2025, the storm's first day) on `ras:heat:residual_excess` (S0: residual 40,199 m3 C,
+0.766% of the day's heat in, against 7.5e-3). The residual ran with the booked water error's heat on every rising
+day, and with the opposite sign on falling days.
+
+**What the engine does.** From the window it ran that day (the run folder's `wq/`: its `.bc01`, its hydraulics
+`Saline.p01.hdf`, its binary output and summary, through hecras-bmi 0.10.0):
+
+- The day's continuity error, 1,824 m3, is all in its first hour: 57.9 m3 a step at 00:01, falling linearly to 3.9
+  at 01:00, then within a few m3 of zero, either sign, for the rest of the day.
+- In that hour the summary's lateral inflow ramps from 95 to 154.5 m3 a step, while the `.bc01`'s laterals hold
+  154.3 from midnight; the gap (bc less summary) is 1,777 m3 over the day, against the error's 1,824. The cells'
+  volume rises 70.3 m3 a step through the hour, as the hydraulics give it (linear between their hourly rows).
+- The ramp is the hydraulics' `Flow Lateral`: a window's first row is the window before's last (hecras-bmi's
+  start-row carry), with yesterday's rates (0.54 of today's on the storm's rise; the WWTP's constant return the
+  same both days). A lateral over several cells the engine takes from those rows, linear between them; one within a
+  single cell (here d1, d4, d5, d7, d9, the WWTP) from the `.bc01` itself. On Jul 31 that gives the summary's
+  lateral inflow within 0.2 m3 a step through the hour. But not on every day: on Jul 14 (falling, laterals half the
+  day before's) the engine's ramp starts 0.3 of the way from the `.bc01`'s rates to the row's, so the rows make the
+  lag 379 m3 where the summary's is 115. Where the ramp starts is the engine's and not read here; the rows say which
+  laterals lag and when, the summary how much.
+- So the hydraulics take a lateral's new water from midnight and the engine's lateral over the first output
+  interval; what the lateral lacks is the continuity error, in the lateral's cells, and the non-conservative scheme
+  fills it at their temperature. The engine's own heat balance, step by step (stored change against in, out at the
+  last cell's temperature, surface): the error carried 6,045 m3 C in the first hour, not the 44,966 its water times
+  the reach's temperature gives. The lag's 1,719 m3 that hour at the laterals' cells' temperature (23.9 C) less at
+  the laterals' own (21.6 C), and the rest of the error at the reach's, gives 5,690.
+
+**The fault in the books.** The heat in counts each lateral's whole `.bc##` water at its temperature (at RAS's door,
+which is right: it is what the route brought), and the water error's heat counted the lag again at the reach's
+temperature. The lag's water was counted twice, once at each temperature; on Jul 31, 38,448 m3 C. The engine's water
+error itself, and its heat at the cells' temperature, were right; the bound was not the wrong shape.
+
+**The fix.** `ras:heat:lateral_lag` (above, "The books, each day"): the lag's water from the engine's summary, shared
+among the lagging laterals from the `.bc##` the engine read and the hydraulics' rows it read, and the error's lag
+part at those laterals' own cells. No model input changes: the hydraulics, the `.bc##` and the engine's state are as
+before, bit for bit; only the books and two columns at the end of `hecras_heat_budget.csv` (`lateral_lag`,
+`water_lateral_lag`) are new. On the saved windows: Jul 31, lag 1,776.9 m3, residual -637 m3 C (-0.012%; was
+40,199); Jul 14, lag -115.8 m3, residual 613 (0.07%; was -2,122). A first build took the lag's water from the rows
+alone; S0's rerun with it stopped on Jul 14 (0.80%), which is how the ramp's start was found.
+
+**On Saline S0, 99 days** (the study's `linked/s0.toml`, this branch over its locked environment): every day closes.
+The residual is at most 0.40% of a day's heat in (Jul 24, -2,372 m3 C, a dry day the lag doesn't touch: the old
+books gave -2,367; the round 3 baseline's worst was the same day), median 0.057%, 95th percentile 0.16%; Jul 31,
+the storm's first day, -637 (0.012%). The lag's water over the run is 1,611 m3 (the rows alone would make it 204:
+they overstate rises and falls alike). The hourly temperatures, the end states, the surface flux and every other
+term of the budget are identical, byte for byte, to the run with 0.48.0's books over the 37 days it ran.
+
+The engine's ramp is the engine's own: a storm's first hour of new lateral water enters at the reach's temperature
+rather than the runoff's. It comes from HEC-RAS 7.0.1's water quality reading the hydraulics' rows with daily
+windows (whether an unbroken run ramps the same way is not checked); it is booked where it can be seen, not changed.
+
+Tests (`tests/test_hec.py`): a box whose lateral steps up at midnight and reaches the engine over the first hour
+(its hydraulics' rows ramping from elsewhere), both transports, closes with the lag (non-conservative: to the rest
+of the error's reach-mean [A] exactly), and without it leaves the lag's heat counted twice; the lag's terms by hand
+(shared as the rows differ, none where they don't); the laterals read from a small `.bc##` and hydraulics file
+(several cells from the rows, one cell from the `.bc##`).
 
 ## Flagged, not built
 

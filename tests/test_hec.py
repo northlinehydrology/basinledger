@@ -751,12 +751,19 @@ def test_heat_budget_terms():
     assert water_error_heat(np.array([4.0, -2.0]), v, t) == pytest.approx(4.0 * 17.5 - 2.0 * 20.0)
 
 
-def _box(n=1440, seed=3, conservative=False):
+def _box(n=1440, seed=3, conservative=False, rising=False):
     """A reach of three cells run non-conservatively, as HEC-RAS 7.0.1's engine runs Saline (found Dec 12, 2026): each
     cell's volume changes by its flows plus a continuity error, and its heat by the water it takes in at the upstream
     temperature, the water it lets out at its own, its surface flux, and the error at its own temperature; or
     conservatively, its heat by its flows and surface flux only (the error then changes its temperature). Returns
-    what the engine's output and summary would give, and its start."""
+    what the engine's output and summary would give, and its start.
+
+    ``rising``: a second lateral into cell 2 steps up at the window's start, 0.1 to 0.6 m3 s-1 (a storm's first day),
+    as the .bc## holds it; the hydraulics' volumes take it from the start, but the engine takes it over the first
+    hour, linear from the rate before (as HEC-RAS 7.0.1 takes a lateral over several cells from the hydraulics' rows,
+    the first of which is the window before's last: found on Saline, Jul 31, 2025). What its lateral lacks is in its
+    continuity error, in that cell. The hydraulics' rows ramp from 0.0, not the engine's 0.1 (on Saline the engine's
+    ramp starts between the row's value and the .bc##'s): they say which lateral lags and when, not how much."""
     rng = np.random.default_rng(seed)
     dt = 86400.0 / n
     nc = 3
@@ -767,13 +774,20 @@ def _box(n=1440, seed=3, conservative=False):
     t_lat = 11.0
     flux = 200.0 * np.sin(np.linspace(0, 2 * np.pi, n))[:, None] * np.ones(nc)   # W m-2
     err = rng.normal(0.1, 0.05, (n, nc))           # m3 a step: the cells gain more than their flows bring, as on Saline
+    ends = (np.arange(n) + 1) * dt
+    q2_bc = np.full(n, 0.6 if rising else 0.0)                          # the rising lateral as the .bc## holds it
+    q2_eng = np.where(ends < 3600.0, 0.1 + (0.6 - 0.1) * ends / 3600.0, 0.6) if rising else q2_bc   # as taken
+    q2_rows = np.where(ends < 3600.0, 0.6 * ends / 3600.0, 0.6) if rising else q2_bc   # the hydraulics' rows
+    t2 = 14.0 + 2.0 * np.sin(np.linspace(0, 2 * np.pi, n))              # its own temperature
+    rest = err.copy()                                                     # the error but for the lag
+    err[:, 2] += (q2_bc - q2_eng) * dt                                    # its lag: in the cell's continuity error
     V, T, A, Q = (np.empty((n, nc)) for _ in range(4))
     v, t = v0.copy(), t0.copy()
     for k in range(n):
         up_q, up_t = q_in[k], t_up[k]
         for c in range(nc):
-            qi = up_q + (lat[k] if c == 1 else 0.0)
-            hi = up_q * up_t + (lat[k] * t_lat if c == 1 else 0.0)
+            qi = up_q + (lat[k] if c == 1 else 0.0) + (q2_eng[k] if c == 2 else 0.0)
+            hi = up_q * up_t + (lat[k] * t_lat if c == 1 else 0.0) + (q2_eng[k] * t2[k] if c == 2 else 0.0)
             qo = qi * (0.98 if k % 2 else 1.02) if c == 0 else qi
             a = v[c] / 0.5
             vn = v[c] + (qi - qo) * dt + err[k, c]
@@ -783,10 +797,18 @@ def _box(n=1440, seed=3, conservative=False):
             V[k, c], T[k, c], A[k, c], Q[k, c] = vn, tn, a, qo
             v[c], t[c] = vn, tn
             up_q, up_t = qo, tn
-    summary = {"reach_in": q_in * dt, "error": err.sum(axis=1), "lateral_in": lat * dt, "reach_out": Q[:, -1] * dt,
-               "lateral_out": np.zeros(n)}
+    summary = {"reach_in": q_in * dt, "error": err.sum(axis=1), "lateral_in": (lat + q2_eng) * dt,
+               "reach_out": Q[:, -1] * dt, "lateral_out": np.zeros(n)}
+    # the laterals as the slot reads them (_laterals_day): the first within one cell, from the .bc##; the second
+    laterals = {"labels": ["one", "two"], "q_bc": np.stack([lat, q2_bc], axis=1),
+                "q_rows": np.stack([lat, q2_rows], axis=1), "t_lat": np.stack([np.full(n, t_lat), t2], axis=1),
+                "cells": [[1], [2]]}
+    # the heat in at RAS's door: each lateral's .bc## water at its temperature (a routed one: the day's water times
+    # its mix)
+    lat_heat = float(np.sum(lat * t_lat) * dt + np.sum(q2_bc * t2) * dt)
     return {"dt": dt, "v0": v0, "t0": t0, "V": V, "T": T, "A": A, "Q": Q, "flux": flux, "summary": summary,
-            "t_up": t_up, "lat_heat": float(np.sum(lat * t_lat) * dt)}
+            "t_up": t_up, "lat_heat": lat_heat, "laterals": laterals, "rest": rest, "q2_lag": (q2_bc - q2_eng) * dt,
+            "lag": float(np.sum(q2_bc - q2_eng) * dt), "lag_heat": float(np.sum((q2_bc - q2_eng) * t2) * dt)}
 
 
 @pytest.mark.parametrize("conservative", [False, True])
@@ -829,6 +851,146 @@ def test_heat_budget_closes_on_a_box(conservative):
     L.pair("ras:heat:surface", [f"ras:heat:surface:{p}" for p in SURFACE[1:]], rtol=0.0,
            bound="ras:heat:surface:rounding_bound")
     L.close_day()
+
+
+def _book_box(x, conservative, laterals=True):
+    from types import SimpleNamespace
+    from basinledger.coupling.hecras import SURFACE, RasSlot
+    from basinledger.ledger import Ledger
+    import io
+    n = len(x["V"])
+    slot = RasSlot.__new__(RasSlot)
+    slot.conservative = conservative
+    slot.start = __import__("datetime").date(2025, 7, 31)
+    slot.bmi = SimpleNamespace(get_value_ptr=lambda name: x["V"][-1])
+    slot._v0, slot._t0 = x["v0"], x["t0"]
+    slot._budget, slot._flux = io.StringIO(), io.StringIO()
+    L = Ledger()
+    heat_in = float(np.sum(x["summary"]["reach_in"] * x["t_up"])) + x["lat_heat"]
+    heat_out = float(np.sum(x["Q"][:, -1] * x["T"][:, -1]) * x["dt"])
+    path = {p: x["flux"] if p == "q_net" else x["flux"] / 5 for p in SURFACE}
+    eng = {"steps": n, "dt": x["dt"], "volume": x["V"], "area": x["A"], "flow": x["Q"], "path": path,
+           "summary": x["summary"], "upstream": x["t_up"], "laterals": x["laterals"] if laterals else None}
+    slot._book_budget(L, 0, eng, x["T"], x["T"][-1], heat_in, heat_out)
+    return {k: L.today(k) for k in L.rows}, heat_in
+
+
+@pytest.mark.parametrize("conservative", [False, True])
+def test_heat_budget_closes_on_rising_water(conservative):
+    """A storm's first day (Saline S0 stopped on Jul 31, 2025 with ras:heat:residual_excess = 845): a lateral steps
+    up at midnight; the hydraulics' volumes take it at once, the engine's lateral over the first hour, and what it
+    lacks fills the cell through the continuity error at the cell's temperature. Booking that error at the cells'
+    temperature while the heat in counts the lateral's whole water at its own counted the lag's water twice: the
+    residual was the lag's water at the lateral's temperature (0.77% of the day's heat in on Saline). The books take
+    the lag out of the heat in (ras:heat:lateral_lag) and put the error's lag at its own cells: the residual closes."""
+    from basinledger.coupling.hecras import HEAT_RESIDUAL
+    x = _box(conservative=conservative, rising=True)
+    assert x["lag"] == pytest.approx(0.5 * 60.0 * 29.5, rel=1e-12)   # 885 m3: the first hour's 59 steps short
+    t, heat_in = _book_box(x, conservative)
+    assert t["ras:wq:lateral_lag"] == pytest.approx(x["lag"], rel=1e-12)   # the summary's, not the rows' (twice it)
+    assert t["ras:wq:lateral_lag_rows"] == pytest.approx(0.6 * 60.0 * 29.5, rel=1e-9)
+    assert t["ras:heat:lateral_lag"] == pytest.approx(-x["lag_heat"], rel=1e-12)
+    if conservative:
+        assert abs(t["ras:heat:residual"]) < 1e-9 * heat_in
+    else:   # what is left is the rest of the error's heat at each cell's own temperature against the reach's mean [A]
+        tbar = (x["V"] * x["T"]).sum(axis=1) / x["V"].sum(axis=1)
+        gap = float(np.sum(x["rest"].sum(axis=1) * tbar) - np.sum(x["rest"] * x["T"]))
+        assert t["ras:heat:residual"] == pytest.approx(gap, rel=1e-6, abs=1e-9 * heat_in)
+    assert t["ras:heat:residual_excess"] == 0.0
+    assert abs(t["ras:wq:water:residual"]) < 1e-9 * t["ras:wq:water:in"]
+    # without the lag the residual is the lag's water at the lateral's own temperature, of the heat-in's size
+    old, _ = _book_box(x, conservative, laterals=False)
+    assert old["ras:heat:lateral_lag"] == 0.0 and old["ras:wq:lateral_lag"] == 0.0
+    if conservative:   # heat follows the engine's flows: the door's heat in counted the lag's heat it never took
+        assert old["ras:heat:residual"] == pytest.approx(x["lag_heat"], rel=1e-3)
+    else:              # ... and the error, booked at the reach's temperature, carried it again
+        lat = x["laterals"]
+        d = x["q2_lag"]
+        tbar = (x["V"] * x["T"]).sum(axis=1) / x["V"].sum(axis=1)
+        twice = float(np.sum(d * (tbar - x["T"][:, 2] + lat["t_lat"][:, 1])))
+        assert old["ras:heat:residual"] - t["ras:heat:residual"] == pytest.approx(twice, rel=1e-9)
+        assert twice > 0.9 * x["lag"] * 14.0
+    assert abs(old["ras:heat:residual"]) > 40 * abs(t["ras:heat:residual"])
+    assert abs(old["ras:heat:residual"]) > HEAT_RESIDUAL * heat_in / 2
+
+
+def test_lateral_lag_terms():
+    """The lag's water is the engine's own (the .bc##'s lateral water less its summary's), shared among the laterals
+    whose hydraulics' rows differ from their .bc## in proportion to the difference, and none in a step where no row
+    differs (the summary's printing); an inflow's lag at its own temperature, a withdrawal's at its cells' (the
+    engine takes a withdrawal at the cell's temperature), and the same water at the cells' for the error's part."""
+    from basinledger.coupling.hecras import cells_temperature, lateral_lag, water_error_heat
+    q_bc = np.array([[2.0, -1.0, 5.0], [2.0, -1.0, 5.0]])
+    q_rows = np.array([[1.0, -0.5, 5.0], [2.0, -1.0, 5.0 * (1 + 1e-7)]])    # step 2: no lag (single precision)
+    t_lat = np.array([[10.0, 99.0, 50.0], [10.0, 99.0, 50.0]])
+    t_cells = np.array([[20.0, 30.0, 40.0], [21.0, 31.0, 41.0]])
+    gap = np.array([45.0, 0.3])
+    w, heat, at_cells = lateral_lag(gap, q_bc, q_rows, t_lat, t_cells)
+    assert np.array_equal(w, [45.0, 0.0])
+    assert heat == pytest.approx(30.0 * 10.0 + 15.0 * 30.0)          # 2:1 as the rows differ, 1.0 and 0.5 m3 s-1
+    assert at_cells == pytest.approx(30.0 * 20.0 + 15.0 * 30.0)
+    v, t = np.array([[1.0, 3.0, 2.0]]), np.array([[10.0, 20.0, 30.0]])
+    assert cells_temperature(v, t, [[0, 1], [2]]).tolist() == [[17.5, 30.0]]
+    # the error less the lag at the reach's mean, the lag at its cells
+    assert water_error_heat(np.array([4.0]), v, t, np.array([1.0]), 25.0) == pytest.approx(3.0 * 130 / 6 + 25.0)
+
+
+def _write_bc(path, laterals):
+    """A minimal SI .bc## on one reach of four faces (RS 400, 300, 200, 100) and three cells, with each lateral's
+    flow series and its temperature, as hecras_bmi.wq.layout reads one."""
+    def series(label, pairs):
+        return [label, f"{len(pairs):8d}", "".join(f"{d:20.8f}{v:12.7g}" for d, v in pairs)]
+    rows = ["SI Units               =        T", "WQ Faces and Cells", "       4",
+            " Face#  River           Reach           RS       FUpCell FUpJunc"]
+    for k, rs in enumerate(("400", "300", "200", "100")):
+        rows.append(f"{k + 1:6d}  {'Test River':16}{'Main':16}{rs:9}{0:6d}{0:8d}")
+    rows += ["WQ Cell", "       3", "  Cell#  US Face DS Face"] + [f"{k + 1:8d}{k + 1:8d}{k + 2:8d}" for k in range(3)]
+    rows += ["Boundary Conditions"]
+    for loc, _, temp in laterals:
+        rows += series(f"Water Temperature at: Test River Main {loc}", temp)
+    rows += ["Lateral Boundary Conditions"]
+    for loc, flow, _ in laterals:
+        kind = "Uniform Lateral" if " - " in loc else "Point Lateral"
+        rows += series(f"Lateral {kind}: Test River Main {loc}", flow)
+    rows += ["Meteorological Datasets", "       0"]
+    path.write_text("\n".join(rows) + "\n")
+
+
+def test_laterals_as_the_engine_takes_them(tmp_path):
+    """A lateral over several cells is read from the hydraulics' Flow Lateral rows, linear between them at each step's
+    end, as the engine reads it; one within a single cell from the .bc## itself (HEC-RAS 7.0.1, found on Saline: the
+    window's first hydraulics row is the window before's last, so a lateral that steps up at midnight comes in over
+    the first output interval)."""
+    import h5py
+    from types import SimpleNamespace
+    from hecras_bmi.wq import TS, Bc
+    from basinledger.coupling.hecras import RasSlot
+    (tmp_path / "wq").mkdir()
+    _write_bc(tmp_path / "wq" / "T.bc01", [("400 - 200", [(0.0, 3.0), (1.0, 3.0)], [(0.0, 12.0), (1.0, 14.0)]),
+                                           ("200", [(0.0, 0.5), (1.0, 0.5)], [(0.0, 30.0), (1.0, 30.0)])])
+    rows = 25
+    fl = np.zeros((rows, 4))
+    fl[:, 0], fl[:, 1] = 1.5, 1.5          # the uniform lateral over faces 400 and 300: 3 m3 s-1 ...
+    fl[0, 0], fl[0, 1] = 0.5, 0.5          # ... but 1 m3 s-1 in the first row (the window before's)
+    fl[:, 2] = 0.5                         # the point lateral at 200
+    fl[0, 2] = 0.1
+    with h5py.File(tmp_path / "wq" / "T.p01.hdf", "w") as h:
+        g = h.create_group(TS)
+        g["Time"] = np.arange(rows) / 24.0
+        g["Cross Sections/Flow Lateral"] = fl
+        att = np.array([(b"Test River", b"Main", rs.encode(), b"") for rs in ("400", "300", "200", "100")],
+                       dtype=[("River", "S16"), ("Reach", "S16"), ("Station", "S8"), ("Name", "S16")])
+        g["Cross Sections/Cross Section Attributes"] = att
+    slot = RasSlot.__new__(RasSlot)
+    slot.bmi = SimpleNamespace(run_dir=str(tmp_path), project="T", plan="01")
+    lat = slot._laterals_day(Bc.read(tmp_path / "wq" / "T.bc01"), 1440)
+    ends = (np.arange(1440) + 1) * 60.0
+    assert lat["cells"] == [[0, 1], [2]]
+    assert np.allclose(lat["q_bc"][:, 0], 3.0) and np.allclose(lat["q_bc"][:, 1], 0.5)
+    assert np.allclose(lat["q_rows"][:, 0], np.where(ends < 3600, 1.0 + 2.0 * ends / 3600, 3.0))
+    assert np.array_equal(lat["q_rows"][:, 1], lat["q_bc"][:, 1])    # one cell: the .bc##'s, not the rows'
+    assert np.allclose(lat["t_lat"][:, 0], 12.0 + 2.0 * ends / 86400)
+    assert float(np.sum(lat["q_bc"] - lat["q_rows"]) * 60.0) == pytest.approx(2.0 * 60.0 * 29.5)   # 59 steps short
 
 
 def test_heat_budget_first_day_unknown():
