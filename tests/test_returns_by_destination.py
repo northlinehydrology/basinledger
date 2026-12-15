@@ -207,3 +207,87 @@ def test_a_replay_runs_the_fed_user_again(swatplus, tmp_path):
             assert key in rep, key
             np.testing.assert_array_equal(rep[key], full[key], err_msg=key)
     assert np.nansum(rep["user:lagoon:chloride:kg_to:swat:point_source:wwtp"]) > 0
+
+
+# ---------- a part at its own temperature, and a part to a HEC-RAS lateral (Saline-Raisin, Dec 14) ----------
+
+def test_a_stream_part_may_go_to_a_ras_lateral(tmp_path):
+    """A campus's condensate to a stormwater outlet's lateral while its sanitary return goes to another lateral."""
+    u = {"name": "campus", "return": "ras:sanitary", "stream_return": "ras:basin_2c"}
+    assert C._return_part(tmp_path, u, "stream") == "ras:basin_2c"
+    for d in ("sewer", "ground", "land"):   # the other parts keep their routes
+        with pytest.raises(ValueError, match=f"{d}_return is"):
+            C._return_part(tmp_path, {"name": "campus", "return": "outfall:x", f"{d}_return": "ras:basin_2c"}, d)
+    with pytest.raises(ValueError, match="apart from its return"):
+        C._return_part(tmp_path, {"name": "campus", "return": "ras:a", "stream_return": "ras:a"}, "stream")
+
+
+def _warm_parts(tmp_path, t=12.0, **routes):
+    """_alone with a stream part at its own temperature, t C (the return's mean is 25 +- 5 C)."""
+    cfg = _alone(tmp_path, **routes)
+    p = cfg.users[0].config
+    p.write_text(p.read_text() + f"part_temperatures = {{stream = {t}}}\n")
+    return cfg
+
+
+def test_a_part_at_its_own_temperature_through_the_user_interface(tmp_path):
+    w = WaterUser("mill", SyntheticUser(), str(_warm_parts(tmp_path, stream_return="outfall:stream").users[0].config))
+    assert w.part_temperature == {"stream": "water_user_stream_return_water__temperature"}
+    use = w.advance_day(0)
+    assert use.part_heat == {"stream": pytest.approx(12.0 * use.parts["stream"], rel=1e-12)}
+    plain = WaterUser("mill", SyntheticUser(), str(_parts_config(tmp_path, "plain.toml", stream=0.3)))
+    assert plain.part_temperature == {} and plain.advance_day(0).part_heat == {}
+
+
+def test_a_part_carries_its_own_heat_and_the_rest_the_rest(tmp_path):
+    """The stream part's route carries its water at its own temperature; the return's route the rest of the return's
+    heat, so the routes together carry the return's heat (flow x its mean temperature) once."""
+    plain = _run(_alone(tmp_path, stream_return="outfall:stream"), "parts-heat-mean")
+    warm = _run(_warm_parts(tmp_path, stream_return="outfall:stream"), "parts-heat-own")
+    k, s, c = "user:plant:", "route:outfall:stream:", "route:outfall:creek:"
+    np.testing.assert_allclose(warm[s + "heat_m3C"], 12.0 * warm[k + "return_to:outfall:stream"], rtol=1e-12)
+    np.testing.assert_array_equal(warm[s + "heat_m3"], warm[k + "return_to:outfall:stream"])
+    np.testing.assert_allclose(warm[s + "heat_m3C"] + warm[c + "heat_m3C"],
+                               plain[s + "heat_m3C"] + plain[c + "heat_m3C"], rtol=1e-12)
+    assert np.all(warm[c + "heat_m3C"] > plain[c + "heat_m3C"])   # the rest is warmer than the mean, the part cooler
+    # without a part temperature, every route is at the return's mean, as before
+    mean = plain[c + "heat_m3C"] / plain[k + "return_to:outfall:creek"]
+    np.testing.assert_allclose(plain[s + "heat_m3C"], mean * plain[k + "return_to:outfall:stream"], rtol=1e-12)
+
+
+def test_a_part_at_its_own_temperature_held_overnight(tmp_path):
+    """A user on a water system sends yesterday's return at the share delivered: its part at its own heat, scaled."""
+    t = _run(_warm_parts(tmp_path, withdrawal="utility:city", returns="outfall:creek", stream_return="outfall:stream"),
+             "parts-heat-held")
+    k, s = "user:plant:", "route:outfall:stream:"
+    assert t[k + "return_to:outfall:stream"][0] == 0.0
+    np.testing.assert_allclose(t[s + "heat_m3C"][1:], 12.0 * t[k + "return_to:outfall:stream"][1:], rtol=1e-12)
+    mean = (t[s + "heat_m3C"] + t["route:outfall:creek:heat_m3C"])[1:] / t[k + "return_sent"][1:]
+    assert np.all((mean > 19.0) & (mean < 31.0))   # the routes together at the return's mean, 25 +- 5 C
+
+
+def test_a_part_at_its_own_temperature_restarts_to_the_bit(tmp_path):
+    """Its heat held overnight is in the saved state: a run stopped and carried on is the run unbroken, to the bit."""
+    from basinledger.driver import Basin
+    n, k = 20, 9
+
+    def basin(name, **kw):
+        return Basin(_warm_parts(tmp_path, withdrawal="utility:city", returns="outfall:creek",
+                                 stream_return="outfall:stream"), run=name, days=n, **kw)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        a = basin("parts-heat-unbroken")
+        a.run()
+        ta = a.ledger.table()
+        a.finalize()
+        w = basin("parts-heat-warm")
+        w.run(k)
+        w.save(RUNS / "parts-heat-state")
+        w.finalize()
+        b = basin("parts-heat-restarted", restart=RUNS / "parts-heat-state")
+        b.run()
+        tb = b.ledger.table()
+        b.finalize()
+    assert set(ta) == set(tb)
+    for key in ta:
+        assert np.array_equal(ta[key], tb[key], equal_nan=True), key

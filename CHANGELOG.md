@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **A return's part to a HEC-RAS lateral, at its own temperature** (design 0028, B1; docs/design.md, Returns by
+  destination; asked Dec 14, 2026, for the Saline-Raisin study: Andrew's decision that the campus's air-handler
+  condensate goes back through the site's stormwater path, basin 2C's outlet, and its staff water through the
+  sanitary Outfall 001, two laterals). `stream_return` may now be `ras:<lateral>` as well as a SWAT+ point source or
+  an `outfall:`. A part whose component reports its own temperature (`water_user_<dest>_return_water__temperature`,
+  or `variables.<dest>_temperature`) carries its water at it on its route, held overnight at the share delivered as its
+  water is; the return's route carries the rest of the return's heat. The routes together carry the return's heat
+  once, so the grid's sensible tie (the whole return above the intake) is unchanged. waterledger-models 3.33's
+  `CoolingWaterBmi` reports such parts with `returns = {condensate: stream}`. Without a part temperature every route
+  is at the return's mean, as before, to the bit. Tests: a `ras:` stream part read and the other parts' routes still
+  refused; a part's heat through the user interface; a part at its own heat the same day and held overnight, the
+  routes together the return's heat; a restart to the bit; and, with waterledger-models 3.33, a dry campus at a
+  `[grid]` bus with its condensate on its own route, its heat tie closed every day.
+
 ## 0.47.0 (2026-12-14)
 
 - **waterledger-models 3.32.0 is the floor** (`users` extra and the dev group; was 3.11). 3.32.0 closes the campus

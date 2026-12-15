@@ -2385,7 +2385,8 @@ class Basin:
                 "heat": None if use.return_temperature is None else due * use.return_temperature,
                 # its returns by destination (B1), each at the share, by route
                 "parts": {r: {"vol": share * use.parts.get(dest, 0.0),
-                              "kg": {c: share * m for c, m in use.part_constituents.get(dest, {}).items()}}
+                              "kg": {c: share * m for c, m in use.part_constituents.get(dest, {}).items()},
+                              **({"heat": share * use.part_heat[dest]} if dest in use.part_heat else {})}
                           for dest, r in u.parts.items()}}
             pm = self._points.get(u.name)
             if pm is not None and pm.ground.route is not None:  # each home's septic at the share (B7)
@@ -4516,6 +4517,7 @@ class Basin:
         # returns by destination (B1): each part its component reports, and its mass, on its route (held overnight
         # with the rest where the user's return is); the rest, and the rest of its mass, on its return
         backs = [(u.returns, ret, reported)]
+        heats = None  # m3 C by route where a part reports its own temperature (_part_heats); else the return's mean
         if u.parts:
             if held is None:
                 got = {r: (use.parts.get(dest, 0.0), use.part_constituents.get(dest, {}))
@@ -4526,6 +4528,7 @@ class Basin:
             rest = ret - sum(v for v, _ in got.values())
             rest_kg = {c: m - sum(g.get(c, 0.0) for _, g in got.values()) for c, m in reported.items()}
             backs = [(u.returns, rest, rest_kg)] + [(r, v, dict(g)) for r, (v, g) in got.items()]
+            heats = self._part_heats(u, use, held, ret, got)
             for route, v, kg in backs:
                 L.enter(k + f"return_to:{route}", v)
                 for c in wu.constituents:
@@ -4573,13 +4576,36 @@ class Basin:
                 continue
             # heat, m3 C, for the stream temperature, and the water it is for: a route may also carry water
             # with no stated temperature (another user's, a site's, a plant's), which the stream takes apart
-            if held is not None:
+            if heats is not None:  # its parts each at its own temperature, the rest at what's left of the heat
+                if heats.get(route) is not None:
+                    L.enter(f"route:{route}:heat_m3C", heats[route])
+                    L.enter(f"route:{route}:heat_m3", vol)
+            elif held is not None:
                 if held["heat"] is not None:  # its parts at the return's mean temperature [A]
                     L.enter(f"route:{route}:heat_m3C", held["heat"] * (vol / ret if ret > 0 else 0.0))
                     L.enter(f"route:{route}:heat_m3", vol)
             elif use.return_temperature is not None:
                 L.enter(f"route:{route}:heat_m3C", vol * use.return_temperature)
                 L.enter(f"route:{route}:heat_m3", vol)
+
+    @staticmethod
+    def _part_heats(u, use, held, ret: float, got: dict) -> dict | None:
+        """A user's heat by route, m3 C, where any of its returns by destination reports its own temperature: each
+        such part at its own (held overnight at the share delivered), the other parts at the return's mean and the
+        return's route the rest of the return's heat, so the routes carry the return's heat once. None where no part
+        reports one: every route at the return's mean, as before. A route's heat is None where nothing gives it."""
+        if held is not None:
+            own = {r: p["heat"] for r, p in (held.get("parts") or {}).items() if p.get("heat") is not None}
+            total = held["heat"]
+        else:
+            own = {r: use.part_heat[d] for d, r in u.parts.items() if d in use.part_heat}
+            total = None if use.return_temperature is None else ret * use.return_temperature
+        if not own:
+            return None
+        mean = None if total is None else (total / ret if ret > 0 else 0.0)
+        heats = {r: own[r] if r in own else (None if mean is None else v * mean) for r, (v, _) in got.items()}
+        heats[u.returns] = None if total is None else total - sum(heats.values())
+        return heats
 
     def _book_delay(self, L, sent: float) -> float:
         """The day's recharge through [recharge.delay]'s store, if there is one: what it let go to MODFLOW 6, its

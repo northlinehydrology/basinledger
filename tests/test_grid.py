@@ -496,3 +496,51 @@ def test_thermal_plant_bmi_plugs_in(tmp_path):
     t = table(b)
     assert t["heat:plant:fuel"].sum() > t["heat:plant:electricity"].sum() > 0
     assert t["heat:plant:latent_to_water"].sum() > 0 and t["user:plant:withdrawal"].sum() > 0
+
+
+# ---------- a campus's condensate on its own route, its heat tie closed (Saline-Raisin, Dec 14) ----------
+def test_a_campus_with_its_condensate_apart_closes_the_heat_tie(tmp_path):
+    """CoolingWaterBmi with returns = {condensate: stream} (waterledger-models 3.33): its condensate to a stormwater
+    outlet at its own temperature, its staff water to the sanitary outfall. The grid's sensible tie, on the whole
+    return's heat above the intake, closes every day; the two routes carry the return's heat between them, the
+    condensate's at CONDENSATE_C."""
+    bmi = pytest.importorskip("waterledger_models.datacenter.bmi")
+    if not hasattr(bmi, "RETURN_KINDS"):
+        pytest.skip("waterledger-models without returns by destination (3.33)")
+    from waterledger_models.datacenter import physics
+    (tmp_path / "weather.csv").write_text("time,temperature,humidity,shortwave,cloud,wind,pressure\n" + "".join(
+        f"2010-01-{1 + h // 24:02d}T{h % 24:02d}:00,{24 + 4 * np.sin(h / 4):.3f},75.0,0.0,0.5,3.0,98000.0\n"
+        for h in range(24 * 4)))
+    (tmp_path / "campus.yaml").write_text("design: dry\nit_capacity_mw: 100\nreturns: {condensate: stream}\n")
+    (tmp_path / "run.toml").write_text(f"""name = "campus-condensate-apart"
+[run]
+folder = "run"
+start = 2010-01-01
+days = 3
+[forcing]
+campus = "weather.csv"
+[grid]
+network = "{SYNTHETIC / 'grid' / 'meshed.toml'}"
+basin_buses = []
+[[users]]
+name = "campus"
+component = "waterledger_models.datacenter.bmi:CoolingWaterBmi"
+config = "campus.yaml"
+withdrawal = "offsite:wells"
+return = "outfall:sanitary"
+stream_return = "outfall:stormwater"
+forcing = {{source = "forcing", place = "campus"}}
+variables = {{withdrawal = "data_center_cooling_water__withdrawal_volume_flux", consumption = "data_center_cooling_water__consumption_volume_flux", return = "data_center_cooling_water__return_volume_flux", gain = "data_center_cooling_water__condensate_volume_flux", power = "data_center__electric_power"}}
+constituents = {{}}
+bus = "London"
+""")
+    b, _ = run(C.load(tmp_path / "run.toml"), "grid-campus-condensate", days=3)
+    t = table(b)
+    k, s, r = "heat:campus:", "route:outfall:stormwater:", "route:outfall:sanitary:"
+    np.testing.assert_allclose(t[k + "sensible_to_water"], t[k + "sensible_of_return"], rtol=1e-9, atol=1e-9)
+    cond = t["user:campus:return_to:outfall:stormwater"]
+    assert np.all(cond > 0)
+    np.testing.assert_allclose(t[s + "heat_m3C"], physics.CONDENSATE_C * cond, rtol=1e-12)
+    # the whole return's heat above the intake (15 C), from the two routes, is the component's sensible heat
+    above = t[s + "heat_m3C"] + t[r + "heat_m3C"] - physics.INTAKE_C * t["user:campus:return"]
+    np.testing.assert_allclose(above * 1000 * 4186 / 3.6e9, t[k + "sensible_to_water"], rtol=1e-9)
