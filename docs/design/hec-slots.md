@@ -789,6 +789,13 @@ before, bit for bit; only the books and two columns at the end of `hecras_heat_b
 40,199); Jul 14, lag -115.8 m3, residual 613 (0.07%; was -2,122). A first build took the lag's water from the rows
 alone; S0's rerun with it stopped on Jul 14 (0.80%), which is how the ramp's start was found.
 
+**On Saline S0, 99 days** (the study's `linked/s0.toml`, this branch over its locked environment): every day closes.
+The residual is at most 0.40% of a day's heat in (Jul 24, -2,372 m3 C, a dry day the lag doesn't touch: the old
+books gave -2,367; the round 3 baseline's worst was the same day), median 0.057%, 95th percentile 0.16%; Jul 31,
+the storm's first day, -637 (0.012%). The lag's water over the run is 1,611 m3 (the rows alone would make it 204:
+they overstate rises and falls alike). The hourly temperatures, the end states, the surface flux and every other
+term of the budget are identical, byte for byte, to the run with 0.48.0's books over the 37 days it ran.
+
 The engine's ramp is the engine's own: a storm's first hour of new lateral water enters at the reach's temperature
 rather than the runoff's. It comes from HEC-RAS 7.0.1's water quality reading the hydraulics' rows with daily
 windows (whether an unbroken run ramps the same way is not checked); it is booked where it can be seen, not changed.
