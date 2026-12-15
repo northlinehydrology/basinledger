@@ -410,7 +410,7 @@ Saline, 1,440 a day):
   it is at the reach's volume-weighted temperature that step [A]. Under `Conservative` transport the engine's heat
   follows its flows and the error changes its temperatures instead, so none is booked (zero); the slot reads the
   method from the `.bc##`.
-- **The laterals' lag** (`ras:heat:lateral_lag`; since 0.49.1, below "The laterals' lag"): the heat of the
+- **The laterals' lag** (`ras:heat:lateral_lag`; after 0.49.0, below "The laterals' lag"): the heat of the
   `.bc##`'s lateral water that the engine's laterals didn't carry, negative where they carried less. Each step, the
   lag's water is the engine's own: the `.bc##`'s laterals' water less the summary's lateral water. It is shared among
   the laterals whose hydraulics' rows (as the engine reads them) differ from their `.bc##` that step, as they differ
@@ -746,7 +746,7 @@ them. So the split is Basin Ledger's, after HEC-HMS's day:
   requests sum to the unsplit top's bit for bit, each route's points are HEC-HMS's times its share as HEC-RAS read
   them, and the Saline restart tests take it too.
 
-## The laterals' lag (found Dec 15, 2026; 0.49.1)
+## The laterals' lag (found Dec 15, 2026; after 0.49.0)
 
 Found by the Saline-Raisin study's linked run (HEC-HMS's hourly hydrograph into plan (a), S0 and S1, 99 days): both
 stopped on day 37 (Jul 31, 2025, the storm's first day) on `ras:heat:residual_excess` (S0: residual 40,199 m3 C,

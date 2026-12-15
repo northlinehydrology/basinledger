@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.49.0 (2026-12-15)
+## Unreleased
 
 - **HEC-RAS's heat split counted a lateral's lag twice** (docs/design/hec-slots.md, "The laterals' lag"; found by
   the Saline-Raisin study, whose 99-day S0 and S1 stopped on Jul 31, 2025, a storm's first day, with
@@ -16,6 +16,9 @@
   (-0.012%). The model's inputs and state are unchanged; `hecras_heat_budget.csv` gains two
   columns at its end. `HEAT_RESIDUAL` is unchanged. Tests: a rising lateral on a box under both transports, the
   lag's terms, and the laterals as the engine takes them.
+
+## 0.49.0 (2026-12-15)
+
 - **A return's part to a HEC-RAS lateral, at its own temperature** (design 0028, B1; docs/design.md, Returns by
   destination; asked Dec 14, 2026, for the Saline-Raisin study: Andrew's decision that the campus's air-handler
   condensate goes back through the site's stormwater path, basin 2C's outlet, and its staff water through the
