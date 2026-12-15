@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.49.0 (2026-12-15)
 
 - **A return's part to a HEC-RAS lateral, at its own temperature** (design 0028, B1; docs/design.md, Returns by
   destination; asked Dec 14, 2026, for the Saline-Raisin study: Andrew's decision that the campus's air-handler
