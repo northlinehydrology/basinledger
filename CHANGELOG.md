@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.50.0 (2026-12-15)
 
 - **HEC-RAS's heat split counted a lateral's lag twice** (docs/design/hec-slots.md, "The laterals' lag"; found by
   the Saline-Raisin study, whose 99-day S0 and S1 stopped on Jul 31, 2025, a storm's first day, with
