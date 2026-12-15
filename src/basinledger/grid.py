@@ -722,6 +722,14 @@ class GridSlot:
             self.by_generator[f"t_{sp}"].append(emitted[sp])
         self.day = d + 1
 
+    def generator_emission(self, i: int, sp: str) -> np.ndarray:
+        """Today's hourly emission rate of unit ``i`` that no plant user is mapped to, kg s-1: its fuel each hour (the
+        network's dispatch over its efficiency, MWh) times its rate (t per MWh of fuel), so its 24 hours add to the
+        tonnes ``close_day`` booked for it (aermod.py)."""
+        if i in self.plant_of:
+            raise ValueError(f"{self.units[i]!r} is plant user {self.plant_of[i].name}'s: its emissions are its own")
+        return self._fuel[i] * float(self.rates.get(sp, np.zeros(len(self.units)))[i]) * 1000.0 / 3600.0
+
     def _water_ties(self, m: Mapped, use, L, f: float = 1.0):
         """Latent heat against the water evaporated, sensible heat against the return's heat above the intake; a
         plant's day scaled by the share ``f`` of its water its intake delivered."""
