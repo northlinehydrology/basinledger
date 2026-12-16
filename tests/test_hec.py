@@ -1076,6 +1076,25 @@ def hms_ras():
     return _run(EX / "hms_ras.toml", "hec-hms-ras")
 
 
+@pytest.fixture(scope="module")
+def hms_ras_gas():
+    """HEC-HMS and HEC-RAS with a grid and AERMOD in one run (hms_ras_gas.toml): the campus's on-site gas plant
+    (waterledger-models' GasPlantBmi under [grid] onsite) as AERMOD's sources."""
+    pytest.importorskip("hechms_bmi")
+    pytest.importorskip("hecras_bmi")
+    pytest.importorskip("pypsa_bmi")
+    pytest.importorskip("aermod_bmi")
+    pytest.importorskip("waterledger_models.gas")
+    from aermod_bmi.bmi import find_executable
+    try:
+        find_executable()
+    except Exception:  # noqa: BLE001
+        pytest.skip("no AERMOD with the exchange mode (aermod-bmi build)")
+    _need_hms()
+    _need_ras()
+    return _run(EX / "hms_ras_gas.toml", "hec-hms-ras-gas")
+
+
 def _t(b, k):
     return np.asarray(b.ledger.table()[k], float)
 
@@ -1090,6 +1109,25 @@ def test_hms_rain_is_the_forcing(hms_alone):
     mm = Hourly(EX / "weather" / "tifton.csv").hours("precipitation", b.start, b.days).sum(axis=1)
     assert np.allclose(taken, mm / 1000.0 * b.hms.area[0], rtol=1e-12)
     assert taken[0] > 0 and taken[1] == 0
+
+
+@pytest.mark.slow
+def test_on_site_gas_is_aermods_source_beside_hms_and_ras(hms_ras_gas):
+    """[aermod] beside [hechms] and [hecras] on an on-site gas plant (docs/design/aermod-slot.md, "Beside the HEC
+    slots"): every day's pairs close (the run stops otherwise); AERMOD emits what GasPlantBmi reported and the grid
+    booked for it; its water comes from its utility and its blowdown goes to Butte Creek in HEC-RAS; HEC-HMS's
+    diversion still delivers the campus's withdrawal."""
+    b = hms_ras_gas
+    assert b.hms is not None and b.ras is not None and b.aermod is not None
+    emitted, booked = _t(b, "air:nox:emitted"), _t(b, "air:nox:booked")
+    assert np.all(emitted > 0) and np.allclose(emitted, booked, rtol=1e-9)
+    assert np.allclose(booked, _t(b, "grid:nox:gas") * 1000.0, rtol=1e-12)   # the on-site plant is the gas carrier
+    assert np.all(_t(b, "air:nox:deposited") <= emitted) and np.all(_t(b, "air:nox:over") == 0)
+    assert _t(b, "heat:onsite:electricity").sum() > 0
+    assert np.allclose(_t(b, "heat:onsite:fuel"), _t(b, "heat:onsite:electricity") + _t(b, "heat:onsite:unsplit"),
+                       rtol=1e-12)
+    assert _t(b, "user:onsite:withdrawal").sum() > 0 and _t(b, "user:onsite:return").sum() > 0
+    assert np.allclose(_t(b, "route:hms:Dv:delivered"), _t(b, "user:plant:withdrawal"), rtol=1e-9)
 
 
 @pytest.mark.slow

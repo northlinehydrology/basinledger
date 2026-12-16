@@ -430,7 +430,8 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     [aermod]                            # optional, with [grid]: AERMOD through aermod-bmi (coupling/aermod.py;
     input = "air/nox.inp"               #   basinledger[aermod]; docs/design/aermod-slot.md); the study's input
     species = "nox"                     # the plant users' species it carries
-    sources = {ENG1 = "plant"}          # every AERMOD source to the plant user it emits for (or {user, share})
+    sources = {ENG1 = "plant"}          # every AERMOD source to the plant user it emits for (or {user, share}), or
+                                        #   a grid generator, {generator = "...", share = ...}
     receptors = "air/receptors.csv"     # x, y, area_m2 in the basin, subbasin, fence (0 or 1)
     forcing = "forcing:campus"          # the place AERMOD's weather was made from, checked hour by hour
 
@@ -1675,17 +1676,23 @@ def _aermod(path: Path, base: Path, c: dict) -> dict | None:
                          f"\"forcing:<place>\"; got {a['forcing']!r}")
     src = a.get("sources")
     if not isinstance(src, dict) or not src:
-        raise ValueError(f"{where} sources maps every AERMOD source to the plant user it emits for")
+        raise ValueError(f"{where} sources maps every AERMOD source to the plant user or grid generator it emits for")
     sources = {}
     for s, v in src.items():
-        if isinstance(v, str):
+        share = v.get("share", 1.0) if isinstance(v, dict) else 1.0
+        if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 < share <= 1:
+            share = None
+        if isinstance(v, str) and not v.startswith("generator:"):
             sources[s] = (v, 1.0)
-        elif isinstance(v, dict) and set(v) == {"user", "share"} and isinstance(v["share"], (int, float)) \
-                and 0 < v["share"] <= 1:
-            sources[s] = (str(v["user"]), float(v["share"]))
+        elif isinstance(v, dict) and set(v) == {"user", "share"} and share is not None:
+            sources[s] = (str(v["user"]), float(share))
+        elif isinstance(v, dict) and set(v) in ({"generator"}, {"generator", "share"}) and share is not None \
+                and isinstance(v["generator"], str) and v["generator"]:
+            # a generator of [grid]'s network, its emissions its hourly fuel at the network's rates
+            sources[s] = (f"generator:{v['generator']}", float(share))
         else:
-            raise ValueError(f"{where} sources: {s!r} takes a plant user, or {{user = \"...\", share = 0 to 1}}; "
-                             f"got {v!r}")
+            raise ValueError(f"{where} sources: {s!r} takes a plant user, {{user = \"...\", share = 0 to 1}} or a "
+                             f"grid generator, {{generator = \"...\", share = 0 to 1 (default 1)}}; got {v!r}")
     return {"input": _path(base, a["input"]), "species": a["species"], "sources": sources,
             "receptors": _path(base, a["receptors"]), "forcing": a["forcing"], "group": a.get("group", "ALL"),
             "executable": _path(base, a["executable"]) if a.get("executable") else None}

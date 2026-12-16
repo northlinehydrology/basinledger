@@ -201,6 +201,48 @@ SWAT+ (4), the fence reading and an availability rule (5), stacks and ozone from
   hourly emissions file (SO HOUREMIS) of the same rates, to the POSTFILE's precision; deposition by subbasin, and
   never more than emitted; the fence series; the rule acting the day after the fence was over and letting go once the
   cap brought it down; the weather and mapping refusals.
-- **Not yet**: deposition into SWAT+ (a swatplus-bmi request), several pollutants, grid generators as sources, stack
-  exit by load, ozone from the run, hourly feedback, restarts.
+- **Not yet**: deposition into SWAT+ (a swatplus-bmi request), several pollutants, stack exit by load, ozone from the
+  run, hourly feedback, restarts. (Grid generators as sources: built Dec 15, below.)
 - **The `aermod` extra** (`aermod-bmi>=0.2`) and the dev pin, with aermod-bmi 0.2.0 from PyPI in uv.lock.
+
+## Grid generators as sources (Dec 15)
+
+Decision 3's deferred part ("grid generators within 50 km when a study asks"), asked by the Saline-Raisin study on
+Dec 15: its base question is on-site against off-site power, and AERMOD is in it for that. A campus on grid power (S1)
+puts its air at the grid's plants, DTE's Monroe plant at the Raisin's mouth about 47 km from the campus among them; a
+campus with its own gas plant (S4) puts it into the campus basin's air. So a source can now be a grid generator:
+
+```toml
+[aermod.sources]
+M1 = {generator = "CMonroe (MI)_1733_1"}              # share defaults to 1
+M2 = {generator = "CMonroe (MI)_1733_2", share = 1.0}
+ONS = {user = "onsite", share = 1.0}                  # a plant user, as before
+```
+
+- **The generator's hourly emission** is its fuel each hour (its dispatch over the network's efficiency, MWh) times
+  its rate in `[grid] emission_rates` (t per MWh of fuel; the study's table, from eGRID or AP-42 [A]). That is the
+  arithmetic the grid books its tonnes with (`grid_generators.csv`, `grid:<species>:<carrier>`), so the 24 hours add
+  to the day: `air:<sp>:emitted` is paired with `air:<sp>:booked`, the plant users' and the generators' tonnes
+  together, to 1e-9. `GridSlot.generator_emission` gives the hours. `ThermalPlantBmi` reports no emissions, so an
+  existing plant's air goes through its grid generator, not a plant user.
+- **Which generators** a study carries is its choice: those in its AERMOD domain (within 50 km, say). The others stay
+  booked by the grid and aren't dispersed. The slot doesn't check the distance: the study places each stack in its
+  AERMOD input.
+- **Refused:** a generator that isn't the network's (or a plant link), one a plant user is mapped to (map the user,
+  whose emissions are its own), one with no rate for the species, a generator's shares not summing to 1, and in the
+  config a share outside (0, 1], other keys, or a bare `"generator:..."` string.
+- **Tests** (`tests/test_aermod_generators.py`, 13): on the synthetic grid with Frankfurt Gas left to the grid, AERMOD
+  emits what the grid booked for it each day and each hour is its fuel that hour at its rate; deposition never more
+  than emitted; a plant user and a grid generator together; each refusal. `tests/test_aermod_monroe.py` runs Monroe's
+  four coal units (EIA plant 1733, units 1 to 4) on the study's MISO network, where `BASINLEDGER_MISO_NETWORK` names
+  its pypsa-bmi config (it skips otherwise): on Jun 24 and 25, 2025, with a campus at the Saline bus, they dispatched
+  27.4 and 29.3 GWh, and AERMOD's NOx equalled the grid's booked tonnes each day (11.9 and 12.8 t at a test rate of
+  0.15 kg per MWh of fuel [A]; stacks and weather made up).
+
+**On-site gas beside the HEC slots.** `examples/hec/hms_ras_gas.toml` runs `[aermod]` with `[hechms]`, `[hecras]` and
+`[grid]` in one config: HEC-HMS's Tifton into HEC-RAS's Butte Creek; the synthetic network on the same three days from
+Sep 3, 1998 with a 100 MW gas unit at London under `[grid] onsite` (`examples/hec/air/make.py`); waterledger-models'
+`GasPlantBmi` as its plant user, its blowdown returned to Butte Creek; and AERMOD on its two stacks, on AERMET weather
+made from the run's own rain. `tests/test_hec.py::test_on_site_gas_is_aermods_source_beside_hms_and_ras` holds every
+pair closed: AERMOD's NOx equals the plant's booked tonnes each day (58 to 66 kg), and HEC-HMS's diversion delivers the
+campus's withdrawal.

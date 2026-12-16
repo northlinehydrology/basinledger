@@ -1,0 +1,7 @@
+# waterledger-models' GasPlantBmi: the campus's on-site gas plant at London Gas (hms_ras_gas.toml) [A]
+technology: cc
+design: towers
+units: 2
+unit_mw: 50
+time_step: 3600
+end_time: 31536000
