@@ -1,0 +1,5 @@
+# The synthetic emergency diesels (basinledger.testing.SyntheticDiesel, standing in for waterledger-models'
+# EmergencyDieselBmi): three 2 MW generators and a 0.3 MW fire pump. For the engine's tests only.
+units = 3
+unit_mw = 2.0
+fire_pump_mw = 0.3

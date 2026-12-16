@@ -365,6 +365,79 @@ the campus's bus; `ThermalPlantBmi` where it is installed (it passes against the
 **Not built:** P4's derating from reach flow and temperature (only its hook), plants outside the basin booked to
 `offsite:`, water-aware dispatch, gas networks and pipeline limits.
 
+### Scheduled plants (Dec 15, 2026)
+
+Asked by the Saline-Raisin study (Round 4), whose campus's only air source in the basin is its emergency diesels: 14
+generators and a diesel fire pump (EGLE PTI0000135). They never run on price. They run in their tests, at most weekly
+in daylight, and in a load-shed scenario when the grid can't serve the campus. So their hours are a schedule the study
+gives [A], not the grid's dispatch.
+
+**Config** (`schedule.py`, `config.py`): a user with a bus (and no generator) and a `schedule`:
+
+```toml
+[[users]]
+name = "diesels"
+component = "waterledger_models.diesel.bmi:EmergencyDieselBmi"
+config = "diesel.toml"
+withdrawal = "offsite:none"          # the engines take no water
+bus = "London"                       # what they make nets from this bus's load
+
+[users.schedule]                     # on the run's clock; hour h is the hour starting at h:00 [A]
+units = {G01 = 2.0, G02 = 2.0, FP1 = {mw = 0.3, input = "fire_pump__shaft_power_demand", part = "fire_pump"}}
+weekly = [
+    {weekday = "tue", hour = 10, hours = 1, units = ["G01"]},
+    {weekday = "tue", hour = 11, hours = 1, units = ["G02"], every = 2, first = 2010-01-05},
+    {weekday = "wed", hour = 9, hours = 1, units = ["FP1"], load = 0.5},
+]
+events = [{date = 2010-01-08, hour = 13, hours = 4, units = "all"}]
+```
+
+- `units`: each unit's MW when it runs [A], on the plant's dispatch input by default, or on another input (a fire
+  pump's shaft power) with `part`, the prefix of the outputs that carry that unit's own emissions
+  (`<part>_<species>__emission_rate`); `input` and `part` go together.
+- `weekly`: a window every `every` weeks (default 1) from `first` (a date on that weekday; default the first on or
+  after the run's start), at `hour` for `hours`. `events`: a window on a `date`. A window's `units` is a list or
+  `"all"`, and `load` (default 1) is the share of each unit's MW it runs at. A unit in two windows in one hour runs
+  once, at the larger load. A window may run past midnight.
+- Refused: a schedule with no windows, a unit named twice or not in `units`, an hour outside 0 to 23, a load outside
+  (0, 1], a user with a schedule and no bus or with a generator, a bus that isn't electric, an input the component
+  doesn't take or holds constant, a unit on another input whose component lacks its `part`'s emissions, and a
+  scheduled plant drawing on an intake whose share is known only after the day (a SWAT+ intake): its electricity is
+  netted before the day's water is known.
+
+**The day.** A scheduled plant steps before the window, as the demand users do, its inputs set hour by hour from the
+schedule. What it makes comes off its bus's load, so the grid serves less in those hours. It reports the same
+interface as a plant user (the dispatch input, `power_plant__electric_power_output`, `water_user__fuel_power`; what
+it couldn't make, its heat split and its emissions optional).
+
+**The ledger.** Without a scheduled plant every account is as before. With one:
+- `grid:load:users:gross` = each demand user's `heat:<u>:electricity`, and = `grid:load:users` + each scheduled
+  plant's `heat:<s>:electricity`;
+- `grid:scheduled:<s>:asked` = `heat:<s>:electricity` + `grid:scheduled:<s>:not_made` (asked beyond a unit's rating);
+- `heat:<s>:fuel` = electricity + `unsplit`, or + its split, as a plant's; its water ties as a plant's;
+- `grid:scheduled:<s>:<species>`, tonnes, from its own `water_user_<species>__emission_rate`, kept by the hour.
+
+`outputs/grid_scheduled.csv` gives each scheduled plant's day (asked, electricity and fuel in MWh, fuel in MMBtu, each
+species in tonnes). The summary adds `scheduled` and `scheduled_MWh`. Restarts carry its days.
+
+**For AERMOD** (docs/design/aermod-slot.md, unit sources): each unit is its own stack. Each hour a unit's emission is
+its share of its group's MW (the units on one input) times the group's emission: the plant's total less its parts for
+the units on its dispatch input, the part's own for the others. A day where a unit-mapped plant emits with no unit
+running, or asked beyond its rating (so the shares aren't known), is refused.
+
+**Predicted before the build, and checked** (`tests/test_scheduled.py`):
+- the scheduled hours run and no others (to the hour, past midnight and with overlaps);
+- the bus's load is less by the diesels' MW in those hours, and the same in every other hour as the run without them;
+- the energy closes each day (asked, made, not made, fuel, heat);
+- the units' shares add to the plant's emissions each hour, and the fire pump's are its own;
+- AERMOD's emitted equals the plant's booked tonnes each day, a stack a unit;
+- a run without a schedule is unchanged, and a restart carries the scheduled plant to the byte.
+
+The examples are `examples/synthetic/grid_diesel.toml`, `grid_air_diesel.toml` (with AERMOD) and
+`examples/hec/hms_ras_air.toml` (AERMOD beside HEC-HMS and HEC-RAS, the diesels at the campus's bus). The synthetic
+diesels (`basinledger.testing:SyntheticDiesel`) carry `EmergencyDieselBmi`'s names (waterledger-models 3.34.0 and
+later); the real component runs in the same test where it is installed.
+
 ## With each water model
 
 | Model | What links to power | Route or port |

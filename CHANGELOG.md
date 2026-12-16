@@ -13,6 +13,17 @@
 - **AERMOD with on-site gas beside HEC-HMS and HEC-RAS**: `examples/hec/hms_ras_gas.toml` (GasPlantBmi under `[grid]
   onsite` as AERMOD's source, its blowdown to HEC-RAS) and its test; every pair closes.
 
+- **A scheduled plant user** (docs/power-and-grid.md, Scheduled plants; asked Dec 15, 2026 by the Saline-Raisin
+  study for the campus's 14 emergency generators and diesel fire pump, EGLE PTI0000135). A user with a bus and a
+  `[users.schedule]` (units and their MW, weekly windows and dated events [A]) runs on that schedule, not by dispatch:
+  what it makes nets from its bus's load (`grid:load:users:gross` = `grid:load:users` + its electricity), and its
+  electricity, fuel, heat and emissions are booked as a plant's (`grid:scheduled:<s>:asked` = made + `not_made`,
+  tonnes by species), kept by the hour and by unit, written to `grid_scheduled.csv` and carried by restarts. Built for
+  waterledger-models' `EmergencyDieselBmi` (3.34.0). Every run without a schedule is unchanged.
+- **AERMOD: a stack a unit of a scheduled plant** (docs/design/aermod-slot.md, Unit sources): `{user = "...", unit =
+  "..."}`, each unit's share of its group's MW each hour; AERMOD's emitted pairs with the plant's booked tonnes. With
+  `examples/hec/hms_ras_air.toml`, the diesels' stacks beside HEC-HMS and HEC-RAS, and its test.
+
 ## 0.50.0 (2026-12-15)
 
 - **HEC-RAS's heat split counted a lateral's lag twice** (docs/design/hec-slots.md, "The laterals' lag"; found by

@@ -1,7 +1,8 @@
 """Writes the synthetic AERMOD case for ``grid_air.toml`` (the [aermod] slot, coupling/aermod.py): AERMET's surface
 and profile files from the synthetic campus's own hourly forcing (``weather/campus.csv``, so AERMOD and the run have
 one weather), AERMOD's input (two stacks of the thermal plant, a fence ring and a basin grid of receptors, NOx with
-gas dry and wet deposition) and the receptor table. For the engine's tests only: the places and numbers mean nothing.
+gas dry and wet deposition), the receptor table, and ``diesel.inp`` for ``grid_air_diesel.toml``: the same case with
+a stack for each of the campus's emergency diesel units (three generators and a fire pump) in place of the plant's. For the engine's tests only: the places and numbers mean nothing.
 
 The weather AERMET needs and the forcing doesn't have (wind, humidity, pressure, cloud, mixing height) is made up
 here: a steady southwesterly turning through the days, a diurnal wind speed, half cloud. The deposition parameters
@@ -31,6 +32,10 @@ FENCE = 300.0                                 # the fence: a square ring this fa
 STACKS = {"STK1": (-40.0, 0.0), "STK2": (40.0, 0.0)}   # x, y, m
 # height (m), exit temperature (K), exit velocity (m s-1), diameter (m) [A]
 STACK = (60.0, 400.0, 20.0, 5.0)
+# the emergency diesels' stacks, one a unit (grid_diesel.toml's schedule units), x, y in m; and their height (m), exit
+# temperature (K), exit velocity (m s-1) and diameter (m) [A]
+DIESEL_STACKS = {"G01": (-30.0, -60.0), "G02": (0.0, -60.0), "G03": (30.0, -60.0), "FP1": (60.0, 60.0)}
+DIESEL_STACK = (15.0, 750.0, 40.0, 0.5)
 GASDEPOS = "0.08962  1.04E-5  2.51E4  557.0"  # testgas.inp's: Da (cm2 s-1), Dw (cm2 s-1), rcl (s m-1), Henry (Pa m3 mol-1)
 
 
@@ -90,10 +95,11 @@ def receptors():
     return out
 
 
-def inp(rows) -> str:
-    h, t, v, d = STACK
+def inp(rows, stacks=STACKS, stack=STACK,
+        title="Basin Ledger synthetic thermal plant: NOx from two stacks (tests only)") -> str:
+    h, t, v, d = stack
     lines = ["CO STARTING",
-             "   TITLEONE  Basin Ledger synthetic thermal plant: NOx from two stacks (tests only)",
+             f"   TITLEONE  {title}",
              "   MODELOPT  CONC  DDEP  WDEP  FLAT  ALPHA",
              "   AVERTIME  1",
              "   POLLUTID  NOX",
@@ -102,9 +108,9 @@ def inp(rows) -> str:
              "   RUNORNOT  RUN",
              "CO FINISHED",
              "SO STARTING"]
-    for s, (x, y) in STACKS.items():
+    for s, (x, y) in stacks.items():
         lines.append(f"   LOCATION  {s}  POINT  {x:.1f}  {y:.1f}  0.0")
-    for s in STACKS:   # the emission rate here is AERMOD's until the run sets each hour's
+    for s in stacks:   # the emission rate here is AERMOD's until the run sets each hour's
         lines.append(f"   SRCPARAM  {s}  1.0  {h:.1f}  {t:.1f}  {v:.1f}  {d:.1f}")
         lines.append(f"   GASDEPOS  {s}  {GASDEPOS}")
     lines += ["   SRCGROUP  ALL", "SO FINISHED", "RE STARTING"]
@@ -124,6 +130,11 @@ def inp(rows) -> str:
     return "\n".join(lines) + "\n"
 
 
+def diesel_inp(rows) -> str:
+    return inp(rows, DIESEL_STACKS, DIESEL_STACK,
+               "Basin Ledger synthetic emergency diesels: NOx from a stack a unit (tests only)")
+
+
 def main():
     rows = receptors()
     with open(HERE / "receptors.csv", "w", newline="") as f:
@@ -132,6 +143,7 @@ def main():
         for x, y, a, s, fence in rows:
             w.writerow([f"{x:.1f}", f"{y:.1f}", f"{a:.1f}", s, fence])
     (HERE / "nox.inp").write_text(inp(rows))
+    (HERE / "diesel.inp").write_text(diesel_inp(rows))
     aermet(HERE)
     print(HERE)
 

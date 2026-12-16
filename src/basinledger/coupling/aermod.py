@@ -12,7 +12,9 @@ The config::
     input = "air/nox.inp"                      # the study's AERMOD input; the run takes a copy of its folder
     species = "nox"                            # the plant users' species it carries (water_user_<species>__...)
     sources = {ENG1 = "plant"}                 # every AERMOD source, to the plant user it emits for; or
-                                               #   {user = "plant", share = 0.5}: a user's shares sum to 1; or
+                                               #   {user = "plant", share = 0.5}: a user's shares sum to 1; a
+                                               #   scheduled plant's unit, {user = "diesels", unit = "G01"}: its
+                                               #   share of the plant's emissions each hour (grid.py); or
                                                #   {generator = "Monroe 1", share = 1}: a grid generator's
     receptors = "air/receptors.csv"            # x, y (AERMOD's m), area_m2 in the basin, subbasin, fence (0 or 1)
     forcing = "forcing:campus"                 # the [forcing] place AERMOD's weather was made from: checked
@@ -22,7 +24,9 @@ The config::
 **The study builds AERMOD's input** (sources, stacks, receptors, groups, deposition options, and the surface and
 profile files from its own weather through AERMET, ``aermod_bmi.aermet``); Basin Ledger adds nothing to it. Each
 source is mapped to the plant user that emits for it, and every plant user reporting the species is mapped: nothing
-is emitted silently. Stack exit temperature and velocity stay the input's [A].
+is emitted silently. Stack exit temperature and velocity stay the input's [A]. A scheduled plant's units (emergency
+diesels; schedule.py) each map to their own stack, every unit once: each hour a stack gets its unit's share, the unit's
+MW over the MW of the units running on its input then, of that input's emissions (a fire pump's own part apart).
 
 **Grid generators** (the on-site against off-site trade-off: a campus on grid power puts its air at the grid's
 plants). A source may be a generator of ``[grid]``'s network that no plant user is mapped to: its emission each hour
@@ -170,8 +174,10 @@ class AermodSlot:
             raise ValueError(f"[aermod] AERMOD's run is {b.get_end_time():g} hours; the run's {days} days need "
                              f"{24 * days}")
 
-        # the plant users that report the species, the grid generators mapped, and AERMOD's sources for them
-        plants = {m.name: m for m in grid.plants}
+        # the plant users (and scheduled plants) that report the species, the grid generators mapped, and AERMOD's
+        # sources for them
+        plants = {m.name: m for m in grid.plants + getattr(grid, "scheduled", [])}
+        scheduled = {m.name for m in getattr(grid, "scheduled", [])}
         emitting = sorted(n for n, m in plants.items() if self.sp in m.emissions)
         generators = sorted({u for u, _ in cfg["sources"].values() if u.startswith(GENERATOR)})
         if not emitting and not generators:
@@ -200,7 +206,9 @@ class AermodSlot:
             raise ValueError(f"[aermod] AERMOD's sources {unmapped} aren't mapped to a plant user or grid generator "
                              "(nothing emitted silently)")
         self.sources: list[tuple[int, str, float]] = []   # (AERMOD's index, plant user, share)
+        self.unit_sources: list[tuple[int, str, str]] = []   # (AERMOD's index, scheduled plant, unit)
         shares: dict[str, float] = {}
+        units: dict[str, list[str]] = {}
         for s, (user, share) in cfg["sources"].items():
             if user in self.generators:
                 self.sources.append((b.get_source_index(s), user, share))
@@ -211,9 +219,28 @@ class AermodSlot:
                                  f"(plant users: {sorted(plants)})")
             if self.sp not in plants[user].emissions:
                 raise ValueError(f"[aermod] source {s!r}: plant user {user!r} doesn't report {self.sp!r}")
+            if isinstance(share, str):   # a scheduled plant's unit
+                if user not in scheduled:
+                    raise ValueError(f"[aermod] source {s!r}: {user!r} isn't a scheduled plant, so it has no units; "
+                                     "map it by share")
+                if share not in plants[user].schedule.units:
+                    raise ValueError(f"[aermod] source {s!r}: {share!r} isn't a unit of {user!r}'s schedule "
+                                     f"({sorted(plants[user].schedule.units)})")
+                self.unit_sources.append((b.get_source_index(s), user, share))
+                units.setdefault(user, []).append(share)
+                continue
             self.sources.append((b.get_source_index(s), user, share))
             shares[user] = shares.get(user, 0.0) + share
-        left = sorted(set(emitting) - set(shares))
+        both = sorted(set(units) & set(shares))
+        if both:
+            raise ValueError(f"[aermod] {both}: map a scheduled plant's sources by unit or by share, not both")
+        for user, got in units.items():
+            twice = sorted({x for x in got if got.count(x) > 1})
+            missing = sorted(set(plants[user].schedule.units) - set(got))
+            if twice or missing:
+                raise ValueError(f"[aermod] scheduled plant {user!r}: every unit has one stack (units with none: "
+                                 f"{missing}; with more than one: {twice})")
+        left = sorted(set(emitting) - set(shares) - set(units))
         if left:
             raise ValueError(f"[aermod] plant users {left} report {self.sp!r} and have no AERMOD source (nothing "
                              "emitted silently)")
@@ -221,7 +248,8 @@ class AermodSlot:
         if off:
             raise ValueError(f"[aermod] each plant user's or generator's sources share all its emissions: shares sum "
                              f"to {off}")
-        self.users = sorted(shares)
+        self.users = sorted(set(shares) | set(units))
+        self.unit_users = sorted(units)
         label = b.get_var_units(EMISSION)
         if label != "g s-1":
             raise ValueError(f"[aermod] AERMOD's emission units are {label!r}; the slot gives g s-1 (no EMISUNIT, "
@@ -266,6 +294,12 @@ class AermodSlot:
         b, k = self.bmi, f"air:{self.sp}:"
         hours = {u: self.grid.generator_emission(self.generators[u], self.sp) if u in self.generators
                  else self.grid.hourly_emission[u][self.sp] for u in self.users}   # kg s-1 by hour
+        for u in self.unit_users:   # a unit's share of a scheduled plant's emissions is known only if it made what was asked
+            if L.today(f"grid:scheduled:{u}:not_made") > 0:
+                raise RuntimeError(f"day {d}: scheduled plant {u!r} couldn't make all its schedule asked, so its units' "
+                                   "shares of its emissions aren't known; its schedule asks more of a unit than its "
+                                   "component's rating")
+        unit = {u: self.grid.unit_emission[u] for u in self.unit_users}
         rates = np.zeros(b.get_grid_size(1))
         n = b.get_grid_size(0)
         emitted = deposited = 0.0
@@ -276,6 +310,8 @@ class AermodSlot:
             rates[:] = 0.0
             for i, u, share in self.sources:
                 rates[i] += hours[u][h] * share * 1000.0     # g s-1
+            for i, u, x in self.unit_sources:
+                rates[i] += unit[u][x][self.sp][h] * 1000.0
             b.set_value(EMISSION, rates)
             b.update()
             e = float(rates.sum()) * 3600.0 / 1000.0          # kg over the hour
@@ -293,9 +329,9 @@ class AermodSlot:
             deposited += hour_dep
             self.hourly_rows.append((d, h + 1, e, hour_dep, fmax))
         booked = 0.0
-        for u in self.users:   # what the grid booked for the plant or generator today, t to kg
-            i = self.generators[u] if u in self.generators else next(m.index for m in self.grid.plants if m.name == u)
-            booked += float(self.grid.by_generator[f"t_{self.sp}"][-1][i]) * 1000.0
+        for u in self.users:   # what the grid booked for the plant, scheduled plant or generator today, t to kg
+            booked += (float(self.grid.by_generator[f"t_{self.sp}"][-1][self.generators[u]]) if u in self.generators
+                       else self.grid.booked(u, self.sp)) * 1000.0
         L.enter(k + "emitted", emitted)
         L.enter(k + "booked", booked)
         L.enter(k + "deposited", deposited)

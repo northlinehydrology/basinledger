@@ -5785,6 +5785,8 @@ class Basin:
                 "unstated_point_sources": sorted(self.stream_temperature.unstated)}
         if getattr(self, "grid", None) is not None:  # each generator's day, and the grid's totals (grid.py)
             self.grid.write_generators(out / "grid_generators.csv", dates)
+            if self.grid.scheduled:   # each scheduled plant's day (grid.py)
+                self.grid.write_scheduled(out / "grid_scheduled.csv", dates)
             summary["grid"] = self.grid.summary(self.ledger)
         if self.aermod is not None:  # every hour's emitted and deposited kg and fence maximum (coupling/aermod.py)
             self.aermod.write_hourly(out / "aermod_hourly.csv", dates)

@@ -396,6 +396,84 @@ class SyntheticPlantWithAir(SyntheticPlant):
             self._v[k][0] = fuel * self.p[rate] / 3600.0
 
 
+# A synthetic set of emergency diesels: a stand-in for waterledger-models' EmergencyDieselBmi (design 0029), with its
+# variable names, for the scheduled plant's tests (schedule.py, grid.py).
+DIESEL_INPUTS = {"power_plant__electric_power_demand": "MW", "fire_pump__shaft_power_demand": "MW"}
+DIESEL_SPECIES = ("nitrogen~oxides", "carbon~dioxide")
+DIESEL_OUTPUTS = {
+    "water_user_water__withdrawal_volume_flux": "m3 s-1",
+    "water_user_water__gain_volume_flux": "m3 s-1",
+    "water_user_water__consumption_volume_flux": "m3 s-1",
+    "water_user_water__return_volume_flux": "m3 s-1",
+    "power_plant__electric_power_output": "MW",
+    "power_plant__unserved_electric_power": "MW",
+    "fire_pump__shaft_power_output": "MW",
+    "fire_pump__unserved_shaft_power": "MW",
+    "water_user__fuel_power": "MW",
+    "water_user__rejected_heat_power": "MW",
+    **{f"water_user_{sp}__emission_rate": "kg s-1" for sp in DIESEL_SPECIES},
+    **{f"fire_pump_{sp}__emission_rate": "kg s-1" for sp in DIESEL_SPECIES},
+}
+
+
+class SyntheticDiesel(SyntheticUser):
+    """Emergency generators and a fire pump behind EmergencyDieselBmi's names, for the scheduled plant's tests. Its numbers
+    mean nothing; its balances close every step:
+
+        electricity = min(asked, units x unit_mw);  shaft = min(fire pump asked, fire_pump_mw)
+        fuel = (electricity / alternator + shaft) / efficiency = electricity + shaft + rejected heat
+        NOx = (generators' brake MWh x nox_gen + the fire pump's x nox_pump), kg per MWh; CO2 per MWh of fuel
+        no water
+
+    Config (TOML, all optional): units = 3, unit_mw = 2.0, fire_pump_mw = 0.3, alternator = 0.96, efficiency = 0.36,
+    nox_gen = 6.4, nox_pump = 4.0 (kg per brake MWh), co2_per_mwh_fuel = 266.0 (kg), time_step = 3600.
+    """
+
+    _name = "Basin Ledger synthetic emergency diesels"
+
+    def __init__(self):
+        super().__init__()
+        self._outputs, self._inputs = dict(DIESEL_OUTPUTS), dict(DIESEL_INPUTS)
+        self._v = {k: np.zeros(1) for k in [*DIESEL_OUTPUTS, *DIESEL_INPUTS]}
+        self.p = dict(units=3.0, unit_mw=2.0, fire_pump_mw=0.3, alternator=0.96, efficiency=0.36, nox_gen=6.4,
+                      nox_pump=4.0, co2_per_mwh_fuel=266.0)
+
+    def initialize(self, config_file=None):
+        cfg = {}
+        if config_file:
+            with open(config_file, "rb") as f:
+                cfg = tomllib.load(f)
+        self._dt = float(cfg.pop("time_step", 3600.0))
+        unknown = set(cfg) - set(self.p)
+        if unknown:
+            raise ValueError(f"unknown parameters: {sorted(unknown)}")
+        self.p.update({k: float(v) for k, v in cfg.items()})
+        for v in self._v.values():
+            v[:] = 0.0
+        self._t = 0.0
+
+    def update(self):
+        p, v = self.p, self._v
+        self._t += self._dt
+        asked = float(v["power_plant__electric_power_demand"][0])
+        pump = float(v["fire_pump__shaft_power_demand"][0])
+        made = min(asked, p["units"] * p["unit_mw"])
+        shaft = min(pump, p["fire_pump_mw"])
+        brake = made / p["alternator"]
+        fuel = (brake + shaft) / p["efficiency"]
+        v["power_plant__electric_power_output"][0] = made
+        v["power_plant__unserved_electric_power"][0] = asked - made
+        v["fire_pump__shaft_power_output"][0] = shaft
+        v["fire_pump__unserved_shaft_power"][0] = pump - shaft
+        v["water_user__fuel_power"][0] = fuel
+        v["water_user__rejected_heat_power"][0] = fuel - made - shaft
+        pump_fuel = shaft / p["efficiency"]
+        v["fire_pump_nitrogen~oxides__emission_rate"][0] = shaft * p["nox_pump"] / 3600.0
+        v["fire_pump_carbon~dioxide__emission_rate"][0] = pump_fuel * p["co2_per_mwh_fuel"] / 3600.0
+        v["water_user_nitrogen~oxides__emission_rate"][0] = (brake * p["nox_gen"] + shaft * p["nox_pump"]) / 3600.0
+        v["water_user_carbon~dioxide__emission_rate"][0] = fuel * p["co2_per_mwh_fuel"] / 3600.0
+
+
 class StubLagoon(SyntheticUser):
     """A stand-in for a wastewater stabilization lagoon (waterledger-models' WastewaterLagoonBmi, until it lands, with
     its variable names): it takes in all a town's plant sends (``water_user_inflow_water__volume_flux``, set by Basin

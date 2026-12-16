@@ -36,6 +36,14 @@ The ledger's families (MWh each day; thermal MWh for heat and fuel):
   range of L(T) over 0 to 40 C); sensible heat ties to the return's heat above the intake
   (``sensible_of_return``), the same heat the return route carries to the reach.
 
+**Scheduled plants** (``schedule`` on a user with a bus; schedule.py): a campus's emergency diesels never run on price. They
+step their day before the window, like the demand users, with their inputs set from the schedule hour by hour; what they make
+nets from their bus's load, so the grid serves less in those hours (``grid:load:users`` is the users' load less it, and
+``grid:load:users:gross`` the users' own). Their electricity, fuel, heat and emissions are booked as a plant's are, under
+``heat:<p>:`` and ``grid:scheduled:<p>:`` (asked = electricity + not_made; tonnes by species), and kept by the hour, and
+by unit (their share of the hour's MW in their group, the units on one input), for AERMOD's stacks (coupling/aermod.py). A
+scheduled plant's water can't wait on its intake's share (its electricity is netted before the day's water is known).
+
 Basin Ledger stays the coupler (Andrew, Dec 5, 2026): it maps, orders the steps, routes the water and books and
 checks the ledger. The plants' physics (heat rates, rejected heat and its split, derating, NOx water) is the plant
 user components', and the grid's is PyPSA's. Fuel is the mapped plant user's own, booked once; a generator with no
@@ -168,6 +176,12 @@ class Mapped:
     evaporation: str | None = None
     intake_temperature: str | None = None
     emissions: dict[str, str] = field(default_factory=dict)   # species -> the plant's own emission rate output
+    # a scheduled plant's (schedule.py): its schedule, the MW asked of each input by hour of the run, each unit's load by
+    # hour of the run, and the part (output prefix) of each input other than its generation's
+    schedule: object | None = None
+    asked: dict[str, np.ndarray] = field(default_factory=dict)
+    loads: dict[str, np.ndarray] = field(default_factory=dict)
+    parts: dict[str, str] = field(default_factory=dict)
 
 
 def pypsa_bmi():
@@ -247,10 +261,13 @@ class GridSlot:
         # the maps: each demand user to a bus, each plant user to a generator
         self.demand: list[Mapped] = []
         self.plants: list[Mapped] = []
+        self.scheduled: list[Mapped] = []
         mapped_gens: dict[str, str] = {}
         for u, wu in users:
             if u.generator is not None:
                 self._add_plant(u, wu, gens, mapped_gens)
+            elif getattr(u, "schedule", None) is not None:
+                self._add_scheduled(u, wu, buses)
             elif u.bus is not None:
                 self._add_demand(u, wu, buses)
             elif "power" in wu.var:
@@ -281,6 +298,10 @@ class GridSlot:
         self.available: dict[str, np.ndarray] = {}
         self.hourly_emission: dict[str, dict[str, np.ndarray]] = {}   # plant -> species -> kg s-1 by hour, today
         self.caps: dict[str, float] = {}      # plant -> its availability's cap for the coming day, set by a rule
+        # a scheduled plant's days (asked, electricity, fuel, t of each species) and each unit's emissions by hour today
+        self.scheduled_days = {m.name: {k: [] for k in ("asked", "electricity", "fuel", *(f"t_{sp}" for sp in m.emissions))}
+                               for m in self.scheduled}
+        self.unit_emission: dict[str, dict[str, dict[str, np.ndarray]]] = {}   # plant -> unit -> species -> kg s-1 by hour
         self.by_generator = {k: [] for k in ("dispatched", "electricity", "fuel", *(f"t_{sp}" for sp in self.species))}
         self.unserved_days: list[int] = []
         if saved is not None:
@@ -417,6 +438,74 @@ class GridSlot:
         mapped[u.generator] = u.name
         self.plants.append(m)
 
+    def _add_scheduled(self, u, wu, buses):
+        """A scheduled plant (schedule.py): its inputs set from its schedule, hour by hour; its electricity nets from the load at
+        its bus; its emissions kept by the hour, and its own parts' (a fire pump's) apart."""
+        if u.bus not in buses:
+            raise ValueError(f"user {u.name}: bus {u.bus!r} isn't a bus of the network")
+        if self.bus_carrier[u.bus] not in self.electric:
+            raise ValueError(f"user {u.name}: bus {u.bus!r} is a {self.bus_carrier[u.bus]} bus; a scheduled plant's "
+                             f"electricity nets on an electric one ({sorted(self.electric)})")
+        if u.name in self.awaiting:
+            raise ValueError(f"user {u.name}: a scheduled plant's electricity nets at its bus before the day's water is known, "
+                             f"so its water can't wait on its source's delivery ({u.withdrawal}); give it a supply that isn't "
+                             "an intake, a water system or a site's storage, and no return to the land")
+        m = Mapped(u.name, wu, bus=u.bus, index=buses.index(u.bus), schedule=u.schedule)
+        m.roles = self._names(u, PLANT)
+        ins, outs = set(wu.bmi.get_input_var_names()), set(wu.bmi.get_output_var_names())
+        given = (u.variables or {}).get("dispatch")
+        dispatch = [v for v in ([given] if given else DISPATCH) if v in ins]
+        if not dispatch:
+            raise ValueError(f"user {u.name}: a scheduled plant takes its generation as an input ({' or '.join(DISPATCH)}); "
+                             f"{wu.bmi.get_component_name()} has none (map one under variables.dispatch)")
+        m.roles["dispatch"] = dispatch[0]
+        for k, what in (("output", "the electricity it made"), ("fuel", "the fuel it burned")):
+            if m.roles[k] not in outs:
+                raise ValueError(f"user {u.name}: a plant reports {what} ({m.roles[k]}); "
+                                 f"{wu.bmi.get_component_name()} doesn't (map it under variables.{k})")
+        for k in (*SHORT, "available"):
+            if k == "available" or m.roles[k] not in outs:
+                del m.roles[k]
+        m.heat = {k: v for k, v in self._names(u, HEAT).items() if v in outs}
+        if m.heat and len(m.heat) != len(HEAT):
+            raise ValueError(f"user {u.name}: reports {sorted(m.heat)} of its rejected heat, not all of "
+                             f"{sorted(HEAT)}; map the rest under variables, or none")
+        m.emissions = {sp: v for v in sorted(outs) if (sp := species_of(v)) is not None}
+        step = wu.bmi.get_time_step() * wu.seconds
+        if not 0 < step <= 3600 or (3600.0 / step) % 1:
+            raise ValueError(f"user {u.name}: a plant steps an hour or a whole fraction of one, so its generation "
+                             f"follows the run's hours; its step is {step:g} s")
+        m.asked = u.schedule.hourly_mw(self.start, self.days, m.roles["dispatch"])
+        m.loads = u.schedule.loads(self.start, self.days)
+        for inp in m.asked:
+            if inp not in ins:
+                raise ValueError(f"user {u.name}: schedule units on input {inp!r}, which {wu.bmi.get_component_name()} "
+                                 "doesn't take")
+            if inp in (u.inputs or {}):
+                raise ValueError(f"user {u.name}: {inp} is set from the schedule; remove its constant input")
+        part_vars = {}
+        for x in u.schedule.units.values():
+            if x.input is not None and x.input != m.roles["dispatch"]:
+                m.parts[x.input] = x.part
+                for sp, v in m.emissions.items():
+                    pv = x.part + v[len(EMISSION[0]) - 1:]       # water_user_<species>... -> <part>_<species>...
+                    if pv not in outs:
+                        raise ValueError(f"user {u.name}: schedule unit {x.name!r} is part {x.part!r}, and "
+                                         f"{wu.bmi.get_component_name()} reports no {pv} for its {sp}")
+                    part_vars[f"part:{x.part}:{sp}"] = (pv, U.factor(U.MASS_FLUX, wu.bmi.get_var_units(pv), pv))
+        self._ties(u, wu, m)
+        mw = {k: m.roles[k] for k in ("output", "fuel", *SHORT) if k in m.roles} | m.heat
+        emission = {f"emission:{sp}": (v, U.factor(U.MASS_FLUX, wu.bmi.get_var_units(v), v))
+                    for sp, v in m.emissions.items()}
+        wu.track(hourly={"output": (m.roles["output"], self._mw(wu, m.roles["output"])), **emission, **part_vars},
+                 integrals={**{k: (v, self._mw(wu, v) / 3600.0) for k, v in mw.items()}, **emission,
+                            **({"evaporation": (m.evaporation, self._m3(wu, m.evaporation))} if m.evaporation else {})},
+                 intake_temperature=m.intake_temperature)
+        last = 24 * self.days - 1
+        for inp, a in m.asked.items():
+            wu.inputs[inp] = lambda t, a=a: float(a[min(int(t // 3600.0), last)])
+        self.scheduled.append(m)
+
     @staticmethod
     def _names(u, roles: dict) -> dict:
         return {k: (u.variables or {}).get(k, v) for k, v in roles.items()}
@@ -460,7 +549,10 @@ class GridSlot:
             L.pair(k + "supply", [k + "load", k + "stores:charging", *(k + "out:" + c for c in self.fuel_links[f])],
                    rtol=GRID_RTOL)
         L.pair("grid:generation", ["grid:generation:basin", "grid:generation:outside"], rtol=GRID_RTOL)
-        if self.demand:
+        if self.scheduled:   # the users' load less what the scheduled plants made at their buses
+            L.pair("grid:load:users:gross", [f"heat:{m.name}:electricity" for m in self.demand])
+            L.pair("grid:load:users:gross", ["grid:load:users", *(f"heat:{m.name}:electricity" for m in self.scheduled)])
+        elif self.demand:
             L.pair("grid:load:users", [f"heat:{m.name}:electricity" for m in self.demand])
         L.pair("grid:generation", [f"grid:electricity:{c}" for c in sorted(set(self.carrier))] + ["grid:not_made"],
                rtol=GRID_RTOL)
@@ -475,7 +567,12 @@ class GridSlot:
             L.pair(g + "generation", [k + "electricity"] + [g + x for x in (*SHORT, "water_short")])
             L.pair(k + "fuel", [k + "electricity", k + "sensible_to_water", k + "latent_to_water", k + "to_air",
                                 k + "stack"] if m.heat else [k + "electricity", k + "unsplit"])
-        for m in self.demand + self.plants:
+        for m in self.scheduled:
+            k, g = f"heat:{m.name}:", f"grid:scheduled:{m.name}:"
+            L.pair(g + "asked", [k + "electricity", g + "not_made"])
+            L.pair(k + "fuel", [k + "electricity", k + "sensible_to_water", k + "latent_to_water", k + "to_air",
+                                k + "stack"] if m.heat else [k + "electricity", k + "unsplit"])
+        for m in self.demand + self.plants + self.scheduled:
             k = f"heat:{m.name}:"
             if m.evaporation:
                 L.pair(k + "latent_of_evaporation", k + "latent_to_water", bound=k + "latent_bound")
@@ -517,6 +614,12 @@ class GridSlot:
             else:
                 L.enter(k + "unsplit", use.energy)
             self._water_ties(m, use, L)
+        if self.scheduled:
+            L.enter("grid:load:users:gross", float(added.sum()))
+        for m in self.scheduled:   # what they made nets from their bus's load, hour by hour
+            use = uses[m.name]
+            added[m.index] -= use.hourly["output"]
+            self._scheduled_day(m, d, use, L)
         avail = np.ones((ng, 24))
         lavail = np.ones((nl, 24))
         for m in self.plants:
@@ -606,6 +709,65 @@ class GridSlot:
             self.dispatch[m.name].append(g[m.index].copy())
         self._gen = g
         self._fuel = fuel
+
+    def _scheduled_day(self, m: Mapped, d: int, use, L):
+        """A scheduled plant's day booked, as it nets at its bus: what its schedule asked, what it made and couldn't, its fuel,
+        heat and tonnes of each species; and its emissions by the hour and by unit, for AERMOD."""
+        k, g = f"heat:{m.name}:", f"grid:scheduled:{m.name}:"
+        hours = slice(24 * d, 24 * (d + 1))
+        e = use.integrals
+        asked = float(m.asked[m.roles["dispatch"]][hours].sum())
+        not_made = sum(e.get(x, 0.0) for x in SHORT)
+        L.enter(g + "asked", asked)
+        L.enter(g + "not_made", not_made)
+        L.enter(k + "electricity", e["output"])
+        L.enter(k + "fuel", e["fuel"])
+        if m.heat:
+            for x, key in (("sensible", "sensible_to_water"), ("latent", "latent_to_water"), ("air", "to_air"),
+                           ("stack", "stack")):
+                L.enter(k + key, e[x])
+        else:
+            L.enter(k + "unsplit", e["fuel"] - e["output"])
+        self._water_ties(m, use, L)
+        tonnes = {sp: e[f"emission:{sp}"] / 1000.0 for sp in m.emissions}
+        for sp, t in tonnes.items():
+            L.enter(g + sp, t)
+        days = self.scheduled_days[m.name]
+        days["asked"].append(asked)
+        days["electricity"].append(e["output"])
+        days["fuel"].append(e["fuel"])
+        for sp, t in tonnes.items():
+            days[f"t_{sp}"].append(t)
+        # by the hour, and by unit: each group (the units on one input) carries its part of the plant's emissions, split
+        # among its units by their MW that hour (exact where a group's units have the same factors per kWh [A])
+        total = {sp: use.hourly[f"emission:{sp}"] for sp in m.emissions}
+        self.hourly_emission[m.name] = total
+        dispatch = m.roles["dispatch"]
+        part_em = {inp: {sp: use.hourly[f"part:{part}:{sp}"] for sp in m.emissions} for inp, part in m.parts.items()}
+        part_em[dispatch] = {sp: total[sp] - sum(p[sp] for p in part_em.values()) for sp in m.emissions}
+        units = {}
+        for name, x in m.schedule.units.items():
+            inp = x.input or dispatch
+            mw = m.loads[name][hours] * x.mw
+            group = sum(m.loads[o][hours] * y.mw for o, y in m.schedule.units.items() if (y.input or dispatch) == inp)
+            share = np.divide(mw, group, out=np.zeros(24), where=group > 0)
+            units[name] = {sp: part_em[inp][sp] * share for sp in m.emissions}
+        for inp, em in part_em.items():   # nothing emitted in an hour no unit of the group ran
+            group = sum(m.loads[o][hours] for o, y in m.schedule.units.items() if (y.input or dispatch) == inp)
+            for sp, a in em.items():
+                scale = max(float(np.abs(total[sp]).max()), 1e-30)
+                if np.any((group == 0) & (np.abs(a) > 1e-9 * scale)):
+                    h = int(np.flatnonzero((group == 0) & (np.abs(a) > 1e-9 * scale))[0])
+                    raise RuntimeError(f"day {d} hour {h}: scheduled plant {m.name} emitted {sp} on input {inp} with no "
+                                       "unit of its schedule running there")
+        self.unit_emission[m.name] = units
+
+    def booked(self, name: str, sp: str) -> float:
+        """Today's tonnes of ``sp`` booked for a plant user or a scheduled plant (coupling/aermod.py)."""
+        if name in self.scheduled_days:
+            return float(self.scheduled_days[name][f"t_{sp}"][-1])
+        m = next(m for m in self.plants if m.name == name)
+        return float(self.by_generator[f"t_{sp}"][-1][m.index])
 
     def _fuel_day(self, unserved, load, gen, p, L):
         """Each fuel bus's day, in its own MWh: what links bring in and take out by their carrier (production,
@@ -760,6 +922,9 @@ class GridSlot:
                 "unserved_MWh": t.get("grid:unserved", 0.0), "unserved_days": list(self.unserved_days),
                 "not_made_MWh": t.get("grid:not_made", 0.0),
                 "plants_short_of_water_days": {k: v for k, v in short.items() if v},
+                **({"scheduled": {m.name: m.bus for m in self.scheduled},
+                    "scheduled_MWh": {m.name: t.get(f"heat:{m.name}:electricity", 0.0) for m in self.scheduled}}
+                   if self.scheduled else {}),
                 "note": "day d's availability is the plants' own from day d - 1 (a one-day lag [A]); what a plant "
                         "couldn't make of its dispatch is booked as grid:not_made, never smoothed"}
 
@@ -781,6 +946,22 @@ class GridSlot:
                             f"{float(fu[i])!r},{float(fu[i]) * MMBTU_PER_MWH!r}"
                             + "".join(f",{float(x[i])!r}" for x in em) + "\n")
 
+    def write_scheduled(self, path: Path, dates: list[str]):
+        """Each scheduled plant's day: what its schedule asked, the electricity it made (netted at its bus), its fuel (thermal
+        MWh and MMBtu) and its tonnes of each species."""
+        species = sorted({sp for m in self.scheduled for sp in m.emissions})
+        with open(path, "w") as f:
+            f.write("day,date,plant_user,bus,asked_MWh,electricity_MWh,fuel_MWh,fuel_mmbtu"
+                    + "".join(f",{sp}_t" for sp in species) + "\n")
+            for m in self.scheduled:
+                r = self.scheduled_days[m.name]
+                for d in range(len(r["asked"])):
+                    f.write(f"{d},{dates[d]},{_csv(m.name)},{_csv(m.bus)},{float(r['asked'][d])!r},"
+                            f"{float(r['electricity'][d])!r},{float(r['fuel'][d])!r},"
+                            f"{float(r['fuel'][d]) * MMBTU_PER_MWH!r}"
+                            + "".join(f",{float(r[f't_{sp}'][d])!r}" if f"t_{sp}" in r else "," for sp in species)
+                            + "\n")
+
     def state(self, folder: Path) -> dict:
         """The grid at the pause: the network's own state (pypsa-bmi's ``get_state``: the window count, storage state
         of charge, unit status and dispatch, its variables) to ``grid_network.json``, and the plants' dispatch so far,
@@ -794,6 +975,9 @@ class GridSlot:
             arrays[f"available|{name}"] = a
         for k, rows in self.by_generator.items():
             arrays[f"by_generator|{k}"] = np.array(rows, float).reshape(-1, len(self.units))
+        for name, days in self.scheduled_days.items():
+            for k, rows in days.items():
+                arrays[f"scheduled|{name}|{k}"] = np.array(rows, float)
         np.savez(folder / "grid.npz", **arrays)
         return {"hour": int(self.bmi.get_current_time()), "unserved_days": self.unserved_days}
 
@@ -814,6 +998,10 @@ class GridSlot:
                     self.available[name] = z[f].copy()
                 elif kind == "by_generator":
                     self.by_generator[name] = list(z[f])
+                elif kind == "scheduled":
+                    plant, _, k = name.partition("|")
+                    if plant in self.scheduled_days and k in self.scheduled_days[plant]:
+                        self.scheduled_days[plant][k] = [float(x) for x in z[f]]
         self.unserved_days = list(saved.get("unserved_days", []))
         # a pause saved before a species was booked (an earlier Basin Ledger, or no rates for it): its days are the saved
         # fuel x the rate, exactly, unless a plant user reports the species itself, whose days weren't kept
@@ -832,7 +1020,13 @@ class GridSlot:
         for name, days in self.dispatch.items():
             if not days:
                 self.dispatch[name] = [np.zeros(24) for _ in range(s // 24)]
+        for name, days in self.scheduled_days.items():   # a scheduled plant the saved run didn't have starts at the pause
+            for k, rows in days.items():
+                if not rows:
+                    days[k] = [0.0] * (s // 24)
         bad = sorted(name for name, days in self.dispatch.items() if len(days) * 24 != s)
+        bad += sorted(name for name, days in self.scheduled_days.items()
+                      if any(len(rows) * 24 != s for rows in days.values()))
         if bad:
             raise ValueError(f"plant users {bad} have a saved record that doesn't reach the pause in {restart}")
 
