@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.52.0 (2026-12-16)
 
 - **On-site plants serving their campus first** (docs/power-and-grid.md, Gas, "On-site plants serving their campus";
   asked Dec 16, 2026 by the Saline-Raisin study for S4, the campus on its own simple-cycle gas turbines with the grid
