@@ -182,6 +182,10 @@ class Mapped:
     asked: dict[str, np.ndarray] = field(default_factory=dict)
     loads: dict[str, np.ndarray] = field(default_factory=dict)
     parts: dict[str, str] = field(default_factory=dict)
+    # an on-site plant serving its campus first (config.UserConfig.serves): the demand user, and whether its spare
+    # capacity is offered to the grid
+    serves: str | None = None
+    export: bool = False
 
 
 def pypsa_bmi():
@@ -286,6 +290,36 @@ class GridSlot:
         # on-site units with no plant user in this run: held at zero, so a case without the campus has no plant of its
         # own running for the grid
         self.held = [i for i, g in enumerate(gens) if g in self.onsite and g not in mapped_gens]
+        # the basin's units: those at a basin bus, and a campus's own (under [grid] onsite) that a plant user runs,
+        # whose water is the campus's wherever the network puts its bus
+        self.in_basin = np.array([bus in self.basin or (g in self.onsite and g in mapped_gens)
+                                  for g, bus in zip(gens, self.gen_bus)], bool)
+        # on-site plants serving their campus first: each hour they serve its MW up to their capacity, the grid the rest
+        self.serving = [m for m in self.plants if m.serves is not None]
+        self._served: dict[str, np.ndarray] = {}
+        if self.serving:
+            demand = {m.name: m for m in self.demand}
+            dense = n.get_switchable_as_dense("Generator", "p_max_pu")
+            self.cap_mw: dict[str, np.ndarray] = {}   # each serving plant's MW by hour of the network, before availability
+            for m in self.serving:
+                if m.serves not in demand:
+                    problem(ValueError(f"user {m.name}: serves {m.serves!r}, which isn't a demand user on the grid (a "
+                                       "user with a bus)"))
+                    continue
+                if self.is_link[m.index]:
+                    problem(ValueError(f"user {m.name}: serves its campus from a plant link ({m.generator!r}); only a "
+                                       "generator can serve a campus first (a link's fuel comes through the network)"))
+                    continue
+                if self.gen_bus[m.index] != self.ids["bus"][demand[m.serves].index]:
+                    problem(ValueError(f"user {m.name}: its generator {m.generator!r} is at bus {self.gen_bus[m.index]}, "
+                                       f"and {m.serves!r} at {self.ids['bus'][demand[m.serves].index]}: an on-site plant "
+                                       "serves a campus at its own bus"))
+                    continue
+                if bool(n.generators.at[m.generator, "p_nom_extendable"]):
+                    problem(ValueError(f"user {m.name}: generator {m.generator!r} is extendable; a plant serving its "
+                                       "campus needs a fixed p_nom"))
+                    continue
+                self.cap_mw[m.name] = float(n.generators.at[m.generator, "p_nom"]) * dense[m.generator].to_numpy(float)
         # what's booked by species and carrier: where a generator of the carrier has a rate, or a plant user on it
         # reports the species; the same keys every day
         own = {(sp, self.carrier[m.index]) for m in self.plants for sp in m.emissions}
@@ -393,10 +427,13 @@ class GridSlot:
             raise ValueError(f"user {u.name}: a plant maps to a generator, not also a bus (its generator is at "
                              "its bus)")
         i = gens.index(u.generator)
-        if self.gen_bus[i] not in self.basin:
+        if self.gen_bus[i] not in self.basin and u.generator not in self.onsite:
             raise ValueError(f"user {u.name}: generator {u.generator!r} is at bus {self.gen_bus[i]}, not one of "
-                             f"[grid] basin_buses ({sorted(self.basin)}): a plant user's water is the basin's")
+                             f"[grid] basin_buses ({sorted(self.basin)}): a plant user's water is the basin's (a campus's own unit, listed under [grid] onsite, may sit at any bus)")
         m = Mapped(u.name, wu, generator=u.generator, index=i)
+        sv = getattr(u, "serves", None)
+        if sv:
+            m.serves, m.export = sv["user"], sv["export"]
         m.roles = self._names(u, PLANT)
         ins, outs = set(wu.bmi.get_input_var_names()), set(wu.bmi.get_output_var_names())
         given = (u.variables or {}).get("dispatch")
@@ -567,6 +604,11 @@ class GridSlot:
             L.pair(g + "generation", [k + "electricity"] + [g + x for x in (*SHORT, "water_short")])
             L.pair(k + "fuel", [k + "electricity", k + "sensible_to_water", k + "latent_to_water", k + "to_air",
                                 k + "stack"] if m.heat else [k + "electricity", k + "unsplit"])
+        for m in self.serving:   # what an on-site plant was given: its campus's MW it served, and what it sold
+            L.pair(f"grid:plant:{m.name}:generation", [f"grid:onsite:{m.name}:served", f"grid:onsite:{m.name}:exported"])
+        for c in sorted({m.serves for m in self.serving}):   # a campus's MW: its plants' and the grid's
+            L.pair(f"heat:{c}:electricity", [f"grid:onsite:{c}:from_grid",
+                                              *(f"grid:onsite:{m.name}:served" for m in self.serving if m.serves == c)])
         for m in self.scheduled:
             k, g = f"heat:{m.name}:", f"grid:scheduled:{m.name}:"
             L.pair(g + "asked", [k + "electricity", g + "not_made"])
@@ -626,6 +668,25 @@ class GridSlot:
             (lavail if self.is_link[m.index] else avail)[self.pos[m.index]] = self.availability(m)
         for i in self.held:
             (lavail if self.is_link[i] else avail)[self.pos[i]] = 0.0
+        # on-site plants serve their campus's MW first, up to what they have this hour; the grid gets the rest, and
+        # the unit is out of its dispatch (or offers only what's spare, with export)
+        served_total = 0.0
+        left = {m.name: uses[m.name].hourly["power"].copy() for m in self.demand
+                if any(p.serves == m.name for p in self.serving)}
+        for m in self.serving:
+            j = self.pos[m.index]
+            cap = self.cap_mw[m.name][24 * d:24 * (d + 1)] * avail[j]
+            served = np.clip(np.minimum(left[m.serves], cap), 0.0, None)
+            left[m.serves] -= served
+            bus = self.ids["bus"].index(self.gen_bus[m.index])
+            added[bus] -= served
+            served_total += float(served.sum())
+            self._served[m.name] = served
+            if m.export:
+                full = self.cap_mw[m.name][24 * d:24 * (d + 1)]
+                avail[j] = np.where(full > 0, np.clip(cap - served, 0.0, None) / np.where(full > 0, full, 1.0), 0.0)
+            else:
+                avail[j] = 0.0
         if nb:
             b.set_value("bus_electric_load__added_power", added)
         if ng:
@@ -653,6 +714,8 @@ class GridSlot:
         fuel = np.zeros_like(g)
         gi = ~self.is_link
         g[gi] = gen[self.pos[gi]]
+        for m in self.serving:   # what it served its campus, and (with export) what the grid dispatched of the rest
+            g[m.index] += self._served[m.name]
         eff = self.efficiency[24 * d:24 * (d + 1)].T if len(self.efficiency) else np.ones((int(gi.sum()), 24))
         fuel[gi] = g[gi] / eff
         if self.is_link.any():
@@ -692,13 +755,19 @@ class GridSlot:
             unserved, load = unserved[el_bus], load[el_bus]
         else:
             el_in = np.zeros(24)
-        basin = np.array([bus in self.basin for bus in self.gen_bus], bool)
+        basin = self.in_basin
         L.enter("grid:generation", float(g.sum()))
         L.enter("grid:generation:basin", float(g[basin].sum()))
         L.enter("grid:generation:outside", float(g[~basin].sum()))
         L.enter("grid:unserved", float(unserved.sum()))
-        L.enter("grid:load:users", float(added.sum()))
+        L.enter("grid:load:users", float(added.sum()) + served_total)   # the users' own, what their plants served too
         L.enter("grid:load:network", float(load.sum() - added.sum()))
+        for m in self.serving:
+            k = f"grid:onsite:{m.name}:"
+            L.enter(k + "served", float(self._served[m.name].sum()))
+            L.enter(k + "exported", float(g[m.index].sum() - self._served[m.name].sum()))
+        for c in sorted({m.serves for m in self.serving}):
+            L.enter(f"grid:onsite:{c}:from_grid", float(left[c].sum()))
         L.enter("grid:losses", float(losses))
         L.enter("grid:storage:discharging", float(np.clip(sp, 0.0, None).sum()))
         L.enter("grid:storage:charging", float(-np.clip(sp, None, 0.0).sum()))
@@ -942,7 +1011,7 @@ class GridSlot:
                 for i, g in enumerate(gens):
                     plant = self.plant_of[i].name if i in self.plant_of else ""
                     f.write(f"{d},{dates[d]},{_csv(g)},{_csv(self.carrier[i])},{_csv(self.gen_bus[i])},"
-                            f"{int(self.gen_bus[i] in self.basin)},{_csv(plant)},{float(di[i])!r},{float(el[i])!r},"
+                            f"{int(self.in_basin[i])},{_csv(plant)},{float(di[i])!r},{float(el[i])!r},"
                             f"{float(fu[i])!r},{float(fu[i]) * MMBTU_PER_MWH!r}"
                             + "".join(f",{float(x[i])!r}" for x in em) + "\n")
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **On-site plants serving their campus first** (docs/power-and-grid.md, Gas, "On-site plants serving their campus";
+  asked Dec 16, 2026 by the Saline-Raisin study for S4, the campus on its own simple-cycle gas turbines with the grid
+  as backup). A plant user with `serves = "<campus>"` serves that demand user's MW each hour up to its capacity that
+  hour (the generator's `p_nom` and `p_max_pu`, and the plant's availability); the grid carries the residual, and all
+  of it while the unit is out. The unit sells nothing to the grid unless `serves = {user = "...", export = true}`,
+  which offers only its spare capacity. Its plant user is given what it served as its dispatch, so its fuel, water and
+  species (and an `[aermod]` source on it) follow. New daily pairs: the campus's electricity is its plants' served MWh
+  plus what it drew from the grid, and the plant's generation is served plus exported. A campus's own unit
+  (under `[grid] onsite`, run by a plant user) may sit at a bus that isn't a basin bus, and its generation is the
+  basin's; any other plant user is still refused there. Runs without `serves` or such a unit are unchanged.
+
 ## 0.51.0 (2026-12-16)
 
 - **AERMOD: grid generators as sources** (docs/design/aermod-slot.md, "Grid generators as sources"; decision 3's

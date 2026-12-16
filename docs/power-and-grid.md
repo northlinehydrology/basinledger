@@ -516,6 +516,26 @@ Every term in that chain is booked, and each model computes only what it was bui
     and sheds less electricity, and its own gas comes mostly through the pipeline from the DE gas bus. On the grid
     alone, the same campus adds electricity the grid doesn't serve. Those numbers mean nothing outside the test. A
     study's onsite plant would carry its real dispatch cost, and its own limits once tier 1b sets them.
+  - **On-site plants serving their campus** (Dec 16, 2026, asked by the Saline-Raisin study's S4: the campus on its
+    own simple-cycle turbines, the grid as backup). Dispatched by price, a dear on-site unit runs only when it beats
+    imports, so the campus stays mostly on the grid (`tests/test_onsite_serves.py`: the synthetic 60 MW unit at 500
+    a MWh made 968 of the campus's 3,600 MWh over three days). A plant user with `serves = "<campus>"` (or
+    `{user = "<campus>", export = true}`) serves that demand user's MW first instead, waterledger design 0014's
+    resources plus residual rule (`waterledger_models.supply.scenario.Gas.firm_mw` in the packages):
+    - each hour it serves min(campus MW, its capacity that hour), its capacity being the generator's `p_nom` times its
+      `p_max_pu` times the plant's own availability (its derating, an air rule's cap);
+    - the grid sees only the residual at the bus, and everything while the unit is out;
+    - without `export` (the default) the unit is out of the grid's dispatch, so it sells nothing; with it, only its
+      spare capacity that hour is offered to the dispatch;
+    - its plant user is given what it served (plus any export) as its dispatch, so its fuel, heat, water and species
+      are booked from that and `[aermod]` sources on it work as on any plant user.
+    The unit must be a generator (not a plant link) at the campus's own bus with a fixed `p_nom`, and the campus a
+    demand user. A unit under `[grid] onsite` that a plant user runs is the basin's wherever the network's bus is
+    (the study's CTs sit at a regional SE Michigan bus with dozens of other units outside the basin), so it needn't be
+    a basin bus: its generation is booked as the basin's (`grid:generation:basin`, `basin` in `grid_generators.csv`)
+    and the bus's other units stay outside. New accounts close every day: `heat:<campus>:electricity` = `grid:onsite:<campus>:from_grid` + each
+    serving plant's `grid:onsite:<plant>:served`, and `grid:plant:<plant>:generation` = `served` + `exported`;
+    `grid:load:users` stays the users' gross load. A run without `serves` is unchanged.
   - Not yet: freeze-offs from EIA daily production as link availability, heating from the study's own weather, a
     campus lateral.
 - **Pipeline limits** are a cap on fuel to the gas generators at a bus, per window [A], from tier 0 and 1 data.

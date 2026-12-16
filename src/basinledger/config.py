@@ -544,6 +544,8 @@ class UserConfig:
     generator: str | None = None                 # [grid]: a plant user's generator, whose dispatch sets its generation
     schedule: object | None = None               # [grid]: a scheduled plant's hours (schedule.Schedule), with a bus:
                                                  #   it runs on them, never on dispatch, and its electricity nets there
+    serves: dict | None = None                   # [grid]: an on-site plant's campus, {user, export}: with a generator,
+                                                 #   it serves that demand user's MW first; the grid, the rest
 
     @property
     def parts(self) -> dict[str, str]:
@@ -779,7 +781,29 @@ def _user(path: Path, base: Path, u: dict) -> UserConfig:
         return_temperature=_return_temperature(path, u),
         **{f"{d}_return": _return_part(path, u, d) for d in RETURN_PARTS},
         points=_points(path, base, u), soil=_soil(path, u),
-        bus=_name(path, u, "bus"), generator=_name(path, u, "generator"), schedule=_schedule(path, u))
+        bus=_name(path, u, "bus"), generator=_name(path, u, "generator"), schedule=_schedule(path, u),
+        serves=_serves(path, u))
+
+
+def _serves(path: Path, u: dict) -> dict | None:
+    """An on-site plant's ``serves`` (docs/power-and-grid.md, On-site plants serving their campus): the demand user
+    whose MW it serves first, hour by hour, ``"campus"`` or ``{user = "campus", export = false}``. With ``export``
+    its spare capacity is also offered to the grid's dispatch; without it the unit sells nothing to the grid."""
+    if "serves" not in u:
+        return None
+    where = f"{path}: user {u.get('name')!r}"
+    v = u["serves"]
+    if isinstance(v, str) and v:
+        v = {"user": v}
+    if not (isinstance(v, dict) and set(v) <= {"user", "export"} and isinstance(v.get("user"), str) and v["user"]
+            and isinstance(v.get("export", False), bool)):
+        raise ValueError(f"{where}: serves is a demand user's name, or {{user = \"...\", export = true or false}}; "
+                         f"got {u['serves']!r}")
+    if u.get("generator") is None:
+        raise ValueError(f"{where}: serves needs the on-site unit it runs, a generator (generator = \"...\")")
+    if v["user"] == u.get("name"):
+        raise ValueError(f"{where}: a plant serves another user, its campus, not itself")
+    return {"user": v["user"], "export": bool(v.get("export", False))}
 
 
 def _schedule(path: Path, u: dict):
