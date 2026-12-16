@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.51.0 (2026-12-16)
 
 - **AERMOD: grid generators as sources** (docs/design/aermod-slot.md, "Grid generators as sources"; decision 3's
   deferred part, asked Dec 15, 2026 by the Saline-Raisin study, whose base question is on-site against off-site
