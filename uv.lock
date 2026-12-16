@@ -173,7 +173,7 @@ requires-dist = [
     { name = "shapely", marker = "extra == 'checks'", specifier = ">=2" },
     { name = "shapely", marker = "extra == 'gis'", specifier = ">=2" },
     { name = "swatplus-bmi", specifier = ">=0.24.0" },
-    { name = "waterledger-models", marker = "extra == 'users'", specifier = ">=3.33.0" },
+    { name = "waterledger-models", marker = "extra == 'users'", specifier = ">=3.34.0" },
 ]
 provides-extras = ["users", "nextgen", "gis", "swmm", "grid", "hechms", "hecras", "aermod", "checks"]
 
@@ -190,7 +190,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "shapely", specifier = ">=2" },
-    { name = "waterledger-models", specifier = ">=3.33.0" },
+    { name = "waterledger-models", specifier = ">=3.34.0" },
 ]
 examples = [
     { name = "marimo", specifier = ">=0.9" },
@@ -3645,16 +3645,16 @@ wheels = [
 
 [[package]]
 name = "waterledger-models"
-version = "3.33.0"
+version = "3.34.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numba" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b5/51/0abff5c52b7e984e202802ec4edc1266e44176cd175b3b1b0333cc633259/waterledger_models-3.33.0.tar.gz", hash = "sha256:23ad093bac13c6c3f12ce84b5c3c3b576801d6a69f094e2b3777f33cbcadbb5c", size = 231221, upload-time = "2026-12-15T02:59:34.57Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/18/10/496afb43f00a6750d826265056a5161de8cc22f2cbbfa3d1e21ffb6d3dbf/waterledger_models-3.34.0.tar.gz", hash = "sha256:94f3191cf2e2cfd5c96e9268633a264422fb20c2039fee105a7d3b4596d4fd31", size = 237196, upload-time = "2026-12-16T13:36:03.511Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/71/b0/90d9a1ba4647b0e8dcafa541e85f32cb65573cc54a40a335409f8cf42c83/waterledger_models-3.33.0-py3-none-any.whl", hash = "sha256:f55c41a4fc4e0fb702d5db6539b1dc09413a69e6e3975eea2e3f7ff153032924", size = 264519, upload-time = "2026-12-15T02:59:33.418Z" },
+    { url = "https://files.pythonhosted.org/packages/44/9c/80dcf12abfd82457578764bcc17d32928928ad3b545ff5763717a8e7a96e/waterledger_models-3.34.0-py3-none-any.whl", hash = "sha256:64e42a4346ba4d29b0804bb1624e52d3787fddd6b37c9e26eafec9da745d2221", size = 272891, upload-time = "2026-12-16T13:36:01.881Z" },
 ]
 
 [[package]]
