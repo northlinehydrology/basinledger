@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.50.0).** Built and tested:
+**Status: early (0.51.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -210,9 +210,12 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   own (NOx, SO2, ...) by carrier and by generator; in a sector network in PyPSA-USA's layout, gas plants (and a
   campus's own) as links from the state's gas bus, each gas bus booked and closed every day; a campus's externality
   as a set of scenarios, its own units against what the rest of the grid and its gas did because it was there
-  (`[grid] onsite` keeps its plant off in the baseline); restarts to the byte;
+  (`[grid] onsite` keeps its plant off in the baseline); scheduled plants, a campus's emergency diesels run on the
+  study's test schedule and netted from their bus's load (waterledger-models' `EmergencyDieselBmi`); restarts to the
+  byte;
 - AERMOD in the run (`[aermod]`; docs/design/aermod-slot.md): aermod-bmi steps AERMOD's hours each day on the plant
-  users' hourly emissions, books what it was given against what the grid booked and the deposition onto the basin
+  users' hourly emissions (a scheduled plant's a stack a unit) and on grid generators' (their fuel at the network's
+  rates, as Monroe's coal units on a MISO network), books what it was given against what the grid booked and the deposition onto the basin
   by subbasin, checks its weather against the run's forcing, and gives the fence's highest hour to a rule
   (`air_quality`) that holds a plant the next day;
 - HEC-HMS and HEC-RAS (`[hechms]`, `[hecras]`, `basinledger[hechms,hecras]`; docs/design/hec-slots.md): HEC's
