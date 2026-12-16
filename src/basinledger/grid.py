@@ -290,6 +290,10 @@ class GridSlot:
         # on-site units with no plant user in this run: held at zero, so a case without the campus has no plant of its
         # own running for the grid
         self.held = [i for i, g in enumerate(gens) if g in self.onsite and g not in mapped_gens]
+        # the basin's units: those at a basin bus, and a campus's own (under [grid] onsite) that a plant user runs,
+        # whose water is the campus's wherever the network puts its bus
+        self.in_basin = np.array([bus in self.basin or (g in self.onsite and g in mapped_gens)
+                                  for g, bus in zip(gens, self.gen_bus)], bool)
         # on-site plants serving their campus first: each hour they serve its MW up to their capacity, the grid the rest
         self.serving = [m for m in self.plants if m.serves is not None]
         self._served: dict[str, np.ndarray] = {}
@@ -423,9 +427,9 @@ class GridSlot:
             raise ValueError(f"user {u.name}: a plant maps to a generator, not also a bus (its generator is at "
                              "its bus)")
         i = gens.index(u.generator)
-        if self.gen_bus[i] not in self.basin:
+        if self.gen_bus[i] not in self.basin and u.generator not in self.onsite:
             raise ValueError(f"user {u.name}: generator {u.generator!r} is at bus {self.gen_bus[i]}, not one of "
-                             f"[grid] basin_buses ({sorted(self.basin)}): a plant user's water is the basin's")
+                             f"[grid] basin_buses ({sorted(self.basin)}): a plant user's water is the basin's (a campus's own unit, listed under [grid] onsite, may sit at any bus)")
         m = Mapped(u.name, wu, generator=u.generator, index=i)
         sv = getattr(u, "serves", None)
         if sv:
@@ -751,7 +755,7 @@ class GridSlot:
             unserved, load = unserved[el_bus], load[el_bus]
         else:
             el_in = np.zeros(24)
-        basin = np.array([bus in self.basin for bus in self.gen_bus], bool)
+        basin = self.in_basin
         L.enter("grid:generation", float(g.sum()))
         L.enter("grid:generation:basin", float(g[basin].sum()))
         L.enter("grid:generation:outside", float(g[~basin].sum()))
@@ -1007,7 +1011,7 @@ class GridSlot:
                 for i, g in enumerate(gens):
                     plant = self.plant_of[i].name if i in self.plant_of else ""
                     f.write(f"{d},{dates[d]},{_csv(g)},{_csv(self.carrier[i])},{_csv(self.gen_bus[i])},"
-                            f"{int(self.gen_bus[i] in self.basin)},{_csv(plant)},{float(di[i])!r},{float(el[i])!r},"
+                            f"{int(self.in_basin[i])},{_csv(plant)},{float(di[i])!r},{float(el[i])!r},"
                             f"{float(fu[i])!r},{float(fu[i]) * MMBTU_PER_MWH!r}"
                             + "".join(f",{float(x[i])!r}" for x in em) + "\n")
 

@@ -46,11 +46,12 @@ def plant_toml(tmp_path, air=False):
 
 
 def config(tmp_path, serves="campus", marginal_cost=500.0, component="basinledger.testing:SyntheticPlant", air=False,
-           name="grid_alone.toml"):
+           name="grid_alone.toml", london_in_basin=True):
     cfg = C.load(SYNTHETIC / name)
     cfg.run_folder = RUNS
     grid = {**cfg.grid, "network": onsite_network(tmp_path, marginal_cost),
-            "basin_buses": [*cfg.grid["basin_buses"], "London"], "onsite": ["London Gas"]}
+            "basin_buses": [*cfg.grid["basin_buses"], *(["London"] if london_in_basin else [])],
+            "onsite": ["London Gas"]}
     onsite = C.UserConfig(name="onsite", component=component, config=plant_toml(tmp_path, air),
                           withdrawal="offsite:utility", returns="outfall:sewer", generator="London Gas",
                           serves=({"user": serves, "export": False} if isinstance(serves, str) else serves))
@@ -216,3 +217,31 @@ def test_aermod_carries_what_the_plant_serving_its_campus_booked(tmp_path):
         assert np.allclose(t["grid:plant:onsite:generation"], t["grid:onsite:onsite:served"], rtol=1e-12)
     finally:
         shutil.rmtree(RUNS / "grid-onsite-air", ignore_errors=True)
+
+
+def test_an_onsite_unit_may_sit_at_a_bus_outside_the_basin(tmp_path):
+    """A campus's own unit is the basin's wherever the network puts its bus (the Saline study's CTs at a regional SE
+    Michigan bus): with London not a basin bus, it still runs, serves the campus, and its generation is the basin's."""
+    b, out = run(config(tmp_path, london_in_basin=False), "grid-onsite-outside", days=3)
+    try:
+        t = table(b)
+        assert "London" not in b.grid.basin
+        assert np.allclose(t["grid:onsite:onsite:served"], 24 * CAMPUS_MW, rtol=1e-12)
+        import csv
+        rows = list(csv.DictReader(open(out / "grid_generators.csv")))
+        basin = {r["generator"] for r in rows if r["basin"] == "1"}
+        assert basin == {"London Gas", "Frankfurt Gas", "Frankfurt Wind"}   # its own unit, and Frankfurt's
+        own = np.array([sum(float(r["electricity_MWh"]) for r in rows if r["day"] == str(d) and r["basin"] == "1")
+                        for d in range(3)])
+        assert np.allclose(t["grid:generation:basin"], own, rtol=1e-9)
+        assert np.all(t["grid:generation:basin"] >= t["grid:plant:onsite:generation"])
+    finally:
+        shutil.rmtree(RUNS / "grid-onsite-outside", ignore_errors=True)
+
+
+def test_a_mapped_unit_outside_the_basin_and_not_onsite_is_still_refused(tmp_path):
+    from basinledger.driver import Basin
+    cfg = config(tmp_path, london_in_basin=False)
+    cfg = dataclasses.replace(cfg, grid={**cfg.grid, "onsite": []})
+    with pytest.raises(ValueError, match="not one of \\[grid\\] basin_buses"):
+        Basin(cfg, run="grid-onsite-refused", days=1).finalize()

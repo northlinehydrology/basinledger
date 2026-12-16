@@ -530,7 +530,10 @@ Every term in that chain is booked, and each model computes only what it was bui
     - its plant user is given what it served (plus any export) as its dispatch, so its fuel, heat, water and species
       are booked from that and `[aermod]` sources on it work as on any plant user.
     The unit must be a generator (not a plant link) at the campus's own bus with a fixed `p_nom`, and the campus a
-    demand user. New accounts close every day: `heat:<campus>:electricity` = `grid:onsite:<campus>:from_grid` + each
+    demand user. A unit under `[grid] onsite` that a plant user runs is the basin's wherever the network's bus is
+    (the study's CTs sit at a regional SE Michigan bus with dozens of other units outside the basin), so it needn't be
+    a basin bus: its generation is booked as the basin's (`grid:generation:basin`, `basin` in `grid_generators.csv`)
+    and the bus's other units stay outside. New accounts close every day: `heat:<campus>:electricity` = `grid:onsite:<campus>:from_grid` + each
     serving plant's `grid:onsite:<plant>:served`, and `grid:plant:<plant>:generation` = `served` + `exported`;
     `grid:load:users` stays the users' gross load. A run without `serves` is unchanged.
   - Not yet: freeze-offs from EIA daily production as link availability, heating from the study's own weather, a
