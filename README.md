@@ -5,7 +5,7 @@
 [![test](https://github.com/northlinehydrology/basinledger/actions/workflows/test.yml/badge.svg)](https://github.com/northlinehydrology/basinledger/actions/workflows/test.yml)
 [![nightly](https://github.com/northlinehydrology/basinledger/actions/workflows/nightly.yml/badge.svg)](https://github.com/northlinehydrology/basinledger/actions/workflows/nightly.yml)
 
-A basin's water, quantity and quality, balanced day by day across coupled models.
+A basin's water, quantity and quality, balanced per time step across coupled models.
 
 The code was written with AI assistance (Claude, by Anthropic), designed and directed by Andrew Sommerlot. See
 [AI use](#ai-use).
