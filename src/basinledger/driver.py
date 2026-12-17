@@ -1723,6 +1723,8 @@ class Basin:
             if self.mf6 is None or self.recharge is None:
                 raise ValueError(f"site {s.name}: a recharge_map needs MODFLOW 6 and its [recharge] package")
             site.map_cells(self.mf6.node, self.mf6.cell_area)
+            if s.aquifer_beds is not None:   # the beds' columns, where MODFLOW 6's water can come up into SWMM's
+                site.bed = self._bed_columns(s)
             if isinstance(self.recharge, RC.SitesRecharge):
                 self.recharge.add_site(site.map)
             # here by column: a list package (RCH, not RCHA) has its entries only once its period is read, and an
@@ -1999,19 +2001,32 @@ class Basin:
                 for st in site.storages:
                     self.series.setdefault(f"site:{site.name}:depth:{st}", []).append(float("nan"))
 
+    def _bed_columns(self, s) -> np.ndarray:
+        """Per node: whether it is in the column of a cell of the site's ``aquifer_beds`` (a CSV in the recharge
+        map's form: ``layer, row, col`` or ``node``, and ``model`` with several models)."""
+        import csv
+        from .mapping import cell_node
+        _, col = self.mf6.columns()
+        with open(s.aquifer_beds, newline="") as f:
+            cols = {int(col[cell_node(r, self.mf6.node, s.aquifer_beds)]) for r in csv.DictReader(f)}
+        if not cols:
+            raise ValueError(f"site {s.name}: aquifer_beds {s.aquifer_beds} gives no cells")
+        return np.isin(col, sorted(cols))
+
     def _heads_under(self, site) -> np.ndarray:
         """The head under each of a site's subcatchments (m; NaN where it has no SWMM aquifer): MODFLOW 6's water
-        table on its recharge map's cells, overlap-weighted (docs/design.md, A site's own aquifers)."""
-        cells = np.full(len(self.mf6.cell_area), np.nan)
+        table on its recharge map's cells, overlap-weighted, where a dry cell or one off the beds counts no higher
+        than the aquifer's bottom (``SiteMaps.aquifer_heads``; docs/design.md, A site's own aquifers)."""
+        n = len(self.mf6.cell_area)
+        table, wet = np.full(n, np.nan), np.zeros(n, bool)
         nodes = np.unique(site.map.node)
-        cells[nodes] = self._water_table(nodes)
-        sub = site.map.to_objects(cells)[: len(site.subcatchments)]
-        return np.where(site.has_aquifer, sub, np.nan)
+        table[nodes], wet[nodes] = self._water_table(nodes, wet=True)
+        return site.aquifer_heads(table, wet)
 
-    def _water_table(self, nodes: np.ndarray) -> np.ndarray:
+    def _water_table(self, nodes: np.ndarray, wet: bool = False):
         """The water table at each of ``nodes``, m: the cell's head if it is wet, else the head of the first wet cell
         below it in its column, else the column's bottom [A]. MODFLOW 6 gives a dry cell HDRY (1e30 in size) or,
-        with Newton, a head at or below its bottom."""
+        with Newton, a head at or below its bottom. ``wet``: also whether each node is wet itself."""
         mf6 = self.mf6
         if not hasattr(self, "_wt_grid"):
             bot = mf6.bottoms()              # every coupled model's, in their one sequence
@@ -2022,15 +2037,15 @@ class Basin:
             self._wt_grid = (bot, layer, col, below)
         bot, layer, col, below = self._wt_grid
         h = np.asarray(mf6.head(), float)
-        out = np.empty(len(nodes))
+        out, own = np.empty(len(nodes)), np.zeros(len(nodes), bool)
         for k, i in enumerate(nodes):
             column = below[int(col[i])]
             out[k] = bot[column[-1]]
             for j in column[column.index(int(i)):]:
                 if np.isfinite(h[j]) and abs(h[j]) < 1e20 and h[j] > bot[j]:
-                    out[k] = h[j]
+                    out[k], own[k] = h[j], j == int(i)
                     break
-        return out
+        return (out, own) if wet else out
 
     def _check_site_rivers(self):
         """A site keeping its own aquifers drains to its own nodes through them, so MODFLOW 6 can't also drain the

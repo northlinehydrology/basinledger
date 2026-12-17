@@ -222,3 +222,62 @@ def test_an_outfall_onto_the_recharge_needs_a_map_and_modflow(tmp_path):
     cfg = SiteConfig("campus", INP, {"OUT1": "recharge"}, "outfall:creek", MAP)
     with pytest.raises(ValueError, match="MODFLOW 6 isn't coupled"):
         SwmmSite(cfg, dt_start(), 60, tmp_path, modflow=False)
+
+
+def _two_cells(beds=None):
+    """A site's maps alone: one subcatchment with an aquifer (bottom 5 m) over two cells of 100 m2."""
+    import types
+    from basinledger.coupling.swmm import SiteMaps
+    from basinledger.mapping import AreaMap
+    s = SiteMaps()
+    s.cfg = types.SimpleNamespace(aquifer_leakance=LEAKANCE)
+    s.subcatchments, s.storages = ["A"], []
+    s.has_aquifer, s.aquifer_bottom = np.array([True]), np.array([5.0])
+    s.map = AreaMap(["A"], np.array([0, 0]), np.array([0, 1]), np.array([100.0, 100.0]))
+    s._source = np.array([200.0])
+    s.bed = beds
+    return s
+
+
+def test_each_cell_exchanges_by_its_own_head():
+    """SWMM's total under the subcatchment goes to its cells by area, plus leakance x (the mean head - each own), which
+    adds to nothing: the cell standing higher gives the water up, the lower one takes it."""
+    s = _two_cells()
+    heads = s.aquifer_heads(np.array([12.0, 8.0]), np.array([True, True]))
+    assert heads[0] == pytest.approx(10.0)
+    day = types_day(-30.0)       # SWMM took 30 m3 up
+    v = s.cell_rates(day, 2, np.array([100.0, 100.0])) * 100.0
+    d = LEAKANCE * 86400 * 2.0 * 100.0
+    assert v == pytest.approx([-15.0 - d, -15.0 + d])
+    assert v.sum() == pytest.approx(-30.0, abs=1e-12)
+
+
+def test_a_dry_cell_gives_no_water_up():
+    """A dry cell's head counts no higher than the aquifer's bottom, so SWMM is given the lower mean, and the dry
+    cell's share of the exchange runs down."""
+    s = _two_cells()
+    heads = s.aquifer_heads(np.array([12.0, 8.0]), np.array([True, False]))
+    assert heads[0] == pytest.approx((12.0 + 5.0) / 2)
+
+
+def test_off_the_beds_the_exchange_runs_down_only():
+    s = _two_cells(beds=np.array([True, False]))
+    assert s.aquifer_heads(np.array([12.0, 8.0]), np.array([True, True]))[0] == pytest.approx(8.5)
+    s = _two_cells(beds=np.array([True, True]))
+    assert s.aquifer_heads(np.array([12.0, 8.0]), np.array([True, True]))[0] == pytest.approx(10.0)
+    s = _two_cells(beds=np.array([False, True]))   # below the bottom already: no change
+    assert s.aquifer_heads(np.array([12.0, 4.0]), np.array([True, True]))[0] == pytest.approx(4.5)
+
+
+def types_day(recharge):
+    import types
+    return types.SimpleNamespace(recharge=np.array([recharge]))
+
+
+def test_aquifer_beds_need_a_leakance(tmp_path):
+    from basinledger.coupling.swmm import site_config
+    s = {"name": "campus", "inp": "x.inp", "outfalls": {"OUT1": "outfall:creek"}, "aquifer_beds": "beds.csv"}
+    with pytest.raises(ValueError, match="aquifer_beds"):
+        site_config(tmp_path / "c.toml", tmp_path, s, lambda b, p: b / p)
+    s["aquifer_leakance"] = 1e-7
+    assert site_config(tmp_path / "c.toml", tmp_path, s, lambda b, p: b / p).aquifer_beds == tmp_path / "beds.csv"

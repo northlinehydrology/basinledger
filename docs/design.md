@@ -1071,6 +1071,8 @@ inp = "ih35.inp"                   # with [AQUIFERS] and [GROUNDWATER]
 recharge_map = "maps/ih35.csv"     # subcatchments (and storage units, and outfalls onto the recharge) -> cells
 aquifer_leakance = 1e-7            # s-1 [A]: the vertical conductance between SWMM's aquifers and MODFLOW 6's, per
                                    #   m of head
+aquifer_beds = "maps/ih35_beds.csv"  # optional: the creek beds' cells; MODFLOW 6's water comes up only in their
+                                   #   columns, and the exchange runs down elsewhere
 outfalls = {OUT = "swat:point_source:brushy", RX01 = "recharge"}   # a creek bed's losses onto its cells
 ```
 
@@ -1081,16 +1083,25 @@ Without `aquifer_leakance`, a site's SWMM aquifers beside MODFLOW 6 are refused 
 1. **Heads in.** Before SWMM's day, each subcatchment with an aquifer is given MODFLOW 6's water table under it, from
    the start of the day: on its recharge map's cells, overlap-weighted. A cell's water table is its head where it is
    wet; otherwise the head of the first wet cell below it in its column; otherwise the column's bottom [A].
-   MODFLOW 6 gives a dry cell HDRY, or with Newton a head at or below its bottom.
+   MODFLOW 6 gives a dry cell HDRY, or with Newton a head at or below its bottom. A cell counts no higher than the
+   aquifer's bottom where it can't give water up: where the recharge map's cell is dry, and, with `aquifer_beds`,
+   outside the beds' columns.
 2. **SWMM exchanges.** Through epaswmm-bmi (0.4.0, docs/swmm-notes.md there, Aquifers), each SWMM aquifer's deep
    percolation becomes leakance x (its water table - that head), computed by SWMM at every runoff step. Within the
    day it follows SWMM's own water table, and MODFLOW 6's head is held. Downward flux is capped at what the lower zone
    holds. Upward flux tapers to nothing 0.15 m below the surface [A], where SWMM's thin upper zone makes water.
 3. **Water out.** The deep percolation SWMM booked under each subcatchment goes to that subcatchment's cells as the
-   site's recharge, negative where water came up, so MODFLOW 6 gives it. Subcatchments without an aquifer still
-   send their infiltration. The site's `recharge:made` pairs with `recharge:sent` and the recharge package's
-   `received`, as before. An upward flux can only happen where MODFLOW 6's head stands above SWMM's water table, so
-   its cells are wet and can give the water.
+   site's recharge, negative where water came up, so MODFLOW 6 gives it. Each cell takes its own exchange: SWMM's
+   total by area, plus leakance x (the mean head SWMM was given - the cell's own) for the day, which adds to nothing
+   over the subcatchment. So the cell standing higher gives the water up, and the lower one takes it [A: linear in
+   head; SWMM's caps and taper act on the total]. Subcatchments without an aquifer still send their infiltration.
+   The site's `recharge:made` pairs with `recharge:sent` and the recharge package's `received`, as before.
+
+   Spread by area alone (to Basin Ledger 0.52), a subcatchment over many cells took its upward water from all of
+   them. Little River's Kenney Fort site (Dec 17, 2026) has subcatchments of 36 to 52 cells with 30 m of relief,
+   and SWMM's aquifers near the creeks' elevations. There the lowest Trinity cells under a subcatchment drained dry
+   over seven years. RCHA (no FIXED_CELL) keeps an entry on its top cell under Newton, so the dry cells kept giving
+   water and MODFLOW 6 stopped converging on day 2855.
 4. **Rivers and drains.** A site's aquifers drain their ground to the site's own nodes, so MODFLOW 6 can't drain the
    same ground too. RIV, DRN and GHB cells under a site's aquifers are refused once the packages' entries are read
    (on the first day). The study takes them out of its model where the creeks are SWMM's.

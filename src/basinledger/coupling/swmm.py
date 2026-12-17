@@ -175,6 +175,9 @@ class SiteConfig:
     # its SWMM aquifers beside MODFLOW 6 (docs/design.md, A site's own aquifers): the leakance between each SWMM
     # aquifer and the groundwater under it, s-1 [A]; None: SWMM aquifers are refused beside MODFLOW 6
     aquifer_leakance: float | None = None
+    # the creek beds: a CSV of cells (the recharge map's form) whose columns are the only ones MODFLOW 6's water can
+    # come up from into SWMM's aquifers; elsewhere the exchange runs down only. None: every column, both ways
+    aquifer_beds: Path | None = None
     # water put on named subcatchments (docs/design.md, Water put on a site's subcatchments): its groups, each with
     # its subcatchments and its file
     watering: list[WateringConfig] = field(default_factory=list)
@@ -214,7 +217,7 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     """A [[sites]] entry. ``resolve(base, p)`` turns a configured path into a full one (config._path)."""
     known = {"name", "inp", "outfalls", "flooding", "recharge_map", "area_rtol", "area_check", "footprint", "rain",
              "rain_atol", "species", "recharge_concentration", "temperature", "withdrawals", "loads", "from",
-             "aquifer_leakance", "watering"}
+             "aquifer_leakance", "aquifer_beds", "watering"}
     where = f"{path}: site {s.get('name')!r}"
     if set(s) - known:
         raise ValueError(f"{where}: unknown keys {sorted(set(s) - known)}")
@@ -273,6 +276,10 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     if leak is not None and not (_number(leak) and leak > 0):
         raise ValueError(f"{where}: aquifer_leakance is s-1, above 0 (the vertical conductance between each SWMM "
                          f"aquifer and the groundwater under it, per m of head); got {leak!r}")
+    beds = s.get("aquifer_beds")
+    if beds is not None and (leak is None or not isinstance(beds, str)):
+        raise ValueError(f"{where}: aquifer_beds is a CSV of the cells whose columns are the creek beds, where "
+                         "MODFLOW 6's water can come up into the site's SWMM aquifers; it needs aquifer_leakance")
     watering = s.get("watering", [])
     if not isinstance(watering, list) or not all(isinstance(w, dict) for w in watering):
         raise ValueError(f"{where}: watering is a list of groups ([[sites.watering]]), each a table with name, "
@@ -287,7 +294,7 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
                       fp if fp in (None, "outside") else resolve(base, fp), dict(rain), float(atol),
                       dict(species), {k: float(v) for k, v in conc.items()}, temperature,
                       {k: float(v) for k, v in wd.items()}, _loads(where, s.get("loads", {})), start,
-                      None if leak is None else float(leak), watering)
+                      None if leak is None else float(leak), resolve(base, beds) if beds else None, watering)
 
 
 def _watering(where: str, base: Path, resolve, w: dict) -> WateringConfig:
@@ -536,6 +543,8 @@ class SiteMaps:
     ``storages``, ``gages``, ``outfalls``, ``depth0``, ``_sub_gage`` and ``_area()``."""
 
     map: AreaMap | None = None
+    bed: np.ndarray | None = None     # per MODFLOW 6 node: in a bed's column (aquifer_beds), set by the driver
+    _row_head: tuple[np.ndarray, np.ndarray] | None = None   # the day's exchange by cell (aquifer_heads)
 
     @property
     def recharge_outfalls(self) -> list[str]:
@@ -562,10 +571,41 @@ class SiteMaps:
         self.map = amap.conserving(source)
         self._source = source
 
+    def aquifer_heads(self, table: np.ndarray, wet: np.ndarray) -> np.ndarray:
+        """The day's head under each subcatchment (m, NaN where it has no aquifer), from MODFLOW 6's water table on
+        each node (``table``) and whether the node, the recharge map's cell, is wet (``wet``); and each map cell's
+        own share of the exchange, for ``cell_rates`` (docs/design.md, A site's own aquifers, Each day). A cell
+        gives water up only where it is wet and, with ``aquifer_beds``, in a bed's column; elsewhere its head counts
+        no higher than the aquifer's bottom, so the exchange there runs down only."""
+        m, n = self.map, len(self.subcatchments)
+        sub = m.obj < n
+        on = sub & np.asarray(self.has_aquifer, bool)[np.where(sub, m.obj, 0)]
+        e = np.asarray(table, float)[m.node].copy()
+        down = ~np.asarray(wet, bool)[m.node]
+        if self.bed is not None:
+            down |= ~self.bed[m.node]
+        bottom = np.asarray(self.aquifer_bottom, float)[np.where(sub, m.obj, 0)]
+        low = on & down
+        e[low] = np.minimum(e[low], bottom[low])
+        w = np.bincount(m.obj, weights=np.where(on, m.area, 0.0), minlength=len(m.objects))
+        mean = np.bincount(m.obj, weights=np.where(on, e * m.area, 0.0), minlength=len(m.objects))
+        mean = np.divide(mean, w, out=np.full(len(w), np.nan), where=w > 0)
+        self._row_head = (on, np.where(on, mean[m.obj] - e, 0.0))
+        return np.where(self.has_aquifer, mean[:n], np.nan)
+
     def cell_rates(self, day: SiteDay, n_cells: int, cell_area: np.ndarray) -> np.ndarray:
-        """The day's recharge from the site, m d-1 per cell."""
+        """The day's recharge from the site, m d-1 per cell. Under a subcatchment with an aquifer beside MODFLOW 6
+        each cell takes its own exchange, leakance x (the aquifer's water table - its own head): SWMM's total for the
+        subcatchment by area, plus leakance x (the mean head SWMM was given - its own) on each cell, which adds to
+        nothing over the subcatchment (``aquifer_heads``)."""
         rate = np.divide(day.recharge, self._source, out=np.zeros_like(day.recharge), where=self._source > 0)
-        return self.map.to_cells(rate, cell_area)
+        m = self.map
+        vol = np.bincount(m.node, weights=rate[m.obj] * m.area, minlength=len(cell_area))
+        if self._row_head is not None:
+            on, dh = self._row_head
+            vol += np.bincount(m.node[on], weights=(self.cfg.aquifer_leakance * DAY * dh * m.area)[on],
+                               minlength=len(cell_area))
+        return vol / cell_area
 
     def gage_area(self) -> dict[str, float]:
         """Each rain gage's subcatchments' area, m2."""
@@ -931,6 +971,9 @@ class SwmmSite(SiteMaps):
         if self._wfactor:
             self._watering_check()
         self.has_aquifer = np.zeros(len(self.subcatchments), dtype=bool)
+        self.aquifer_bottom = aquifer_bottoms(self._sections, self.subcatchments,
+                                              {t[0].upper(): t[1].upper() for t in self._sections.get("OPTIONS", [])
+                                               if len(t) >= 2}.get("FLOW_UNITS", "CFS"))
         if self.aquifers:
             import epaswmm_bmi as eb
             if not hasattr(eb, "INPUT_LEAKANCE"):
@@ -1114,7 +1157,8 @@ class SwmmSite(SiteMaps):
                 "_sub_gage": self._sub_gage, "routing_step": self.routing_step, "variable_step": self.variable_step,
                 "own_inflows": self.own_inflows, "ponding": self.ponding, "units_exact": self.units_exact,
                 "depth0": self.depth0, "rain_gages": sorted(self.rain), "storage0": self.storage0,
-                "aquifers": self.aquifers, "has_aquifer": self.has_aquifer, "route_groups": self.route_groups}
+                "aquifers": self.aquifers, "has_aquifer": self.has_aquifer, "route_groups": self.route_groups,
+                "aquifer_bottom": self.aquifer_bottom}
 
     def _storage(self) -> float:
         return sum(self._sum(v) for v in ("drainage_system_water__stored_volume", "land_surface_water__stored_volume",
@@ -1203,6 +1247,16 @@ def _seconds(hms: str) -> float:
             parts.append(0.0)
         return parts[0] * 3600 + parts[1] * 60 + parts[2]
     return float(hms)
+
+
+def aquifer_bottoms(sections: dict, subcatchments: list[str], flow_units: str) -> np.ndarray:
+    """Each subcatchment's aquifer bottom, m (NaN without one): [GROUNDWATER]'s own Ebot where it gives one, else
+    its aquifer's in [AQUIFERS]; feet with US flow units."""
+    aq = {t[0]: t[10] for t in sections.get("AQUIFERS", []) if len(t) > 10}
+    gw = {t[0]: (t[11] if len(t) > 11 and t[11] != "*" else aq.get(t[1])) for t in sections.get("GROUNDWATER", [])
+          if len(t) > 1}
+    scale = 0.3048 if flow_units in US_UNITS else 1.0
+    return np.array([float(gw[s]) * scale if gw.get(s) is not None else np.nan for s in subcatchments])
 
 
 US_UNITS = ("CFS", "GPM", "MGD")      # SWMM's rain is in/hr with these flow units, mm/hr with CMS, LPS, MLD
