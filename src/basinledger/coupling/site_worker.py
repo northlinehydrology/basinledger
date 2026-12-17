@@ -8,9 +8,10 @@ with the worker every day:
 
 - at start-up, in: the site's config, the run's start, length and folder, whether MODFLOW 6 is coupled, each gage's
   hourly rain and each watering group's hourly water; out: the site's fixed facts (``SwmmSite.facts``);
-- each day, in: the day, each node route's inflow rate and each storage unit's withdrawal rate (routes.py), and the
-  head under each SWMM aquifer where the site keeps its own beside MODFLOW 6; out: the day as SWMM booked it
-  (``SiteDay``), with each storage unit's depth at midnight;
+- each day, in: the day, each node route's inflow rate and each storage unit's withdrawal rate (routes.py), the
+  head under each SWMM aquifer where the site keeps its own beside MODFLOW 6, and the water the routes brought each
+  watering group with no file (``land:<site>:<group>``), by the hour; out: the day as SWMM booked it (``SiteDay``),
+  with each storage unit's depth at midnight;
 - at a save, out: what a restart needs to replay the site (``SwmmSite.saved_state``); at a restart, in: that, replayed
   in the worker before the first day (``SwmmSite.replay``);
 - at the end: finalize (SWMM's report and output written).
@@ -111,6 +112,7 @@ class SiteWorker(SiteMaps):
         self._inflows: dict[int, float] = {}
         self._withdrawals: dict[int, float] = {}
         self._heads: np.ndarray | None = None
+        self._route_water: dict[str, np.ndarray] = {}
         self._waiting = self._failed = False
         run_dir = Path(folder) / "sites" / cfg.name
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -195,6 +197,11 @@ class SiteWorker(SiteMaps):
         """The day's head under each subcatchment, m (SwmmSite.set_aquifer_heads): sent with the day."""
         self._heads = np.asarray(heads, float).copy()
 
+    def set_route_water(self, day: int, water: dict[str, np.ndarray]):
+        """The water the routes brought each group with no file, m3 in each hour (SwmmSite.set_route_water): sent
+        with the day."""
+        self._route_water = {g: np.asarray(v, float).copy() for g, v in water.items()}
+
     # ---------- restarts (SwmmSite.saved_state, SwmmSite.replay) ----------
     def saved_state(self) -> tuple[dict, dict[str, np.ndarray]]:
         return self._call("saved_state", (), "at the save")
@@ -207,8 +214,8 @@ class SiteWorker(SiteMaps):
         """Send the worker its day (``day``, 0-based) with the inflows and withdrawals set for it; it runs while the
         driver sends the other sites theirs."""
         self.day = day
-        args = (day, self._inflows, self._withdrawals, self._heads)
-        self._inflows, self._withdrawals, self._heads = {}, {}, None
+        args = (day, self._inflows, self._withdrawals, self._heads, self._route_water)
+        self._inflows, self._withdrawals, self._heads, self._route_water = {}, {}, None, {}
         self._send("day", args, f"on day {day}")
         self._waiting = True
 
@@ -313,11 +320,13 @@ def main() -> int:
                         site = SwmmSite(*args)
                         result = site.facts()
                     elif op == "day":
-                        day, inflows, withdrawals, heads = args
+                        day, inflows, withdrawals, heads, water = args
                         site.set_inflows(inflows)
                         site.set_withdrawals(withdrawals)
                         if heads is not None:
                             site.set_aquifer_heads(heads)
+                        if water:
+                            site.set_route_water(day, water)
                         result = site.advance_day(day)
                     elif op == "saved_state":
                         result = site.saved_state()

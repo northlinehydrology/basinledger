@@ -673,6 +673,8 @@ class Basin:
         self.router = Router(self.sw, self.mf6, wells, L, grounds, lands, points=getattr(self, "_bl_points", None))
         self.router.groups = groups
         self.router.hec = {k for k, c in (("hms", cfg.hechms), ("ras", cfg.hecras)) if c is not None}
+        # the sites' watering groups, for the routes onto them (land:<site>:<group>; True: the group has a file)
+        self.router.site_groups = {s.name: {w.name: w.file is not None for w in s.watering} for s in cfg.sites}
         if getattr(self, "mf6_steps", None):
             self.router.stepped = True
             self._mf6_k = self._mf6_in_step = 0
@@ -1220,6 +1222,10 @@ class Basin:
             self._ras_intake(u, wu)
         for route in (u.withdrawal, u.returns, *u.parts.values()):
             k, name = kind(route)
+            if k == "land" and ":" in name:
+                raise ValueError(f"user {u.name}: {route} puts its water on a SWMM site's subcatchments; a user's "
+                                 "water there isn't built (its return is held overnight with its mass for SWAT+'s "
+                                 "fields). A water system's land_to can go there, or the user returns to the system")
             if k == "none":
                 continue
             if k in ("utility", "plant"):
@@ -1718,8 +1724,9 @@ class Basin:
             # SWMM's areas, and all of it what SWMM put on the watered subcatchments beyond their rain; an inflow of
             # its own in the site's balance, apart from the forcing's rain
             site.declared = (site.declared[0] + ("watering",), site.declared[1])
-            for w in s.watering:
-                L.pair(k + f"watering:{w.name}:from_outside", k + f"watering:{w.name}:set")
+            for w in s.watering:   # a file's water from outside the basin; a route's from what the route brought
+                L.pair(k + f"watering:{w.name}:{'from_outside' if w.file is not None else 'from_route'}",
+                       k + f"watering:{w.name}:set")
             L.pair(k + "watering", [k + f"watering:{w.name}:set" for w in s.watering])
             L.pair(k + "watering", k + "watering:swmm")
         if site.aquifers:
@@ -1915,6 +1922,14 @@ class Basin:
         live = [site for site in self.sites if self.day >= site.offset]
         for site in live:
             rt.apply_swmm(site)
+            if site.route_groups:   # what the routes brought its watering groups yesterday, over each group's hours
+                day = self.day - site.offset
+                water = {}
+                for w in site.cfg.watering:
+                    if w.file is None:
+                        water[w.name] = rt.req.get(f"land:{site.name}:{w.name}", 0.0) * np.asarray(w.hours)
+                        site.watering_m3[w.name][day] = water[w.name]
+                site.set_route_water(day, water)
             if site.aquifers:   # MODFLOW 6's heads at the day's start under its SWMM aquifers
                 site.set_aquifer_heads(self._heads_under(site))
             site.begin_day(self.day - site.offset)
@@ -2004,7 +2019,14 @@ class Basin:
         if s.watering:
             day = self.day - site.offset
             for w in s.watering:
-                L.enter(k + f"watering:{w.name}:from_outside", float(site.watering_m3[w.name][day].sum()))
+                if w.file is not None:
+                    L.enter(k + f"watering:{w.name}:from_outside", float(site.watering_m3[w.name][day].sum()))
+                else:   # the route's day, all of it put on as set (route:<r>:delivered)
+                    r = f"land:{site.name}:{w.name}"
+                    L.enter(k + f"watering:{w.name}:from_route", rt.req.get(r, 0.0))
+                    if r in rt.used:
+                        L.enter(f"route:{r}:requested", rt.req.get(r, 0.0))
+                        L.enter(f"route:{r}:delivered", d.watering[w.name])
                 L.enter(k + f"watering:{w.name}:set", d.watering[w.name])
             L.enter(k + "watering:swmm", d.watering_swmm)
         if site.rain:

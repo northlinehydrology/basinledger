@@ -1,0 +1,6 @@
+# The synthetic town of site_land_route.toml (basinledger.testing:SyntheticTown): half its outdoor water on its lawns.
+# Its base temperature is below the campus's January air, so it waters every day. The numbers mean nothing.
+indoor = 0.002                  # m3 s-1
+outdoor_per_degree = 0.00002    # m3 s-1 per degC above base_temperature
+base_temperature = -30.0
+to_land = 0.5                   # of outdoor, onto the lawns

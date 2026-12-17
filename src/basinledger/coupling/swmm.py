@@ -43,6 +43,11 @@ The config, one ``[[sites]]`` table per site::
     file = {file = "water.csv", column = "lawn"}     # date (or time), then m3: water from outside the basin
     hours = [4, 5, 6, 7]                             # a daily file's water over these hours
 
+    [[sites.watering]]                               # no file: the water a route land:campus:town brings (a water
+    name = "town"                                    #   system's land_to), over these hours the day after delivery
+    subcatchments = ["LAWN"]
+    hours = [4, 5, 6, 7]
+
 **Its mass and heat** (docs/design.md, A nested site's mass and heat). Each day each outfall on a
 ``swat:point_source:`` route adds its SWMM load of each mapped species to the point source's load, so SWAT+ carries it
 the same day; flooded water carries none (the point source's stated concentration, or booked as unstated). With
@@ -83,10 +88,12 @@ beside them; routes into several nodes need a fixed routing step.
 **Water on its subcatchments** (``[[sites.watering]]``; docs/design.md, Water put on a site's subcatchments). Each
 group's dated volumes (a file: water from outside the basin) go on its subcatchments as a depth, each watered
 subcatchment on a gage of its own in the run's copy carrying its gage's rain plus its water, so SWMM takes it as it
-takes rain. It is booked apart from the rain (``site:<name>:watering``, each group's ``from_outside`` = ``set``, and
-``watering:swmm``, what SWMM put on the watered subcatchments beyond their rain), and ``precipitation`` stays the
-forcing's rain, which the rain checks compare. Water from a user's or system's delivery needs epaswmm-bmi to take
-water onto a subcatchment during the run (docs/requests.md) and is refused.
+takes rain. A group with no file takes the water a route ``land:<site>:<group>`` brings (a water system's
+``land_to``), known only during the run: delivered one day, it goes on the next day over the group's ``hours``, set
+each hour through epaswmm-bmi's ``subcatchment_water__added_volume_flux`` (0.5.0), which adds it to the rain the
+subcatchment's gage gives it from the time it is set. It is booked apart from the rain (``site:<name>:watering``,
+each group's ``from_outside`` or ``from_route`` = ``set``, and ``watering:swmm``, what SWMM put on the watered
+subcatchments beyond their rain), and ``precipitation`` stays the forcing's rain, which the rain checks compare.
 
 **Its state.** After each day the site's outfall volumes, its flooding and each storage unit's depth are kept for
 the rules (``State.site``, e.g. ``"campus:storage:ST1"``) and each storage unit's depth goes to the outputs
@@ -176,13 +183,14 @@ class SiteConfig:
 class WateringConfig:
     """A ``[[sites.watering]]`` group: water put on some of a site's subcatchments as SWMM's rain is (irrigation,
     reclaimed water, leaks, indoor water that reaches no sewer), from a file of dated volumes (m3), water from outside
-    the basin. ``subcatchments``: ((name, share), ...); ``by_area``: the group's water is one depth over all of them
-    (each its area's part), else each takes its share. ``hours``: 24 weights summing to 1, the hours of the day a
-    daily file's water falls in; None for an hourly file."""
+    the basin, or with no file from the route ``land:<site>:<name>`` (a water system's ``land_to``) during the run.
+    ``subcatchments``: ((name, share), ...); ``by_area``: the group's water is one depth over all of them (each its
+    area's part), else each takes its share. ``hours``: 24 weights summing to 1, the hours of the day a daily file's
+    water (or a route's day) falls in; None for an hourly file."""
     name: str
     subcatchments: tuple[tuple[str, float], ...]
     by_area: bool
-    file: Path
+    file: Path | None
     column: str = "m3"
     hours: tuple[float, ...] | None = None
 
@@ -288,21 +296,21 @@ def _watering(where: str, base: Path, resolve, w: dict) -> WateringConfig:
     at = f"{where} watering {name!r}"
     if set(w) - known:
         raise ValueError(f"{at}: unknown keys {sorted(set(w) - known)}; a group takes name, subcatchments, file and "
-                         "hours (a daily file's)")
+                         "hours (a daily file's, or a route's)")
     if not isinstance(name, str) or not name or ":" in name:
         raise ValueError(f"{where}: a watering group needs a name (no colon: its accounts are "
                          f"site:<site>:watering:<name>:...); got {name!r}")
-    if "file" not in w:
-        raise ValueError(f"{at}: needs a file of its water (m3 by date, or by hour). Water from a Basin Ledger user's "
-                         "or water system's delivery isn't built: SWMM would need to take it onto the subcatchments "
-                         "during the run, which epaswmm-bmi 0.4.0 can't do exactly (docs/requests.md, epaswmm-bmi: "
-                         "water put on a subcatchment during the run)")
-    f = w["file"]
-    f = {"file": f} if isinstance(f, str) else f
-    if not isinstance(f, dict) or set(f) - {"file", "column"} or not isinstance(f.get("file"), str) \
-            or not isinstance(f.get("column", "m3"), str):
-        raise ValueError(f"{at}: file is a CSV (a date or time column, then m3), or {{file, column}} for a column "
-                         f"of another name; got {w['file']!r}")
+    f = w.get("file")     # none: the water the route land:<site>:<name> brings during the run
+    if f is not None:
+        f = {"file": f} if isinstance(f, str) else f
+        if not isinstance(f, dict) or set(f) - {"file", "column"} or not isinstance(f.get("file"), str) \
+                or not isinstance(f.get("column", "m3"), str):
+            raise ValueError(f"{at}: file is a CSV (a date or time column, then m3), or {{file, column}} for a column "
+                             f"of another name; got {w['file']!r}")
+    elif w.get("hours") is None:
+        raise ValueError(f"{at}: with no file the group's water is what the route land:<site>:{name} brings each "
+                         "day, put on the next day over the group's hours: it needs hours (or give a file of its "
+                         "water)")
     subs = w.get("subcatchments")
     if isinstance(subs, str):           # a CSV: subcatchment, and share where the group's water is shared
         import csv
@@ -352,6 +360,8 @@ def _watering(where: str, base: Path, resolve, w: dict) -> WateringConfig:
                              f"{sorted(weights)}")
         total = sum(weights.values())
         hours = tuple(weights.get(h, 0.0) / total for h in range(24))
+    if f is None:
+        return WateringConfig(name, pairs, by_area, None, hours=hours)
     return WateringConfig(name, pairs, by_area, resolve(base, f["file"]), f.get("column", "m3"), hours)
 
 
@@ -359,7 +369,9 @@ def watering_volumes(w: WateringConfig, start: dt.date, days: int) -> np.ndarray
     """A group's water for the run's days, m3 in each hour, (days, 24): from its file's dated volumes, a daily
     file's spread over the group's hours. The file's first column is ``date`` (a day's m3; needs ``hours``) or
     ``time`` (the hour's start on the run's clock, ISO; the hour's m3). Every day (or hour) of the run is needed;
-    rows outside it are left alone."""
+    rows outside it are left alone. A group with no file (its route's water) is zeros, filled in as the run goes."""
+    if w.file is None:
+        return np.zeros((days, 24))
     import csv
     where = f"watering {w.name!r}: {w.file}"
     with open(w.file, newline="", encoding="utf-8-sig") as f:
@@ -645,19 +657,26 @@ class SwmmSite(SiteMaps):
                 raise ValueError(f"site {cfg.name}: rain names gages {unknown}, which SWMM's .inp doesn't have")
         # water put on named subcatchments, each watered subcatchment on a gage of its own carrying its gage's rain
         # and its water (docs/design.md, Water put on a site's subcatchments)
-        self.watering = {g: np.asarray(v, float) for g, v in (watering or {}).items()}
+        self.watering = {g: np.asarray(v, float).copy() for g, v in (watering or {}).items()}
         self._wfactor: dict[str, dict[str, float]] = {}   # watered subcatchment -> {group: m of depth per m3}
         self._watering_gage_names: set[str] = set()
+        # the groups whose water a route brings during the run (no file): added to their subcatchments' rain through
+        # epaswmm-bmi, hour by hour (_run_day)
+        self.route_groups = [w.name for w in cfg.watering if w.file is None]
+        self._added: list[str] = []      # the subcatchments opened for it, in the .inp's order
         gages, regage = self._watering_gages(options, days) if cfg.watering else ({}, {})
-        if self.rain or sections.get("FILES"):   # the run's copy: its rain, and files saved into the run's folder
+        if self.rain or sections.get("FILES") or self._added:
+            # the run's copy: its rain, files saved into the run's folder, and epaswmm-bmi's copy for the routes'
+            # water written beside it, in the run's folder
             inp = run_dir / cfg.inp.name
             write_rain(cfg.inp, inp, self.rain, start, options.get("FLOW_UNITS", "CFS"), saves=run_dir,
                        watering=gages, regage=regage)
         toml = run_dir / "site.toml"
         # JSON strings are TOML basic strings in plain ASCII: any path (an apostrophe, a backslash, a letter outside
         # ASCII) reads back as written, whatever the platform's default encoding
+        added = f"added_water = {json.dumps(self._added)}\n" if self._added else ""
         toml.write_text(f"inp = {json.dumps(str(inp))}\nrun_dir = {json.dumps(str(run_dir.resolve()))}\n"
-                        "last_update = false\n", encoding="ascii")
+                        "last_update = false\n" + added, encoding="ascii")
         self.bmi = SwmmBmi(last_update=False)
         self.bmi.initialize(str(toml))
         try:
@@ -675,14 +694,27 @@ class SwmmSite(SiteMaps):
 
     def _watering_gages(self, options: dict[str, str], days: int) -> tuple[dict, dict[str, str]]:
         """The watering's gages in the run's copy (docs/design.md, Water put on a site's subcatchments): each watered
-        subcatchment's water as a depth (its group's m3 over the group's area, or its share over its own area), and a
-        gage of its own carrying its gage's rain plus that depth, shared by the subcatchments of one gage that take the
-        same water. Returns {new gage: (its subcatchments' gage, (days, 24) m s-1)} and {subcatchment: new gage}."""
+        subcatchment's water as a depth (its group's m3 over the group's area, or its share over its own area), and
+        for a file's water a gage of its own carrying its gage's rain plus that depth, shared by the subcatchments of
+        one gage that take the same water. Returns {new gage: (its subcatchments' gage, (days, 24) m s-1)} and
+        {subcatchment: new gage}. A route's water goes on through epaswmm-bmi instead (``_added``, ``_run_day``)."""
         cfg, sections = self.cfg, self._sections
-        if not self.rain:
+        files = [w.name for w in cfg.watering if w.file is not None]
+        if files and not self.rain:
             raise ValueError(f"site {cfg.name}: its watering is written into the gages' series the run sets from its "
                              "one forcing, and the site keeps its .inp's own rain; give every gage rain from the run "
                              "(rain = {<gage> = \"forcing:<place>\"}, or \"swatplus\")")
+        if self.route_groups:
+            import epaswmm_bmi
+            if not hasattr(epaswmm_bmi, "INPUT_ADDED"):
+                raise ValueError(f"site {cfg.name}: watering {self.route_groups} take the water their routes bring "
+                                 "during the run (land:<site>:<group>), which needs epaswmm-bmi 0.5.0 (water added "
+                                 "on a subcatchment during the run); this is "
+                                 f"{getattr(epaswmm_bmi, '__version__', 'an older one')}")
+            from epaswmm_bmi import added
+            if added.WHY_NOT:
+                raise ValueError(f"site {cfg.name}: watering {self.route_groups} take the water their routes bring "
+                                 f"during the run, and epaswmm-bmi can't add water here: {added.WHY_NOT}")
         if sections.get("TEMPERATURE") and options.get("IGNORE_SNOWMELT", "NO") != "YES":
             raise ValueError(f"site {cfg.name}: its .inp has air temperatures ([TEMPERATURE]), so SWMM would turn a "
                              "gage's water to snow below its dividing temperature (and scale it by the gage's snow "
@@ -711,13 +743,15 @@ class SwmmSite(SiteMaps):
             total = sum(area.values())
             for s, share in w.subcatchments:
                 self._wfactor.setdefault(s, {})[w.name] = 1.0 / total if w.by_area else share / area[s]
+        routed = set(self.route_groups)
+        self._added = [s for s in rows if s in self._wfactor and routed & set(self._wfactor[s])]
+        self._filed = [s for s in rows if s in self._wfactor and set(self._wfactor[s]) - routed]
         taken = {t[0] for t in sections.get("RAINGAGES", []) if t}
         gages, regage, seen = {}, {}, {}
-        for s in rows:                       # the .inp's order
-            if s not in self._wfactor:
-                continue
+        for s in self._filed:                # the .inp's order
             gage = self._sub_gage[s]
-            key = (gage, tuple(sorted(self._wfactor[s].items())))
+            filed = {g: f for g, f in self._wfactor[s].items() if g not in routed}
+            key = (gage, tuple(sorted(filed.items())))
             if key not in seen:
                 n = len(seen) + 1
                 while f"BLW{n}_{gage}" in taken:
@@ -725,7 +759,7 @@ class SwmmSite(SiteMaps):
                 name = f"BLW{n}_{gage}"
                 taken.add(name)
                 rate = self.rain[gage].copy()
-                for g, f in sorted(self._wfactor[s].items()):
+                for g, f in sorted(filed.items()):
                     rate = rate + self.watering[g] * f / 3600.0
                 gages[name] = (gage, rate)
                 seen[key] = name
@@ -782,9 +816,43 @@ class SwmmSite(SiteMaps):
             arrays[AQUIFER_HEADS] = np.array(self.heads_set).reshape(days, len(self.subcatchments))
         return meta, arrays
 
+    def set_route_water(self, day: int, water: dict[str, np.ndarray]):
+        """The water the routes brought each group with no file for day ``day`` (0-based), m3 in each of its 24
+        hours, set before its day and kept (a restart replays it)."""
+        for g, v in water.items():
+            if g not in self.route_groups:
+                raise ValueError(f"site {self.name}: watering {g!r} isn't a group taking a route's water "
+                                 f"({self.route_groups})")
+            v = np.asarray(v, float)
+            if v.shape != (24,) or not np.all(np.isfinite(v)) or np.any(v < 0):
+                raise ValueError(f"site {self.name}: watering {g!r} on day {day}: 24 hours of water, each 0 or "
+                                 f"more m3; got {v!r}")
+            self.watering[g][day] = v
+
+    def _run_day(self, day: int):
+        """SWMM to the end of day ``day``: at once, or with the routes' water, in pieces, each hour's water set on its
+        subcatchments as a rate (m s-1, the hour's m3 by each subcatchment's factor) from the hour's start, and SWMM
+        stopped wherever it changes, so each hour puts exactly its water on (epaswmm-bmi, added water)."""
+        b = self.bmi
+        end = min((day + 1) * DAY, b.get_end_time())
+        if not self._added:
+            b.update_until(end)
+            return
+        from epaswmm_bmi import INPUT_ADDED
+        rates = sum(self.watering[g][day][:, None] * f[None, :] for g, f in self._added_factor.items()) / 3600.0
+        h = 0
+        while h < 24 and day * DAY + h * 3600.0 < end:
+            k = h + 1
+            while k < 24 and np.array_equal(rates[k], rates[h]):
+                k += 1
+            b.set_value_at_indices(INPUT_ADDED, self._added_index, rates[h])
+            b.update_until(min(day * DAY + k * 3600.0, end))
+            h = k
+
     def replay(self, meta: dict):
         """Run SWMM through the saved days with their inputs, unbooked, so its state is the unbroken run's: the same
-        steps (update_until each midnight) from the same start with the same rain (in the run's copy) and inflows."""
+        steps (``_run_day``: update_until each midnight, and each change of a route's water) from the same start with
+        the same rain (in the run's copy), inflows and water."""
         if meta["inp_sha256"] != self.inp_hash():
             raise ValueError(f"site {self.name}: its .inp ({self.cfg.inp}) changed since the state was saved; a "
                              "restart replays the site's warm-up, which would be another site's")
@@ -798,7 +866,7 @@ class SwmmSite(SiteMaps):
             self.set_withdrawals({int(k): float(q) for k, q in wd})
             if self.aquifers:
                 self.set_aquifer_heads(heads[day])
-            b.update_until(min((day + 1) * DAY, b.get_end_time()))
+            self._run_day(day)
         self._prev = self._cumulative_residuals()
         if self.aquifers:
             self._aq_prev = self._aquifer_totals()
@@ -896,11 +964,18 @@ class SwmmSite(SiteMaps):
             raise ValueError(f"site {self.name}: SWMM holds watered subcatchments {off} at "
                              f"{[float(area[idx[s]]) for s in off]} m2, and its .inp gives "
                              f"{[self._warea_inp[s] for s in off]} m2 by its area column through SWMM's units")
-        watered = list(self._wfactor)
-        self._watered = np.array([idx[s] for s in watered], dtype=np.intp)
-        self._watered_rain = [(self._sub_gage[s], float(area[idx[s]])) for s in watered]
+        # a file's water is in SWMM's precipitation on its subcatchments, beyond their rain; a route's is apart
+        # (epaswmm-bmi's added water)
+        self._watered = np.array([idx[s] for s in self._filed], dtype=np.intp)
+        self._watered_rain = [(self._sub_gage[s], float(area[idx[s]])) for s in self._filed]
         self._wset = {g: sum(f[g] * float(area[idx[s]]) for s, f in self._wfactor.items() if g in f)
                       for g in self.watering}
+        if self._added:   # each opened subcatchment's index in the input, and its m of depth per m3 of each route's
+            from epaswmm_bmi import INPUT_ADDED
+            self._added_index = np.array([self.bmi.get_object_index(INPUT_ADDED, s) for s in self._added],
+                                         dtype=np.intp)
+            self._added_factor = {g: np.array([self._wfactor[s].get(g, 0.0) for s in self._added])
+                                  for g in self.route_groups}
 
     def _area(self) -> np.ndarray:
         if not self.subcatchments:
@@ -927,7 +1002,7 @@ class SwmmSite(SiteMaps):
         b = self.bmi
         b.mark()
         storage0 = self._storage()
-        b.update_until(min((day + 1) * DAY, b.get_end_time()))
+        self._run_day(day)
         rain_set = sum(float(r[day].sum()) * 3600.0 * self._gage_area[g] for g, r in self.rain.items())
         m = "_since_mark"
         out = dict(zip(self.outfalls, self._value("outfall_water__outflow_volume" + m)))
@@ -981,11 +1056,15 @@ class SwmmSite(SiteMaps):
         if self._wfactor:   # the watering apart from the rain (docs/design.md, Water put on a site's subcatchments)
             for g, v in self.watering.items():   # as set on SWMM's areas: each hour's depth over each subcatchment
                 wset[g] = float(v[day].sum()) * self._wset[g]
-            precip = self._value("subcatchment_water__precipitation_volume" + m)
-            rain_there = sum(float(self.rain[gage][day].sum()) * 3600.0 * a for gage, a in self._watered_rain)
-            wswmm = float(precip[self._watered].sum()) - rain_there
+            if self._filed:   # a file's water: in SWMM's precipitation on its subcatchments, beyond their rain
+                precip = self._value("subcatchment_water__precipitation_volume" + m)
+                rain_there = sum(float(self.rain[gage][day].sum()) * 3600.0 * a for gage, a in self._watered_rain)
+                wswmm = float(precip[self._watered].sum()) - rain_there
+            if self._added:   # a route's: booked apart from the precipitation by epaswmm-bmi
+                wswmm += self._sum("land_surface_water__added_volume" + m)
             t["watering"] = sum(wset.values())
-            t["precipitation"] -= t["watering"]   # the forcing's rain alone, which the rain checks compare
+            # the forcing's rain alone, which the rain checks compare
+            t["precipitation"] -= sum(v for g, v in wset.items() if g not in self.route_groups)
         return SiteDay(out, loads, t, recharge, rain_set, withdrawn, self._depths(), wset, wswmm)
 
     def _aquifer_day(self, t: dict[str, float], infil: np.ndarray) -> np.ndarray:
@@ -1025,7 +1104,7 @@ class SwmmSite(SiteMaps):
                 "_sub_gage": self._sub_gage, "routing_step": self.routing_step, "variable_step": self.variable_step,
                 "own_inflows": self.own_inflows, "ponding": self.ponding, "units_exact": self.units_exact,
                 "depth0": self.depth0, "rain_gages": sorted(self.rain), "storage0": self.storage0,
-                "aquifers": self.aquifers, "has_aquifer": self.has_aquifer}
+                "aquifers": self.aquifers, "has_aquifer": self.has_aquifer, "route_groups": self.route_groups}
 
     def _storage(self) -> float:
         return sum(self._sum(v) for v in ("drainage_system_water__stored_volume", "land_surface_water__stored_volume",

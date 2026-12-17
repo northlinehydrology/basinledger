@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **A water system's lawn water on a SWMM site's subcatchments** (docs/design.md, Water put on a site's
+  subcatchments, "From a route"; asked Dec 14, 2026 by the Little River study, whose towns water lawns on the Kenney
+  Fort site). A `[[sites.watering]]` group with no file (and its `hours`) takes the water the route
+  `land:<site>:<group>` brings, which a water system's `land_to` names: held overnight, as the system's land water
+  is, it goes on the group's subcatchments the next day over its hours, set each hour through epaswmm-bmi 0.5.0's
+  `subcatchment_water__added_volume_flux`, so SWMM takes it as rain from the time it is set. Booked as the group's
+  watering (`from_route` = `set`, `route:<r>:requested` = `delivered`), so the site's balance and its rain checks
+  are as for a file's water; restarts replay it to the byte. On the campus it is the run a file of the same water
+  gives to 3e-11 m3 a day, except that SWMM's runoff clock now stops at midnight, moving up to 0.12 m3 of a day's
+  evaporation across it. A user's water onto a group, a route onto a dated site and a site with snow are refused.
+  Needs epaswmm-bmi 0.5.0; sites without such a group run as before. New example
+  `examples/synthetic/site_land_route.toml`.
+
 ## 0.52.0 (2026-12-16)
 
 - **On-site plants serving their campus first** (docs/power-and-grid.md, Gas, "On-site plants serving their campus";

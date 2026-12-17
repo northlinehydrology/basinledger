@@ -174,7 +174,8 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 - water put on a SWMM site's subcatchments (`[[sites.watering]]`): a file's dated volumes (lawn watering, reclaimed
   water, leaks, indoor water that reaches no sewer) on named subcatchments as SWMM's rain is, each on a gage of its own
   carrying its gage's rain plus its water, booked apart from the forcing's rain so the rain checks still compare the
-  rain alone. Water from a user's or system's delivery waits on epaswmm-bmi (docs/requests.md);
+  rain alone; or, for a group with no file, a water system's `land_to` onto it (`land:<site>:<group>`), put on the
+  day after delivery through epaswmm-bmi 0.5's added water;
 - a SWMM site's own aquifers beside MODFLOW 6 (`[[sites]] aquifer_leakance`, epaswmm-bmi 0.4, Linux and macOS):
   MODFLOW 6's water table under each subcatchment's aquifer, their exchange as the site's recharge, and an outfall
   onto MODFLOW 6's recharge;

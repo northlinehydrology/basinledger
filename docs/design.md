@@ -76,7 +76,8 @@ Status (Dec 16, 2026, release 0.52.0). Built and tested on synthetic examples:
   MODFLOW 6's transport, its outfalls' heat at a stated temperature, and restarts that replay it (A nested site's
   mass and heat), and its outfalls' nitrate and soluble phosphorus into SWAT+'s point sources without transport
   (Outfall loads into SWAT+'s point sources without transport); users drawing from its storage units; water from a
-  file of dated volumes put on named subcatchments as SWMM's rain is (Water put on a site's subcatchments);
+  file of dated volumes, or from a water system's `land_to` route during the run (epaswmm-bmi 0.5), put on named
+  subcatchments as SWMM's rain is (Water put on a site's subcatchments);
 - placing water users from a table on whatever models the run has, a footprint's land as a SWMM site, and a capture
   map (Placing water users); a block of a finished run for the cutaway (A block of a run for the cutaway);
 - any model alone or with others: the surface model optional, a run giving its own clock, MODFLOW 6 at its own stress
@@ -1207,8 +1208,9 @@ Why this and not epaswmm-bmi's inputs (0.4.0), each tried on the campus with 3 m
   runon isn't rain on the subcatchment.
 - **A gage series in the .inp** put 720.0003 of 720.0003 m3 on LAWN, infiltrated 612 and ran off 100, as rain would.
 
-The cost: the water must be known when the site starts, since SWMM reads its series then. A file is. A Basin Ledger
-user's or water system's delivery is known only during the run, so water from one isn't built (below).
+The cost: the water must be known when the site starts, since SWMM reads its series then. A file is. A water
+system's delivery is known only during the run, and goes on through epaswmm-bmi 0.5.0's added water instead (From a
+route, below).
 
 ### The ledger
 
@@ -1251,19 +1253,58 @@ byte. A restart whose groups differ from the warm-up's is refused.
 - The config's own mistakes: a group without a name or with a colon in it, two groups of one name, shares not summing
   to 1, a subcatchment or an hour named twice, hours outside 0 to 23, a daily file without hours, an hourly file with
   them, a day or hour missing, water below zero.
-- **Water from a user or a water system** (a `land:<site>:<group>` route, or a group without a file): not built. It
-  needs epaswmm-bmi to take water onto a subcatchment during the run, exactly (docs/requests.md, epaswmm-bmi 1). Until
-  then a study writes its users' water to a file, as Little River's towns' is, and the town's own `land_to` stays
-  `offsite:` or `land:` on SWAT+'s HRUs so nothing is counted twice.
 
-### When epaswmm-bmi takes water onto a subcatchment
+### From a route (built Dec 17, 2026, on epaswmm-bmi 0.5.0)
 
-The form for a delivery, for when it's built: a group without a file is a route, `land:<site>:<group>`, which a
-user's `land_return` and a water system's `land_to` name as they name a `land:` route now. The water is held overnight
-as a return to the land is and put on the next day at the group's `hours`; the route books `requested` and
-`delivered`, and the group books `from_route` in place of `from_outside`. The ledger's other terms stay as above.
+A group with no file takes the water a route brings during the run: `land:<site>:<group>`, which a water system's
+`land_to` names as it names a `land:` route on SWAT+'s HRUs.
 
-### Tests (`tests/test_site_watering.py`, 18)
+```toml
+[[utilities]]
+name = "cedar_park"
+# ... a component (B3) whose land return is its lawns' water
+land_to = "land:kenney_fort:cedar_park"
+
+[[sites]]
+name = "kenney_fort"
+# ...
+
+[[sites.watering]]                 # no file: the route's water
+name = "cedar_park"
+subcatchments = "watering/cedar_park.csv"
+hours = [4, 5, 6, 7]               # needed: the route's day over these hours
+```
+
+- **When.** The system holds its land water overnight, as it holds its septic water (chain.py), and releases it the
+  next day as the route's request, before the sites' day. The driver spreads the day's request over the group's
+  `hours` and sends it to the site's worker with the day.
+- **How SWMM takes it.** epaswmm-bmi 0.5.0 opens the group's subcatchments for `subcatchment_water__added_volume_flux`
+  (`added_water` in the site's TOML): each goes on a hidden gage of its own whose rain is its own gage's plus the
+  water, so SWMM takes it as rain, on its parts and its LIDs, from the time it is set (epaswmm-bmi docs/swmm-notes.md,
+  Water added on a subcatchment). The site steps the day in pieces (`SwmmSite._run_day`): at each hour where the
+  water changes it sets each subcatchment's rate (the hour's m3 by the subcatchment's factor, as a file's depth is)
+  and runs SWMM to the next change, then to midnight. The run's copy of the .inp is always written, so epaswmm-bmi's
+  own copy goes in the run's folder.
+- **The ledger.** The route books `requested` and `delivered` (= the group's `set`), paired; the group books
+  `from_route` (the route's day) = `set` in place of `from_outside`. `watering:swmm` adds SWMM's added water
+  (`land_surface_water__added_volume_since_mark`), which epaswmm-bmi books apart from the precipitation, so
+  `precipitation` needs nothing taken out for a route's group and stays the forcing's rain; `watering`, `rain:set`
+  and the rain checks are as for a file.
+- **Restarts.** The water set is kept with the file groups' (`watering:<group>`) and replayed with the same pieces,
+  so a restart continues to the byte.
+- **Exactness.** On the campus with the synthetic town's lawn water on LAWN (`examples/synthetic/site_land_route.toml`,
+  20 days, 421 m3), the route's run is the run a file of the same daily volumes gives: precipitation, infiltration,
+  outflow, the outfall and SWMM's residual to 3e-11 m3 a day, `watering:swmm` within 3e-11 of `watering`. What
+  differs is where SWMM's runoff clock stops: with added water it stops at every piece's end, midnight included,
+  where a file's run lets a dry runoff step (15 minutes on the campus) run past midnight. So a day's evaporation and
+  storage change move across midnight by up to 0.12 m3 (their sum the file run's to 1e-11, the 20 days' evaporation
+  within 0.01%).
+- **Refused:** a route onto a group with a file, an unknown group or site; a group with no file and no `hours`; a
+  user's return or land return onto a group (a user's land water is held overnight with its mass for SWAT+'s fields,
+  not built for a site; it can return to its system); a route onto a dated site (`from`), as for node routes; a site
+  with snow, as for a file; epaswmm-bmi before 0.5.0. A group no route reaches is warned of (it stays dry).
+
+### Tests (`tests/test_site_watering.py`, 18; `tests/test_site_land_route.py`, 7)
 
 - the config form, read from TOML (a list, a CSV of shares, a daily file with hours, an hourly file's column);
 - each group's water lands and conserves every day; the site closes with it; the run's copy puts the watered
@@ -1272,8 +1313,11 @@ as a return to the land is and put on the next day at the group's `hours`; the r
   a group with no water leaves the site as it is to the byte;
 - beside SWAT+ and MODFLOW 6: the rain still held to SWAT+'s, the water in MODFLOW 6's recharge;
 - a restart to the byte, keeping the warm-up's water when the file changed; other groups refused;
-- the refusals above, the route from a user among them;
-- the example `examples/synthetic/site_watering.toml`.
+- the refusals above, a user's water onto a group among them;
+- the example `examples/synthetic/site_watering.toml`;
+- from a route: the system's land water of one day on the group the next, set, landed and closing; the run a file of
+  the same water gives (above); a restart to the byte; its refusals and the idle group's warning; the example
+  `examples/synthetic/site_land_route.toml`.
 
 ## Forcing: AORC
 
