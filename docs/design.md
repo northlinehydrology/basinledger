@@ -1072,7 +1072,9 @@ recharge_map = "maps/ih35.csv"     # subcatchments (and storage units, and outfa
 aquifer_leakance = 1e-7            # s-1 [A]: the vertical conductance between SWMM's aquifers and MODFLOW 6's, per
                                    #   m of head
 aquifer_beds = "maps/ih35_beds.csv"  # optional: the creek beds' cells; MODFLOW 6's water comes up only in their
-                                   #   columns, and the exchange runs down elsewhere
+                                   #   columns, and the exchange runs down elsewhere; an elevation column (m) hangs
+                                   #   the zone at each bed: the head over the bed against the zone's water over
+                                   #   its node's invert
 outfalls = {OUT = "swat:point_source:brushy", RX01 = "recharge"}   # a creek bed's losses onto its cells
 ```
 

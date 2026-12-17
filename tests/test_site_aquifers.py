@@ -281,3 +281,11 @@ def test_aquifer_beds_need_a_leakance(tmp_path):
         site_config(tmp_path / "c.toml", tmp_path, s, lambda b, p: b / p)
     s["aquifer_leakance"] = 1e-7
     assert site_config(tmp_path / "c.toml", tmp_path, s, lambda b, p: b / p).aquifer_beds == tmp_path / "beds.csv"
+
+
+def test_a_bed_with_its_elevation_hangs_the_zone_there():
+    """The zone's node is at 6 m; a bed cell 20 m up the creek, its head 21 m, counts as 1 m over its bed: 7 m."""
+    s = _two_cells(beds=np.array([True, False]))
+    s.aquifer_node_invert = np.array([6.0])
+    s.bed_elevation = np.array([20.0, np.nan])
+    assert s.aquifer_heads(np.array([21.0, 4.0]), np.array([True, True]))[0] == pytest.approx((7.0 + 4.0) / 2)

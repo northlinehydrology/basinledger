@@ -1724,7 +1724,7 @@ class Basin:
                 raise ValueError(f"site {s.name}: a recharge_map needs MODFLOW 6 and its [recharge] package")
             site.map_cells(self.mf6.node, self.mf6.cell_area)
             if s.aquifer_beds is not None:   # the beds' columns, where MODFLOW 6's water can come up into SWMM's
-                site.bed = self._bed_columns(s)
+                site.bed, site.bed_elevation = self._bed_columns(s)
             if isinstance(self.recharge, RC.SitesRecharge):
                 self.recharge.add_site(site.map)
             # here by column: a list package (RCH, not RCHA) has its entries only once its period is read, and an
@@ -2001,17 +2001,25 @@ class Basin:
                 for st in site.storages:
                     self.series.setdefault(f"site:{site.name}:depth:{st}", []).append(float("nan"))
 
-    def _bed_columns(self, s) -> np.ndarray:
+    def _bed_columns(self, s):
         """Per node: whether it is in the column of a cell of the site's ``aquifer_beds`` (a CSV in the recharge
-        map's form: ``layer, row, col`` or ``node``, and ``model`` with several models)."""
+        map's form: ``layer, row, col`` or ``node``, and ``model`` with several models), and its column's bed
+        elevation where the CSV gives one (``elevation``, m; the lowest given in a column), else NaN."""
         import csv
         from .mapping import cell_node
         _, col = self.mf6.columns()
+        z = {}
         with open(s.aquifer_beds, newline="") as f:
-            cols = {int(col[cell_node(r, self.mf6.node, s.aquifer_beds)]) for r in csv.DictReader(f)}
-        if not cols:
+            for r in csv.DictReader(f):
+                c = int(col[cell_node(r, self.mf6.node, s.aquifer_beds)])
+                v = float(r["elevation"]) if (r.get("elevation") or "").strip() else np.nan
+                z[c] = v if c not in z or np.isnan(z[c]) else min(z[c], v) if np.isfinite(v) else z[c]
+        if not z:
             raise ValueError(f"site {s.name}: aquifer_beds {s.aquifer_beds} gives no cells")
-        return np.isin(col, sorted(cols))
+        cols = np.array(sorted(z))
+        elev = np.full(int(col.max()) + 1, np.nan)
+        elev[cols] = [z[c] for c in cols]
+        return np.isin(col, cols), (elev[col] if np.isfinite(elev).any() else None)
 
     def _heads_under(self, site) -> np.ndarray:
         """The head under each of a site's subcatchments (m; NaN where it has no SWMM aquifer): MODFLOW 6's water
