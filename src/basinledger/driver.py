@@ -2028,28 +2028,32 @@ class Basin:
 
     def _check_site_rivers(self):
         """A site keeping its own aquifers drains to its own nodes through them, so MODFLOW 6 can't also drain the
-        same ground to a river, drain or general head: those packages' cells under its aquifers are refused (once,
-        when the packages' entries have been read)."""
+        same ground to a river, drain or general head: those packages' cells under its aquifers are refused, in every
+        coupled model (once, when the packages' entries have been read)."""
         if getattr(self, "_site_rivers_checked", True):
             return
         self._site_rivers_checked = True
         mf6 = self.mf6
-        names = sorted({n.split("/")[1] for n in mf6.api.get_input_var_names()
-                        if n.startswith(mf6.model + "/") and n.count("/") >= 2})
-        drains = [p for p in names if mf6._ptype(mf6.model, p) in ("riv", "drn", "ghb")]
+        drains = []   # (model's view, its first node in the one sequence, package)
+        for v, off in zip(getattr(mf6, "views", [mf6]), getattr(mf6, "offset", [0])):
+            names = sorted({n.split("/")[1] for n in v.api.get_input_var_names()
+                            if n.startswith(v.model + "/") and n.count("/") >= 2})
+            drains += [(v, int(off), p) for p in names if v._ptype(v.model, p) in ("riv", "drn", "ghb")]
         for site in self.sites:
             if not getattr(site, "aquifers", False):
                 continue
             n = len(site.subcatchments)
             under = set(site.map.node[np.isin(site.map.obj, np.flatnonzero(site.has_aquifer[:n]))].tolist())
-            for p in drains:
-                hit = sorted(under & set(mf6.package_nodes(p).tolist()))
+            for v, off, p in drains:
+                own = v.package_nodes(p)
+                hit = sorted(under & set((own[own >= 0] + off).tolist()))
                 if hit:
-                    raise ValueError(f"site {site.name}: MODFLOW 6's {mf6._ptype(mf6.model, p).upper()} package "
-                                     f"{p.lower()} has {len(hit)} cells under its SWMM aquifers (nodes "
-                                     f"{[h + 1 for h in hit[:10]]}{' ...' if len(hit) > 10 else ''}): the site's "
-                                     "aquifers drain that ground to its own nodes, so MODFLOW 6 can't drain it too. "
-                                     "Take those entries out of the model where the site's creeks are SWMM's")
+                    where = f" of model {v.model.lower()}" if hasattr(mf6, "views") else ""
+                    raise ValueError(f"site {site.name}: MODFLOW 6's {v._ptype(v.model, p).upper()} package "
+                                     f"{p.lower()}{where} has {len(hit)} cells under its SWMM aquifers (nodes "
+                                     f"{[h - off + 1 for h in hit[:10]]}{' ...' if len(hit) > 10 else ''}): the "
+                                     "site's aquifers drain that ground to its own nodes, so MODFLOW 6 can't drain it "
+                                     "too. Take those entries out of the model where the site's creeks are SWMM's")
 
     def _site_day(self, site, d, L, rt):
         """Book a site's day: outfalls and flooding on their routes, the rest in the ledger."""
