@@ -1896,7 +1896,9 @@ class Basin:
     def _site_rain(self, s) -> tuple[dict[str, np.ndarray], float | None]:
         """A site's rain from the run's one forcing (coupling/swmm.py, "The rain"): each gage's hourly rates, m s-1
         (days, 24), for SWMM to take as its gages' series; and, beside SWAT+, the mm a day the rain may differ from
-        SWAT+'s on the site's land (``rain_atol`` for a place, 0 for SWAT+'s own), else None."""
+        SWAT+'s on the site's land (``rain_atol`` for a place, 0 for SWAT+'s own), else None. Beside SWAT+ the
+        gages' rain, weighted by each gage's subcatchments' area, must be SWAT+'s on the site's land each day within
+        ``rain_atol`` (the same land, so the same rain on it; each gage's own rain may differ, as places do)."""
         from . import weather as W
         if not s.rain:
             return {}, None
@@ -1909,7 +1911,7 @@ class Basin:
             # first days (weather.write_first_days)
             depth = W.land_precipitation(self.cfg.swat_project, self.cfg.weather, land, dates[0], dates[-1])
         factor = W.precipitation_factor(self.cfg.weather, dates)[:, None] if swat else 1.0
-        rates, atol = {}, 0.0
+        rates, atol, placed, daily = {}, 0.0, {}, {}
         for g, src in s.rain.items():
             if src == "swatplus":
                 if depth is None:
@@ -1923,16 +1925,49 @@ class Basin:
                 place = src[len("forcing:"):]
                 mm = self._hourly(place).hours("precipitation", self.start, self.days) * factor
                 atol = s.rain_atol
-                if depth is not None:
-                    bad = np.nonzero(np.abs(mm.sum(axis=1) - depth) > s.rain_atol)[0]
-                    if bad.size:
-                        i = int(bad[0])
-                        raise ValueError(f"site {s.name} gage {g}: [forcing] {place} has {mm[i].sum():.3f} mm on "
-                                         f"{dates[i]}, and SWAT+ {depth[i]:.3f} mm on the site's land ({bad.size} days "
-                                         f"differ by more than rain_atol {s.rain_atol:g} mm): one forcing, so the "
-                                         "same rain")
+                placed[g] = place
             rates[g] = mm / 1000.0 / 3600.0
+            daily[g] = mm.sum(axis=1)
+        if depth is not None and placed:
+            self._site_rain_check(s, daily, placed, depth, dates)
         return rates, (atol if depth is not None else None)
+
+    def _site_rain_check(self, s, mm: dict[str, np.ndarray], placed: dict[str, str], depth: np.ndarray, dates):
+        """Each day the gages' rain (mm), weighted by each gage's subcatchments' area in the .inp, against SWAT+'s
+        rain on the site's land, within ``rain_atol``. One gage: its own rain, named with its place."""
+        if len(s.rain) == 1:
+            (g, day), = mm.items()
+            bad = np.nonzero(np.abs(day - depth) > s.rain_atol)[0]
+            if bad.size:
+                i = int(bad[0])
+                raise ValueError(f"site {s.name} gage {g}: [forcing] {placed[g]} has {day[i]:.3f} mm on "
+                                 f"{dates[i]}, and SWAT+ {depth[i]:.3f} mm on the site's land ({bad.size} days "
+                                 f"differ by more than rain_atol {s.rain_atol:g} mm): one forcing, so the same rain")
+            return
+        area = self._inp_gage_area(s)
+        total = sum(area.get(g, 0.0) for g in mm)
+        if not total > 0:
+            return   # no subcatchment takes the gages' rain: none of it lands
+        weighted = sum(area.get(g, 0.0) / total * v for g, v in mm.items())
+        bad = np.nonzero(np.abs(weighted - depth) > s.rain_atol)[0]
+        if bad.size:
+            i = int(bad[0])
+            each = ", ".join(f"{g} {v[i]:.3f}" for g, v in mm.items() if area.get(g, 0.0) > 0)
+            raise ValueError(f"site {s.name}: its gages' rain weighted by their subcatchments' area is "
+                             f"{weighted[i]:.3f} mm on {dates[i]}, and SWAT+ {depth[i]:.3f} mm on the site's land "
+                             f"({bad.size} days differ by more than rain_atol {s.rain_atol:g} mm; that day the gages "
+                             f"had, in mm: {each}): one forcing, so the same rain on the same land")
+
+    @staticmethod
+    def _inp_gage_area(s) -> dict[str, float]:
+        """Each rain gage's subcatchments' area in the site's .inp (in its own units: only their ratios are used)."""
+        from epaswmm_bmi.inp import read_sections
+        from .coupling.swmm import _float_of
+        out: dict[str, float] = {}
+        for t in read_sections(s.inp).get("SUBCATCHMENTS", []):
+            if len(t) >= 4:
+                out[t[1]] = out.get(t[1], 0.0) + _float_of(t[3])
+        return out
 
     def _sites_day(self, L, rt):
         """Every site to the day's end, side by side (each in its worker), then each booked in the config's order. A

@@ -428,7 +428,9 @@ is where its hours are added up; and every component of a run agrees on both.
   runoff step SWMM had already taken past the hour missed the start of a storm (1.08 of 65 m3 on the campus's day 3).
   - `"forcing:<place>"`: the place's precipitation. Beside SWAT+ each day's total must equal SWAT+'s rain on the
     site's land (its footprint HRUs' gages, area-weighted, from the project's records or the `[weather]` series,
-    `weather.land_precipitation`) within `rain_atol` (0.01 mm a day), or the run is refused naming the day; a
+    `weather.land_precipitation`) within `rain_atol` (0.01 mm a day), or the run is refused naming the day; with
+    several gages it is their rain weighted by each gage's subcatchments' area in the .inp that must (each gage's
+    own may differ, as places on the land do; since Dec 17, 2026, when each gage was held to it alone); a
     `[weather.change]` to precipitation scales it as it scales SWAT+'s.
   - `"swatplus"`: SWAT+'s own rain on the land, spread evenly over each day, stated at start-up as an assumption [A]:
     nothing to disagree with, but a storm's peak is lost.

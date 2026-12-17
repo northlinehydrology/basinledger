@@ -62,7 +62,8 @@ step SWMM had already taken past the hour missed the storm's first minutes.)
 
 - ``"forcing:<place>"``: the precipitation column of a ``[forcing]`` place, hourly (forcing.py). Beside SWAT+ each
   day's total must be SWAT+'s rain on the site's land (its footprint's HRUs, area-weighted), within ``rain_atol``
-  mm, and a ``[weather.change]`` to precipitation scales it as it scales SWAT+'s;
+  mm: with several gages, their rain weighted by each gage's subcatchments' area (each gage's own may differ). A
+  ``[weather.change]`` to precipitation scales it as it scales SWAT+'s;
 - ``"swatplus"``: SWAT+'s own rain on the site's land, spread evenly over each day [A]. Nothing to check against,
   but a day's storm loses its peak, which is what SWMM is for; an hourly place is better where there is one.
 
