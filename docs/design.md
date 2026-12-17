@@ -642,8 +642,10 @@ note on the coupling is `docs/basinledger-coupling.md` there.
   percolation, and each unit's channel inflow lower by the site's runoff, lateral and tile flow and the aquifer's
   lower outflow, every day, to SWAT+'s float32; every other aquifer, and every channel not downstream, identical to
   the byte. Refused for now with a footprint:
-  `[groundwater_to_soil]`, `[irrigation]`, `[[land]]`, `[riparian_et]` and the whole-basin and recirculation outputs,
-  which read whole HRUs; and HRUs routed other than through a routing unit.
+  `[groundwater_to_soil]`, `[irrigation]`, `[riparian_et]` and the whole-basin and recirculation outputs, which read
+  whole HRUs; a `[[land]]` entry on an HRU under a footprint (it puts water on whole HRUs; refused naming the HRUs
+  and the sites, Dec 17, 2026: beside a footprint `[[land]]` is allowed on the HRUs no footprint touches, and a site's
+  own lawns are its `[[sites.watering]]`); and HRUs routed other than through a routing unit.
 - **Checks at start-up:** SWMM starts on the run's first day at 00:00 and runs long enough; every outfall has a route
   and every routed outfall exists; flooded water has a route or ponds; the map's areas match; the mapped cells are in
   the recharge package; the footprint's area matches SWMM's.
@@ -3693,8 +3695,9 @@ the site. Without SWAT+, the site has no footprint and its rain comes from the r
 2. *Several sites in one scenario (Dec 3, with several SWMM sites in a run):* a scenario's records with land become a
    site each, each in a worker process, the HRU map written once without all their land. Footprints that overlap are
    refused by `scenario_set`, and land on one HRU beyond its area by the driver, naming the sites.
-3. *The footprint's refusals stand:* `[groundwater_to_soil]`, `[irrigation]`, `[[land]]`, `[riparian_et]`, and the
-   whole-basin and recirculation outputs read whole HRUs. Salt with a site is refused.
+3. *The footprint's refusals stand:* `[groundwater_to_soil]`, `[irrigation]`, `[riparian_et]`, and the
+   whole-basin and recirculation outputs read whole HRUs; `[[land]]` on an HRU under a footprint (on other HRUs it is
+   allowed since Dec 17, 2026). Salt with a site is refused.
 
 **A capture map** (`capture_map.py`, `basinledger capture`): for candidate well cells on a steady model, one well
 pumping a stated rate is added to a copy, the model solved, and each head-dependent boundary's flow compared with the

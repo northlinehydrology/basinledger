@@ -18,6 +18,9 @@
   `{route, share}`, shares summing to 1, each route taking its share of the day's water the next day and booked on
   its own (`to_land:<route>`, `route:<r>:requested`), so a town's lawns can be partly on a SWMM site
   (`land:<site>:<group>`) and partly on SWAT+'s fields. One route, as before, is unchanged.
+- **`[[land]]` beside a site's footprint** (docs/design.md, A nested site): allowed where none of a `[[land]]`
+  entry's HRUs is under any site's footprint; an entry on such an HRU is refused naming its HRUs and the sites (it
+  puts water on whole HRUs, part of which is the site's land). Before, any `[[land]]` was refused beside a footprint.
 
 ## 0.52.0 (2026-12-16)
 

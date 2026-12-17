@@ -1600,11 +1600,13 @@ class Basin:
                     if h in land:
                         land[h] = min(land[h], area[h])   # so the hand-over below doesn't refuse it again
         busy = [what for what, on in (("[groundwater_to_soil]", cfg.groundwater_to_soil), ("[irrigation]", cfg.irrigation),
-                                      ("[[land]]", cfg.land), ("[riparian_et]", cfg.riparian_et),
+                                      ("[riparian_et]", cfg.riparian_et),
                                       ("[outputs] balance", cfg.outputs.get("balance")),
                                       ("[outputs] recirculation", cfg.outputs.get("recirculation"))) if on]
         if busy:
             self._problem(ValueError(f"a site's footprint with {', '.join(busy)}: each reads whole HRUs; not built"))
+        for problem in self.land_under_footprints(cfg.land or [], self.site_land):
+            self._problem(ValueError(problem))
         from . import weather as W
         self._land_gage = W.hru_gages(swat_dir)
         if dated:   # handed over on a date by the study's own scenario table: checked here and on the day
@@ -1620,6 +1622,22 @@ class Basin:
         self.hru_kept, taken, notes = S.replace_land(swat_dir, land)
         for n in notes:
             warnings.warn(n, S.StartWarning, stacklevel=3)
+
+    @staticmethod
+    def land_under_footprints(lands, site_land: dict[str, dict[str, float]]) -> list[str]:
+        """[[land]] puts water on whole HRUs, and a footprint takes part of an HRU from SWAT+'s routing, so a [[land]]
+        entry sits beside the sites only on HRUs no footprint touches (a site's own lawns are its
+        [[sites.watering]]). The problems, one an entry naming its HRUs under a footprint and whose."""
+        out = []
+        for g in lands:
+            under = sorted({h for h, _ in g.hrus} & {h for own in site_land.values() for h in own})
+            if under:
+                on = sorted(n for n, own in site_land.items() if set(own) & set(under))
+                out.append(f"[[land]] {g.name}: HRUs {under} are under the footprint of site"
+                           f"{'s' if len(on) > 1 else ''} {', '.join(on)}; [[land]] puts water on whole HRUs, and "
+                           "part of each is the site's land. Take them out of the [[land]] entry, or put the water "
+                           "on the site's subcatchments ([[sites.watering]], land:<site>:<group>)")
+        return out
 
     def _footprint_day(self, L):
         """What the sites' land did in SWAT+'s terms today, booked beside what SWMM did with it: the percolation and
