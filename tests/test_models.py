@@ -53,6 +53,19 @@ def test_the_cells_in_one_sequence(models):
         models.node(0, 1, 1, model="kzoo_west")
 
 
+def test_columns_and_bottoms_in_one_sequence(models):
+    kzoo, east = models.views
+    layer, col = models.columns()
+    kl, kc = kzoo.columns()
+    el, ec = east.columns()
+    assert layer.tolist() == kl.tolist() + el.tolist()
+    ncpl = int(np.prod(kzoo.shape[1:]))
+    assert col.tolist() == kc.tolist() + (ec + ncpl).tolist()   # no column shared between the models
+    assert col[: kzoo.nodes].max() < col[kzoo.nodes:].min()
+    assert np.array_equal(models.bottoms(), np.concatenate([kzoo.bottoms(), east.bottoms()]))
+    assert len(models.bottoms()) == models.nodes
+
+
 def test_a_model_not_in_the_simulation_refused(libmf6):
     ws = RUNS / "models-unit-bad"
     if ws.exists():

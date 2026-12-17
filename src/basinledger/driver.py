@@ -2008,7 +2008,7 @@ class Basin:
         with Newton, a head at or below its bottom."""
         mf6 = self.mf6
         if not hasattr(self, "_wt_grid"):
-            bot = np.asarray(mf6.get("BOT", mf6.model, mf6.grid.upper()), float)
+            bot = mf6.bottoms()              # every coupled model's, in their one sequence
             layer, col = mf6.columns()
             below = {}   # each column's nodes, top layer first
             for i in np.lexsort((layer, col)):
