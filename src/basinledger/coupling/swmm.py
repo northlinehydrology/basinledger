@@ -889,7 +889,9 @@ class SwmmSite(SiteMaps):
             raise ValueError(f"site {cfg.name}: SWMM starts {b.start_datetime}; the run starts {begin} (START_DATE "
                              "and START_TIME must be the run's first day at 00:00)")
         if b.get_end_time() < days * DAY - 1e-6:
-            raise ValueError(f"site {cfg.name}: SWMM runs {b.get_end_time() / DAY:g} days; the run needs {days}")
+            raise ValueError(f"site {cfg.name}: SWMM runs {b.get_end_time() / DAY:.6f} days ({b.get_end_time():.0f} s); "
+                             f"the run needs {days} ({days * DAY:.0f} s): END_DATE and END_TIME at 00:00 the day after "
+                             "the run's last")
         outfalls = b.object_ids(2)
         missing = [o for o in outfalls if o not in cfg.outfalls]
         unknown = [o for o in cfg.outfalls if o not in outfalls]
