@@ -533,6 +533,8 @@ class SiteDay:
     # SWMM's areas, and what SWMM put on the watered subcatchments beyond the rain set there
     watering: dict[str, float] = field(default_factory=dict)
     watering_swmm: float = 0.0
+    # each subcatchment's aquifer water table at the day's end, m (NaN without one), where it has its own aquifers
+    aquifer_table: np.ndarray | None = None
 
 
 # the site's balance, all m3 for the day: what comes in, and where it goes
@@ -619,22 +621,21 @@ class SiteMaps:
         w = np.bincount(m.obj, weights=np.where(on, m.area, 0.0), minlength=len(m.objects))
         mean = np.bincount(m.obj, weights=np.where(on, e * m.area, 0.0), minlength=len(m.objects))
         mean = np.divide(mean, w, out=np.full(len(w), np.nan), where=w > 0)
-        self._row_head = (on, np.where(on, mean[m.obj] - e, 0.0))
+        self._row_head = (on, e)
         return np.where(self.has_aquifer, mean[:n], np.nan)
 
     def cell_rates(self, day: SiteDay, n_cells: int, cell_area: np.ndarray) -> np.ndarray:
         """The day's recharge from the site, m d-1 per cell. Under a subcatchment with an aquifer beside MODFLOW 6
-        each cell takes its own exchange, leakance x (the aquifer's water table - its own head): SWMM's total for the
-        subcatchment by area, plus leakance x (the mean head SWMM was given - its own) on each cell, which adds to
-        nothing over the subcatchment (``aquifer_heads``)."""
+        each cell takes its own part of SWMM's total (``exchange_by_cell``); elsewhere the total goes by area."""
         rate = np.divide(day.recharge, self._source, out=np.zeros_like(day.recharge), where=self._source > 0)
         m = self.map
-        vol = np.bincount(m.node, weights=rate[m.obj] * m.area, minlength=len(cell_area))
-        if self._row_head is not None:
-            on, dh = self._row_head
-            vol += np.bincount(m.node[on], weights=(self.cfg.aquifer_leakance * DAY * dh * m.area)[on],
-                               minlength=len(cell_area))
-        return vol / cell_area
+        per_row = rate[m.obj] * m.area
+        if self._row_head is not None and day.aquifer_table is not None:
+            on, e = self._row_head
+            per_row = np.where(on, exchange_by_cell(m.obj, m.area, e, np.asarray(day.aquifer_table, float),
+                                                    np.asarray(day.recharge, float), on, self.cfg.aquifer_leakance),
+                              per_row)
+        return np.bincount(m.node, weights=per_row, minlength=len(cell_area)) / cell_area
 
     def gage_area(self) -> dict[str, float]:
         """Each rain gage's subcatchments' area, m2."""
@@ -1149,7 +1150,9 @@ class SwmmSite(SiteMaps):
             t["watering"] = sum(wset.values())
             # the forcing's rain alone, which the rain checks compare
             t["precipitation"] -= sum(v for g, v in wset.items() if g not in self.route_groups)
-        return SiteDay(out, loads, t, recharge, rain_set, withdrawn, self._depths(), wset, wswmm)
+        table = (np.asarray(self._value("subcatchment_aquifer_water_table__elevation"), float)
+                 if self.aquifers else None)
+        return SiteDay(out, loads, t, recharge, rain_set, withdrawn, self._depths(), wset, wswmm, table)
 
     def _aquifer_day(self, t: dict[str, float], infil: np.ndarray) -> np.ndarray:
         """The day's aquifer terms into ``t`` (AQUIFER_TERMS), and the recharge per subcatchment: the deep percolation
@@ -1279,6 +1282,41 @@ def _seconds(hms: str) -> float:
             parts.append(0.0)
         return parts[0] * 3600 + parts[1] * 60 + parts[2]
     return float(hms)
+
+
+def exchange_by_cell(obj: np.ndarray, area: np.ndarray, head: np.ndarray, table: np.ndarray, total: np.ndarray,
+                     on: np.ndarray, leakance: float) -> np.ndarray:
+    """Each map row's share of its subcatchment's exchange with MODFLOW 6, m3 (positive down), adding to SWMM's total
+    (``total``, m3 per object). A row whose head (as ``aquifer_heads`` counts it) stands over the aquifer's water
+    table at the day's end (``table``) gives water up, leakance x area x that height for the day; a row under it
+    takes water, leakance x area x that depth. SWMM's total is the linear sum of the two only while nothing caps it: where it took less down (an
+    empty zone) the takers' shares shrink, where less came up (the taper by the surface) the givers' do, so water
+    that came up under one cell never funds another's going down beyond what SWMM booked. Rows off ``on`` get 0."""
+    n = len(total)
+    t = np.asarray(table, float)[np.where(on, obj, 0)]
+    gap = np.where(on, (t - head) * leakance * DAY, 0.0)   # m: > 0 the row takes water, < 0 it gives
+    down = np.bincount(obj, weights=np.where(gap > 0, gap * area, 0.0), minlength=n)
+    up = np.bincount(obj, weights=np.where(gap < 0, -gap * area, 0.0), minlength=n)
+    q = np.asarray(total, float)[:n]
+    # scale the takers (fd) or the givers (fu) so that down x fd - up x fu = q, changing as little as can be: less
+    # down than the linear sum shrinks the takers (then, past nothing, more givers); less up shrinks the givers
+    fd, fu = np.ones(n), np.ones(n)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        less_down = q < down - up
+        a = less_down & (down > 0) & (q + up >= 0)
+        fd = np.where(a, (q + up) / down, fd)
+        b = less_down & ~a & (up > 0) & (q <= 0)
+        fd, fu = np.where(b, 0.0, fd), np.where(b, -q / up, fu)
+        c = ~less_down & (up > 0) & (down - q >= 0)
+        fu = np.where(c, (down - q) / up, fu)
+        d = ~less_down & ~c & (down > 0) & (q >= 0)
+        fu, fd = np.where(d, 0.0, fu), np.where(d, q / down, fd)
+    fit = a | b | c | d
+    share = np.where(gap > 0, gap * area * fd[obj], gap * area * fu[obj])
+    # where no split fits (every row at the table, or the total against every row's way): SWMM's total by area
+    w = np.bincount(obj, weights=np.where(on, area, 0.0), minlength=n)
+    by_area = np.divide(q, w, out=np.zeros(n), where=w > 0)[obj] * area
+    return np.where(on, np.where(fit[obj], share, by_area), 0.0)
 
 
 def aquifer_bottoms(sections: dict, subcatchments: list[str], flow_units: str) -> np.ndarray:

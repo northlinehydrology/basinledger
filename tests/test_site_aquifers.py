@@ -239,17 +239,28 @@ def _two_cells(beds=None):
     return s
 
 
+L = LEAKANCE * 86400 * 100.0          # m3 a day per m of head on a 100 m2 cell
+
+
 def test_each_cell_exchanges_by_its_own_head():
-    """SWMM's total under the subcatchment goes to its cells by area, plus leakance x (the mean head - each own), which
-    adds to nothing: the cell standing higher gives the water up, the lower one takes it."""
+    """Uncapped, each cell takes leakance x (the zone's water table - its own head): the cell over the table gives
+    water up, the one under it takes it, and the two add to SWMM's total."""
     s = _two_cells()
-    heads = s.aquifer_heads(np.array([12.0, 8.0]), np.array([True, True]))
-    assert heads[0] == pytest.approx(10.0)
-    day = types_day(-30.0)       # SWMM took 30 m3 up
+    assert s.aquifer_heads(np.array([12.0, 8.0]), np.array([True, True]))[0] == pytest.approx(10.0)
+    day = types_day(L * 2 * (9.0 - 10.0), table=9.0)     # SWMM's linear total at a table of 9 m
     v = s.cell_rates(day, 2, np.array([100.0, 100.0])) * 100.0
-    d = LEAKANCE * 86400 * 2.0 * 100.0
-    assert v == pytest.approx([-15.0 - d, -15.0 + d])
-    assert v.sum() == pytest.approx(-30.0, abs=1e-12)
+    assert v == pytest.approx([-3 * L, 1 * L])
+    assert v.sum() == pytest.approx(day.recharge[0], abs=1e-12)
+
+
+def test_an_empty_zone_passes_on_only_what_came_up():
+    """SWMM took nothing down (its zone empty): the cell under the table takes only what the other gave."""
+    s = _two_cells()
+    s.aquifer_heads(np.array([12.0, 2.0]), np.array([True, True]))
+    v = s.cell_rates(types_day(0.0, table=9.0), 2, np.array([100.0, 100.0])) * 100.0
+    assert v == pytest.approx([-3 * L, 3 * L])
+    v = s.cell_rates(types_day(-1.0 * L, table=9.0), 2, np.array([100.0, 100.0])) * 100.0
+    assert v == pytest.approx([-3 * L, 2 * L])
 
 
 def test_a_dry_cell_gives_no_water_up():
@@ -269,9 +280,10 @@ def test_off_the_beds_the_exchange_runs_down_only():
     assert s.aquifer_heads(np.array([12.0, 4.0]), np.array([True, True]))[0] == pytest.approx(4.5)
 
 
-def types_day(recharge):
+def types_day(recharge, table=None):
     import types
-    return types.SimpleNamespace(recharge=np.array([recharge]))
+    return types.SimpleNamespace(recharge=np.array([recharge]),
+                                 aquifer_table=None if table is None else np.array([table]))
 
 
 def test_aquifer_beds_need_a_leakance(tmp_path):
@@ -299,3 +311,20 @@ def test_the_zone_hung_at_each_cells_ground():
     s.aquifer_surface = np.array([6.0])
     s.ground = np.array([26.0, 6.0])   # each column's ground (aquifer_ground)
     assert s.aquifer_heads(np.array([16.0, 5.5]), np.array([True, True]))[0] == pytest.approx((-4.0 + 5.5) / 2)
+
+
+def test_the_split_always_adds_to_swmms_total():
+    from basinledger.coupling.swmm import exchange_by_cell
+    rng = np.random.default_rng(7)
+    for _ in range(200):
+        n, rows = 4, 30
+        obj = rng.integers(0, n, rows)
+        area = rng.uniform(1, 100, rows)
+        head = rng.uniform(0, 20, rows)
+        table = rng.uniform(5, 15, n)
+        total = rng.normal(0, 50, n)
+        on = rng.random(rows) > 0.1
+        v = exchange_by_cell(obj, area, head, table, total, on, LEAKANCE)
+        got = np.bincount(obj, weights=v, minlength=n)
+        has = np.bincount(obj, weights=on.astype(float), minlength=n) > 0
+        assert got[has] == pytest.approx(total[has], rel=1e-12, abs=1e-9)
