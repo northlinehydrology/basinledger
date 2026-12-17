@@ -1725,12 +1725,18 @@ class Basin:
             site.map_cells(self.mf6.node, self.mf6.cell_area)
             if isinstance(self.recharge, RC.SitesRecharge):
                 self.recharge.add_site(site.map)
-            nodes = set(self.mf6.package_nodes(self.cfg.recharge_package).tolist())
-            off = sorted(set(site.map.node.tolist()) - nodes)
-            # a list package (RCH, not RCHA) has its entries only once its period is read: checked on the first day
-            if off and nodes:
-                raise ValueError(f"site {s.name}: {len(off)} mapped cells have no entry in MODFLOW 6's "
+            # here by column: a list package (RCH, not RCHA) has its entries only once its period is read, and an
+            # array package then moves a column's recharge to its highest active cell; the cells themselves are
+            # checked once the period is read (_check_site_recharge)
+            pk = self.mf6.package_nodes(self.cfg.recharge_package)
+            _, col = self.mf6.columns()
+            cols = set(col[pk[pk >= 0]].tolist())
+            off = sorted({int(col[i]) for i in site.map.node} - cols)
+            if off and cols and not (pk < 0).any():   # an entry not yet on a cell (-1) may be any column's
+                raise ValueError(f"site {s.name}: {len(off)} mapped columns have no entry in MODFLOW 6's "
                                  f"{self.cfg.recharge_package} package")
+            self._site_recharge_due = (getattr(self, "_site_recharge_due", None) or []) + [
+                (s.name, set(site.map.node.tolist()))]
             L.pair(k + "recharge:made", k + "recharge:sent")
             self._recharge_senders.append(k + "recharge:sent")
         elif self.mf6 is not None:
@@ -2029,7 +2035,9 @@ class Basin:
     def _check_site_rivers(self):
         """A site keeping its own aquifers drains to its own nodes through them, so MODFLOW 6 can't also drain the
         same ground to a river, drain or general head: those packages' cells under its aquifers are refused, in every
-        coupled model (once, when the packages' entries have been read)."""
+        coupled model (once, when the packages' entries have been read). And each site's recharge cells have their
+        entries in the recharge package then (``_check_site_recharge``)."""
+        self._check_site_recharge()
         if getattr(self, "_site_rivers_checked", True):
             return
         self._site_rivers_checked = True
@@ -2054,6 +2062,22 @@ class Basin:
                                      f"{[h - off + 1 for h in hit[:10]]}{' ...' if len(hit) > 10 else ''}): the "
                                      "site's aquifers drain that ground to its own nodes, so MODFLOW 6 can't drain it "
                                      "too. Take those entries out of the model where the site's creeks are SWMM's")
+
+    def _check_site_recharge(self):
+        """Each site's recharge cells against the recharge package's entries once its period is read (a list package
+        has none before; an array package moves a column's recharge down to its highest active cell then, so the
+        cells match only by column at the start-up)."""
+        due = getattr(self, "_site_recharge_due", None)
+        if not due:
+            return
+        self._site_recharge_due = None
+        nodes = set(self.mf6.package_nodes(self.cfg.recharge_package).tolist())
+        for name, mapped in due:
+            off = sorted(mapped - nodes)
+            if off:
+                raise ValueError(f"site {name}: {len(off)} mapped cells have no entry in MODFLOW 6's "
+                                 f"{self.cfg.recharge_package} package once its period is read (nodes "
+                                 f"{[o + 1 for o in off[:10]]}{' ...' if len(off) > 10 else ''})")
 
     def _site_day(self, site, d, L, rt):
         """Book a site's day: outfalls and flooding on their routes, the rest in the ledger."""
