@@ -1021,11 +1021,17 @@ class SwmmSite(SiteMaps):
         # with or without MODFLOW 6; otherwise the system's total, what left whatever the step
         exfil_system = self._sum("drainage_system_water__exfiltration_volume" + m)
         infil_system = self._sum("land_surface_water__infiltration_volume" + m)
+        # the precipitation as the subcatchments got it: SWMM's system total is one running sum of every subcatchment's
+        # every step, so once large it rounds each day's water (1e-5 m3 a day on 300 km2 watered daily), and the
+        # forcing's rain is checked against it; the difference is SWMM's own error, in its residual below
+        precip_system = self._sum("land_surface_water__precipitation_volume" + m)
+        precip = (float(self._value("subcatchment_water__precipitation_volume" + m).sum()) if self.subcatchments
+                  else precip_system)
         land = "land_surface_water__"
         drain = "drainage_system_water__"
         res = self._cumulative_residuals()
         t = {
-            "precipitation": self._sum(land + "precipitation_volume" + m),
+            "precipitation": precip,
             "dry_weather_inflow": self._sum(drain + "dry_weather_inflow_volume" + m),
             "groundwater_inflow": self._sum(drain + "groundwater_inflow_volume" + m),
             "rdii_inflow": self._sum(drain + "rdii_inflow_volume" + m),
@@ -1045,7 +1051,8 @@ class SwmmSite(SiteMaps):
             "swmm_residual": res - self._prev,
         }
         # the system's own terms where the units' differ, so the site still closes on SWMM's error
-        t["swmm_residual"] += (exfil_system - t["exfiltration"]) + (infil_system - t["infiltration"])
+        t["swmm_residual"] += ((exfil_system - t["exfiltration"]) + (infil_system - t["infiltration"])
+                               + (precip - precip_system))
         self._prev = res
         withdrawn = {}
         if self.cfg.withdrawals:  # what users took from the storage units, out of SWMM's outflow (epaswmm-bmi)
