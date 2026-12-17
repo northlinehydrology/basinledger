@@ -10,6 +10,8 @@ added water (0.5.0).
   infiltration, outflow and residual are the file run's to round-off; only where SWMM's runoff clock stops differs
   (at the run's hours, with the route), so a day's evaporation and storage move across midnight by a few minutes'
   worth, their sum the same.
+- Split by share (``land_to = [{route, share}, ...]``), the site's route takes its share and the rest goes on its own
+  route.
 - A restart continues to the byte, replaying the warm-up's water.
 - The refusals: a route onto a group with a file, an unknown group or site, a group with no file and no hours, a
   user's water there, and a dated site.
@@ -105,6 +107,20 @@ def test_it_is_the_run_a_file_of_the_same_water_gives(routed, tmp_path):
     both = t[K + "evaporation"] + t[K + "storage_change"]
     np.testing.assert_allclose(both, t2[K + "evaporation"] + t2[K + "storage_change"], rtol=1e-9, atol=1e-9)
     assert t[K + "evaporation"].sum() == pytest.approx(t2[K + "evaporation"].sum(), rel=1e-3)
+
+
+def test_land_to_split_between_the_site_and_elsewhere():
+    """land_to as {route, share}s (the study's form): each route its share of yesterday's land water, the site's on
+    its group, the rest leaving; the system's held land water is their sum."""
+    cfg = load()
+    cfg.utilities[0]["land_to"] = [{"route": R, "share": 0.536}, {"route": "offsite:lawns", "share": 0.464}]
+    t = run(cfg, "site-land-route-split", days=10)
+    land = np.asarray(t["utility:town:component:land"])
+    np.testing.assert_allclose(t[f"route:{R}:requested"][1:], 0.536 * land[:-1], rtol=1e-12)
+    np.testing.assert_allclose(t["route:offsite:lawns:requested"][1:], 0.464 * land[:-1], rtol=1e-12)
+    np.testing.assert_allclose(t["utility:town:held_to_land"], land, rtol=1e-12)
+    np.testing.assert_allclose(t[K + "watering:lawns:set"], t[f"route:{R}:requested"], rtol=1e-12, atol=0)
+    np.testing.assert_allclose(t[K + "watering:swmm"], t[K + "watering"], rtol=1e-9, atol=1e-9)
 
 
 def test_a_restart_continues_to_the_byte():

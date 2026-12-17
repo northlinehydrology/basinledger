@@ -491,7 +491,9 @@ share, the rest consumed).
   outdoor, pool or commercial), its losses (`water_user_loss_water__volume_flux`), its returns by destination
   (`water_user_water__<dest>_return_volume_flux`: `sewer` to the plant, `ground` to `ground_to`, a `ground:` route for
   septic water and leaks, `land` to `land_to`, a `land:` route for lawns; either may be `offsite:<name>`, leaving the
-  area, under Returns by destination), its consumption, and what it reports
+  area, under Returns by destination, or a list of `{route, share}` with shares summing to 1, each route its share of
+  the day's water: a town's lawns on a SWMM site, `land:<site>:<group>`, and on SWAT+'s fields, each booked on its own
+  route, Dec 17, 2026), its consumption, and what it reports
   beside (each class's unmet demand, in delivered water, as `component:unmet_delivered:<class>`, and its total unmet demand, in production, as `component:unmet_production`: booked as given and never added together; `water_user_water__day_over_mean_ratio`). Under
   `utility:<name>:component:`: its `withdrawal` and `loss` asked, and at the day's share delivered its `delivered` =
   `sewer` + `ground` + `land` + `consumed` + `storage_less_gain`; its classes are the system's `demand:<class>` and
@@ -1304,7 +1306,7 @@ hours = [4, 5, 6, 7]               # needed: the route's day over these hours
   not built for a site; it can return to its system); a route onto a dated site (`from`), as for node routes; a site
   with snow, as for a file; epaswmm-bmi before 0.5.0. A group no route reaches is warned of (it stays dry).
 
-### Tests (`tests/test_site_watering.py`, 18; `tests/test_site_land_route.py`, 7)
+### Tests (`tests/test_site_watering.py`, 18; `tests/test_site_land_route.py`, 8)
 
 - the config form, read from TOML (a list, a CSV of shares, a daily file with hours, an hourly file's column);
 - each group's water lands and conserves every day; the site closes with it; the run's copy puts the watered
@@ -1316,7 +1318,8 @@ hours = [4, 5, 6, 7]               # needed: the route's day over these hours
 - the refusals above, a user's water onto a group among them;
 - the example `examples/synthetic/site_watering.toml`;
 - from a route: the system's land water of one day on the group the next, set, landed and closing; the run a file of
-  the same water gives (above); a restart to the byte; its refusals and the idle group's warning; the example
+  the same water gives (above); `land_to` split between the site and elsewhere by share; a restart to the byte; its
+  refusals and the idle group's warning; the example
   `examples/synthetic/site_land_route.toml`.
 
 ## Forcing: AORC

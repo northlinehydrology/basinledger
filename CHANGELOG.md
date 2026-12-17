@@ -14,6 +14,10 @@
   evaporation across it. A user's water onto a group, a route onto a dated site and a site with snow are refused.
   Needs epaswmm-bmi 0.5.0; sites without such a group run as before. New example
   `examples/synthetic/site_land_route.toml`.
+- **A water system's `ground_to` and `land_to` split by share** (docs/design.md, B3): either may be a list of
+  `{route, share}`, shares summing to 1, each route taking its share of the day's water the next day and booked on
+  its own (`to_land:<route>`, `route:<r>:requested`), so a town's lawns can be partly on a SWMM site
+  (`land:<site>:<group>`) and partly on SWAT+'s fields. One route, as before, is unchanged.
 
 ## 0.52.0 (2026-12-16)
 

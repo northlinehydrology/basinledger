@@ -76,6 +76,46 @@ def test_the_components_day_is_the_systems():
     assert set(t.routes()) == {"well:a", "outfall:plant", "ground:septic", "land:lawns"}
 
 
+def test_returns_split_by_share():
+    """ground_to and land_to as lists of {route, share}: each route its share of the day's water, the next day."""
+    L = Ledger()
+    t = chain_(ground_to=[{"route": "ground:septic", "share": 0.75}, {"route": "offsite:septic", "share": 0.25}],
+               land_to=[{"route": "land:campus:lawns", "share": 0.6}, {"route": "land:lawns", "share": 0.4}])
+    t.declare(L, rtol=FLOAT32)
+    systems = {"town": t}
+    for date in (JAN, JAN + dt.timedelta(1)):
+        t.component_day(L, cday())
+        req = t.plan(L, date, systems)
+        req.update(t.release(L, date))
+        L.enter("route:well:a:requested", req["well:a"])
+        L.enter("route:well:a:delivered", req["well:a"])
+        t.share(L, systems)
+        t.settle(L)
+        L.close_day()
+    T = L.table()
+    k = "utility:town:"
+    assert req["land:campus:lawns"] == pytest.approx(30.0) and req["land:lawns"] == pytest.approx(20.0)
+    assert req["ground:septic"] == pytest.approx(75.0) and req["offsite:septic"] == pytest.approx(25.0)
+    assert T[k + "to_land:land:campus:lawns"][1] == pytest.approx(30.0)
+    assert T[k + "to_ground:offsite:septic"][1] == pytest.approx(25.0)
+    np.testing.assert_allclose(T[k + "held_to_land"], [50.0, 50.0])
+    assert set(t.routes()) == {"well:a", "outfall:plant", "ground:septic", "offsite:septic", "land:campus:lawns",
+                               "land:lawns"}
+
+
+@pytest.mark.parametrize("split, match", [
+    ([{"route": "land:a", "share": 0.6}, {"route": "land:b", "share": 0.3}], "shares add up to 0.9"),
+    ([{"route": "land:a", "share": 0.5}, {"route": "land:a", "share": 0.5}], "names a route twice"),
+    ([{"route": "land:a", "share": 0.0}, {"route": "land:b", "share": 1.0}], "each share above 0"),
+    ([{"route": "land:a"}], "each share above 0"),
+    ([{"route": "ground:a", "share": 1.0}], "land_to is a land: route"),
+    ([], "or a list of"),
+])
+def test_a_bad_split_is_refused(split, match):
+    with pytest.raises(ValueError, match=match):
+        chain_(land_to=split)
+
+
 @pytest.mark.parametrize("day, match", [
     (dict(sewer=600.0), "by destination"),
     (dict(classes={"indoor": 600.0, "outdoor": 200.0}), "aren't its production"),

@@ -309,6 +309,7 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   it: unstated, it takes the ground's [A]
     # component = "pkg.module:Town"    or the town's own demand, losses and returns from a component (chain.py, B3):
     #   config, forcing, inputs, variables as a user's; ground_to = "ground:<name>", land_to = "land:<name>" (either may be "offsite:<name>": leaving the area);
+    #   or split, land_to = [{route = "land:<site>:<group>", share = 0.6}, {route = "land:<name>", share = 0.4}];
     #   customers_in_record = true (or a list of users): in-record users' water set on the component
     # infiltration = [12 monthly m3 s-1]   inflow and infiltration into the sewer: a constant, 12 monthly values or
     #                                   a dated CSV (date,m3_s, held to the next date)
