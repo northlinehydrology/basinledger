@@ -1724,7 +1724,12 @@ class Basin:
                 raise ValueError(f"site {s.name}: a recharge_map needs MODFLOW 6 and its [recharge] package")
             site.map_cells(self.mf6.node, self.mf6.cell_area)
             if s.aquifer_beds is not None:   # the beds' columns, where MODFLOW 6's water can come up into SWMM's
-                site.bed, site.bed_elevation = self._bed_columns(s)
+                site.bed, site.bed_elevation = self._columns_in(s, s.aquifer_beds)
+            if s.aquifer_ground is not None:   # each column's ground, where the zone hangs
+                site.ground = self._columns_in(s, s.aquifer_ground)[1]
+                if site.ground is None or np.isnan(site.ground[np.unique(site.map.node)]).any():
+                    raise ValueError(f"site {s.name}: aquifer_ground {s.aquifer_ground} gives no elevation for some "
+                                     "of its recharge map's columns")
             if isinstance(self.recharge, RC.SitesRecharge):
                 self.recharge.add_site(site.map)
             # here by column: a list package (RCH, not RCHA) has its entries only once its period is read, and an
@@ -2001,21 +2006,22 @@ class Basin:
                 for st in site.storages:
                     self.series.setdefault(f"site:{site.name}:depth:{st}", []).append(float("nan"))
 
-    def _bed_columns(self, s):
-        """Per node: whether it is in the column of a cell of the site's ``aquifer_beds`` (a CSV in the recharge
-        map's form: ``layer, row, col`` or ``node``, and ``model`` with several models), and its column's bed
-        elevation where the CSV gives one (``elevation``, m; the lowest given in a column), else NaN."""
+    def _columns_in(self, s, path):
+        """Per node: whether it is in the column of a cell of ``path`` (a CSV in the recharge map's form: ``layer,
+        row, col`` or ``node``, and ``model`` with several models; a site's ``aquifer_beds`` or ``aquifer_ground``),
+        and its column's elevation where the CSV gives one (``elevation``, m; the lowest given in a column), else
+        NaN (None if it gives none)."""
         import csv
         from .mapping import cell_node
         _, col = self.mf6.columns()
         z = {}
-        with open(s.aquifer_beds, newline="") as f:
+        with open(path, newline="") as f:
             for r in csv.DictReader(f):
-                c = int(col[cell_node(r, self.mf6.node, s.aquifer_beds)])
+                c = int(col[cell_node(r, self.mf6.node, path)])
                 v = float(r["elevation"]) if (r.get("elevation") or "").strip() else np.nan
                 z[c] = v if c not in z or np.isnan(z[c]) else min(z[c], v) if np.isfinite(v) else z[c]
         if not z:
-            raise ValueError(f"site {s.name}: aquifer_beds {s.aquifer_beds} gives no cells")
+            raise ValueError(f"site {s.name}: {path} gives no cells")
         cols = np.array(sorted(z))
         elev = np.full(int(col.max()) + 1, np.nan)
         elev[cols] = [z[c] for c in cols]

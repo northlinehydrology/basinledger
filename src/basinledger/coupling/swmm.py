@@ -179,6 +179,10 @@ class SiteConfig:
     # come up from into SWMM's aquifers; elsewhere the exchange runs down only. None: every column, both ways. An
     # ``elevation`` column (m) hangs the zone at each bed (SiteMaps.aquifer_heads)
     aquifer_beds: Path | None = None
+    # the zone hung at each cell's ground: a CSV of cells (the recharge map's form) with each column's ground,
+    # ``elevation`` (m); there the head counts by its depth under it, against the zone's water under its surface
+    # (SiteMaps.aquifer_heads). None: every cell against the zone where SWMM puts it
+    aquifer_ground: Path | None = None
     # water put on named subcatchments (docs/design.md, Water put on a site's subcatchments): its groups, each with
     # its subcatchments and its file
     watering: list[WateringConfig] = field(default_factory=list)
@@ -218,7 +222,7 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     """A [[sites]] entry. ``resolve(base, p)`` turns a configured path into a full one (config._path)."""
     known = {"name", "inp", "outfalls", "flooding", "recharge_map", "area_rtol", "area_check", "footprint", "rain",
              "rain_atol", "species", "recharge_concentration", "temperature", "withdrawals", "loads", "from",
-             "aquifer_leakance", "aquifer_beds", "watering"}
+             "aquifer_leakance", "aquifer_beds", "aquifer_ground", "watering"}
     where = f"{path}: site {s.get('name')!r}"
     if set(s) - known:
         raise ValueError(f"{where}: unknown keys {sorted(set(s) - known)}")
@@ -278,6 +282,10 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
         raise ValueError(f"{where}: aquifer_leakance is s-1, above 0 (the vertical conductance between each SWMM "
                          f"aquifer and the groundwater under it, per m of head); got {leak!r}")
     beds = s.get("aquifer_beds")
+    ground = s.get("aquifer_ground")
+    if ground is not None and (leak is None or not isinstance(ground, str)):
+        raise ValueError(f"{where}: aquifer_ground is a CSV of cells with each column's ground elevation (m), where "
+                         "the site's SWMM aquifers hang; it needs aquifer_leakance")
     if beds is not None and (leak is None or not isinstance(beds, str)):
         raise ValueError(f"{where}: aquifer_beds is a CSV of the cells whose columns are the creek beds, where "
                          "MODFLOW 6's water can come up into the site's SWMM aquifers; it needs aquifer_leakance")
@@ -295,7 +303,8 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
                       fp if fp in (None, "outside") else resolve(base, fp), dict(rain), float(atol),
                       dict(species), {k: float(v) for k, v in conc.items()}, temperature,
                       {k: float(v) for k, v in wd.items()}, _loads(where, s.get("loads", {})), start,
-                      None if leak is None else float(leak), resolve(base, beds) if beds else None, watering)
+                      None if leak is None else float(leak), resolve(base, beds) if beds else None,
+                      resolve(base, ground) if ground else None, watering)
 
 
 def _watering(where: str, base: Path, resolve, w: dict) -> WateringConfig:
@@ -546,6 +555,7 @@ class SiteMaps:
     map: AreaMap | None = None
     bed: np.ndarray | None = None     # per MODFLOW 6 node: in a bed's column (aquifer_beds), set by the driver
     bed_elevation: np.ndarray | None = None   # per node: its column's bed elevation, m (NaN where none given)
+    ground: np.ndarray | None = None  # per node: its column's ground, m, where the zone hangs (aquifer_ground)
     _row_head: tuple[np.ndarray, np.ndarray] | None = None   # the day's exchange by cell (aquifer_heads)
 
     @property
@@ -580,20 +590,30 @@ class SiteMaps:
         gives water up only where it is wet and, with ``aquifer_beds``, in a bed's column; elsewhere its head counts
         no higher than the aquifer's bottom, so the exchange there runs down only. Where ``aquifer_beds`` gives a bed's
         elevation, the cell's head counts by its height over that bed, against the zone's water over the invert of the
-        node its aquifer drains to: the zone follows the creek's bed, not its outlet's."""
+        node its aquifer drains to: the zone follows the creek's bed, not its outlet's. With ``aquifer_ground``,
+        elsewhere the cell's head counts by its depth under its column's ground, against the zone's water under its surface
+        ([GROUNDWATER] Esurf): the zone follows the land."""
         m, n = self.map, len(self.subcatchments)
         sub = m.obj < n
         on = sub & np.asarray(self.has_aquifer, bool)[np.where(sub, m.obj, 0)]
         e = np.asarray(table, float)[m.node].copy()
+        rows = np.where(sub, m.obj, 0)
+        shift = np.zeros(len(e))
+        if self.ground is not None:          # the zone hangs at each cell's ground: the head by its depth under it,
+            g = self.ground[m.node]          # against the zone's water under its surface
+            es = np.asarray(self.aquifer_surface, float)[rows]
+            ok = on & np.isfinite(g) & np.isfinite(es)
+            shift[ok] = g[ok] - es[ok]
         if self.bed_elevation is not None:   # on a bed with its elevation, the zone hangs at that bed: the head is
             z = self.bed_elevation[m.node]   # taken above the bed, against the zone's water above its own node
-            inv = np.asarray(self.aquifer_node_invert, float)[np.where(sub, m.obj, 0)]
-            hang = on & np.isfinite(z) & np.isfinite(inv)
-            e[hang] -= z[hang] - inv[hang]
+            inv = np.asarray(self.aquifer_node_invert, float)[rows]
+            ok = on & np.isfinite(z) & np.isfinite(inv)
+            shift[ok] = z[ok] - inv[ok]
+        e -= shift
         down = ~np.asarray(wet, bool)[m.node]
         if self.bed is not None:
             down |= ~self.bed[m.node]
-        bottom = np.asarray(self.aquifer_bottom, float)[np.where(sub, m.obj, 0)]
+        bottom = np.asarray(self.aquifer_bottom, float)[rows]
         low = on & down
         e[low] = np.minimum(e[low], bottom[low])
         w = np.bincount(m.obj, weights=np.where(on, m.area, 0.0), minlength=len(m.objects))
@@ -984,6 +1004,7 @@ class SwmmSite(SiteMaps):
                       if len(t) >= 2}.get("FLOW_UNITS", "CFS")
         self.aquifer_bottom = aquifer_bottoms(self._sections, self.subcatchments, flow_units)
         self.aquifer_node_invert = aquifer_node_inverts(self._sections, self.subcatchments, flow_units)
+        self.aquifer_surface = aquifer_surfaces(self._sections, self.subcatchments, flow_units)
         if self.aquifers:
             import epaswmm_bmi as eb
             if not hasattr(eb, "INPUT_LEAKANCE"):
@@ -1168,7 +1189,8 @@ class SwmmSite(SiteMaps):
                 "own_inflows": self.own_inflows, "ponding": self.ponding, "units_exact": self.units_exact,
                 "depth0": self.depth0, "rain_gages": sorted(self.rain), "storage0": self.storage0,
                 "aquifers": self.aquifers, "has_aquifer": self.has_aquifer, "route_groups": self.route_groups,
-                "aquifer_bottom": self.aquifer_bottom, "aquifer_node_invert": self.aquifer_node_invert}
+                "aquifer_bottom": self.aquifer_bottom, "aquifer_node_invert": self.aquifer_node_invert,
+                "aquifer_surface": self.aquifer_surface}
 
     def _storage(self) -> float:
         return sum(self._sum(v) for v in ("drainage_system_water__stored_volume", "land_surface_water__stored_volume",
@@ -1267,6 +1289,14 @@ def aquifer_bottoms(sections: dict, subcatchments: list[str], flow_units: str) -
           if len(t) > 1}
     scale = 0.3048 if flow_units in US_UNITS else 1.0
     return np.array([float(gw[s]) * scale if gw.get(s) is not None else np.nan for s in subcatchments])
+
+
+def aquifer_surfaces(sections: dict, subcatchments: list[str], flow_units: str) -> np.ndarray:
+    """Each subcatchment's aquifer's ground surface ([GROUNDWATER] Esurf), m (NaN without one); feet with US flow
+    units."""
+    es = {t[0]: float(t[3]) for t in sections.get("GROUNDWATER", []) if len(t) > 3}
+    scale = 0.3048 if flow_units in US_UNITS else 1.0
+    return np.array([es[s] * scale if s in es else np.nan for s in subcatchments])
 
 
 def aquifer_node_inverts(sections: dict, subcatchments: list[str], flow_units: str) -> np.ndarray:

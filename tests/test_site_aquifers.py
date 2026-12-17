@@ -289,3 +289,13 @@ def test_a_bed_with_its_elevation_hangs_the_zone_there():
     s.aquifer_node_invert = np.array([6.0])
     s.bed_elevation = np.array([20.0, np.nan])
     assert s.aquifer_heads(np.array([21.0, 4.0]), np.array([True, True]))[0] == pytest.approx((7.0 + 4.0) / 2)
+
+
+def test_the_zone_hung_at_each_cells_ground():
+    """The zone's surface is at 6 m. A cell whose ground is 26 m with its head at 16 m counts 10 m under the zone's
+    surface: -4 m, under the bottom (5 m), so its exchange runs down; the other, at the zone's ground, counts as
+    it stands."""
+    s = _two_cells()
+    s.aquifer_surface = np.array([6.0])
+    s.ground = np.array([26.0, 6.0])   # each column's ground (aquifer_ground)
+    assert s.aquifer_heads(np.array([16.0, 5.5]), np.array([True, True]))[0] == pytest.approx((-4.0 + 5.5) / 2)

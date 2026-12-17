@@ -1075,6 +1075,9 @@ aquifer_beds = "maps/ih35_beds.csv"  # optional: the creek beds' cells; MODFLOW 
                                    #   columns, and the exchange runs down elsewhere; an elevation column (m) hangs
                                    #   the zone at each bed: the head over the bed against the zone's water over
                                    #   its node's invert
+aquifer_ground = "maps/ih35_ground.csv"  # optional: each column's ground (elevation, m); off the beds the zone hangs
+                                   #   there: the head by its depth under it, against the zone's water under its
+                                   #   surface
 outfalls = {OUT = "swat:point_source:brushy", RX01 = "recharge"}   # a creek bed's losses onto its cells
 ```
 
