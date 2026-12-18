@@ -1250,8 +1250,10 @@ For the site:
   precipitation since the day's mark, less their gages' rain on their areas), paired with `watering`: all of it landed
   where it was put;
 - `site:<site>:precipitation` is SWMM's precipitation less the watering, so it stays the forcing's rain alone, and the
-  rain checks compare it as before: `rain:set` = `precipitation`, and beside SWAT+ `rain:set` = SWAT+'s rain on the
-  land within `rain:bound`. Together: SWMM's precipitation = the rain set + the water set, every day.
+  rain checks compare it as before: `rain:set` = `precipitation` within `precipitation:rounding`, and beside SWAT+
+  `rain:set` = SWAT+'s rain on the land within `rain:bound`. SWMM's precipitation is the day's change in running
+  totals since the run's start, so `precipitation:rounding` grows with them: (a day of wet steps + 24 per gage + 2)
+  x machine epsilon x the totals' sum (Kenney Fort's day 2922, after eight years: 7.1e-6 m3 off on 3,615 m3). Together: SWMM's precipitation = the rain set + the water set, every day.
 
 A site without groups books as before, to the byte (no new accounts). On the campus alone, 30 days, two groups and
 1,830 m3 put on: each group's `set` equal to its file, `watering:swmm` within 1.2e-10 m3 of it on every day, the

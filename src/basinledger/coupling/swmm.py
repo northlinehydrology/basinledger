@@ -535,6 +535,8 @@ class SiteDay:
     watering_swmm: float = 0.0
     # each subcatchment's aquifer water table at the day's end, m (NaN without one), where it has its own aquifers
     aquifer_table: np.ndarray | None = None
+    # how far SWMM's precipitation may be off by its own rounding, m3 (``precipitation_rounding``)
+    precipitation_rounding: float = 0.0
 
 
 # the site's balance, all m3 for the day: what comes in, and where it goes
@@ -675,6 +677,7 @@ class SwmmSite(SiteMaps):
         # for water put into its nodes (routes.py, swmm:<site>:<node>): the routing step, whether it varies, and
         # whether the .inp has external inflows of its own
         self.routing_step = _seconds(options.get("ROUTING_STEP", "20"))
+        self.wet_step = _seconds(options.get("WET_STEP", "00:05:00"))
         self.variable_step = _variable_step(options)
         self.own_inflows = bool(sections.get("INFLOWS"))
         self.ponding = options.get("ALLOW_PONDING", "NO") == "YES"
@@ -1102,6 +1105,8 @@ class SwmmSite(SiteMaps):
         precip_system = self._sum("land_surface_water__precipitation_volume" + m)
         precip = (float(self._value("subcatchment_water__precipitation_volume" + m).sum()) if self.subcatchments
                   else precip_system)
+        rounding = precipitation_rounding(self._sum("subcatchment_water__precipitation_volume"), self.wet_step,
+                                          len(self.rain))
         land = "land_surface_water__"
         drain = "drainage_system_water__"
         res = self._cumulative_residuals()
@@ -1152,7 +1157,7 @@ class SwmmSite(SiteMaps):
             t["precipitation"] -= sum(v for g, v in wset.items() if g not in self.route_groups)
         table = (np.asarray(self._value("subcatchment_aquifer_water_table__elevation"), float)
                  if self.aquifers else None)
-        return SiteDay(out, loads, t, recharge, rain_set, withdrawn, self._depths(), wset, wswmm, table)
+        return SiteDay(out, loads, t, recharge, rain_set, withdrawn, self._depths(), wset, wswmm, table, rounding)
 
     def _aquifer_day(self, t: dict[str, float], infil: np.ndarray) -> np.ndarray:
         """The day's aquifer terms into ``t`` (AQUIFER_TERMS), and the recharge per subcatchment: the deep percolation
@@ -1282,6 +1287,17 @@ def _seconds(hms: str) -> float:
             parts.append(0.0)
         return parts[0] * 3600 + parts[1] * 60 + parts[2]
     return float(hms)
+
+
+def precipitation_rounding(total: float, wet_step: float, gages: int) -> float:
+    """How far a day's precipitation, as SWMM reports it, may be off by SWMM's own rounding, m3. SWMM adds each
+    runoff step's rain to each subcatchment's running total since the run's start, and a day's rain is the change in
+    those totals, so each step can round by half a unit in the last place of the total, and the two ends by as much.
+    The steps are at most a day of wet steps plus one more at each change in a gage's hourly rain. ``total`` is the
+    totals' sum at the day's end: the bound grows as the run goes on (about 6e-4 m3 a day after eight years on
+    Kenney Fort's 1,263 subcatchments)."""
+    steps = 86400.0 / wet_step + 24 * max(gages, 1) + 2
+    return steps * np.finfo(float).eps * abs(total)
 
 
 def exchange_by_cell(obj: np.ndarray, area: np.ndarray, head: np.ndarray, table: np.ndarray, total: np.ndarray,

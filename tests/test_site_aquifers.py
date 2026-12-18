@@ -328,3 +328,12 @@ def test_the_split_always_adds_to_swmms_total():
         got = np.bincount(obj, weights=v, minlength=n)
         has = np.bincount(obj, weights=on.astype(float), minlength=n) > 0
         assert got[has] == pytest.approx(total[has], rel=1e-12, abs=1e-9)
+
+
+def test_precipitation_rounding_covers_swmms_running_totals():
+    """Kenney Fort's day 2922: 3,614.78 m3 of rain set, SWMM's totals 7.1e-6 m3 less after eight years of rain on
+    292 km2 (about 1.8e9 m3 in its running totals). The bound covers it and stays far below a day's rain."""
+    from basinledger.coupling.swmm import precipitation_rounding
+    b = precipitation_rounding(1.8e9, 60.0, 1)
+    assert 7.1e-6 < b < 1e-3
+    assert precipitation_rounding(0.0, 60.0, 1) == 0.0

@@ -1764,7 +1764,8 @@ class Basin:
             self._site_rivers_checked = False
         site.rain_bound = None
         if rain:
-            L.pair(k + "rain:set", k + "precipitation")
+            # SWMM's precipitation is the day's change in running totals since the run's start, which round
+            L.pair(k + "rain:set", k + "precipitation", bound=k + "precipitation:rounding")
             if rain_bound is not None:
                 # the same rain on the same land: a place's rain may differ from SWAT+'s by rain_atol a day, and
                 # SWMM's area from the footprint's by what the area check allowed
@@ -2141,6 +2142,7 @@ class Basin:
             L.enter(k + "watering:swmm", d.watering_swmm)
         if site.rain:
             L.enter(k + "rain:set", d.rain_set)
+            L.enter(k + "precipitation:rounding", d.precipitation_rounding)
             if site.rain_bound is not None:
                 L.enter(k + "rain:bound", site.rain_bound[0] + site.rain_bound[1] * d.rain_set)
         pairs = self._load_pairs.get(site.name, ())
