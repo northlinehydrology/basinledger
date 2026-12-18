@@ -44,6 +44,21 @@ nets from their bus's load, so the grid serves less in those hours (``grid:load:
 by unit (their share of the hour's MW in their group, the units on one input), for AERMOD's stacks (coupling/aermod.py). A
 scheduled plant's water can't wait on its intake's share (its electricity is netted before the day's water is known).
 
+**Pumping** (a ``[[wells]]`` entry's ``pump``; asked Dec 18, 2026 by the Little River study's Taylor campus on new
+Hosston wells): the electricity to lift a well's water goes into the load of the demand user it names, at that user's
+bus, before the window, so its campus's on-site plant serves it first where one ``serves`` the campus, and the grid
+the rest. Each day, energy = rho g Q H / efficiency (``lift_energy``), spread evenly over the 24 hours: Q the water
+asked of the well that day (``route:well:<w>:requested``; the grid dispatches before MODFLOW 6 solves the day, so
+what the well will pump isn't known yet, and a shortfall's MWh stays booked [A]); H the land surface over the well's
+cell (the top of the uppermost active cell in its column, or the well's ``surface_m``) less the cell's head at the
+day's start (yesterday's end; the starting head on the first day), plus ``discharge_head_m``; efficiency wire to water
+[A]. The head is the cell's, not the pumping level in the well: well losses and the cone inside the cell aren't in it.
+A well over several cells lifts each cell's weight of Q from that cell. A negative lift (a flowing well) on a day the
+well is asked for water is refused, not clamped. Booked: ``grid:pumping:well:<w>`` (MWh), its ``:water`` (m3,
+paired with the route's request) and ``:lift_m`` (Q-weighted), and ``grid:pumping:user:<u>``, their sum; the users'
+load is their electricity plus their pumping, and a campus's heat tie stays on its own electricity, since pumping
+power isn't its IT heat.
+
 Basin Ledger stays the coupler (Andrew, Dec 5, 2026): it maps, orders the steps, routes the water and books and
 checks the ledger. The plants' physics (heat rates, rejected heat and its split, derating, NOx water) is the plant
 user components', and the grid's is PyPSA's. Fuel is the mapped plant user's own, booked once; a generator with no
@@ -98,6 +113,7 @@ SPECIES = {"carbon~dioxide": "co2", "nitrogen~oxides": "nox", "sulfur~dioxide": 
 EVAPORATION = "water_user_water__evaporation_volume_flux"
 INTAKE_TEMPERATURE = ("power_plant_intake_water__temperature", "water_user_intake_water__temperature")
 RHO, CP = 1000.0, 4186.0      # water, kg m-3 and J kg-1 K-1
+G = 9.80665                   # standard gravity, m s-2
 J_PER_MWH = 3.6e9
 MMBTU_PER_MWH = 3.412142      # 1 MWh = 3.412142 MMBtu
 # bus carriers (PyPSA's ``carrier`` of a bus; blank is AC): the electric ones, whose balance is the grid's, and the fuels
@@ -149,6 +165,11 @@ def read_rates(path, generators: list[str], carriers: list[str]) -> dict[str, np
         else:
             a[np.array(carriers) == c] = v
     return out
+
+
+def lift_energy(q_m3: float, lift_m: float, efficiency: float) -> float:
+    """MWh of electricity to lift ``q_m3`` of water ``lift_m`` at a wire-to-water ``efficiency``: rho g Q H / eta."""
+    return RHO * G * q_m3 * lift_m / efficiency / J_PER_MWH
 
 
 def latent_heat(t_c: float) -> float:
@@ -205,8 +226,9 @@ class GridSlot:
     WaterUser) pairs; ``problem``: the start-up's way of raising or listing a problem (``Basin._problem``)."""
 
     def __init__(self, cfg: dict, start: dt.date, days: int, day: int, users: list, ledger, problem, saved=None,
-                 restart: Path | None = None, awaiting: set | None = None):
+                 restart: Path | None = None, awaiting: set | None = None, pumps: dict | None = None):
         self.cfg = cfg
+        self.pumps = dict(pumps or {})  # a pumped well -> the demand user whose load takes its electricity
         self.start, self.days = start, days
         self.awaiting = set(awaiting or ())  # users whose day waits on the share of water delivered (_user_share)
         self._plant_uses, self._share = {}, {}
@@ -294,6 +316,11 @@ class GridSlot:
         # whose water is the campus's wherever the network puts its bus
         self.in_basin = np.array([bus in self.basin or (g in self.onsite and g in mapped_gens)
                                   for g, bus in zip(gens, self.gen_bus)], bool)
+        demand_names = {m.name for m in self.demand}
+        for w, u in self.pumps.items():
+            if u not in demand_names:
+                problem(ValueError(f"well {w}: pump user {u!r} isn't a demand user on the grid (a user with a bus)"))
+        self.pumped = [m.name for m in self.demand if m.name in set(self.pumps.values())]
         # on-site plants serving their campus first: each hour they serve its MW up to their capacity, the grid the rest
         self.serving = [m for m in self.plants if m.serves is not None]
         self._served: dict[str, np.ndarray] = {}
@@ -586,11 +613,16 @@ class GridSlot:
             L.pair(k + "supply", [k + "load", k + "stores:charging", *(k + "out:" + c for c in self.fuel_links[f])],
                    rtol=GRID_RTOL)
         L.pair("grid:generation", ["grid:generation:basin", "grid:generation:outside"], rtol=GRID_RTOL)
+        own = [f"heat:{m.name}:electricity" for m in self.demand] + [f"grid:pumping:user:{u}" for u in self.pumped]
         if self.scheduled:   # the users' load less what the scheduled plants made at their buses
-            L.pair("grid:load:users:gross", [f"heat:{m.name}:electricity" for m in self.demand])
+            L.pair("grid:load:users:gross", own)
             L.pair("grid:load:users:gross", ["grid:load:users", *(f"heat:{m.name}:electricity" for m in self.scheduled)])
         elif self.demand:
-            L.pair("grid:load:users", [f"heat:{m.name}:electricity" for m in self.demand])
+            L.pair("grid:load:users", own)
+        for u in self.pumped:   # a user's pumping: its wells' electricity, each the water asked of it lifted
+            L.pair(f"grid:pumping:user:{u}", [f"grid:pumping:well:{w}" for w, x in self.pumps.items() if x == u])
+        for w in self.pumps:
+            L.pair(f"grid:pumping:well:{w}:water", f"route:well:{w}:requested")
         L.pair("grid:generation", [f"grid:electricity:{c}" for c in sorted(set(self.carrier))] + ["grid:not_made"],
                rtol=GRID_RTOL)
         for c in sorted(set(self.carrier)):
@@ -607,8 +639,12 @@ class GridSlot:
         for m in self.serving:   # what an on-site plant was given: its campus's MW it served, and what it sold
             L.pair(f"grid:plant:{m.name}:generation", [f"grid:onsite:{m.name}:served", f"grid:onsite:{m.name}:exported"])
         for c in sorted({m.serves for m in self.serving}):   # a campus's MW: its plants' and the grid's
-            L.pair(f"heat:{c}:electricity", [f"grid:onsite:{c}:from_grid",
-                                              *(f"grid:onsite:{m.name}:served" for m in self.serving if m.serves == c)])
+            met = [f"grid:onsite:{c}:from_grid", *(f"grid:onsite:{m.name}:served" for m in self.serving if m.serves == c)]
+            if c in self.pumped:   # with its wells' pumping, which its plants serve as they do the rest of its load
+                L.pair(f"grid:onsite:{c}:load", [f"heat:{c}:electricity", f"grid:pumping:user:{c}"])
+                L.pair(f"grid:onsite:{c}:load", met)
+            else:
+                L.pair(f"heat:{c}:electricity", met)
         for m in self.scheduled:
             k, g = f"heat:{m.name}:", f"grid:scheduled:{m.name}:"
             L.pair(g + "asked", [k + "electricity", g + "not_made"])
@@ -636,9 +672,10 @@ class GridSlot:
         own = self.available.get(m.name, np.ones(24))
         return np.minimum(own, self.caps[m.name]) if m.name in self.caps else own
 
-    def window(self, d: int, uses: dict, L):
+    def window(self, d: int, uses: dict, L, pumping: dict | None = None):
         """The grid's day: the demand users' hourly MW at their buses, the plants' availability, one window
-        dispatched, and its balance booked. ``uses``: the demand users' DailyUse."""
+        dispatched, and its balance booked. ``uses``: the demand users' DailyUse; ``pumping``: each pumped well's
+        day, (MWh, m3 asked, Q-weighted lift m), its MWh into its user's load evenly over the 24 hours."""
         b = self.bmi
         if b.get_current_time() != 24 * d:
             raise RuntimeError(f"the grid is at hour {b.get_current_time():g}, not day {d}'s start")
@@ -656,6 +693,10 @@ class GridSlot:
             else:
                 L.enter(k + "unsplit", use.energy)
             self._water_ties(m, use, L)
+        pumped = self._pumping(pumping or {}, L)
+        for m in self.demand:
+            if m.name in pumped:
+                added[m.index] += pumped[m.name]
         if self.scheduled:
             L.enter("grid:load:users:gross", float(added.sum()))
         for m in self.scheduled:   # what they made nets from their bus's load, hour by hour
@@ -671,8 +712,12 @@ class GridSlot:
         # on-site plants serve their campus's MW first, up to what they have this hour; the grid gets the rest, and
         # the unit is out of its dispatch (or offers only what's spare, with export)
         served_total = 0.0
-        left = {m.name: uses[m.name].hourly["power"].copy() for m in self.demand
+        left = {m.name: uses[m.name].hourly["power"] + pumped[m.name] if m.name in pumped
+                else uses[m.name].hourly["power"].copy() for m in self.demand
                 if any(p.serves == m.name for p in self.serving)}
+        for c, mw in left.items():
+            if c in pumped:
+                L.enter(f"grid:onsite:{c}:load", float(mw.sum()))
         for m in self.serving:
             j = self.pos[m.index]
             cap = self.cap_mw[m.name][24 * d:24 * (d + 1)] * avail[j]
@@ -778,6 +823,22 @@ class GridSlot:
             self.dispatch[m.name].append(g[m.index].copy())
         self._gen = g
         self._fuel = fuel
+
+    def _pumping(self, pumping: dict, L) -> dict[str, np.ndarray]:
+        """The pumped wells' day booked, and each user's pumping MW by hour (its wells' MWh evenly over 24 hours)."""
+        if set(pumping) != set(self.pumps):
+            raise RuntimeError(f"the day's pumping is for wells {sorted(pumping)}; the grid has {sorted(self.pumps)}")
+        mwh = dict.fromkeys(self.pumped, 0.0)
+        for w, u in self.pumps.items():
+            e, q, lift = pumping[w]
+            k = f"grid:pumping:well:{w}"
+            L.enter(k, e)
+            L.enter(k + ":water", q)
+            L.enter(k + ":lift_m", lift)
+            mwh[u] += e
+        for u, e in mwh.items():
+            L.enter(f"grid:pumping:user:{u}", e)
+        return {u: np.full(24, e / 24.0) for u, e in mwh.items()}
 
     def _scheduled_day(self, m: Mapped, d: int, use, L):
         """A scheduled plant's day booked, as it nets at its bus: what its schedule asked, what it made and couldn't, its fuel,

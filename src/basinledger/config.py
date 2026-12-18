@@ -172,6 +172,16 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   package of its own, named by package, to the run's copy (existing.py)
     # well = 3                          # or, for a multi-aquifer well (package a MAW package), its number there,
                                         #   from 1, in place of cell: its rate is set and what it pumped read
+    # pump = {user = "campus", efficiency = 0.65, discharge_head_m = 0.0}  # optional, with [grid] and [modflow6]
+                                        #   (grid.py, Pumping): the electricity to lift the water asked of the well
+                                        #   each day, rho g Q H / efficiency, into the load of user (a demand user,
+                                        #   with a bus), evenly over the day's 24 hours, before the grid dispatches
+                                        #   it. H: the land surface (the top of the uppermost active cell over the
+                                        #   well's cell, or surface_m = <m>) less the cell's head at the day's start,
+                                        #   plus discharge_head_m (m, default 0); efficiency wire to water, 0 to 1
+                                        #   [A]. A negative lift is refused. Its water is asked of it by users that
+                                        #   step before the grid (not plant users), or by water systems through their
+                                        #   sources, which then plan before the grid. Not on a MAW well
 
     [[ground]]                          # optional: a return to the ground (route ground:<name>): a septic
     name = "drainfield1"                #   drainfield, a system's leaks. Its water goes into this aquifer cell,
@@ -565,6 +575,9 @@ class WellConfig:
     cells: tuple = ()         # several cells, in place of cell: ((cell, weight), ...), the weights summing to 1
     # [[ground]]: kg m-3 by transport species for the water of users that report none of it [A]
     concentration: dict = field(default_factory=dict)
+    # the electricity to lift its water, in a demand user's load (_pump; grid.py, Pumping): {user, efficiency,
+    # discharge_head_m, surface_m}; None for a well whose pumping takes no electricity in the run
+    pump: dict | None = None
 
 
 def _closure_rtol(path: Path, v) -> float:
@@ -664,19 +677,76 @@ def _recharge_uzf(path, base, u, c) -> dict | None:
 def _well(path: Path, w: dict) -> WellConfig:
     """A [[wells]] entry: a cell for a WEL package, or ``well``, a multi-aquifer well's number in a MAW package."""
     where = f"well {w.get('name')!r}"
+    pump = _pump(path, where, w.get("pump"))
     if "well" in w:
         if "cell" in w or w.get("add"):
             raise ValueError(f"{path}: {where}: a MAW well is named by its number (well), not a cell, and isn't added")
         if not isinstance(w["well"], int) or isinstance(w["well"], bool) or w["well"] < 1:
             raise ValueError(f"{path}: {where}: well is the MAW well's number in its package, from 1; got {w['well']!r}")
+        if pump is not None:
+            raise ValueError(f"{path}: {where}: pump on a multi-aquifer well isn't built (its lift is from its "
+                             "wellbore's head, which MAW keeps, not a cell's)")
         return WellConfig(w["name"], w.get("package", "maw"), None, False, w.get("model"), w["well"])
     if "cells" in w:
         if "cell" in w:
             raise ValueError(f"{path}: {where}: cell or cells, not both")
         return WellConfig(w["name"], w.get("package", "wel"), None, _flag(path, f"{where} add", w.get("add", False)),
-                          w.get("model"), cells=_cells(path, where, w["cells"]))
+                          w.get("model"), cells=_cells(path, where, w["cells"]), pump=pump)
     return WellConfig(w["name"], w.get("package", "wel"), _cell(path, where, w.get("cell")),
-                      _flag(path, f"{where} add", w.get("add", False)), w.get("model"))
+                      _flag(path, f"{where} add", w.get("add", False)), w.get("model"), pump=pump)
+
+
+PUMP_KEYS = {"user", "efficiency", "discharge_head_m", "surface_m"}
+
+
+def _pump(path: Path, where: str, p) -> dict | None:
+    """A well's ``pump`` (grid.py, Pumping): ``user``, the demand user whose load takes the electricity to lift the
+    well's water; ``efficiency``, wire to water, above 0 and at most 1 [A] (required: the study states it);
+    ``discharge_head_m``, the head added above the land surface (the wellhead's pressure, a lift to a tank; 0 by
+    default, at least 0); ``surface_m``, the land surface at the well, m, in place of the model's top over its cell."""
+    if p is None:
+        return None
+    if not isinstance(p, dict) or set(p) - PUMP_KEYS or "user" not in p or "efficiency" not in p:
+        raise ValueError(f"{path}: {where}: pump is {{user = \"<demand user>\", efficiency = <wire to water, 0 to 1>, "
+                         f"discharge_head_m = <m, default 0>, surface_m = <m, optional>}}; got {p!r}")
+    if not isinstance(p["user"], str) or not p["user"]:
+        raise ValueError(f"{path}: {where}: pump user names a demand user (a user with a bus)")
+    def num(v) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    e = p["efficiency"]
+    if not num(e) or not 0 < e <= 1:
+        raise ValueError(f"{path}: {where}: pump efficiency is wire to water, above 0 and at most 1; got {e!r}")
+    h = p.get("discharge_head_m", 0.0)
+    if not num(h) or h < 0:
+        raise ValueError(f"{path}: {where}: pump discharge_head_m is m above the land surface, at least 0; got {h!r}")
+    z = p.get("surface_m")
+    if z is not None and not num(z):
+        raise ValueError(f"{path}: {where}: pump surface_m is the land surface at the well, m; got {z!r}")
+    return {"user": p["user"], "efficiency": float(e), "discharge_head_m": float(h),
+            "surface_m": None if z is None else float(z)}
+
+
+def pump_problems(cfg) -> list[str]:
+    """What's wrong with the wells' ``pump`` in a whole config: its electricity goes into a demand user's load at
+    its bus, so the run needs a [grid] and a [modflow6] model, and the user must be a demand user (a bus, and neither a
+    generator nor a schedule)."""
+    out = []
+    users = {u.name: u for u in cfg.users}
+    for w in cfg.wells:
+        if w.pump is None:
+            continue
+        where = f"well {w.name!r}: pump"
+        if cfg.grid is None:
+            out.append(f"{where} puts its electricity in a user's load at its bus, which needs a [grid]")
+        if not cfg.has_modflow6:
+            out.append(f"{where} lifts the water from MODFLOW 6's head in its cell, which needs a [modflow6] model")
+        u = users.get(w.pump["user"])
+        if u is None:
+            out.append(f"{where} user {w.pump['user']!r} isn't a user of the run")
+        elif u.bus is None or u.generator is not None or getattr(u, "schedule", None) is not None:
+            out.append(f"{where} user {u.name!r} isn't a demand user with a bus (bus = \"...\", no generator or "
+                       "schedule): the electricity is load at its bus")
+    return out
 
 
 def _cells(path: Path, where: str, cells) -> tuple:
@@ -1626,7 +1696,7 @@ def load(path: str | Path) -> ExampleConfig:
                                  "(source = \"swatplus\" or \"nextgen\"), so the run has one forcing")
             if f.get("place") not in forcing:
                 raise ValueError(f"{path}: user {u.name!r}: no [forcing] place {f.get('place')!r}")
-    return ExampleConfig(
+    cfg = ExampleConfig(
         path=path, name=c["name"], description=c.get("description", ""),
         run_folder=_path(base, c.get("run", {}).get("folder", f"runs/{c['name']}")),
         days=int(c.get("run", {}).get("days", 0)),
@@ -1699,6 +1769,9 @@ def load(path: str | Path) -> ExampleConfig:
         hecras=_hecras(path, base, c),
         aermod=_aermod(path, base, c),
     )
+    for p in pump_problems(cfg):
+        raise ValueError(f"{path}: {p}")
+    return cfg
 
 
 def _aermod(path: Path, base: Path, c: dict) -> dict | None:
