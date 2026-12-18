@@ -12,7 +12,7 @@
   are as for a file's water; restarts replay it to the byte. On the campus it is the run a file of the same water
   gives to 3e-11 m3 a day, except that SWMM's runoff clock now stops at midnight, moving up to 0.12 m3 of a day's
   evaporation across it. A user's water onto a group, a route onto a dated site and a site with snow are refused.
-  Needs epaswmm-bmi 0.5.0; sites without such a group run as before. New example
+  Needs epaswmm-bmi 0.5.0, on Linux and macOS; sites without such a group run as before. New example
   `examples/synthetic/site_land_route.toml`.
 - **A water system's `ground_to` and `land_to` split by share** (docs/design.md, B3): either may be a list of
   `{route, share}`, shares summing to 1, each route taking its share of the day's water the next day and booked on

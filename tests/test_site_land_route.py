@@ -22,6 +22,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import shutil
+import sys
 import warnings
 
 import numpy as np
@@ -30,6 +31,8 @@ import pytest
 pytest.importorskip("epaswmm_bmi")
 if not hasattr(pytest.importorskip("epaswmm_bmi"), "INPUT_ADDED"):
     pytest.skip("needs epaswmm-bmi 0.5.0 (water added on a subcatchment during the run)", allow_module_level=True)
+if sys.platform == "win32":
+    pytest.skip("epaswmm-bmi adds water on a subcatchment on Linux and macOS only", allow_module_level=True)
 
 from basinledger import config as C  # noqa: E402
 from basinledger.coupling.swmm import WateringConfig  # noqa: E402
