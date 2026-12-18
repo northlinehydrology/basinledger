@@ -1,0 +1,35 @@
+name = "synthetic-site-land-route"
+description = """The synthetic campus alone (site_alone.toml) with a town's lawn water on its lawn: the town's supply
+system (basinledger.testing:SyntheticTown) puts half its outdoor water on the land (land_to), on the route
+land:campus:lawns, a [[sites.watering]] group with no file. Delivered one day, the water goes on LAWN the next, from
+04:00 to 08:00, added to the rain LAWN's gage gives it (epaswmm-bmi 0.5.0's added water). For the engine's tests only:
+the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/synthetic-site-land-route"
+start = 2010-01-01
+days = 60
+
+[[utilities]]
+name = "town"
+component = "basinledger.testing:SyntheticTown"
+config = "site/town_lawns.toml"
+forcing = {source = "forcing", place = "campus"}
+sources = [{route = "offsite:wells", share = 1.0}]
+outfall = "outfall:plant"
+land_to = "land:campus:lawns"           # its lawns are the campus's LAWN
+
+[[sites]]
+name = "campus"
+inp = "site/campus.inp"
+rain = {RG1 = "forcing:campus"}        # the run's one forcing
+outfalls = {OUT1 = "outfall:creek"}
+flooding = "outfall:creek"
+
+[[sites.watering]]                      # the town's lawn water: one depth over LAWN, 04:00 to 08:00
+name = "lawns"
+subcatchments = ["LAWN"]
+hours = [4, 5, 6, 7]
+
+[forcing]                               # hourly, from Osu_1hru's records (weather/campus.py)
+campus = "weather/campus.csv"

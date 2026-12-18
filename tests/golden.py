@@ -68,6 +68,7 @@ EXAMPLES = {
     "site_watering": ("swmm",),
     "campuses": ("swatplus", "swmm"),
     "campus_handover": ("swatplus", "swmm"),
+    "site_land_route": ("swmm",),
 }
 # examples that need longer than DAYS to show what they test (monthly: three monthly steps; site_user: its rule acting
 # on day 21 and its user's return stopping on day 25; campus_handover: its land handed over on day 31)

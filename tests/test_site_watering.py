@@ -10,7 +10,7 @@ rain is, on the synthetic campus.
   the byte. Beside SWAT+ and MODFLOW 6 the rain is still held to SWAT+'s.
 - A restart continues to the byte, keeping the warm-up's water on the warm-up's days.
 - The refusals: an unknown subcatchment, the config's own mistakes, a site keeping its .inp's rain or with snow, and
-  water from a user's route, which needs epaswmm-bmi to take water onto a subcatchment during the run.
+  a user's water onto a group (a water system's land_to is built: tests/test_site_land_route.py).
 """
 
 from __future__ import annotations
@@ -274,18 +274,18 @@ def test_refusals_at_start_up(tmp_path):
 
 
 def test_water_from_a_users_route_is_refused():
-    """A user's water onto a site's subcatchments (land:<site>:<group>) isn't built: it needs epaswmm-bmi to take
-    water onto a subcatchment during the run."""
+    """A user's water onto a site's subcatchments (land:<site>:<group>) isn't built (its return is held overnight
+    with its mass for SWAT+'s fields); a water system's land_to is (tests/test_site_land_route.py)."""
     cfg = load()
     cfg.users = [C.UserConfig(name="town", component="basinledger.testing:SyntheticUser",
                               config=EX / "small_user.toml", withdrawal="offsite:x", returns="land:campus:lawn")]
-    refused(cfg, "epaswmm-bmi 0.4.0 can't do exactly")
+    refused(cfg, "a user's water there isn't built")
 
 
 @pytest.mark.parametrize("group, match", [
     ({"subcatchments": ["LAWN"], "file": "w.csv", "hours": [4]}, "needs a name"),
     ({"name": "a:b", "subcatchments": ["LAWN"], "file": "w.csv"}, "no colon"),
-    ({"name": "lawn", "subcatchments": ["LAWN"]}, "needs a file of its water"),
+    ({"name": "lawn", "subcatchments": ["LAWN"]}, "with no file the group's water is what the route"),
     ({"name": "lawn", "subcatchments": ["LAWN"], "file": "w.csv", "depth": 1}, "unknown keys"),
     ({"name": "lawn", "subcatchments": {"LAWN": 0.5, "LOT": 0.4}, "file": "w.csv"}, "add up to 0.9"),
     ({"name": "lawn", "subcatchments": ["LAWN", "LAWN"], "file": "w.csv"}, "names one twice"),

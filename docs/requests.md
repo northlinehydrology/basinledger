@@ -287,3 +287,11 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
    Until then Basin Ledger refuses a `land:<site>:<group>` route and a group without a file, and the study writes its
    users' water to a file (docs/design.md, Water put on a site's subcatchments). With it, the group's water is set
    each hour of the day after it was delivered, and the gages of its own in the .inp are no longer needed for it.
+
+   *Status: built Dec 17, 2026 on epaswmm-bmi's branch `added-water` (for 0.5.0): `added_water` opens named
+   subcatchments for the input, each on a hidden gage of its own whose rain is its gage's plus the water, with the
+   runoff clock stopped at every time stepped to; set each hour, it is the run a gage series with the water gives, to
+   1e-9, LIDs included. It goes in before SWMM's snow split, not after (that needs a hook inside the solver's
+   `getNetPrecip`), so a model with snow is refused, as Basin Ledger refuses one for a file. Basin Ledger's
+   `land:<site>:<group>` route takes a water system's `land_to` onto a group with no file with it (docs/design.md,
+   Water put on a site's subcatchments, From a route), and needs epaswmm-bmi 0.5.0.*

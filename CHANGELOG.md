@@ -1,5 +1,55 @@
 # Changelog
 
+## Unreleased
+
+- **A water system's lawn water on a SWMM site's subcatchments** (docs/design.md, Water put on a site's
+  subcatchments, "From a route"; asked Dec 14, 2026 by the Little River study, whose towns water lawns on the Kenney
+  Fort site). A `[[sites.watering]]` group with no file (and its `hours`) takes the water the route
+  `land:<site>:<group>` brings, which a water system's `land_to` names: held overnight, as the system's land water
+  is, it goes on the group's subcatchments the next day over its hours, set each hour through epaswmm-bmi 0.5.0's
+  `subcatchment_water__added_volume_flux`, so SWMM takes it as rain from the time it is set. Booked as the group's
+  watering (`from_route` = `set`, `route:<r>:requested` = `delivered`), so the site's balance and its rain checks
+  are as for a file's water; restarts replay it to the byte. On the campus it is the run a file of the same water
+  gives to 3e-11 m3 a day, except that SWMM's runoff clock now stops at midnight, moving up to 0.12 m3 of a day's
+  evaporation across it. A user's water onto a group, a route onto a dated site and a site with snow are refused.
+  Needs epaswmm-bmi 0.5.0, on Linux and macOS; sites without such a group run as before. New example
+  `examples/synthetic/site_land_route.toml`.
+- **A water system's `ground_to` and `land_to` split by share** (docs/design.md, B3): either may be a list of
+  `{route, share}`, shares summing to 1, each route taking its share of the day's water the next day and booked on
+  its own (`to_land:<route>`, `route:<r>:requested`), so a town's lawns can be partly on a SWMM site
+  (`land:<site>:<group>`) and partly on SWAT+'s fields. One route, as before, is unchanged.
+- **`[[land]]` beside a site's footprint** (docs/design.md, A nested site): allowed where none of a `[[land]]`
+  entry's HRUs is under any site's footprint; an entry on such an HRU is refused naming its HRUs and the sites (it
+  puts water on whole HRUs, part of which is the site's land). Before, any `[[land]]` was refused beside a footprint.
+- **A site's rain against SWAT+'s, area-weighted over its gages** (docs/components-and-links.md, round C): beside
+  SWAT+, a site with several gages is held at start-up to SWAT+'s rain on its land by its gages' rain weighted by
+  each gage's subcatchments' area in the .inp, within `rain_atol`, not each gage alone, so gages on places across
+  the site may each differ from the land's mean. The refusal names the day, the weighted and SWAT+'s mm and each
+  gage's. One gage is checked and refused as before. The daily `rain:set` = `swat_land:precipitation` pair is
+  unchanged (it was already the area-weighted total).
+- **A site's aquifers exchange with MODFLOW 6 cell by cell** (docs/design.md, A nested site, daily step 3; asked
+  Dec 17, 2026 by the Little River study's Kenney Fort site over the Edwards and the Trinity). Each cell under a
+  subcatchment with a SWMM aquifer takes leakance x area x (the aquifer's water table at the day's end - the cell's
+  head), and only the side SWMM capped is scaled, so the parts add to SWMM's total: fewer takers' where the zone ran
+  empty, fewer givers' where the taper by the surface held water down; a subcatchment with neither is split by area.
+  A dry cell counts no higher than the aquifer's bottom, so it gives nothing up. Two new cell files place each cell
+  against its zone: `aquifer_beds` (cells, optionally with an elevation, where MODFLOW 6's water may come up; a cell's
+  head counts by its height over its bed against the zone's water over its node's invert) and `aquifer_ground`
+  (each column's ground; off the beds a cell's head counts by its depth under the ground against the zone's water
+  under its surface). Before, the exchange was spread by area, and the Kenney Fort run stopped on days 152, 484, 1910
+  and 2855 as thin Trinity cells dried under it. Without the files each cell's head counts as it is; sites without
+  aquifers are unchanged.
+- **A site's precipitation as its subcatchments got it.** SWMM's system rainfall is one running sum and rounds each
+  day's water once large; the site now books the subcatchments' sum and puts the system total's rounding in SWMM's
+  residual. The golden references move by up to 7e-12 m3 (eight site examples).
+- **A site's rain pair allows for SWMM's own rounding**: `precipitation:rounding`, (a day of wet steps + 24 per gage +
+  2) x machine epsilon x the subcatchments' running totals, the bound on the daily `rain:set` = `precipitation`
+  pair (about 6e-4 m3 a day on a 292 km2 site by year eight).
+- **Sites over several coupled MODFLOW 6 models**: the heads under a site, and the check of river, drain and GHB cells
+  under its aquifers, read every model, not the first alone. A site's recharge cells under an array recharge package
+  without FIXED_CELL are checked by column at start-up and cell by cell once the period is read.
+- SWMM's run too short: the refusal now gives both lengths to the second.
+
 ## 0.52.0 (2026-12-16)
 
 - **On-site plants serving their campus first** (docs/power-and-grid.md, Gas, "On-site plants serving their campus";

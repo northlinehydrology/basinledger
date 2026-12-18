@@ -67,7 +67,9 @@ the shortfall and the routes. It never models demand, and the component never ch
 pool, commercial: ``water_user_<class>_water__volume_flux``), its losses (``water_user_loss_water__volume_flux``) and
 its returns by destination: ``sewer`` to the plant, ``ground`` to ``ground_to`` (septic water and leaks), ``land`` to
 ``land_to`` (lawns' water), the rest consumed; ``ground_to`` and ``land_to`` may be ``offsite:<name>``, leaving the
-area with no model behind them (a service area outside the models' domain, or a run with none). The users on the tap are asked at the component's loss share [A].
+area with no model behind them (a service area outside the models' domain, or a run with none). Either may be a list
+of ``{route, share}``, shares summing to 1, each route taking its share of the day's water (a town's lawns on a SWMM
+site, ``land:<site>:<group>``, and on SWAT+'s fields). The users on the tap are asked at the component's loss share [A].
 The day's share of production delivered scales the component's day as it does a class's; returns to the ground
 and the land leave the next day, as septic water does. ``customers_in_record`` (true, or a list of users) gives the
 component the in-record users' withdrawal and return, for a campus inside its city's record.
@@ -321,12 +323,41 @@ def _component(name: str, c: dict, base: Path | None) -> dict | None:
         p = Path(str(spec["config"]))
         spec["config"] = p if p.is_absolute() or base is None else (Path(base) / p).resolve()
     for k, kind in (("ground_to", "ground:"), ("land_to", "land:")):  # or offsite: (leaving the area, no model)
-        if k in spec and not str(spec[k]).startswith((kind, "offsite:")):
-            raise ValueError(f"utility {name}: {k} is a {kind} route or offsite:<name>; got {spec[k]!r}")
+        if k in spec:
+            _return_split(name, k, kind, spec[k])
     rec = spec.get("customers_in_record", False)
     if not isinstance(rec, bool) and not (isinstance(rec, list) and all(isinstance(x, str) for x in rec)):
         raise ValueError(f"utility {name}: customers_in_record is true, false or a list of users; got {rec!r}")
     return spec
+
+
+def _return_split(name: str, key: str, kind: str, given) -> list[tuple[str, float]]:
+    """A component's ``ground_to`` or ``land_to``: one route, or a list of {route, share} with shares summing to 1
+    (each route its share of the day's water: a town's lawns on a SWMM site and on SWAT+'s fields, say). Each route
+    is a ``<kind>`` route or ``offsite:<name>``. Returns [(route, share), ...]."""
+    if isinstance(given, str):
+        parts = [(given, 1.0)]
+    elif isinstance(given, list) and given and all(isinstance(x, dict) for x in given):
+        for x in given:
+            if set(x) != {"route", "share"} or not isinstance(x["route"], str) or isinstance(x["share"], bool) \
+                    or not isinstance(x["share"], (int, float)) or not x["share"] > 0:
+                raise ValueError(f"utility {name}: {key} is a route, or a list of {{route, share}} with each share "
+                                 f"above 0; got {x!r}")
+        parts = [(x["route"], float(x["share"])) for x in given]
+        total = sum(sh for _, sh in parts)
+        if abs(total - 1.0) > 1e-6:
+            raise ValueError(f"utility {name}: {key}'s shares add up to {total:.9g}; each is its route's part of the "
+                             "day's water, so together 1")
+        routes = [r for r, _ in parts]
+        if len(set(routes)) != len(routes):
+            raise ValueError(f"utility {name}: {key} names a route twice: {routes}")
+    else:
+        raise ValueError(f"utility {name}: {key} is a {kind} route or offsite:<name>, or a list of {{route, share}}; "
+                         f"got {given!r}")
+    for r, _ in parts:
+        if not r.startswith((kind, "offsite:")):
+            raise ValueError(f"utility {name}: {key} is a {kind} route or offsite:<name>; got {r!r}")
+    return parts
 
 
 def _infiltration(name: str, spec, base: Path | None):
@@ -556,10 +587,15 @@ class UtilityChain:
         """The routes this system places water on (not another system's effluent)."""
         out = [s.route for s in self.sources if s.effluent is None and s.seller is None] + [o.route for o in self.outfalls]
         out += [c.septic_to for c in self.customers if c.septic > 0]
-        out += [self.component[k] for k in ("ground_to", "land_to") if self.component and k in self.component]
+        out += [r for k in ("ground_to", "land_to") if self.component and k in self.component
+                for r, _ in self.return_split(k)]
         if self.leaks > 0:
             out.append(self.leaks_to)
         return list(dict.fromkeys(out))
+
+    def return_split(self, key: str) -> list[tuple[str, float]]:
+        """The component's ``ground_to`` or ``land_to`` as [(route, share), ...] (one route: its share 1)."""
+        return _return_split(self.name, key, "ground:" if key == "ground_to" else "land:", self.component[key])
 
     # ---------- the day ----------
     def add_user(self, withdrawal: float, returned: float):
@@ -834,10 +870,12 @@ class UtilityChain:
             ledger.enter(kc + "storage_less_gain", s * (cd["storage_change"] - cd["gain"]))
             sewer += s * cd["sewer"]
             consumed += s * cd["consumption"]
-            if s * cd["ground"] > 0:
-                ground[self.component["ground_to"]] = ground.get(self.component["ground_to"], 0.0) + s * cd["ground"]
+            if s * cd["ground"] > 0:   # each route its share
+                for r, sh in self.return_split("ground_to"):
+                    ground[r] = ground.get(r, 0.0) + sh * s * cd["ground"]
             if s * cd["land"] > 0:
-                land[self.component["land_to"]] = s * cd["land"]
+                for r, sh in self.return_split("land_to"):
+                    land[r] = land.get(r, 0.0) + sh * s * cd["land"]
             self._cday = None
         ledger.enter(k + "consumed", consumed)
         ledger.enter(k + "users_return", self._returns)

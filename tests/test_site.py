@@ -427,3 +427,32 @@ def test_footprint_area_held_to_swmms(swatplus, tmp_path):
         warnings.simplefilter("ignore")
         with pytest.raises(ValueError, match="the same land, so the same area"):
             Basin(cfg, run="site-footprint-area")
+
+
+def test_land_beside_a_footprint_only_off_it():
+    """[[land]] beside the sites' footprints: allowed on HRUs no footprint touches, refused on one that does, naming
+    its HRUs and the site whose land they are (a [[land]] entry puts water on whole HRUs)."""
+    from basinledger.config import LandConfig
+    from basinledger.driver import Basin
+    sites = {"campus": {"hru0001": 32500.0, "hru0004": 500.0}, "east": {"hru0004": 800.0}}
+    fields = LandConfig("fields", (("hru0002", 0.5), ("hru0003", 0.5)))
+    assert Basin.land_under_footprints([fields], sites) == []
+    lawns = LandConfig("lawns", (("hru0002", 0.5), ("hru0004", 0.25), ("hru0001", 0.25)))
+    (problem,) = Basin.land_under_footprints([fields, lawns], sites)
+    assert problem.startswith("[[land]] lawns: HRUs ['hru0001', 'hru0004'] are under the footprint of sites "
+                              "campus, east")
+
+
+def test_land_on_a_footprints_hru_refused(swatplus):
+    """Coupled: a [[land]] entry on the campus's HRU is refused at start-up (before it was refused beside any
+    footprint)."""
+    from basinledger.config import LandConfig
+    from basinledger.driver import Basin
+    cfg = C.load(SITE)
+    cfg.run_folder = RUNS
+    cfg.land = [LandConfig("lawns", (("hru0001", 1.0),))]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(ValueError, match=r"\[\[land\]\] lawns: HRUs \['hru0001'\] are under the footprint of "
+                                             "site campus"):
+            Basin(cfg, run="site-land-under-footprint").finalize()

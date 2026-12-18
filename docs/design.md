@@ -76,7 +76,8 @@ Status (Dec 16, 2026, release 0.52.0). Built and tested on synthetic examples:
   MODFLOW 6's transport, its outfalls' heat at a stated temperature, and restarts that replay it (A nested site's
   mass and heat), and its outfalls' nitrate and soluble phosphorus into SWAT+'s point sources without transport
   (Outfall loads into SWAT+'s point sources without transport); users drawing from its storage units; water from a
-  file of dated volumes put on named subcatchments as SWMM's rain is (Water put on a site's subcatchments);
+  file of dated volumes, or from a water system's `land_to` route during the run (epaswmm-bmi 0.5), put on named
+  subcatchments as SWMM's rain is (Water put on a site's subcatchments);
 - placing water users from a table on whatever models the run has, a footprint's land as a SWMM site, and a capture
   map (Placing water users); a block of a finished run for the cutaway (A block of a run for the cutaway);
 - any model alone or with others: the surface model optional, a run giving its own clock, MODFLOW 6 at its own stress
@@ -490,7 +491,9 @@ share, the rest consumed).
   outdoor, pool or commercial), its losses (`water_user_loss_water__volume_flux`), its returns by destination
   (`water_user_water__<dest>_return_volume_flux`: `sewer` to the plant, `ground` to `ground_to`, a `ground:` route for
   septic water and leaks, `land` to `land_to`, a `land:` route for lawns; either may be `offsite:<name>`, leaving the
-  area, under Returns by destination), its consumption, and what it reports
+  area, under Returns by destination, or a list of `{route, share}` with shares summing to 1, each route its share of
+  the day's water: a town's lawns on a SWMM site, `land:<site>:<group>`, and on SWAT+'s fields, each booked on its own
+  route, Dec 17, 2026), its consumption, and what it reports
   beside (each class's unmet demand, in delivered water, as `component:unmet_delivered:<class>`, and its total unmet demand, in production, as `component:unmet_production`: booked as given and never added together; `water_user_water__day_over_mean_ratio`). Under
   `utility:<name>:component:`: its `withdrawal` and `loss` asked, and at the day's share delivered its `delivered` =
   `sewer` + `ground` + `land` + `consumed` + `storage_less_gain`; its classes are the system's `demand:<class>` and
@@ -639,8 +642,10 @@ note on the coupling is `docs/basinledger-coupling.md` there.
   percolation, and each unit's channel inflow lower by the site's runoff, lateral and tile flow and the aquifer's
   lower outflow, every day, to SWAT+'s float32; every other aquifer, and every channel not downstream, identical to
   the byte. Refused for now with a footprint:
-  `[groundwater_to_soil]`, `[irrigation]`, `[[land]]`, `[riparian_et]` and the whole-basin and recirculation outputs,
-  which read whole HRUs; and HRUs routed other than through a routing unit.
+  `[groundwater_to_soil]`, `[irrigation]`, `[riparian_et]` and the whole-basin and recirculation outputs, which read
+  whole HRUs; a `[[land]]` entry on an HRU under a footprint (it puts water on whole HRUs; refused naming the HRUs
+  and the sites, Dec 17, 2026: beside a footprint `[[land]]` is allowed on the HRUs no footprint touches, and a site's
+  own lawns are its `[[sites.watering]]`); and HRUs routed other than through a routing unit.
 - **Checks at start-up:** SWMM starts on the run's first day at 00:00 and runs long enough; every outfall has a route
   and every routed outfall exists; flooded water has a route or ponds; the map's areas match; the mapped cells are in
   the recharge package; the footprint's area matches SWMM's.
@@ -1066,6 +1071,13 @@ inp = "ih35.inp"                   # with [AQUIFERS] and [GROUNDWATER]
 recharge_map = "maps/ih35.csv"     # subcatchments (and storage units, and outfalls onto the recharge) -> cells
 aquifer_leakance = 1e-7            # s-1 [A]: the vertical conductance between SWMM's aquifers and MODFLOW 6's, per
                                    #   m of head
+aquifer_beds = "maps/ih35_beds.csv"  # optional: the creek beds' cells; MODFLOW 6's water comes up only in their
+                                   #   columns, and the exchange runs down elsewhere; an elevation column (m) hangs
+                                   #   the zone at each bed: the head over the bed against the zone's water over
+                                   #   its node's invert
+aquifer_ground = "maps/ih35_ground.csv"  # optional: each column's ground (elevation, m); off the beds the zone hangs
+                                   #   there: the head by its depth under it, against the zone's water under its
+                                   #   surface
 outfalls = {OUT = "swat:point_source:brushy", RX01 = "recharge"}   # a creek bed's losses onto its cells
 ```
 
@@ -1076,16 +1088,28 @@ Without `aquifer_leakance`, a site's SWMM aquifers beside MODFLOW 6 are refused 
 1. **Heads in.** Before SWMM's day, each subcatchment with an aquifer is given MODFLOW 6's water table under it, from
    the start of the day: on its recharge map's cells, overlap-weighted. A cell's water table is its head where it is
    wet; otherwise the head of the first wet cell below it in its column; otherwise the column's bottom [A].
-   MODFLOW 6 gives a dry cell HDRY, or with Newton a head at or below its bottom.
+   MODFLOW 6 gives a dry cell HDRY, or with Newton a head at or below its bottom. A cell counts no higher than the
+   aquifer's bottom where it can't give water up: where the recharge map's cell is dry, and, with `aquifer_beds`,
+   outside the beds' columns.
 2. **SWMM exchanges.** Through epaswmm-bmi (0.4.0, docs/swmm-notes.md there, Aquifers), each SWMM aquifer's deep
    percolation becomes leakance x (its water table - that head), computed by SWMM at every runoff step. Within the
    day it follows SWMM's own water table, and MODFLOW 6's head is held. Downward flux is capped at what the lower zone
    holds. Upward flux tapers to nothing 0.15 m below the surface [A], where SWMM's thin upper zone makes water.
 3. **Water out.** The deep percolation SWMM booked under each subcatchment goes to that subcatchment's cells as the
-   site's recharge, negative where water came up, so MODFLOW 6 gives it. Subcatchments without an aquifer still
-   send their infiltration. The site's `recharge:made` pairs with `recharge:sent` and the recharge package's
-   `received`, as before. An upward flux can only happen where MODFLOW 6's head stands above SWMM's water table, so
-   its cells are wet and can give the water.
+   site's recharge, negative where water came up, so MODFLOW 6 gives it. Each cell takes its own part, split at
+   the aquifer's water table at the day's end: a cell over it gives water up, leakance x its area x that height; a
+   cell under it takes water, leakance x its area x that depth. Uncapped, the parts add to SWMM's total. Where SWMM
+   took less down (its zone empty) the takers' parts shrink; where less came up (the taper by the surface) the
+   givers' do. So water that came up under one cell funds another's going down only as far as SWMM booked it. Subcatchments without an aquifer still send their infiltration.
+   The site's `recharge:made` pairs with `recharge:sent` and the recharge package's `received`, as before.
+
+   Spread by area alone (to Basin Ledger 0.52), a subcatchment over many cells took its upward water from all of
+   them. Little River's Kenney Fort site (Dec 17, 2026) has subcatchments of 36 to 52 cells with 30 m of relief,
+   and SWMM's aquifers near the creeks' elevations. There the lowest Trinity cells under a subcatchment drained dry
+   over seven years. RCHA (no FIXED_CELL) keeps an entry on its top cell under Newton, so the dry cells kept giving
+   water and MODFLOW 6 stopped converging on day 2855. A first fix added leakance x (the mean head - the cell's
+   own) to each cell's area share; with the zone hung at each cell's ground it charged the beds for the hills' pull
+   whenever SWMM's zone was empty, and beds dried there too (day 1910).
 4. **Rivers and drains.** A site's aquifers drain their ground to the site's own nodes, so MODFLOW 6 can't drain the
    same ground too. RIV, DRN and GHB cells under a site's aquifers are refused once the packages' entries are read
    (on the first day). The study takes them out of its model where the creeks are SWMM's.
@@ -1207,8 +1231,9 @@ Why this and not epaswmm-bmi's inputs (0.4.0), each tried on the campus with 3 m
   runon isn't rain on the subcatchment.
 - **A gage series in the .inp** put 720.0003 of 720.0003 m3 on LAWN, infiltrated 612 and ran off 100, as rain would.
 
-The cost: the water must be known when the site starts, since SWMM reads its series then. A file is. A Basin Ledger
-user's or water system's delivery is known only during the run, so water from one isn't built (below).
+The cost: the water must be known when the site starts, since SWMM reads its series then. A file is. A water
+system's delivery is known only during the run, and goes on through epaswmm-bmi 0.5.0's added water instead (From a
+route, below).
 
 ### The ledger
 
@@ -1225,8 +1250,10 @@ For the site:
   precipitation since the day's mark, less their gages' rain on their areas), paired with `watering`: all of it landed
   where it was put;
 - `site:<site>:precipitation` is SWMM's precipitation less the watering, so it stays the forcing's rain alone, and the
-  rain checks compare it as before: `rain:set` = `precipitation`, and beside SWAT+ `rain:set` = SWAT+'s rain on the
-  land within `rain:bound`. Together: SWMM's precipitation = the rain set + the water set, every day.
+  rain checks compare it as before: `rain:set` = `precipitation` within `precipitation:rounding`, and beside SWAT+
+  `rain:set` = SWAT+'s rain on the land within `rain:bound`. SWMM's precipitation is the day's change in running
+  totals since the run's start, so `precipitation:rounding` grows with them: (a day of wet steps + 24 per gage + 2)
+  x machine epsilon x the totals' sum (Kenney Fort's day 2922, after eight years: 7.1e-6 m3 off on 3,615 m3). Together: SWMM's precipitation = the rain set + the water set, every day.
 
 A site without groups books as before, to the byte (no new accounts). On the campus alone, 30 days, two groups and
 1,830 m3 put on: each group's `set` equal to its file, `watering:swmm` within 1.2e-10 m3 of it on every day, the
@@ -1251,19 +1278,58 @@ byte. A restart whose groups differ from the warm-up's is refused.
 - The config's own mistakes: a group without a name or with a colon in it, two groups of one name, shares not summing
   to 1, a subcatchment or an hour named twice, hours outside 0 to 23, a daily file without hours, an hourly file with
   them, a day or hour missing, water below zero.
-- **Water from a user or a water system** (a `land:<site>:<group>` route, or a group without a file): not built. It
-  needs epaswmm-bmi to take water onto a subcatchment during the run, exactly (docs/requests.md, epaswmm-bmi 1). Until
-  then a study writes its users' water to a file, as Little River's towns' is, and the town's own `land_to` stays
-  `offsite:` or `land:` on SWAT+'s HRUs so nothing is counted twice.
 
-### When epaswmm-bmi takes water onto a subcatchment
+### From a route (built Dec 17, 2026, on epaswmm-bmi 0.5.0)
 
-The form for a delivery, for when it's built: a group without a file is a route, `land:<site>:<group>`, which a
-user's `land_return` and a water system's `land_to` name as they name a `land:` route now. The water is held overnight
-as a return to the land is and put on the next day at the group's `hours`; the route books `requested` and
-`delivered`, and the group books `from_route` in place of `from_outside`. The ledger's other terms stay as above.
+A group with no file takes the water a route brings during the run: `land:<site>:<group>`, which a water system's
+`land_to` names as it names a `land:` route on SWAT+'s HRUs.
 
-### Tests (`tests/test_site_watering.py`, 18)
+```toml
+[[utilities]]
+name = "cedar_park"
+# ... a component (B3) whose land return is its lawns' water
+land_to = "land:kenney_fort:cedar_park"
+
+[[sites]]
+name = "kenney_fort"
+# ...
+
+[[sites.watering]]                 # no file: the route's water
+name = "cedar_park"
+subcatchments = "watering/cedar_park.csv"
+hours = [4, 5, 6, 7]               # needed: the route's day over these hours
+```
+
+- **When.** The system holds its land water overnight, as it holds its septic water (chain.py), and releases it the
+  next day as the route's request, before the sites' day. The driver spreads the day's request over the group's
+  `hours` and sends it to the site's worker with the day.
+- **How SWMM takes it.** epaswmm-bmi 0.5.0 opens the group's subcatchments for `subcatchment_water__added_volume_flux`
+  (`added_water` in the site's TOML): each goes on a hidden gage of its own whose rain is its own gage's plus the
+  water, so SWMM takes it as rain, on its parts and its LIDs, from the time it is set (epaswmm-bmi docs/swmm-notes.md,
+  Water added on a subcatchment). The site steps the day in pieces (`SwmmSite._run_day`): at each hour where the
+  water changes it sets each subcatchment's rate (the hour's m3 by the subcatchment's factor, as a file's depth is)
+  and runs SWMM to the next change, then to midnight. The run's copy of the .inp is always written, so epaswmm-bmi's
+  own copy goes in the run's folder.
+- **The ledger.** The route books `requested` and `delivered` (= the group's `set`), paired; the group books
+  `from_route` (the route's day) = `set` in place of `from_outside`. `watering:swmm` adds SWMM's added water
+  (`land_surface_water__added_volume_since_mark`), which epaswmm-bmi books apart from the precipitation, so
+  `precipitation` needs nothing taken out for a route's group and stays the forcing's rain; `watering`, `rain:set`
+  and the rain checks are as for a file.
+- **Restarts.** The water set is kept with the file groups' (`watering:<group>`) and replayed with the same pieces,
+  so a restart continues to the byte.
+- **Exactness.** On the campus with the synthetic town's lawn water on LAWN (`examples/synthetic/site_land_route.toml`,
+  20 days, 421 m3), the route's run is the run a file of the same daily volumes gives: precipitation, infiltration,
+  outflow, the outfall and SWMM's residual to 3e-11 m3 a day, `watering:swmm` within 3e-11 of `watering`. What
+  differs is where SWMM's runoff clock stops: with added water it stops at every piece's end, midnight included,
+  where a file's run lets a dry runoff step (15 minutes on the campus) run past midnight. So a day's evaporation and
+  storage change move across midnight by up to 0.12 m3 (their sum the file run's to 1e-11, the 20 days' evaporation
+  within 0.01%).
+- **Refused:** a route onto a group with a file, an unknown group or site; a group with no file and no `hours`; a
+  user's return or land return onto a group (a user's land water is held overnight with its mass for SWAT+'s fields,
+  not built for a site; it can return to its system); a route onto a dated site (`from`), as for node routes; a site
+  with snow, as for a file; epaswmm-bmi before 0.5.0. A group no route reaches is warned of (it stays dry).
+
+### Tests (`tests/test_site_watering.py`, 18; `tests/test_site_land_route.py`, 8)
 
 - the config form, read from TOML (a list, a CSV of shares, a daily file with hours, an hourly file's column);
 - each group's water lands and conserves every day; the site closes with it; the run's copy puts the watered
@@ -1272,8 +1338,12 @@ as a return to the land is and put on the next day at the group's `hours`; the r
   a group with no water leaves the site as it is to the byte;
 - beside SWAT+ and MODFLOW 6: the rain still held to SWAT+'s, the water in MODFLOW 6's recharge;
 - a restart to the byte, keeping the warm-up's water when the file changed; other groups refused;
-- the refusals above, the route from a user among them;
-- the example `examples/synthetic/site_watering.toml`.
+- the refusals above, a user's water onto a group among them;
+- the example `examples/synthetic/site_watering.toml`;
+- from a route: the system's land water of one day on the group the next, set, landed and closing; the run a file of
+  the same water gives (above); `land_to` split between the site and elsewhere by share; a restart to the byte; its
+  refusals and the idle group's warning; the example
+  `examples/synthetic/site_land_route.toml`.
 
 ## Forcing: AORC
 
@@ -3646,8 +3716,9 @@ the site. Without SWAT+, the site has no footprint and its rain comes from the r
 2. *Several sites in one scenario (Dec 3, with several SWMM sites in a run):* a scenario's records with land become a
    site each, each in a worker process, the HRU map written once without all their land. Footprints that overlap are
    refused by `scenario_set`, and land on one HRU beyond its area by the driver, naming the sites.
-3. *The footprint's refusals stand:* `[groundwater_to_soil]`, `[irrigation]`, `[[land]]`, `[riparian_et]`, and the
-   whole-basin and recirculation outputs read whole HRUs. Salt with a site is refused.
+3. *The footprint's refusals stand:* `[groundwater_to_soil]`, `[irrigation]`, `[riparian_et]`, and the
+   whole-basin and recirculation outputs read whole HRUs; `[[land]]` on an HRU under a footprint (on other HRUs it is
+   allowed since Dec 17, 2026). Salt with a site is refused.
 
 **A capture map** (`capture_map.py`, `basinledger capture`): for candidate well cells on a steady model, one well
 pumping a stated rate is added to a copy, the model solved, and each head-dependent boundary's flow compared with the

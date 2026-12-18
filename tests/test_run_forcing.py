@@ -259,6 +259,58 @@ def test_a_place_that_isnt_swats_rain_is_refused(swatplus, tmp_path):
             Basin(cfg, run="forcing-site-mismatch")
 
 
+def two_gages(tmp_path, lot_at_8):
+    """site.toml with LOT (0.75 of the campus's 3.25 ha) on a gage of its own, RG2: RG1's place 0.6 mm wetter at
+    08:00 on Jan 20, RG2's ``lot_at_8`` mm then (2 in the campus's record)."""
+    inp = tmp_path / "campus.inp"
+    inp.write_text((EX / "site" / "campus.inp").read_text()
+                   .replace("RG1 INTENSITY 0:15 1.0 TIMESERIES TS1", "RG1 INTENSITY 0:15 1.0 TIMESERIES TS1\n"
+                                                                     "RG2 INTENSITY 0:15 1.0 TIMESERIES TS1")
+                   .replace("LOT  RG1 ST1", "LOT  RG2 ST1"))
+    (tmp_path / "wet").mkdir()
+    (tmp_path / "dry").mkdir()
+    wet = place(tmp_path / "wet", lambda rows: [r.replace("2010-01-20T08:00,2,", "2010-01-20T08:00,2.6,")
+                                                for r in rows])
+    dry = place(tmp_path / "dry", lambda rows: [r.replace("2010-01-20T08:00,2,", f"2010-01-20T08:00,{lot_at_8},")
+                                                for r in rows])
+    cfg = load("site", forcing={"campus": CAMPUS, "wet": wet, "dry": dry})
+    cfg.sites[0].inp = inp
+    cfg.sites[0].rain = {"RG1": "forcing:wet", "RG2": "forcing:dry"}
+    return cfg
+
+
+@pytest.mark.slow
+def test_several_gages_weighted_by_their_area(swatplus, tmp_path):
+    """Several gages: their rain weighted by each one's subcatchments' area is SWAT+'s on the land, each day, though
+    each gage's own differs (by 0.6 and -2 mm on Jan 20: 2.5 ha x 0.6 = 0.75 ha x 2); the run's daily pair holds."""
+    pytest.importorskip("epaswmm_bmi")
+    from basinledger.driver import Basin
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        b = Basin(two_gages(tmp_path, 0), run="forcing-site-two-gages", days=21)
+        try:
+            b.run()
+        finally:
+            b.finalize()
+    t = b.ledger.table()
+    k = "site:campus:"
+    np.testing.assert_allclose(t[k + "swat_land:precipitation"], t[k + "rain:set"], rtol=1e-6, atol=1e-3)
+    assert t[k + "rain:set"][19] == pytest.approx(8.0 / 1000 * AREA, rel=1e-6)
+
+
+@pytest.mark.slow
+def test_several_gages_off_swats_rain_refused(swatplus, tmp_path):
+    pytest.importorskip("epaswmm_bmi")
+    from basinledger.driver import Basin
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(ValueError, match=r"its gages' rain weighted by their subcatchments' area is 8.231 mm on "
+                                             r"2010-01-20, and SWAT\+ 8.000 mm on the site's land \(1 days differ by "
+                                             r"more than rain_atol 0.01 mm; that day the gages had, in mm: RG1 8.600, "
+                                             r"RG2 7.000\)"):
+            Basin(two_gages(tmp_path, 1), run="forcing-site-two-gages-off")
+
+
 @pytest.mark.slow
 def test_a_site_keeping_its_own_rain_beside_swatplus_is_refused(swatplus):
     pytest.importorskip("epaswmm_bmi")

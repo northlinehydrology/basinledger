@@ -9,6 +9,9 @@ A route is a string naming a source or sink:
                                   drainfield, a system's leaks ([[ground]])
     land:<name>                   water put on SWAT+'s fields, HRUs by weight, some of it running off ([[land]];
                                   swatplus-bmi 0.15.0's irrigation applied from outside)
+    land:<site>:<group>           water put on a SWMM site's subcatchments, those of a [[sites.watering]] group with no
+                                  file: delivered one day, on the land the next over the group's hours, as rain is
+                                  (a water system's land_to; epaswmm-bmi 0.5.0's added water)
     swmm:<site>:<node>            water into a node of a SWMM site (discharge; docs/components-and-links.md, the
                                   SWMM node port): a user's return to a storm sewer, a pond, a channel; or, from a
                                   storage unit the site lists in ``withdrawals``, a user's withdrawal (water reused
@@ -115,6 +118,9 @@ class Router:
         self.held: dict[str, float] = defaultdict(float)
         # SWMM sites by name, once the driver has them; each node route's rate yesterday, m3 s-1
         self.sites: dict | None = None
+        # each site's watering groups with no file, which take a route's water (land:<site>:<group>): site -> group
+        # names; set by the driver from the config before any route is checked
+        self.site_groups: dict[str, dict[str, bool]] = {}
         self.swmm_rate: dict[str, float] = defaultdict(float)
         self.swmm_out: set[str] = set()   # node routes users draw from (withdrawals), not put water into
         self.ras_out: set[str] = set()    # HEC-RAS laterals users draw from, the same
@@ -140,11 +146,12 @@ class Router:
                     self.ledger.pair(r + "requested", r + "delivered")
             return
         k, name = kind(route)
-        if k == "land" and ":" in name:
-            raise ValueError(f"route {route!r}: water from a user or a water system onto a SWMM site's subcatchments "
-                             "isn't built: SWMM would need to take it onto them during the run, which epaswmm-bmi "
-                             "0.4.0 can't do exactly (docs/requests.md, epaswmm-bmi: water put on a subcatchment "
-                             "during the run). A site's [[sites.watering]] group takes its water from a file for now")
+        if k == "land" and ":" in name:   # onto a SWMM site's subcatchments, a watering group's
+            self._site_land(route, name)
+            if route not in self.used:
+                self.used.add(route)
+                self.ledger.pair(f"route:{route}:requested", f"route:{route}:delivered")
+            return
         if (k.startswith("swat:") or k == "land") and self.swat is None:
             raise ValueError(f"route {route!r} needs a surface model ([swatplus]); this run has none")
         if k in ("well", "ground") and self.mf6 is None:
@@ -439,6 +446,26 @@ class Router:
                 self.ledger.enter(f"route:{r}:held_change", -self.held.get(r, 0.0))
         self.held = defaultdict(float)
 
+    def _site_land(self, route: str, name: str):
+        """A route onto a site's watering group (land:<site>:<group>), checked against the config's sites."""
+        if name.count(":") != 1 or not all(name.split(":")):
+            raise ValueError(f"route {route!r}: water onto a SWMM site's subcatchments is land:<site>:<group>, a "
+                             "[[sites.watering]] group of the site")
+        site, group = name.split(":")
+        groups = self.site_groups.get(site)
+        if groups is None:
+            raise KeyError(f"route {route!r}: no [[sites]] {site!r}")
+        if group not in groups:
+            raise KeyError(f"route {route!r}: site {site} has no [[sites.watering]] group {group!r} "
+                           f"({sorted(groups) or 'none'})")
+        if groups[group]:
+            raise ValueError(f"route {route!r}: site {site}'s watering {group!r} takes its water from its file; a "
+                             "group a route brings water to has no file")
+
+    def site_land(self, site: str) -> list[str]:
+        """The routes in use onto a site's watering groups (land:<site>:<group>)."""
+        return sorted(r for r in self.used if r.startswith(f"land:{site}:"))
+
     # ---------- SWMM nodes ----------
     def _swmm_node(self, route: str) -> tuple:
         """A node route's site and the node's index in SWMM's inflow, checked (from the site's facts: the site may
@@ -466,6 +493,17 @@ class Router:
                 raise ValueError(f"route {r!r}: users draw only from the storage units site {site.name} lists in "
                                  "withdrawals (with each one's minimum depth); it lists "
                                  f"{sorted(site.cfg.withdrawals)}")
+        for name, groups in self.site_groups.items():
+            routes = self.site_land(name)
+            idle = sorted(g for g, filed in groups.items() if not filed and f"land:{name}:{g}" not in routes)
+            if idle:
+                import warnings
+                warnings.warn(f"site {name}: watering {idle} have no file, and no route brings them water "
+                              f"(land:{name}:<group>): they stay dry")
+            site = self.sites.get(name)
+            if routes and site is not None and site.cfg.start is not None:
+                raise ValueError(f"site {name}: its land is handed over {site.cfg.start} (from), and routes {routes} "
+                                 "put water on its subcatchments: before then it doesn't run; not built")
         for name, routes in by_site.items():
             site = self.sites[name]
             if site.cfg.start is not None:

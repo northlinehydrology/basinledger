@@ -673,6 +673,8 @@ class Basin:
         self.router = Router(self.sw, self.mf6, wells, L, grounds, lands, points=getattr(self, "_bl_points", None))
         self.router.groups = groups
         self.router.hec = {k for k, c in (("hms", cfg.hechms), ("ras", cfg.hecras)) if c is not None}
+        # the sites' watering groups, for the routes onto them (land:<site>:<group>; True: the group has a file)
+        self.router.site_groups = {s.name: {w.name: w.file is not None for w in s.watering} for s in cfg.sites}
         if getattr(self, "mf6_steps", None):
             self.router.stepped = True
             self._mf6_k = self._mf6_in_step = 0
@@ -1220,6 +1222,10 @@ class Basin:
             self._ras_intake(u, wu)
         for route in (u.withdrawal, u.returns, *u.parts.values()):
             k, name = kind(route)
+            if k == "land" and ":" in name:
+                raise ValueError(f"user {u.name}: {route} puts its water on a SWMM site's subcatchments; a user's "
+                                 "water there isn't built (its return is held overnight with its mass for SWAT+'s "
+                                 "fields). A water system's land_to can go there, or the user returns to the system")
             if k == "none":
                 continue
             if k in ("utility", "plant"):
@@ -1594,11 +1600,13 @@ class Basin:
                     if h in land:
                         land[h] = min(land[h], area[h])   # so the hand-over below doesn't refuse it again
         busy = [what for what, on in (("[groundwater_to_soil]", cfg.groundwater_to_soil), ("[irrigation]", cfg.irrigation),
-                                      ("[[land]]", cfg.land), ("[riparian_et]", cfg.riparian_et),
+                                      ("[riparian_et]", cfg.riparian_et),
                                       ("[outputs] balance", cfg.outputs.get("balance")),
                                       ("[outputs] recirculation", cfg.outputs.get("recirculation"))) if on]
         if busy:
             self._problem(ValueError(f"a site's footprint with {', '.join(busy)}: each reads whole HRUs; not built"))
+        for problem in self.land_under_footprints(cfg.land or [], self.site_land):
+            self._problem(ValueError(problem))
         from . import weather as W
         self._land_gage = W.hru_gages(swat_dir)
         if dated:   # handed over on a date by the study's own scenario table: checked here and on the day
@@ -1614,6 +1622,22 @@ class Basin:
         self.hru_kept, taken, notes = S.replace_land(swat_dir, land)
         for n in notes:
             warnings.warn(n, S.StartWarning, stacklevel=3)
+
+    @staticmethod
+    def land_under_footprints(lands, site_land: dict[str, dict[str, float]]) -> list[str]:
+        """[[land]] puts water on whole HRUs, and a footprint takes part of an HRU from SWAT+'s routing, so a [[land]]
+        entry sits beside the sites only on HRUs no footprint touches (a site's own lawns are its
+        [[sites.watering]]). The problems, one an entry naming its HRUs under a footprint and whose."""
+        out = []
+        for g in lands:
+            under = sorted({h for h, _ in g.hrus} & {h for own in site_land.values() for h in own})
+            if under:
+                on = sorted(n for n, own in site_land.items() if set(own) & set(under))
+                out.append(f"[[land]] {g.name}: HRUs {under} are under the footprint of site"
+                           f"{'s' if len(on) > 1 else ''} {', '.join(on)}; [[land]] puts water on whole HRUs, and "
+                           "part of each is the site's land. Take them out of the [[land]] entry, or put the water "
+                           "on the site's subcatchments ([[sites.watering]], land:<site>:<group>)")
+        return out
 
     def _footprint_day(self, L):
         """What the sites' land did in SWAT+'s terms today, booked beside what SWMM did with it: the percolation and
@@ -1699,14 +1723,27 @@ class Basin:
             if self.mf6 is None or self.recharge is None:
                 raise ValueError(f"site {s.name}: a recharge_map needs MODFLOW 6 and its [recharge] package")
             site.map_cells(self.mf6.node, self.mf6.cell_area)
+            if s.aquifer_beds is not None:   # the beds' columns, where MODFLOW 6's water can come up into SWMM's
+                site.bed, site.bed_elevation = self._columns_in(s, s.aquifer_beds)
+            if s.aquifer_ground is not None:   # each column's ground, where the zone hangs
+                site.ground = self._columns_in(s, s.aquifer_ground)[1]
+                if site.ground is None or np.isnan(site.ground[np.unique(site.map.node)]).any():
+                    raise ValueError(f"site {s.name}: aquifer_ground {s.aquifer_ground} gives no elevation for some "
+                                     "of its recharge map's columns")
             if isinstance(self.recharge, RC.SitesRecharge):
                 self.recharge.add_site(site.map)
-            nodes = set(self.mf6.package_nodes(self.cfg.recharge_package).tolist())
-            off = sorted(set(site.map.node.tolist()) - nodes)
-            # a list package (RCH, not RCHA) has its entries only once its period is read: checked on the first day
-            if off and nodes:
-                raise ValueError(f"site {s.name}: {len(off)} mapped cells have no entry in MODFLOW 6's "
+            # here by column: a list package (RCH, not RCHA) has its entries only once its period is read, and an
+            # array package then moves a column's recharge to its highest active cell; the cells themselves are
+            # checked once the period is read (_check_site_recharge)
+            pk = self.mf6.package_nodes(self.cfg.recharge_package)
+            _, col = self.mf6.columns()
+            cols = set(col[pk[pk >= 0]].tolist())
+            off = sorted({int(col[i]) for i in site.map.node} - cols)
+            if off and cols and not (pk < 0).any():   # an entry not yet on a cell (-1) may be any column's
+                raise ValueError(f"site {s.name}: {len(off)} mapped columns have no entry in MODFLOW 6's "
                                  f"{self.cfg.recharge_package} package")
+            self._site_recharge_due = (getattr(self, "_site_recharge_due", None) or []) + [
+                (s.name, set(site.map.node.tolist()))]
             L.pair(k + "recharge:made", k + "recharge:sent")
             self._recharge_senders.append(k + "recharge:sent")
         elif self.mf6 is not None:
@@ -1718,15 +1755,17 @@ class Basin:
             # SWMM's areas, and all of it what SWMM put on the watered subcatchments beyond their rain; an inflow of
             # its own in the site's balance, apart from the forcing's rain
             site.declared = (site.declared[0] + ("watering",), site.declared[1])
-            for w in s.watering:
-                L.pair(k + f"watering:{w.name}:from_outside", k + f"watering:{w.name}:set")
+            for w in s.watering:   # a file's water from outside the basin; a route's from what the route brought
+                L.pair(k + f"watering:{w.name}:{'from_outside' if w.file is not None else 'from_route'}",
+                       k + f"watering:{w.name}:set")
             L.pair(k + "watering", [k + f"watering:{w.name}:set" for w in s.watering])
             L.pair(k + "watering", k + "watering:swmm")
         if site.aquifers:
             self._site_rivers_checked = False
         site.rain_bound = None
         if rain:
-            L.pair(k + "rain:set", k + "precipitation")
+            # SWMM's precipitation is the day's change in running totals since the run's start, which round
+            L.pair(k + "rain:set", k + "precipitation", bound=k + "precipitation:rounding")
             if rain_bound is not None:
                 # the same rain on the same land: a place's rain may differ from SWAT+'s by rain_atol a day, and
                 # SWMM's area from the footprint's by what the area check allowed
@@ -1871,7 +1910,9 @@ class Basin:
     def _site_rain(self, s) -> tuple[dict[str, np.ndarray], float | None]:
         """A site's rain from the run's one forcing (coupling/swmm.py, "The rain"): each gage's hourly rates, m s-1
         (days, 24), for SWMM to take as its gages' series; and, beside SWAT+, the mm a day the rain may differ from
-        SWAT+'s on the site's land (``rain_atol`` for a place, 0 for SWAT+'s own), else None."""
+        SWAT+'s on the site's land (``rain_atol`` for a place, 0 for SWAT+'s own), else None. Beside SWAT+ the
+        gages' rain, weighted by each gage's subcatchments' area, must be SWAT+'s on the site's land each day within
+        ``rain_atol`` (the same land, so the same rain on it; each gage's own rain may differ, as places do)."""
         from . import weather as W
         if not s.rain:
             return {}, None
@@ -1884,7 +1925,7 @@ class Basin:
             # first days (weather.write_first_days)
             depth = W.land_precipitation(self.cfg.swat_project, self.cfg.weather, land, dates[0], dates[-1])
         factor = W.precipitation_factor(self.cfg.weather, dates)[:, None] if swat else 1.0
-        rates, atol = {}, 0.0
+        rates, atol, placed, daily = {}, 0.0, {}, {}
         for g, src in s.rain.items():
             if src == "swatplus":
                 if depth is None:
@@ -1898,16 +1939,49 @@ class Basin:
                 place = src[len("forcing:"):]
                 mm = self._hourly(place).hours("precipitation", self.start, self.days) * factor
                 atol = s.rain_atol
-                if depth is not None:
-                    bad = np.nonzero(np.abs(mm.sum(axis=1) - depth) > s.rain_atol)[0]
-                    if bad.size:
-                        i = int(bad[0])
-                        raise ValueError(f"site {s.name} gage {g}: [forcing] {place} has {mm[i].sum():.3f} mm on "
-                                         f"{dates[i]}, and SWAT+ {depth[i]:.3f} mm on the site's land ({bad.size} days "
-                                         f"differ by more than rain_atol {s.rain_atol:g} mm): one forcing, so the "
-                                         "same rain")
+                placed[g] = place
             rates[g] = mm / 1000.0 / 3600.0
+            daily[g] = mm.sum(axis=1)
+        if depth is not None and placed:
+            self._site_rain_check(s, daily, placed, depth, dates)
         return rates, (atol if depth is not None else None)
+
+    def _site_rain_check(self, s, mm: dict[str, np.ndarray], placed: dict[str, str], depth: np.ndarray, dates):
+        """Each day the gages' rain (mm), weighted by each gage's subcatchments' area in the .inp, against SWAT+'s
+        rain on the site's land, within ``rain_atol``. One gage: its own rain, named with its place."""
+        if len(s.rain) == 1:
+            (g, day), = mm.items()
+            bad = np.nonzero(np.abs(day - depth) > s.rain_atol)[0]
+            if bad.size:
+                i = int(bad[0])
+                raise ValueError(f"site {s.name} gage {g}: [forcing] {placed[g]} has {day[i]:.3f} mm on "
+                                 f"{dates[i]}, and SWAT+ {depth[i]:.3f} mm on the site's land ({bad.size} days "
+                                 f"differ by more than rain_atol {s.rain_atol:g} mm): one forcing, so the same rain")
+            return
+        area = self._inp_gage_area(s)
+        total = sum(area.get(g, 0.0) for g in mm)
+        if not total > 0:
+            return   # no subcatchment takes the gages' rain: none of it lands
+        weighted = sum(area.get(g, 0.0) / total * v for g, v in mm.items())
+        bad = np.nonzero(np.abs(weighted - depth) > s.rain_atol)[0]
+        if bad.size:
+            i = int(bad[0])
+            each = ", ".join(f"{g} {v[i]:.3f}" for g, v in mm.items() if area.get(g, 0.0) > 0)
+            raise ValueError(f"site {s.name}: its gages' rain weighted by their subcatchments' area is "
+                             f"{weighted[i]:.3f} mm on {dates[i]}, and SWAT+ {depth[i]:.3f} mm on the site's land "
+                             f"({bad.size} days differ by more than rain_atol {s.rain_atol:g} mm; that day the gages "
+                             f"had, in mm: {each}): one forcing, so the same rain on the same land")
+
+    @staticmethod
+    def _inp_gage_area(s) -> dict[str, float]:
+        """Each rain gage's subcatchments' area in the site's .inp (in its own units: only their ratios are used)."""
+        from epaswmm_bmi.inp import read_sections
+        from .coupling.swmm import _float_of
+        out: dict[str, float] = {}
+        for t in read_sections(s.inp).get("SUBCATCHMENTS", []):
+            if len(t) >= 4:
+                out[t[1]] = out.get(t[1], 0.0) + _float_of(t[3])
+        return out
 
     def _sites_day(self, L, rt):
         """Every site to the day's end, side by side (each in its worker), then each booked in the config's order. A
@@ -1915,6 +1989,14 @@ class Basin:
         live = [site for site in self.sites if self.day >= site.offset]
         for site in live:
             rt.apply_swmm(site)
+            if site.route_groups:   # what the routes brought its watering groups yesterday, over each group's hours
+                day = self.day - site.offset
+                water = {}
+                for w in site.cfg.watering:
+                    if w.file is None:
+                        water[w.name] = rt.req.get(f"land:{site.name}:{w.name}", 0.0) * np.asarray(w.hours)
+                        site.watering_m3[w.name][day] = water[w.name]
+                site.set_route_water(day, water)
             if site.aquifers:   # MODFLOW 6's heads at the day's start under its SWMM aquifers
                 site.set_aquifer_heads(self._heads_under(site))
             site.begin_day(self.day - site.offset)
@@ -1925,22 +2007,44 @@ class Basin:
                 for st in site.storages:
                     self.series.setdefault(f"site:{site.name}:depth:{st}", []).append(float("nan"))
 
+    def _columns_in(self, s, path):
+        """Per node: whether it is in the column of a cell of ``path`` (a CSV in the recharge map's form: ``layer,
+        row, col`` or ``node``, and ``model`` with several models; a site's ``aquifer_beds`` or ``aquifer_ground``),
+        and its column's elevation where the CSV gives one (``elevation``, m; the lowest given in a column), else
+        NaN (None if it gives none)."""
+        import csv
+        from .mapping import cell_node
+        _, col = self.mf6.columns()
+        z = {}
+        with open(path, newline="") as f:
+            for r in csv.DictReader(f):
+                c = int(col[cell_node(r, self.mf6.node, path)])
+                v = float(r["elevation"]) if (r.get("elevation") or "").strip() else np.nan
+                z[c] = v if c not in z or np.isnan(z[c]) else min(z[c], v) if np.isfinite(v) else z[c]
+        if not z:
+            raise ValueError(f"site {s.name}: {path} gives no cells")
+        cols = np.array(sorted(z))
+        elev = np.full(int(col.max()) + 1, np.nan)
+        elev[cols] = [z[c] for c in cols]
+        return np.isin(col, cols), (elev[col] if np.isfinite(elev).any() else None)
+
     def _heads_under(self, site) -> np.ndarray:
         """The head under each of a site's subcatchments (m; NaN where it has no SWMM aquifer): MODFLOW 6's water
-        table on its recharge map's cells, overlap-weighted (docs/design.md, A site's own aquifers)."""
-        cells = np.full(len(self.mf6.cell_area), np.nan)
+        table on its recharge map's cells, overlap-weighted, where a dry cell or one off the beds counts no higher
+        than the aquifer's bottom (``SiteMaps.aquifer_heads``; docs/design.md, A site's own aquifers)."""
+        n = len(self.mf6.cell_area)
+        table, wet = np.full(n, np.nan), np.zeros(n, bool)
         nodes = np.unique(site.map.node)
-        cells[nodes] = self._water_table(nodes)
-        sub = site.map.to_objects(cells)[: len(site.subcatchments)]
-        return np.where(site.has_aquifer, sub, np.nan)
+        table[nodes], wet[nodes] = self._water_table(nodes, wet=True)
+        return site.aquifer_heads(table, wet)
 
-    def _water_table(self, nodes: np.ndarray) -> np.ndarray:
+    def _water_table(self, nodes: np.ndarray, wet: bool = False):
         """The water table at each of ``nodes``, m: the cell's head if it is wet, else the head of the first wet cell
         below it in its column, else the column's bottom [A]. MODFLOW 6 gives a dry cell HDRY (1e30 in size) or,
-        with Newton, a head at or below its bottom."""
+        with Newton, a head at or below its bottom. ``wet``: also whether each node is wet itself."""
         mf6 = self.mf6
         if not hasattr(self, "_wt_grid"):
-            bot = np.asarray(mf6.get("BOT", mf6.model, mf6.grid.upper()), float)
+            bot = mf6.bottoms()              # every coupled model's, in their one sequence
             layer, col = mf6.columns()
             below = {}   # each column's nodes, top layer first
             for i in np.lexsort((layer, col)):
@@ -1948,40 +2052,62 @@ class Basin:
             self._wt_grid = (bot, layer, col, below)
         bot, layer, col, below = self._wt_grid
         h = np.asarray(mf6.head(), float)
-        out = np.empty(len(nodes))
+        out, own = np.empty(len(nodes)), np.zeros(len(nodes), bool)
         for k, i in enumerate(nodes):
             column = below[int(col[i])]
             out[k] = bot[column[-1]]
             for j in column[column.index(int(i)):]:
                 if np.isfinite(h[j]) and abs(h[j]) < 1e20 and h[j] > bot[j]:
-                    out[k] = h[j]
+                    out[k], own[k] = h[j], j == int(i)
                     break
-        return out
+        return (out, own) if wet else out
 
     def _check_site_rivers(self):
         """A site keeping its own aquifers drains to its own nodes through them, so MODFLOW 6 can't also drain the
-        same ground to a river, drain or general head: those packages' cells under its aquifers are refused (once,
-        when the packages' entries have been read)."""
+        same ground to a river, drain or general head: those packages' cells under its aquifers are refused, in every
+        coupled model (once, when the packages' entries have been read). And each site's recharge cells have their
+        entries in the recharge package then (``_check_site_recharge``)."""
+        self._check_site_recharge()
         if getattr(self, "_site_rivers_checked", True):
             return
         self._site_rivers_checked = True
         mf6 = self.mf6
-        names = sorted({n.split("/")[1] for n in mf6.api.get_input_var_names()
-                        if n.startswith(mf6.model + "/") and n.count("/") >= 2})
-        drains = [p for p in names if mf6._ptype(mf6.model, p) in ("riv", "drn", "ghb")]
+        drains = []   # (model's view, its first node in the one sequence, package)
+        for v, off in zip(getattr(mf6, "views", [mf6]), getattr(mf6, "offset", [0])):
+            names = sorted({n.split("/")[1] for n in v.api.get_input_var_names()
+                            if n.startswith(v.model + "/") and n.count("/") >= 2})
+            drains += [(v, int(off), p) for p in names if v._ptype(v.model, p) in ("riv", "drn", "ghb")]
         for site in self.sites:
             if not getattr(site, "aquifers", False):
                 continue
             n = len(site.subcatchments)
             under = set(site.map.node[np.isin(site.map.obj, np.flatnonzero(site.has_aquifer[:n]))].tolist())
-            for p in drains:
-                hit = sorted(under & set(mf6.package_nodes(p).tolist()))
+            for v, off, p in drains:
+                own = v.package_nodes(p)
+                hit = sorted(under & set((own[own >= 0] + off).tolist()))
                 if hit:
-                    raise ValueError(f"site {site.name}: MODFLOW 6's {mf6._ptype(mf6.model, p).upper()} package "
-                                     f"{p.lower()} has {len(hit)} cells under its SWMM aquifers (nodes "
-                                     f"{[h + 1 for h in hit[:10]]}{' ...' if len(hit) > 10 else ''}): the site's "
-                                     "aquifers drain that ground to its own nodes, so MODFLOW 6 can't drain it too. "
-                                     "Take those entries out of the model where the site's creeks are SWMM's")
+                    where = f" of model {v.model.lower()}" if hasattr(mf6, "views") else ""
+                    raise ValueError(f"site {site.name}: MODFLOW 6's {v._ptype(v.model, p).upper()} package "
+                                     f"{p.lower()}{where} has {len(hit)} cells under its SWMM aquifers (nodes "
+                                     f"{[h - off + 1 for h in hit[:10]]}{' ...' if len(hit) > 10 else ''}): the "
+                                     "site's aquifers drain that ground to its own nodes, so MODFLOW 6 can't drain it "
+                                     "too. Take those entries out of the model where the site's creeks are SWMM's")
+
+    def _check_site_recharge(self):
+        """Each site's recharge cells against the recharge package's entries once its period is read (a list package
+        has none before; an array package moves a column's recharge down to its highest active cell then, so the
+        cells match only by column at the start-up)."""
+        due = getattr(self, "_site_recharge_due", None)
+        if not due:
+            return
+        self._site_recharge_due = None
+        nodes = set(self.mf6.package_nodes(self.cfg.recharge_package).tolist())
+        for name, mapped in due:
+            off = sorted(mapped - nodes)
+            if off:
+                raise ValueError(f"site {name}: {len(off)} mapped cells have no entry in MODFLOW 6's "
+                                 f"{self.cfg.recharge_package} package once its period is read (nodes "
+                                 f"{[o + 1 for o in off[:10]]}{' ...' if len(off) > 10 else ''})")
 
     def _site_day(self, site, d, L, rt):
         """Book a site's day: outfalls and flooding on their routes, the rest in the ledger."""
@@ -2004,11 +2130,19 @@ class Basin:
         if s.watering:
             day = self.day - site.offset
             for w in s.watering:
-                L.enter(k + f"watering:{w.name}:from_outside", float(site.watering_m3[w.name][day].sum()))
+                if w.file is not None:
+                    L.enter(k + f"watering:{w.name}:from_outside", float(site.watering_m3[w.name][day].sum()))
+                else:   # the route's day, all of it put on as set (route:<r>:delivered)
+                    r = f"land:{site.name}:{w.name}"
+                    L.enter(k + f"watering:{w.name}:from_route", rt.req.get(r, 0.0))
+                    if r in rt.used:
+                        L.enter(f"route:{r}:requested", rt.req.get(r, 0.0))
+                        L.enter(f"route:{r}:delivered", d.watering[w.name])
                 L.enter(k + f"watering:{w.name}:set", d.watering[w.name])
             L.enter(k + "watering:swmm", d.watering_swmm)
         if site.rain:
             L.enter(k + "rain:set", d.rain_set)
+            L.enter(k + "precipitation:rounding", d.precipitation_rounding)
             if site.rain_bound is not None:
                 L.enter(k + "rain:bound", site.rain_bound[0] + site.rain_bound[1] * d.rain_set)
         pairs = self._load_pairs.get(site.name, ())

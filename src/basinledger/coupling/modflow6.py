@@ -326,6 +326,10 @@ class Modflow6:
         user = np.flatnonzero(self._reduced > 0)
         return user[np.argsort(self._reduced[user])]
 
+    def bottoms(self) -> np.ndarray:
+        """Each reduced node's bottom, m (the grid's BOT)."""
+        return np.asarray(self.get("BOT", self.model, self.grid.upper()), float)[: self.nodes]
+
     def columns(self) -> tuple[np.ndarray, np.ndarray]:
         """Each reduced node's layer and column (0-based): its cell in the layer, ``row * ncol + col`` on a DIS grid,
         ``icell2d`` on a DISV grid. An unstructured grid (DISU) has no layers, and is refused."""
@@ -711,6 +715,21 @@ class Models:
     def node_values(self, var: str, package: str) -> np.ndarray:
         """A per-node variable of each model's own package, the models' nodes in their one sequence."""
         return np.concatenate([v.node_values(var, package) for v in self.views])
+
+    def columns(self) -> tuple[np.ndarray, np.ndarray]:
+        """Each node's layer and column in the models' one sequence: a model's columns numbered after the one
+        before's, so no two models share a column."""
+        layers, cols, start = [], [], 0
+        for v in self.views:
+            lay, col = v.columns()
+            layers.append(lay)
+            cols.append(col + start)
+            start += int(np.prod(v.shape[1:]))
+        return np.concatenate(layers), np.concatenate(cols)
+
+    def bottoms(self) -> np.ndarray:
+        """Each node's bottom, m, the models' nodes in their one sequence."""
+        return np.concatenate([v.bottoms() for v in self.views])
 
     def entry_values(self, var: str, package: str) -> np.ndarray:
         """A per-entry variable of a package named alike in several models, their entries one after the other."""
