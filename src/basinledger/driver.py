@@ -172,6 +172,8 @@ class Basin:
     hms = None  # [hechms]: HEC-HMS's slot (coupling/hechms.HmsSlot)
     ras = None  # [hecras]: HEC-RAS's slot (coupling/hecras.RasSlot)
     aermod = None  # [aermod]: AERMOD's slot (coupling/aermod.AermodSlot)
+    _pumps: dict | None = None  # a pumped well ([[wells]] pump) -> its lift's cells, surface and efficiency (_pump_setup)
+    _plan_early = False  # the systems plan before the grid's window: a pumped well is one of their sources
     stream_temperature = None  # [outputs] temperature: the reach heat balance during the run (temperature.Stepper)
     _record_rel = 0.0  # a replay's record precision (replay.Precision.rel): 0 in a run and from a float64 record
 
@@ -641,6 +643,8 @@ class Basin:
                 self._part(f"[transport.{sp}]", lambda sp=sp: self._surface_mass(cfg, sp, saved))
         wells, groups = {}, {}
         self._wells_left_out = set()  # a check's wells with a problem: listed once, not again by the users on them
+        for x in C.pump_problems(cfg):
+            self._problem(ValueError(x))
         spread = [w for w in list(cfg.wells) + list(cfg.ground) if w.cells]
         for w in cfg.wells:
             if w.cells:
@@ -1521,6 +1525,20 @@ class Basin:
                 if self.ras.temperature:
                     self.series[f"temperature:ras:{x}"].append(self.ras.outlet_temperature(x))
 
+    def _plan_systems(self, d: int):
+        """The systems' day planned: a component's demand (B3), each system's requests of its sources (chain.py),
+        buyers first, and what restrictions held back."""
+        L, rt, controls = self.ledger, self.router, self._controls
+        today = self.start + dt.timedelta(days=d)
+        if self.system_components:  # a system's own demand from its component (B3)
+            self._system_components_day(L, d, controls)
+        for chain in plan_order(self.utilities):  # what each system asks of its sources (chain.py), buyers first
+            for route, vol in chain.plan(L, today, self.utilities).items():
+                rt.request(route, vol)
+        for name, classes in self.restricted.items():  # what the restrictions held back of the demand planned
+            from .operations import book_restricted
+            book_restricted(L, name, classes)
+
     def _start_grid(self, cfg, users: bool, saved, restart, L):
         """The grid slot: every demand user at a bus, every plant user at a generator, every generator at a basin bus
         mapped or said to use no water (grid.GridSlot). Its links are all through users, so a run without them
@@ -1530,9 +1548,96 @@ class Basin:
                           EX.TakeoverNote, stacklevel=2)
             return
         from .grid import GridSlot
+        pumps = {w.name: w.pump["user"] for w in cfg.wells if w.pump is not None}
         self.grid = GridSlot(cfg.grid, self.start, self.days, self.day, self.users, L, self._problem,
                              saved=(saved or {}).get("grid"), restart=restart,
-                             awaiting={u.name for u, _ in self.users if self._scaled_by_delivery(u)})
+                             awaiting={u.name for u, _ in self.users if self._scaled_by_delivery(u)}, pumps=pumps)
+        if pumps:
+            self._pump_setup(cfg)
+
+    def _pump_setup(self, cfg):
+        """The pumped wells (``[[wells]] pump``; grid.py, Pumping): each one's cells, their weights and the land surface
+        over each (the top of the uppermost active cell in its column, or the well's ``surface_m``), in metres as
+        MODFLOW 6's heads are read. Its water is asked of it before the grid's window: by users that step before it
+        (demand users, scheduled plants) or by the water systems, which then plan their day before the window; a plant
+        user (stepping after the window), a transfer or SWAT+'s irrigation on a pumped well, and a plant user on a
+        water system that then plans early, are refused (the day's ``grid:pumping:well:<w>:water`` =
+        ``route:well:<w>:requested`` pair would catch any other)."""
+        if self.mf6 is None:
+            return  # refused by pump_problems
+        self._pumps = {}
+        for w in cfg.wells:
+            if w.pump is None or w.name in self._wells_left_out:
+                continue
+            cells = w.cells or ((w.cell, 1.0),)
+            nodes, weights, surface = [], [], []
+            for cell, weight in cells:
+                nodes.append(self.mf6.node(*cell, model=w.model))
+                weights.append(weight)
+                surface.append(w.pump["surface_m"] if w.pump["surface_m"] is not None
+                               else self._land_surface(w, cell))
+            self._pumps[w.name] = {"user": w.pump["user"], "efficiency": w.pump["efficiency"],
+                                   "discharge": w.pump["discharge_head_m"], "nodes": np.array(nodes, int),
+                                   "weights": np.array(weights, float), "surface": np.array(surface, float)}
+        routes = {f"well:{w}" for w in self._pumps}
+        plants = {m.name for m in self.grid.plants}
+        for u in cfg.users:
+            if u.name in plants and u.withdrawal in routes:
+                self._problem(ValueError(f"user {u.name}: a plant user steps after the grid's window, so the water it "
+                                         f"asks of pumped well {u.withdrawal} can't be in the day's pumping load"))
+        for x in cfg.transfers:
+            if x["from"] in routes:
+                self._problem(ValueError(f"transfer {x['name']}: from pumped well {x['from']}, asked after the grid's "
+                                         "window; its pumping isn't built"))
+        for hru, ws in (cfg.irrigation or {}).items():
+            for w, _ in ws:
+                if f"well:{w}" in routes:
+                    self._problem(ValueError(f"[irrigation] {hru}: from pumped well {w}, asked after the grid's window; "
+                                             "its pumping isn't built"))
+        self._plan_early = any(r in routes for c in self.utilities.values() for r in c.routes())
+        if self._plan_early:
+            for u in cfg.users:
+                if u.name in plants and kind(u.withdrawal)[0] == "utility":
+                    self._problem(ValueError(
+                        f"user {u.name}: a plant user on a water system; with a pumped well among the systems' "
+                        "sources they plan their day before the grid's window, and a plant steps after it"))
+
+    def _land_surface(self, w, cell) -> float:
+        """The land surface over a well's cell, m: the top of the uppermost active cell in its column (layer 1's top
+        where layer 1 is active there), in metres as MODFLOW 6's heads."""
+        v = self._view(w.model)
+        if v.grid == "disu":
+            raise ValueError(f"well {w.name}: pump on an unstructured grid (DISU) needs surface_m (it has no columns)")
+        top = np.asarray(v.get("TOP", v.model, v.grid.upper()), float)[: v.nodes]
+        for k in range(cell[0] + 1):
+            try:
+                n = v.node(k, *cell[1:])
+            except ValueError:  # inactive in this layer
+                continue
+            return float(top[n])
+        raise ValueError(f"well {w.name}: no active cell over {list(cell)}")
+
+    def _pumping_day(self, d: int) -> dict:
+        """Each pumped well's day before the grid's window: (MWh, m3 asked of it today, its Q-weighted lift, m). The
+        lift is from the head at the day's start (MODFLOW 6 solves the day after the grid dispatches it)."""
+        from .grid import lift_energy
+        h = self.mf6.head()
+        out = {}
+        for w, p in self._pumps.items():
+            q = float(self.router.req.get(f"well:{w}", 0.0))
+            head = np.asarray(h[p["nodes"]], float)
+            dry = ~np.isfinite(head) | (head <= -1e29)   # MODFLOW 6's HDRY
+            lifts = p["surface"] - head + p["discharge"]
+            if q > 0 and dry.any():
+                raise ValueError(f"well {w}: day {d}: asked {q:.6g} m3 from a dry cell; its lift has no head")
+            if q > 0 and (lifts < 0).any():
+                i = int(np.argmin(lifts))
+                raise ValueError(f"well {w}: day {d}: a lift of {lifts[i]:.4g} m (the surface {p['surface'][i]:.6g} m, "
+                                 f"the head {head[i]:.6g} m, discharge head {p['discharge']:g} m): a flowing well "
+                                 "is refused, not clamped (give surface_m or discharge_head_m, or leave its pump off)")
+            lift = 0.0 if dry.any() else float(p["weights"] @ lifts)
+            out[w] = (lift_energy(q, lift, p["efficiency"]) if q > 0 else 0.0, q, lift)
+        return out
 
     def _start_aermod(self, cfg, saved, L):
         """AERMOD's slot: its sources mapped to the grid's plant users, its weather checked against the run's forcing
@@ -1557,7 +1662,12 @@ class Basin:
         for uw in self.users:
             if uw[0].name not in plants:
                 yield uw
-        self.grid.window(d, self._uses, self.ledger)
+        if self._plan_early:  # a pumped well among the systems' sources: what they ask of it, before the window
+            self._plan_systems(d)
+        if self._pumps:
+            self.grid.window(d, self._uses, self.ledger, self._pumping_day(d))
+        else:
+            self.grid.window(d, self._uses, self.ledger)
         for uw in self.users:
             if uw[0].name in plants:
                 yield uw
@@ -4314,14 +4424,8 @@ class Basin:
             if kind(u.withdrawal)[0] not in ("plant", "user"):  # (a fed user steps once its sender has sent)
                 self._user_day(L, rt, u, wu, d, month)
         today = self.start + dt.timedelta(days=d)
-        if self.system_components:  # a system's own demand from its component (B3)
-            self._system_components_day(L, d, controls)
-        for chain in plan_order(self.utilities):  # what each system asks of its sources (chain.py), buyers first
-            for route, vol in chain.plan(L, today, self.utilities).items():
-                rt.request(route, vol)
-        for name, classes in self.restricted.items():  # what the restrictions held back of the demand planned
-            from .operations import book_restricted
-            book_restricted(L, name, classes)
+        if not self._plan_early:  # (else planned before the grid's window, _day_users)
+            self._plan_systems(d)
         for chain in self.utilities.values():  # yesterday's plant outflow, less reuse, and septic water and leaks
             for route, vol in chain.release(L, today).items():
                 if kind(route)[0] == "user":  # into the user the plant's outfall feeds, stepped below
