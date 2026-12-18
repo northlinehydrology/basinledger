@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.54.0 (2026-12-18)
 
 - **The electricity to lift a well's water** (`[[wells]] pump = {user, efficiency, discharge_head_m, surface_m}`;
   src/basinledger/grid.py, Pumping; asked Dec 18, 2026 by the Little River study, whose Taylor campus is supplied from
