@@ -27,6 +27,28 @@
   the site may each differ from the land's mean. The refusal names the day, the weighted and SWAT+'s mm and each
   gage's. One gage is checked and refused as before. The daily `rain:set` = `swat_land:precipitation` pair is
   unchanged (it was already the area-weighted total).
+- **A site's aquifers exchange with MODFLOW 6 cell by cell** (docs/design.md, A nested site, daily step 3; asked
+  Dec 17, 2026 by the Little River study's Kenney Fort site over the Edwards and the Trinity). Each cell under a
+  subcatchment with a SWMM aquifer takes leakance x area x (the aquifer's water table at the day's end - the cell's
+  head), and only the side SWMM capped is scaled, so the parts add to SWMM's total: fewer takers' where the zone ran
+  empty, fewer givers' where the taper by the surface held water down; a subcatchment with neither is split by area.
+  A dry cell counts no higher than the aquifer's bottom, so it gives nothing up. Two new cell files place each cell
+  against its zone: `aquifer_beds` (cells, optionally with an elevation, where MODFLOW 6's water may come up; a cell's
+  head counts by its height over its bed against the zone's water over its node's invert) and `aquifer_ground`
+  (each column's ground; off the beds a cell's head counts by its depth under the ground against the zone's water
+  under its surface). Before, the exchange was spread by area, and the Kenney Fort run stopped on days 152, 484, 1910
+  and 2855 as thin Trinity cells dried under it. Without the files each cell's head counts as it is; sites without
+  aquifers are unchanged.
+- **A site's precipitation as its subcatchments got it.** SWMM's system rainfall is one running sum and rounds each
+  day's water once large; the site now books the subcatchments' sum and puts the system total's rounding in SWMM's
+  residual. The golden references move by up to 7e-12 m3 (eight site examples).
+- **A site's rain pair allows for SWMM's own rounding**: `precipitation:rounding`, (a day of wet steps + 24 per gage +
+  2) x machine epsilon x the subcatchments' running totals, the bound on the daily `rain:set` = `precipitation`
+  pair (about 6e-4 m3 a day on a 292 km2 site by year eight).
+- **Sites over several coupled MODFLOW 6 models**: the heads under a site, and the check of river, drain and GHB cells
+  under its aquifers, read every model, not the first alone. A site's recharge cells under an array recharge package
+  without FIXED_CELL are checked by column at start-up and cell by cell once the period is read.
+- SWMM's run too short: the refusal now gives both lengths to the second.
 
 ## 0.52.0 (2026-12-16)
 
