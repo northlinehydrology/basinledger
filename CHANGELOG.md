@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.53.0 (2026-12-18)
 
 - **A water system's lawn water on a SWMM site's subcatchments** (docs/design.md, Water put on a site's
   subcatchments, "From a route"; asked Dec 14, 2026 by the Little River study, whose towns water lawns on the Kenney
