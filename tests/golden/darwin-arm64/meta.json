@@ -1,6 +1,6 @@
 {
   "days": 15,
-  "recorded_at": "ce8346f",
+  "recorded_at": "a5733d3",
   "days_of": {
     "monthly": 90,
     "site_user": 40,
@@ -19,17 +19,18 @@
     "nitrate": "7494b39",
     "salt": "7494b39",
     "town": "7494b39",
-    "site": "7494b39",
+    "site": "a5733d3",
     "groundwater": "7494b39",
-    "site_alone": "7494b39",
-    "site_groundwater": "7494b39",
+    "site_alone": "a5733d3",
+    "site_groundwater": "a5733d3",
     "users_alone": "7494b39",
     "monthly": "7494b39",
-    "site_user": "7494b39",
-    "site_reuse": "7494b39",
-    "campuses": "7494b39",
-    "campus_handover": "7494b39",
-    "site_watering": "ce8346f"
+    "site_user": "a5733d3",
+    "site_reuse": "a5733d3",
+    "campuses": "a5733d3",
+    "campus_handover": "a5733d3",
+    "site_watering": "a5733d3",
+    "site_land_route": "a5733d3"
   },
   "fingerprints": {
     "basin": {
@@ -169,7 +170,7 @@
       "platform": "darwin-arm64",
       "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
-        "epaswmm-bmi": "0.4.0",
+        "epaswmm-bmi": "0.5.0",
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
@@ -189,7 +190,7 @@
     "site_alone": {
       "platform": "darwin-arm64",
       "packages": {
-        "epaswmm-bmi": "0.4.0",
+        "epaswmm-bmi": "0.5.0",
         "numpy": "2.4.6",
         "swmm-toolkit": "0.17.0"
       }
@@ -198,7 +199,7 @@
       "libmf6": "19c55cfea6637b63c541164ad74854f0f362f92769e6718965b9f875a03fee19",
       "platform": "darwin-arm64",
       "packages": {
-        "epaswmm-bmi": "0.4.0",
+        "epaswmm-bmi": "0.5.0",
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
@@ -225,7 +226,7 @@
     "site_user": {
       "platform": "darwin-arm64",
       "packages": {
-        "epaswmm-bmi": "0.4.0",
+        "epaswmm-bmi": "0.5.0",
         "numpy": "2.4.6",
         "swmm-toolkit": "0.17.0"
       }
@@ -233,7 +234,7 @@
     "site_reuse": {
       "platform": "darwin-arm64",
       "packages": {
-        "epaswmm-bmi": "0.4.0",
+        "epaswmm-bmi": "0.5.0",
         "numpy": "2.4.6",
         "swmm-toolkit": "0.17.0"
       }
@@ -243,7 +244,7 @@
       "platform": "darwin-arm64",
       "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
-        "epaswmm-bmi": "0.4.0",
+        "epaswmm-bmi": "0.5.0",
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
@@ -256,7 +257,7 @@
       "platform": "darwin-arm64",
       "swatplus": "fc18196c4b696b7d647b1c84296d2e2912bf3a1e186c30e89d36b6ef68836bf1",
       "packages": {
-        "epaswmm-bmi": "0.4.0",
+        "epaswmm-bmi": "0.5.0",
         "flopy": "3.11.0",
         "modflowapi": "1.0.1",
         "numpy": "2.4.6",
@@ -267,7 +268,15 @@
     "site_watering": {
       "platform": "darwin-arm64",
       "packages": {
-        "epaswmm-bmi": "0.4.0",
+        "epaswmm-bmi": "0.5.0",
+        "numpy": "2.4.6",
+        "swmm-toolkit": "0.17.0"
+      }
+    },
+    "site_land_route": {
+      "platform": "darwin-arm64",
+      "packages": {
+        "epaswmm-bmi": "0.5.0",
         "numpy": "2.4.6",
         "swmm-toolkit": "0.17.0"
       }
