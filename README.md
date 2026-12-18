@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.52.0).** Built and tested:
+**Status: early (0.53.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -175,10 +175,11 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   water, leaks, indoor water that reaches no sewer) on named subcatchments as SWMM's rain is, each on a gage of its own
   carrying its gage's rain plus its water, booked apart from the forcing's rain so the rain checks still compare the
   rain alone; or, for a group with no file, a water system's `land_to` onto it (`land:<site>:<group>`), put on the
-  day after delivery through epaswmm-bmi 0.5's added water;
+  day after delivery through epaswmm-bmi 0.5's added water (Linux and macOS);
 - a SWMM site's own aquifers beside MODFLOW 6 (`[[sites]] aquifer_leakance`, epaswmm-bmi 0.4, Linux and macOS):
-  MODFLOW 6's water table under each subcatchment's aquifer, their exchange as the site's recharge, and an outfall
-  onto MODFLOW 6's recharge;
+  MODFLOW 6's water table under each subcatchment's aquifer, their exchange cell by cell (each cell's head against
+  SWMM's water table, placed by `aquifer_beds` and `aquifer_ground`) as the site's recharge, and an outfall onto
+  MODFLOW 6's recharge;
 - a nested SWMM site (`[[sites]]`, `basinledger[swmm]`): each outfall's water on a route into its channel the same day
   (its loads booked beside it), flooded water on a route, infiltration and pond seepage into MODFLOW 6's recharge on
   the cells under them, and SWMM's own balance booked term by term, its error as its own account. Every outfall must
