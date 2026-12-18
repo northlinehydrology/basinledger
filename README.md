@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.53.0).** Built and tested:
+**Status: early (0.54.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -214,8 +214,8 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   as a set of scenarios, its own units against what the rest of the grid and its gas did because it was there
   (`[grid] onsite` keeps its plant off in the baseline, and `serves` has it serve its campus first, the grid carrying
   the rest); scheduled plants, a campus's emergency diesels run on the
-  study's test schedule and netted from their bus's load (waterledger-models' `EmergencyDieselBmi`); restarts to the
-  byte;
+  study's test schedule and netted from their bus's load (waterledger-models' `EmergencyDieselBmi`); a well's pumping
+  in its user's load at the bus (`[[wells]] pump`, the lift from MODFLOW 6's head); restarts to the byte;
 - AERMOD in the run (`[aermod]`; docs/design/aermod-slot.md): aermod-bmi steps AERMOD's hours each day on the plant
   users' hourly emissions (a scheduled plant's a stack a unit) and on grid generators' (their fuel at the network's
   rates, as Monroe's coal units on a MISO network), books what it was given against what the grid booked and the deposition onto the basin
