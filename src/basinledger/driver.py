@@ -1521,6 +1521,20 @@ class Basin:
                 if self.ras.temperature:
                     self.series[f"temperature:ras:{x}"].append(self.ras.outlet_temperature(x))
 
+    def _plan_systems(self, d: int):
+        """The systems' day planned: a component's demand (B3), each system's requests of its sources (chain.py),
+        buyers first, and what restrictions held back."""
+        L, rt, controls = self.ledger, self.router, self._controls
+        today = self.start + dt.timedelta(days=d)
+        if self.system_components:  # a system's own demand from its component (B3)
+            self._system_components_day(L, d, controls)
+        for chain in plan_order(self.utilities):  # what each system asks of its sources (chain.py), buyers first
+            for route, vol in chain.plan(L, today, self.utilities).items():
+                rt.request(route, vol)
+        for name, classes in self.restricted.items():  # what the restrictions held back of the demand planned
+            from .operations import book_restricted
+            book_restricted(L, name, classes)
+
     def _start_grid(self, cfg, users: bool, saved, restart, L):
         """The grid slot: every demand user at a bus, every plant user at a generator, every generator at a basin bus
         mapped or said to use no water (grid.GridSlot). Its links are all through users, so a run without them
@@ -4314,14 +4328,7 @@ class Basin:
             if kind(u.withdrawal)[0] not in ("plant", "user"):  # (a fed user steps once its sender has sent)
                 self._user_day(L, rt, u, wu, d, month)
         today = self.start + dt.timedelta(days=d)
-        if self.system_components:  # a system's own demand from its component (B3)
-            self._system_components_day(L, d, controls)
-        for chain in plan_order(self.utilities):  # what each system asks of its sources (chain.py), buyers first
-            for route, vol in chain.plan(L, today, self.utilities).items():
-                rt.request(route, vol)
-        for name, classes in self.restricted.items():  # what the restrictions held back of the demand planned
-            from .operations import book_restricted
-            book_restricted(L, name, classes)
+        self._plan_systems(d)
         for chain in self.utilities.values():  # yesterday's plant outflow, less reuse, and septic water and leaks
             for route, vol in chain.release(L, today).items():
                 if kind(route)[0] == "user":  # into the user the plant's outfall feeds, stepped below
