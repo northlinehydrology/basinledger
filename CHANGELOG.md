@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- **The electricity to lift a well's water** (`[[wells]] pump = {user, efficiency, discharge_head_m, surface_m}`;
+  src/basinledger/grid.py, Pumping; asked Dec 18, 2026 by the Little River study, whose Taylor campus is supplied from
+  new Hosston wells). Each day, energy = rho g Q H / efficiency (rho 1000 kg m-3, g 9.80665 m s-2), into the named
+  demand user's load at its bus, the same MW each of the day's 24 hours, before the grid dispatches the day: its
+  on-site plant serves it first where one `serves` the campus, the grid the rest. Q: the water asked of the well that
+  day (`route:well:<w>:requested`), since the grid dispatches before MODFLOW 6 solves the day; what a reducing well
+  doesn't pump keeps its MWh [A]. H: the land surface over the well's cell (the top of the uppermost active cell in
+  its column, or `surface_m`) less the cell's head at the day's start (yesterday's end, the starting head on the first
+  day), plus `discharge_head_m` (default 0 m); in metres whatever the model's length unit. The cell's head stands for
+  the pumping level [A]: well losses and the drawdown inside the cell aren't in it. A well over several cells lifts
+  each cell's weight of Q from that cell. Efficiency is wire to water, above 0 and at most 1 [A], stated by the study.
+  A negative lift (a flowing well) on a day the well is asked for water stops the run; a dry cell too. New accounts:
+  `grid:pumping:well:<w>` (MWh), `:water` (m3, paired with the route's request), `:lift_m`, and
+  `grid:pumping:user:<u>`, their sum; `grid:load:users` = the users' electricity + their pumping, and a served
+  campus's `grid:onsite:<c>:load` = its electricity + its pumping = from the grid + served. The campus's heat tie stays
+  on its own electricity. Where a pumped well is a water system's source, the systems plan their day before the grid's
+  window rather than after the plant users step; a plant user on a water system is then refused, as are a plant user,
+  a transfer or SWAT+'s irrigation drawing on a pumped well. Runs without `pump` are byte-identical to 0.53.0.
+
 ## 0.53.0 (2026-12-18)
 
 - **A water system's lawn water on a SWMM site's subcatchments** (docs/design.md, Water put on a site's
