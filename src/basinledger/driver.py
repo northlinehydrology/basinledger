@@ -75,6 +75,7 @@ from .coupling.exchange import (
 from .coupling import exchange as XC
 from .coupling.exchange import requests as exchange_requests
 from .coupling import gwsoil as G
+from .coupling import hec_exchange as HX
 from .coupling.gwsoil import GroundwaterToSoil
 from .coupling import riparian as RP
 from .coupling import uzf as UZ
@@ -389,7 +390,9 @@ class Basin:
             ex_channels = []
         else:  # no surface model: the run's clock is [run] start and days (config.py refuses the links needing one)
             self.swat = None
-            channels, ex_channels = [], []
+            channels = []
+            # MODFLOW 6's exchange to HEC's routes: its links in the channels' place (coupling/hec_exchange.py)
+            ex_channels = list(ex["links"]) if ex and ex.get("links") else []
         self.sw = S.Swat(self.swat) if self.swat is not None else None
         if self.swat is not None:
             units = self.swat.get_time_units()  # days since YYYY-MM-DD hh:mm:ss
@@ -708,7 +711,22 @@ class Basin:
         if saved and saved.get("exchange_due"):
             self.due = dict(saved["exchange_due"])
         self._saved_limit = saved.get("limit_lowered") if saved else None
-        if ex:
+        self.hec_links = None  # [exchange] links: MODFLOW 6's exchange to HEC's routes (coupling/hec_exchange.py)
+        if ex and ex.get("links"):
+            self.hec_links = HX.links_from_config(ex)
+            for lk in self.hec_links.values():   # a link's loss from HEC-RAS is a withdrawal lateral, as a user's
+                if lk.model == "ras":
+                    self.router.ras_out.add(lk.loss)
+            for lk in self.hec_links.values():
+                for r in (lk.gain, lk.loss):
+                    self._part("[exchange]", lambda r=r: self.router.check(r))
+                k = f"exchange:{lk.name}:"
+                L.pair(k + "due", [k + "applied", k + "shortfall"], rtol=FLOAT32)
+            tol = ex.get("owed_tolerance", OWED_TOLERANCE)
+            if isinstance(tol, bool) or not isinstance(tol, (int, float)) or not 0 <= tol:
+                self._problem(ValueError(f"[exchange] owed_tolerance must be a share of the run's losses from the "
+                                         f"links, 0 or more, not {tol!r}"))
+        elif ex:
             for c in ex_channels:
                 if not self.direct_exchange:
                     self._part("[exchange]", lambda c=c: self.router.check(f"swat:point_source:gw_{c}"))
@@ -1483,6 +1501,8 @@ class Basin:
             if rch == "modflow6":   # onto MODFLOW 6's cells (docs/design/mf6-beside-hec.md)
                 from .coupling import hechms as HMS
                 self._hms_recharge(cfg, saved, L, HMS)
+        if self.hec_links is not None:
+            self._check_hec_links()
         if self.ras is not None:
             for _, r in self.ras.outlets.values():
                 rt.check(r)
@@ -1502,6 +1522,56 @@ class Basin:
                 self.ras.restore(saved["_folder"])
             if self.hms is not None:
                 self.hms.restore(saved["_folder"])
+
+    def _check_hec_links(self):
+        """The exchange's links against the HEC models (coupling/hec_exchange.py): an HEC-HMS link a source and a
+        diversion, the source not upstream of it; a HEC-RAS link's laterals in one reach, and HEC-RAS's own
+        groundwater interflow off (it would count the reach's exchange twice)."""
+        links = self.hec_links
+        if self.mf6 is None:
+            raise ValueError("[exchange] links: the run has no [modflow6]")
+        if self.hms is not None:
+            bad = HX.hms_problems(links, self.hms.elements)
+            if bad:
+                raise ValueError("; ".join(bad))
+        self._ras_gain_above = {}
+        ras = [lk for lk in links.values() if lk.model == "ras"]
+        if ras and self.ras.has_interflow:
+            raise ValueError(f"[exchange] links {[lk.name for lk in ras]} exchange HEC-RAS's reach with MODFLOW 6, and "
+                             "the plan has groundwater interflows of its own, which would count that exchange twice; "
+                             "turn them off in the plan (docs/design/mf6-beside-hec.md, decision 8)")
+        for lk in ras:
+            names = self.ras.flow_names
+            g, w = names[self.ras.boundary[lk.gain]], names[self.ras.boundary[lk.loss]]
+            if HX.lateral_place(g)[0] != HX.lateral_place(w)[0]:
+                raise ValueError(f"[exchange] link {lk.name!r}: its gain {g!r} and loss {w!r} are in different reaches; "
+                                 "a link is one stretch of one reach")
+            self._ras_gain_above[lk.name] = HX.ras_gain_above(g, self.ras.sections[self.ras.above[lk.loss]])
+
+    def _hec_available(self, side: dict) -> dict[str, float]:
+        """Each link's water for today's limit, m3 (coupling/hec_exchange.py): an HEC-HMS link's diversion's inflow
+        today, a HEC-RAS link's loss lateral's cap for tomorrow less today's gain where it enters above the cap's
+        section; less what the link owes."""
+        out = {}
+        for name, lk in self.hec_links.items():
+            applied, owed = side[name]
+            if lk.model == "hms":
+                have = self.hms.inflow(lk.loss[4:])
+            else:
+                have = self.ras.allowed(lk.loss)
+                if self._ras_gain_above.get(name):
+                    have -= max(applied, 0.0)
+            out[name] = max(have - max(owed, 0.0), 0.0)
+        return out
+
+    def _hec_stages(self):
+        """The RAS links' river entries at HEC-RAS's water surface at their sections today, before MODFLOW 6's day."""
+        if not getattr(self, "_ras_sections", None):
+            return
+        pkg = self.exchange.package
+        st = self.mf6.get("STAGE", self.mf6.model, pkg.upper()).astype(float)
+        st = HX.ras_stages(st, self.exchange._rbot, self._ras_sections, self.ras.stage)
+        self.mf6.set_stage(pkg, st)
 
     def _hms_recharge(self, cfg, saved, L, HMS):
         """HEC-HMS's aquifer recharge onto MODFLOW 6's cells (coupling/recharge.py's ``HmsRecharge``): the map checked
@@ -4485,7 +4555,10 @@ class Basin:
                         self._point_add(sp, tr.to, kgs[sp], L.today(f"transfer:{n}:sent"))
             elif tr.species:
                 tr.mass_before(L)
-        if not self.direct_exchange:
+        if self.hec_links is not None:   # yesterday's exchange onto the links' routes (coupling/hec_exchange.py)
+            for route, vol in HX.requests(self.due, self.hec_links).items():
+                rt.request(route, vol)
+        elif not self.direct_exchange:
             for route, vol in exchange_requests(self.due).items():
                 rt.request(route, vol)
         # nested sites: SWMM to the day's end, its water onto routes before the surface model's day
@@ -5130,7 +5203,7 @@ class Basin:
         if self.riparian is not None and self.riparian.mf6 is None:
             self._attach_riparian()
         if self.cfg.exchange and self.exchange is None:
-            self._build_exchange()
+            self._build_hec_exchange() if self.hec_links is not None else self._build_exchange()
             if self.exchange is not None and getattr(self, "_saved_limit", None) is not None:
                 self.exchange.set_limit_state(self._saved_limit)  # where a restart's first day's limit starts
         if not hasattr(self, "_gw_packages"):
@@ -5175,7 +5248,12 @@ class Basin:
         limit = None
         sfr = self.exchange is not None and self.exchange.kind == "sfr"
         on = self.exchange is not None and self.cfg.exchange.get("limit", True)
-        if self.exchange is not None and (sfr or on or self.stage_today):
+        if self.hec_links is not None:
+            self._hec_stages()   # HEC-RAS's water surface today, where a link takes it
+            if on:   # each link's water for today's limit, less what it owes (coupling/hec_exchange.py)
+                side = {c: HX.side(L, self.due[c], self.hec_links[c]) for c in self.due}
+                limit = self.exchange.limit(self._hec_available(side))
+        elif self.exchange is not None and (sfr or on or self.stage_today):
             # what each channel has without today's exchange, which won't be there tomorrow when this one is taken:
             # SFR's inflow, or RIV's limit (a losing reach takes no more than its channel carries, exchange.limit)
             # less what the channel still owes: the loss SWAT+ couldn't supply today, due again tomorrow
@@ -5264,7 +5342,9 @@ class Basin:
         rt.read_wells()
         if self.cfg.rivers:
             self._rivers_out()
-        if self.cfg.exchange:
+        if self.hec_links is not None:
+            self._enter_exchange(L)
+        elif self.cfg.exchange:
             self._enter_exchange(L)
             L.enter("swatplus:aquifer_outflow", float(self.sw.get(S.AQU_OUT).sum()) * DAY)
         self._groundwater_accounts(L)
@@ -5311,6 +5391,32 @@ class Basin:
         if self.exchange.kind == "sfr" and ex.get("limit") is False:
             raise ValueError("[exchange] limit = false: SFR limits a reach's loss to what it carries itself; the "
                              "limit is for a river (RIV) package")
+
+    def _build_hec_exchange(self):
+        """The exchange to HEC's routes, once MODFLOW 6 has read its first day: its river package's entries mapped to
+        the links (exchange.py's ChannelMap and StreamExchange, the links in the channels' place), and the RAS links'
+        entries' sections."""
+        ex = self.cfg.exchange
+        mf = self.mf6
+        pkg = ex.get("package", "riv")
+        if package_type(mf, pkg) != "riv":
+            raise ValueError(f"[exchange] links: {pkg!r} is {package_type(mf, pkg).upper()}; the exchange to HEC's routes "
+                             "is through a river (RIV) package (SFR beside HEC isn't built)")
+        names = list(self.hec_links)
+        cmap = ChannelMap.from_spec(ex["map"], self.cfg.folder, mf, pkg, names, channels=names)
+        unmapped = [c for i, c in enumerate(cmap.channels) if not (cmap.entry_channel == i).any()]
+        if cmap.channels != names or unmapped:
+            raise ValueError(f"[exchange] map: links {unmapped or names} have no river entries in it")
+        self.exchange = StreamExchange(mf, pkg, cmap, None, stage_tolerance=ex.get("limit_tolerance", STAGE_TOLERANCE_M),
+                                       warm_start=ex.get("limit_warm_start", True))
+        if not ex["map"].startswith("all:"):
+            self._ras_sections = HX.read_sections(ex["map"], self.cfg.folder, mf.node, mf.package_nodes(pkg),
+                                                  self.hec_links)
+            bad = sorted(set(self._ras_sections.values()) - set(self.ras.sections)) if self._ras_sections else []
+            if bad:
+                raise ValueError(f"[exchange] map: sections {bad[:5]} aren't cross sections of HEC-RAS's plan")
+        elif any(lk.stage == "ras" for lk in self.hec_links.values()):
+            raise ValueError("[exchange] map: a link at HEC-RAS's water surface names each entry's section in a CSV")
 
     def _drains_moved(self) -> bool:
         """Whether the exchange has drains whose moves into a coupled channel's reaches are cut, their water the
@@ -5410,7 +5516,8 @@ class Basin:
                     modes = [m for m, _ in part.modes.values()]
                     how = (f" (routed: {modes.count('route')} channels, at SWAT+'s stage: {modes.count('stage')})"
                            if "stage" in modes else "")
-                    take(part.map.entry_channel[:n] >= 0, "stream exchange with SWAT+'s channels" + how)
+                    take(part.map.entry_channel[:n] >= 0, ("stream exchange with HEC's routes" if self.hec_links
+                                                           else "stream exchange with SWAT+'s channels") + how)
                 if part.mf6 is mf and part.drains and p == part.drains[0].upper():
                     take(part.drains[1].entry_channel[:n] >= 0, "seepage to SWAT+'s channels")
                 for entries in getattr(part, "_drains_in", {}).values():
@@ -5660,7 +5767,10 @@ class Basin:
 
     def _exchange_side(self, L, c) -> tuple[float, float]:
         """SWAT+'s side of a channel's exchange today: what it exchanged (m3, positive into the channel), and the
-        loss it couldn't supply (m3, positive), which the channel still owes the aquifer."""
+        loss it couldn't supply (m3, positive), which the channel still owes the aquifer. With [exchange] links, a
+        link's HEC side (coupling/hec_exchange.py's ``side``: a gain HEC-RAS took less of is carried, negative)."""
+        if self.hec_links is not None:
+            return HX.side(L, self.due[c], self.hec_links[c])
         if self.direct_exchange:
             applied = self._exchanged[c]                 # what SWAT+ actually exchanged
             short = max(applied - self.due[c], 0.0) if self.due[c] < 0 else 0.0  # a loss it couldn't supply
