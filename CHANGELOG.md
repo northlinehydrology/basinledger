@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+- **Wellfields: one withdrawal over several wells by fixed shares** (`[[wellfields]]`, route `wellfield:<name>`;
+  docs/design/wellfields.md; asked Dec 19, 2026 by the Saline-Raisin study, whose town water systems report one
+  total over 2 to 8 wells each). `wells = {"well:<a>" = 0.4, ...}` names `[[wells]]` entries and their shares, under
+  the HEC-HMS outlets' rule, now one function (`config.route_shares`): above 0, summing to 1 within `SHARES_SUM`,
+  each route once; the run divides them by their sum. Each day a user's (or a water system's source's) request is
+  split by share; each well is booked as its own `well:` route (`requested = delivered + shortfall` where it may pump
+  less: AUTO_FLOW_REDUCE, a multi-aquifer well), and the wellfield as their sum
+  (`route:wellfield:<n>:requested = delivered + shortfall`), so the groundwater budget's pumping counts each well
+  once. A well that can't pump its share leaves it unmet. A user taking its delivered water back is given the
+  wellfield's share. Daily and at MODFLOW 6's own steps (`held_change`), on DIS and DISV, with added wells and wells
+  over several cells; restarts to the byte. A well is in one wellfield at most and asked for its water only through
+  it. Not with `[transport]`, `[salt]` or `[replay]` yet. New example `examples/synthetic/wellfield.toml` (three
+  wells on the refined DISV grid, one running dry); `build_small_disv` takes a convertible top layer, Newton,
+  AUTO_FLOW_REDUCE and the WEL package's cells, writing the same files as before at their defaults. Runs without
+  wellfields are byte-identical to 0.54.0.
+- **Fixed: a well over several cells at MODFLOW 6's own steps pumped nothing.** Its cells' requests weren't held, so
+  at `[modflow6] steps = "own"` a well with `cells` pumped nothing and its route booked nothing, and the user's water
+  left the ledger without a pair failing. Each cell is now held and pumped at the period's end, and the route books
+  `requested = delivered + held_change` as a one-cell well does; two months at own steps pump what the daily run
+  pumps, cell by cell. Runs at own steps on one-cell wells are byte-identical.
+
 ## 0.54.0 (2026-12-18)
 
 - **The electricity to lift a well's water** (`[[wells]] pump = {user, efficiency, discharge_head_m, surface_m}`;
