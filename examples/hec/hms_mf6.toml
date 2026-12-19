@@ -1,9 +1,10 @@
 name = "hec-hms-mf6"
 description = """MODFLOW 6 under HEC-HMS (docs/design/mf6-beside-hec.md): HEC's Tifton sample with layer 2 passing its
 water through (examples/hec/build.py, tifton_gw) over a synthetic two-layer aquifer that covers its subbasin
-(aquifer.py). HEC-HMS's recharge goes onto the aquifer's cells the same day; a town pumps a well and returns part of
-it to the ground through drain fields; a plant draws from HEC-HMS's diversion and returns to its source, as in
-hms_alone.toml. For the engine's tests only: the places and numbers mean nothing."""
+(aquifer.py). HEC-HMS's recharge goes onto the aquifer's cells the same day; the creek's exchange with the aquifer
+goes to HEC-HMS the next day, its gains through a source and its losses through a diversion at the subbasin's outlet;
+a town pumps a well and returns part of it to the ground through drain fields; a plant draws from HEC-HMS's diversion
+and returns to its source, as in hms_alone.toml. For the engine's tests only: the places and numbers mean nothing."""
 
 [run]
 folder = "../../runs/hec-hms-mf6"
@@ -27,6 +28,11 @@ model = "gwf"
 [recharge]
 package = "rch"
 map = "all:74006"                          # the subbasin over every cell (they cover it exactly)
+
+[exchange]                                 # the creek to and from HEC-HMS, the next day
+package = "riv"
+map = "maps/riv_links.csv"                 # aquifer.py's creek cells, to the subbasin's link
+links = {"74006" = {gain = "hms:Gw in", loss = "hms:Gw out"}}   # a source and a diversion at its outlet
 
 [[wells]]
 name = "town1"
