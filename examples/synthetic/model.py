@@ -283,11 +283,15 @@ def small_disv_well(refine: bool = True) -> tuple[int, int]:
 
 def build_small_disv(workspace: str | Path, days: int, start: dt.date, refine: bool = True,
                      transport: dict | None = None, weathering: dict | None = None,
-                     stream_sources: bool = False) -> Path:
+                     stream_sources: bool = False, upper: float | None = None, newton: bool = False,
+                     strt: float = RIVER_STAGE, auto_flow_reduce: float | None = None,
+                     wells: list | None = None) -> Path:
     """``build_small`` on a vertex grid (DISV, ``small_disv_grid``), for the coupling's tests on refined grids: the
     same aquifer, area, river stage and bottom, the river's conductance per metre of river (20 m2 d-1 per 31.6 m
     cell) and the well in ``small_disv_well``. With ``refine = False`` it is ``build_small``'s grid cell for cell.
-    ``transport``, ``weathering`` and ``stream_sources`` as in ``build_small``."""
+    ``transport``, ``weathering`` and ``stream_sources`` as in ``build_small``; ``upper``, ``newton``, ``strt`` and
+    ``auto_flow_reduce`` too (a thin convertible top layer whose well pumps less as it dries, the river in the second
+    layer). ``wells``: the WEL package's cells ([layer, icell2d], each), in place of ``small_disv_well``."""
     ws = Path(workspace)
     cells = small_disv_grid(refine)
     points = sorted({v for c in cells for v in c["vertices"]})
@@ -296,20 +300,25 @@ def build_small_disv(workspace: str | Path, days: int, start: dt.date, refine: b
     flopy.mf6.ModflowTdis(sim, time_units="days", start_date_time=start.isoformat(),
                           nper=1, perioddata=[(float(days), days, 1.0)])
     flopy.mf6.ModflowIms(sim, complexity="simple", outer_dvclose=1e-8, inner_dvclose=1e-10,
-                         rcloserecord=[1e-8, "strict"])
-    gwf = flopy.mf6.ModflowGwf(sim, modelname="gwf", save_flows=True)
-    flopy.mf6.ModflowGwfdisv(gwf, length_units="meters", nlay=1, ncpl=len(cells), nvert=len(points),
+                         rcloserecord=[1e-8, "strict"], **({"linear_acceleration": "bicgstab"} if newton else {}))
+    gwf = flopy.mf6.ModflowGwf(sim, modelname="gwf", save_flows=True, **({"newtonoptions": "newton"} if newton else {}))
+    nlay = 1 if upper is None else 2
+    flopy.mf6.ModflowGwfdisv(gwf, length_units="meters", nlay=nlay, ncpl=len(cells), nvert=len(points),
                              vertices=[[k, x, y] for k, (x, y) in enumerate(points)],
                              cell2d=[[c["icell2d"], c["x"], c["y"], len(c["vertices"])] +
                                      [index[v] for v in c["vertices"]] for c in cells],
-                             top=100.0, botm=70.0)
-    flopy.mf6.ModflowGwfnpf(gwf, icelltype=0, k=2.0)
+                             top=100.0, botm=70.0 if upper is None else [upper, 70.0])
+    flopy.mf6.ModflowGwfnpf(gwf, icelltype=0 if upper is None else [1, 0], k=2.0)
     flopy.mf6.ModflowGwfsto(gwf, iconvert=1, sy=0.15, ss=1e-5, transient={0: True})
-    flopy.mf6.ModflowGwfic(gwf, strt=RIVER_STAGE)
+    flopy.mf6.ModflowGwfic(gwf, strt=strt)
     flopy.mf6.ModflowGwfrcha(gwf, recharge=0.0, pname="rch")
-    flopy.mf6.ModflowGwfwel(gwf, stress_period_data={0: [(small_disv_well(refine), 0.0)]}, pname="wel")
-    flopy.mf6.ModflowGwfriv(gwf, stress_period_data={0: [((0, c["icell2d"]), RIVER_STAGE, 20.0 * c["side"] / SMALL_CELL,
-                                                          RIVER_STAGE - 2.0) for c in cells if c["west"]]}, pname="riv")
+    flopy.mf6.ModflowGwfwel(gwf, stress_period_data={0: [(tuple(x), 0.0) for x in wells or [small_disv_well(refine)]]},
+                            pname="wel", **({"auto_flow_reduce": auto_flow_reduce} if auto_flow_reduce is not None
+                                            else {}))
+    river = 0 if upper is None else 1  # below a top layer that's dry at the river's stage
+    flopy.mf6.ModflowGwfriv(gwf, stress_period_data={0: [((river, c["icell2d"]), RIVER_STAGE,
+                                                          20.0 * c["side"] / SMALL_CELL, RIVER_STAGE - 2.0)
+                                                         for c in cells if c["west"]]}, pname="riv")
     flopy.mf6.ModflowGwfoc(gwf, budget_filerecord="gwf.cbc", head_filerecord="gwf.hds",
                            saverecord=[("HEAD", "ALL"), ("BUDGET", "ALL")], printrecord=[("BUDGET", "ALL")])
     if transport:

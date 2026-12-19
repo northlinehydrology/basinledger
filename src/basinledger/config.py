@@ -183,6 +183,16 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   step before the grid (not plant users), or by water systems through their
                                         #   sources, which then plan before the grid. Not on a MAW well
 
+    [[wellfields]]                      # optional: one route over several [[wells]] by fixed shares (a town's wells
+    name = "town"                       #   under one reported total; docs/design/wellfields.md). Route
+    wells = {"well:pw1" = 0.6, "well:pw2" = 0.4}   # wellfield:<name>: each day its request is split by share, each
+                                        #   well books what it pumped (route:well:<w>:...), and the wellfield books
+                                        #   the sum (route:wellfield:<name>:requested = delivered [+ shortfall, where
+                                        #   a well may pump less: AUTO_FLOW_REDUCE, MAW; + held_change at own steps]).
+                                        #   Shares above 0, summing to 1 (within SHARES_SUM), each well once; a well
+                                        #   in one wellfield at most, and asked for its water only through it. Not with
+                                        #   [transport], [salt] or [replay] (yet)
+
     [[ground]]                          # optional: a return to the ground (route ground:<name>): a septic
     name = "drainfield1"                #   drainfield, a system's leaks. Its water goes into this aquifer cell,
     cell = [0, 20, 31]                  #   through a WEL entry Basin Ledger adds (package "wel_ground" unless named;
@@ -367,7 +377,8 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     name = "plant"
     component = "basinledger.testing:SyntheticUser"
     config = "user.toml"
-    withdrawal = "well:pw1"             # source: a MODFLOW 6 well (later: a SWAT+ place of use, a utility)
+    withdrawal = "well:pw1"             # source: a MODFLOW 6 well (later: a SWAT+ place of use, a utility), or
+                                        #   wellfield:<name>, several wells by share ([[wellfields]])
     return = "outfall:creek"            # sink: an outfall account (later: a SWAT+ point source, a sewer); left out
                                         #   for a user that returns nothing (B13: livestock, a reported irrigator),
                                         #   whose return must then be nothing every day
@@ -1155,6 +1166,9 @@ class ExampleConfig:
     mf6_rules_on_step_heads: bool = False  # rules may read heads held from MODFLOW 6's last step (steps = "own")
     mf6_closure_rtol: float = 1e-6  # MODFLOW 6's daily (or step's) closure, as a share of its gross flow
     ground: list = field(default_factory=list)  # WellConfig: returns to the ground, into an aquifer cell (route ground:)
+    # [[wellfields]]: a route over several wells by fixed shares (route wellfield:<name>): name -> {"well:<w>": share},
+    # in the config's order, the shares summing to 1 (within SHARES_SUM)
+    wellfields: dict = field(default_factory=dict)
     land: list = field(default_factory=list)    # LandConfig: water onto SWAT+'s fields, HRUs by weight (route land:)
     replay_record: Path | None = None   # [replay] record: the folder a run records its flow side into (replay.py)
     replay_precision: str = "float32"   # of MODFLOW 6's flows in the record: float32 or float64
@@ -1317,7 +1331,7 @@ def load(path: str | Path) -> ExampleConfig:
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
              "groundwater_to_soil", "irrigation", "lakes", "salt", "replay", "ground", "transfers", "land",
              "soil_cover", "soil_hold", "plant_et_cn", "budget", "riparian_et", "sites", "forcing", "kettles", "grid", "checks", "hechms", "hecras",
-             "aermod", "modflow6_record"}
+             "aermod", "modflow6_record", "wellfields"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
     mf = c.get("modflow6", {})
@@ -1751,6 +1765,7 @@ def load(path: str | Path) -> ExampleConfig:
         irrigation=irrigation,
         lakes=lakes,
         ground=[_ground(path, g) for g in c.get("ground", [])],
+        wellfields=_wellfields(path, c),
         land=[_land(path, x) for x in c.get("land", [])],
         replay_record=_path(base, rp["record"]) if rp.get("record") else None,
         replay_precision=rp.get("precision", "float32"),
@@ -1892,7 +1907,7 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
             "recharge": recharge, "subdaily": list(subdaily)}
 
 
-SHARES_SUM = 1e-9   # how far an outlet's shares may sum from 1 (a study's weights written out in full)
+SHARES_SUM = 1e-9   # how far a route's shares (an outlet's, a wellfield's) may sum from 1 (a study's weights in full)
 
 
 def _hechms_outlet(path: Path, element: str, v) -> str | dict[str, float]:
@@ -1904,16 +1919,67 @@ def _hechms_outlet(path: Path, element: str, v) -> str | dict[str, float]:
     if not isinstance(v, dict) or not v:
         raise ValueError(f"{path}: {where}: a route, or routes by share {{\"ras:a\" = 0.25, \"ras:b\" = 0.75}}; "
                          f"got {v!r}")
+    return route_shares(path, where, v, lambda r: _hec_route(path, where, r), "every drop of the outlet goes "
+                        "somewhere, once")
+
+
+def route_shares(path: Path, where: str, v: dict, route, why: str) -> dict[str, float]:
+    """Routes by share, ``{route: share}`` in the config's order: each route checked by ``route`` (which returns it),
+    at most once; each share a number above 0; the shares summing to 1 within SHARES_SUM (``why`` says what that
+    means here). The HEC-HMS outlets' rule, and the wellfields'."""
     out = {}
     for r, w in v.items():
-        r = _hec_route(path, where, r)
+        r = route(r)
+        if r in out:
+            raise ValueError(f"{path}: {where}: route {r!r} is listed twice; each route once")
         if isinstance(w, bool) or not isinstance(w, (int, float)) or not math.isfinite(w) or w <= 0:
             raise ValueError(f"{path}: {where}: route {r!r}'s share is {w!r}; a share is a number above 0")
         out[r] = float(w)
     total = math.fsum(out.values())
     if abs(total - 1.0) > SHARES_SUM:
-        raise ValueError(f"{path}: {where}: the shares sum to {total!r}; they sum to 1 (within {SHARES_SUM:g}): "
-                         "every drop of the outlet goes somewhere, once")
+        raise ValueError(f"{path}: {where}: the shares sum to {total!r}; they sum to 1 (within {SHARES_SUM:g}): {why}")
+    return out
+
+
+def _wellfields(path: Path, c: dict) -> dict[str, dict[str, float]]:
+    """``[[wellfields]]``: each a name and its wells by share, ``wells = {"well:<w>" = share, ...}``
+    (docs/design/wellfields.md). Each well a [[wells]] entry, in one wellfield at most; the shares as the HEC-HMS
+    outlets' (``route_shares``). Not built with transport, salt or a replay record: their mass at the user's intake
+    would mix the wells' water by what each pumped."""
+    fields = c.get("wellfields", [])
+    if not fields:
+        return {}
+    if not isinstance(fields, list) or not all(isinstance(x, dict) for x in fields):
+        raise ValueError(f"{path}: [[wellfields]] is a list of tables, each {{name, wells}}")
+    for s in ("transport", "salt", "replay"):
+        if c.get(s):
+            raise ValueError(f"{path}: [[wellfields]] with [{s}] isn't built: the water a wellfield gives a user mixes "
+                             "its wells' by what each pumped, and that mixing isn't carried yet")
+    named = {w.get("name") for w in c.get("wells", [])}
+    out, owner = {}, {}
+    for x in fields:
+        name = x.get("name")
+        where = f"[[wellfields]] {name!r}"
+        if set(x) - {"name", "wells"} or not isinstance(name, str) or not name or ":" in name or "wells" not in x:
+            raise ValueError(f"{path}: {where} takes name (no colons) and wells, "
+                             f"{{\"well:<a>\" = 0.6, \"well:<b>\" = 0.4}}; got {sorted(x)}")
+        if name in out:
+            raise ValueError(f"{path}: {where} is named twice")
+        if not isinstance(x["wells"], dict) or not x["wells"]:
+            raise ValueError(f"{path}: {where}: wells maps each well's route to its share, "
+                             f"{{\"well:<a>\" = 0.6, \"well:<b>\" = 0.4}}; got {x['wells']!r}")
+
+        def well(r, where=where):
+            if not isinstance(r, str) or not r.startswith("well:") or r[5:] not in named:
+                raise ValueError(f"{path}: {where}: {r!r} isn't a well: route of [[wells]] (well:<name>)")
+            return r
+        out[name] = route_shares(path, where, x["wells"], well, "each day's request goes to its wells, all of it, "
+                                 "once")
+        for r in out[name]:
+            if r in owner:
+                raise ValueError(f"{path}: {where}: {r} is in wellfield {owner[r]!r} too; a well is in one wellfield "
+                                 "at most, so what it pumped is the one wellfield's")
+            owner[r] = name
     return out
 
 
