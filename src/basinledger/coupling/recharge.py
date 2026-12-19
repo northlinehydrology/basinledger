@@ -296,6 +296,54 @@ class RechargeLink:
         return q + self.uzf.to_water_table() if self.uzf is not None else q
 
 
+class HmsRecharge(RechargeLink):
+    """HEC-HMS's aquifer recharge into MODFLOW 6, one day at a time (``[hechms] recharge = "modflow6"``;
+    docs/design/mf6-beside-hec.md).
+
+    Each subbasin's ``AQUIFER RECHARGE`` (hechms-bmi's ``aquifer_water__recharge_depth_last_update``, m over the
+    subbasin in the day: groundwater layer 2's percolation out of its bottom, which leaves HEC-HMS) is spread over the
+    cells its map gives it. The map is scaled to each subbasin's area in HEC-HMS (``AreaMap.conserving``), so what is
+    sent is HEC-HMS's recharge, exactly, and nothing is booked ``by_the_map``. HEC-HMS's day runs before MODFLOW 6's,
+    so the day's recharge is the same day's. ``[recharge.delay]`` works as with SWAT+; UZF isn't built here."""
+
+    def __init__(self, hms, mf6: Modflow6, amap: AreaMap, package: str = "rch", delay: RechargeDelay | None = None):
+        from .hechms import RECHARGE as HMS_RECHARGE
+        self.hms, self.mf6, self.map, self.package = hms, mf6, amap, package
+        self.var = HMS_RECHARGE
+        self.source_area = np.asarray(hms.area, float)
+        self.delay = delay
+        self.uzf = None
+        self.to_uzf = self.to_rch = 0.0
+        self.made = 0.0
+        if list(amap.objects) != list(hms.subbasins):
+            raise ValueError(f"[recharge] map objects {amap.objects} differ from HEC-HMS's subbasins {hms.subbasins}")
+        if self.var not in hms.bmi.get_output_var_names():
+            raise ValueError(f"hechms-bmi reports no {self.var}: HEC-HMS's recharge can't reach MODFLOW 6")
+
+    def _depth(self) -> np.ndarray:
+        """The day's recharge per subbasin, m (NaN, where HEC-HMS wrote none, is none)."""
+        return np.nan_to_num(np.asarray(self.hms.bmi.get_value_ptr(self.var), np.float64))
+
+    def transfer(self, extra: np.ndarray | None = None) -> float:
+        """Read the day's recharge from HEC-HMS (after its day) and set it in MODFLOW 6 (after prepare_day). Returns
+        the volume sent, m3. ``extra``: m3 per cell added, and not in what's returned (as RechargeLink's)."""
+        rate = self._depth()  # m d-1 per subbasin: one day
+        self.rate = rate
+        if not getattr(self, "_checked", False):
+            self.check_package()
+            self._checked = True
+        self.cells = self.map.to_cells(rate, self.mf6.cell_area)
+        cells = self._through_delay(self.cells)
+        if extra is not None:
+            cells = cells + np.asarray(extra, float) / self.mf6.cell_area
+        self.mf6.set_recharge(self.package, cells)
+        self.made = float(np.sum(rate * self.source_area))
+        return self.map.volume(rate)
+
+    def hold(self, extra: np.ndarray | None = None) -> float:
+        raise NotImplementedError("HEC-HMS's recharge with [modflow6] steps = \"own\" isn't built")
+
+
 class SitesRecharge:
     """Recharge from nested SWMM sites alone, for a run with MODFLOW 6 and no surface model (docs/components-and-links.md).
 

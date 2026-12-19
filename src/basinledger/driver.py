@@ -1477,8 +1477,12 @@ class Basin:
             elif k == "ras":
                 self.ras.check_route(r)
         if self.hms is not None:
-            for r in self.hms.out_routes() + ([cfg.hechms["recharge"]] if cfg.hechms["recharge"] else []):
+            rch = cfg.hechms["recharge"]
+            for r in self.hms.out_routes() + ([rch] if rch and rch != "modflow6" else []):
                 rt.check(r)
+            if rch == "modflow6":   # onto MODFLOW 6's cells (docs/design/mf6-beside-hec.md)
+                from .coupling import hechms as HMS
+                self._hms_recharge(cfg, saved, L, HMS)
         if self.ras is not None:
             for _, r in self.ras.outlets.values():
                 rt.check(r)
@@ -1498,6 +1502,33 @@ class Basin:
                 self.ras.restore(saved["_folder"])
             if self.hms is not None:
                 self.hms.restore(saved["_folder"])
+
+    def _hms_recharge(self, cfg, saved, L, HMS):
+        """HEC-HMS's aquifer recharge onto MODFLOW 6's cells (coupling/recharge.py's ``HmsRecharge``): the map checked
+        against the subbasins' areas, then scaled to them so it places and never adds; the delay's store if set."""
+        if self.mf6 is None:
+            raise ValueError("[hechms] recharge = \"modflow6\" needs a [modflow6] model")
+        if getattr(self, "mf6_steps", None):
+            raise ValueError("HEC-HMS's recharge with [modflow6] steps = \"own\" isn't built")
+        hms = self.hms
+        self.map = self._area_map(cfg.recharge_map, list(hms.subbasins))
+        self.map.check(self.mf6.cell_area, hms.area, cfg.area_rtol)
+        self.map = self.map.conserving(hms.area)
+        delay = self._recharge_delay(cfg, saved) if cfg.recharge_delay is not None else None
+        if delay is None and saved and saved.get("recharge_delay"):
+            raise ValueError("the saved state holds recharge in [recharge.delay]'s store, and this run has no delay: "
+                             "a restart carries on the warm-up's settings")
+        self.recharge = RC.HmsRecharge(hms, self.mf6, self.map, cfg.recharge_package, delay=delay)
+        self._recharge_senders = ["recharge:sent"]
+        if delay is not None:  # through the store first: what left HEC-HMS = what the store let go + its change
+            L.pair("recharge:sent", ["recharge:delay:released", "recharge:delay:store_change"])
+            self._recharge_senders = ["recharge:delay:released"]
+        L.pair("recharge:sent", ["recharge:made", "recharge:by_the_map"])
+        L.pair("hms:recharge", "recharge:made", rtol=1e-12)   # what left HEC-HMS is what was sent
+        if not hms.layer2_checked:
+            warnings.warn("[hechms] recharge = \"modflow6\": the installed hechms-bmi doesn't report groundwater layer "
+                          "2's outflow (OUTFLOW-GW-2), so its pass-through isn't checked: hms:gw2:outflow is booked NaN "
+                          "(docs/design/mf6-beside-hec.md, decision 2)", HMS.HmsLayer2Unchecked, stacklevel=3)
 
     def _hec_day(self, L, rt, d: int):
         """HEC-HMS's day, then HEC-RAS's, which takes HMS's outlets the same day (docs/design/hec-slots.md)."""
@@ -5122,7 +5153,8 @@ class Basin:
             back = v if back is None else back + v
         if self.recharge is not None:
             sent = self.recharge.transfer(back)
-        if self.swat is not None and self.recharge is not None:  # the surface model's recharge
+        if self.recharge is not None and not isinstance(self.recharge, RC.SitesRecharge):  # the surface model's
+            # recharge, or HEC-HMS's
             L.enter("recharge:sent", sent)
             L.enter("recharge:made", self.recharge.made)
             L.enter("recharge:by_the_map", sent - self.recharge.made)
@@ -5371,7 +5403,8 @@ class Basin:
                     links.append(what)
 
             if p == self.cfg.recharge_package.upper() and self.recharge is not None:
-                take(np.ones(n, bool), "recharge from SWAT+" if self.swat is not None else "recharge from SWMM sites")
+                take(np.ones(n, bool), "recharge from SWAT+" if self.swat is not None else
+                     "recharge from HEC-HMS" if isinstance(self.recharge, RC.HmsRecharge) else "recharge from SWMM sites")
             for part in (getattr(ex, "parts", [ex]) if ex is not None else []):
                 if part.mf6 is mf and p == part.package.upper():
                     modes = [m for m, _ in part.modes.values()]
@@ -5466,7 +5499,9 @@ class Basin:
                         cover[r.package] = EX.recharge_cover(share, np.where(n >= 0, n + off, n),
                                                              v.entry_multipliers(name), self.mf6.cell_area)
         bad, notes = EX.problems(self.takeover, self.gw_soil is not None, cover, surface=self.swat is not None,
-                                 linked=self.recharge is not None)
+                                 linked=self.recharge is not None,
+                                 source="HEC-HMS's recharge" if isinstance(self.recharge, RC.HmsRecharge)
+                                 else "the sites' recharge")
         if self.riparian is not None and self.riparian.mf6 is not None:  # a model's own EVT on a riparian cell
             bad += EX.riparian_problems(self.takeover, self.mf6, self.riparian.nodes, self.riparian.package)
         # other groundwater models of the simulation: what crosses to one not coupled is water from or to outside;
@@ -5705,6 +5740,9 @@ class Basin:
         if n > 0 and self.day >= self.days:
             self.check_link()
             self.check_transfers()
+            bad = self.hms.check_run(self.ledger) if self.hms is not None else None
+            if bad:
+                raise LinkNotClosed(bad)
         return self
 
     def link_report(self) -> dict | None:
