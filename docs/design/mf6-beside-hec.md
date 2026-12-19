@@ -102,9 +102,12 @@ the streams is the gain above; HEC-HMS's layer 2 baseflow would count it twice. 
 (tile-like, days), its baseflow kept. The study sets layer 2 to pass its water through (its storage small, its
 percolation large, its routing coefficient large: whether HEC-HMS 4.14 accepts a layer that passes everything through
 is the study's test). Basin Ledger books layer 2's outflow every day (`hms:gw2:outflow`) and holds it, over the run,
-to at most **1% [A] of HEC-HMS's recharge** (`[hechms] layer2_tolerance`), failing the run otherwise. *Until
-hechms-bmi reports the layer terms* (`OUTFLOW-GW-1/2`, `PERC-GW-1/2`; a parallel session is adding them), the
-account is booked NaN, the run warns once that layer 2 is not checked, and the summary says so. *Alternative:* held
+to at most **1% [A] of HEC-HMS's recharge** (`[hechms] layer2_tolerance`), failing the run otherwise. hechms-bmi 0.4.0 reports the layer terms
+(`OUTFLOW-GW-1/2`, `PERC-GW-1/2`; `PERC-GW-2` is AQUIFER RECHARGE value for value). HEC-HMS 4.14 accepts layer 2 as a
+pass-through with no warning at its limits (percolation 19.68 in/hr, routing coefficient 10000 h; 100000 h is
+refused) and about 1 in of storage: 99.997% leaves as recharge on Tifton, and the baseflow is about 3e-5 of the
+layer's inflow, never exactly zero (hechms-bmi's notes, Dec 18, 2026). With an older hechms-bmi the account is booked
+NaN and the run warns that layer 2 isn't checked. *Alternative:* held
 to zero each day (atol); likely too strict for a linear reservoir that is never exactly empty.
 
 **3. HEC-HMS's recharge reaches the water table the same day, unless `[recharge.delay]` is set.** HEC-HMS's soil
