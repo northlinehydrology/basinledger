@@ -105,7 +105,8 @@ its gage's day total, to the byte (`hms:rain:<subbasin>:set` against `hms:rain:<
 - The study adds the sources and diversions to its HMS project (hechms-bmi adds no elements, and neither does Basin
   Ledger), and the RAS lateral inflows to its plan before preprocessing.
 
-**6. MODFLOW 6 (not built in the minimal path).**
+**6. MODFLOW 6 (not built in the minimal path; replaced Dec 18, 2026 by two-way coupling,
+`docs/design/mf6-beside-hec.md`).**
 - *HMS to MODFLOW 6, one-way:* HMS's aquifer recharge (water leaving the lowest groundwater layer, which leaves HMS)
   onto MODFLOW 6's cells by a subbasin-to-cells map, as SWAT+'s aquifer recharge goes now (`recharge.py`).
 - *Counted twice unless decided:* HMS's groundwater layers make baseflow, and MODFLOW 6's discharge to the rivers is
