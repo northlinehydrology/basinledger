@@ -103,9 +103,11 @@ def tifton_user(samples: Path, hms: Path, out: Path) -> Path:
 
 
 GW_DAYS = 30
-# layer 2 passes its water through (docs/design/mf6-beside-hec.md, decision 2) [A]: inches, in/hr, hours, cfs
+# layer 2 passes its water through (docs/design/mf6-beside-hec.md, decision 2) [A]: inches, in/hr, hours, cfs.
+# HEC-HMS 4.14's limits: percolation 19.68 in/hr, routing coefficient 10000 h. About 1 in of storage doesn't throttle
+# layer 1's percolation (0.01 in takes 3% off it) and passes 99.997% through (hechms-bmi 0.4.0's findings on Tifton).
 PASS_THROUGH = {"Initial Gw1 Storage Percent": "50", "Initial Gw2 Storage Percent": "0",
-                "Groundwater 2 Storage Capacity": "0.01", "Groundwater 2 Maximum Percolation": "2.0",
+                "Groundwater 2 Storage Capacity": "1", "Groundwater 2 Maximum Percolation": "19.68",
                 "Groundwater 2 Routing Coefficient": "10000", "GW-2 Initial Baseflow": "0"}
 EXCHANGE_PAIR = """Source: Gw in
      Canvas X: 246000
