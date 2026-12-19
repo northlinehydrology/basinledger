@@ -154,6 +154,21 @@ unbroken run with HEC-HMS and MODFLOW 6.
 **11. The daily loop's speed.** Measured on the example and reported in "As built". The study's estimate
 (MF6_SCOPE.md) is 3 to 5 s a simulated day, dominated by HEC-HMS's compute.
 
+## As built: the daily loop's speed
+
+`examples/hec/hms_mf6.toml`, 30 days (Tifton, one subbasin on the aquifer, a 10 x 10 two-layer MODFLOW 6 grid, the
+exchange on), profiled on Andrew's Mac on Dec 18, 2026 while it ran PEST++ (load about 150 on 14 cores):
+
+| | s per simulated day |
+|---|---|
+| The whole day | 2.33 |
+| HEC-HMS (hechms-bmi 0.4.0) | 2.32: its compute 1.80, reading its results 0.45, writing its inputs 0.07 |
+| MODFLOW 6's day with the exchange and recharge | 0.007 |
+| Start-up (once) | 29 s |
+
+HEC-HMS is the whole cost: it recomputes each day as its own window. MODFLOW 6's share grows with the study's grid
+(the example's is 200 cells), not with HEC. An unloaded Mac should be faster; this is an upper figure for Tifton.
+
 ## Not built here
 
 - MODFLOW 6's head under a RAS reach setting RAS's groundwater interflow (the later round of `hec-slots.md`).
