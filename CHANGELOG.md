@@ -15,6 +15,19 @@
   run with MODFLOW 6. Saving and restarting with HEC-HMS and MODFLOW 6 is the unbroken run, byte for byte. A site's
   `recharge_map` beside HEC-HMS's recharge, UZF and `steps = "own"` are refused (not built). Runs without
   `[modflow6]` are unchanged. New example `examples/hec/hms_mf6.toml`.
+- **The stream exchange with HEC's routes** (`[exchange] links`; docs/design/mf6-beside-hec.md, decisions 1 and 4 to
+  8). Each link pairs MODFLOW 6's RIV entries (by `[exchange] map`, as under SWAT+) with two routes: a gain (an `hms:`
+  source or a `ras:` lateral) and a loss (an `hms:` diversion or a `ras:` withdrawal lateral). What the aquifer gives
+  the stream one day enters the gain the next; what it takes leaves by the loss the next. With `limit`, MODFLOW 6's
+  solve lowers the link's stages until the loss is no more than the water there: a HEC-HMS diversion's inflow that day,
+  or HEC-RAS's withdrawal cap less the link's gain where it enters above, less what is owed. What HEC can't give or
+  take is owed and carried (`exchange:<link>:owed`); MODFLOW 6's exchange = what HEC applied + what is owed, every
+  day, and the run fails if more than `owed_tolerance` (1%) is still owed at the end. RIV stage is fixed in the model
+  where HEC-HMS owns the stream (`stage = "fixed"`), and HEC-RAS's water surface at the day's end per section on RAS's
+  reach (`stage = "ras"`, the map's `section` column) [A]. Refused: a source upstream of its own diversion, gain and
+  loss on different RAS reaches, RAS groundwater interflow beside a RAS link, a link's route shared with a user,
+  utility, outlet or site, and SFR, drains, lakes, same-day timing and several models beside HEC (not built). The
+  example's creek gains from the aquifer and HEC-HMS carries it to the outlet the next day.
 
 ## 0.54.0 (2026-12-18)
 
