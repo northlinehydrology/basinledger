@@ -51,6 +51,11 @@ nothing: they show the links running and balancing.
   covering its subbasin (`aquifer.py`): HEC-HMS's recharge onto the aquifer's cells the same day, a town on a well
   returning part of its water to the ground through drain fields, and the plant of `hms_alone.toml` on HEC-HMS's
   diversion and source. A month of made-up rain (`weather/tifton_month.csv`).
+- `saline_mf6.toml`: MODFLOW 6 under HEC-RAS (docs/design/mf6-beside-hec.md, decisions 6 to 8). The Saline-Raisin
+  study's HEC-RAS model (plan 01, flow only) over the same synthetic aquifer, set under its Campus-Maple reach
+  (`maps/riv_ras_links.csv`, each creek cell at a section). The river entries take HEC-RAS's water surface each day;
+  the exchange goes to plan 01's two zero-flow campus laterals the next day, the loss under HEC-RAS's withdrawal limit.
+  Needs the Saline plan staged (`saline/build.py`) and HEC-RAS's Linux engine; no Parallels (no water temperature).
 
 The first two and the ET run take three days of made-up hourly rain (`weather/tifton.csv`; the ET run also
 `weather/tifton_eto.csv`); the snow run a week of made-up rain and
