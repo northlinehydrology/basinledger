@@ -1396,6 +1396,8 @@ def load(path: str | Path) -> ExampleConfig:
         needs = [s for s in ("exchange", "rivers", "transport", "weather", "groundwater_to_soil", "irrigation", "lakes",
                              "salt", "transfers", "land", "soil_cover", "soil_hold", "plant_et_cn", "riparian_et",
                              "replay") if s in c]
+        if hec and "links" in c.get("exchange", {}):   # the exchange to HEC's routes (docs/design/mf6-beside-hec.md)
+            needs.remove("exchange")
         if needs:
             raise ValueError(f"{path}: {', '.join(f'[{s}]' for s in needs)} need a surface model ([swatplus] or "
                              "[nextgen]); this run has none")
@@ -1667,6 +1669,7 @@ def load(path: str | Path) -> ExampleConfig:
         raise ValueError(f"{path}: [modflow6_record] precision is \"float32\" or \"float64\"")
     if mr and "modflow6" not in c:
         raise ValueError(f"{path}: [modflow6_record] records MODFLOW 6's inputs; the run has no [modflow6]")
+    _hec_links(path, c)
     ex_lakes = c.get("exchange", {}).get("lakes")
     if ex_lakes is not None and (not isinstance(ex_lakes, dict) or set(ex_lakes) != {"package", "map"}):
         raise ValueError(f"{path}: [exchange] lakes is {{package = \"<a RIV package>\", map = \"<a map>\"}}")
@@ -1923,6 +1926,70 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
 
 LAYER2_TOLERANCE = 0.01   # [hechms] layer2_tolerance [A]: layer 2's baseflow over the run, at most this share of HEC-HMS's
 #                           recharge, when MODFLOW 6 owns the aquifer (docs/design/mf6-beside-hec.md, decision 2)
+
+
+HEC_EXCHANGE_KEYS = {"package", "map", "links", "limit", "limit_tolerance", "limit_warm_start", "owed_tolerance"}
+
+
+def _hec_links(path: Path, c: dict) -> None:
+    """``[exchange] links``: MODFLOW 6's stream exchange to HEC-HMS's and HEC-RAS's routes (coupling/hec_exchange.py;
+    docs/design/mf6-beside-hec.md). Each link names a ``gain`` and a ``loss`` route on one HEC model, and with HEC-RAS
+    may take its stage from RAS's water surface (``stage = "ras"``)."""
+    ex = c.get("exchange", {})
+    if "links" not in ex:
+        return
+    where = f"{path}: [exchange]"
+    if "hechms" not in c and "hecras" not in c:
+        raise ValueError(f"{where} links take the exchange to HEC-HMS's and HEC-RAS's routes; this run has neither "
+                         "(SWAT+'s channels are named by the map alone)")
+    if "modflow6" not in c:
+        raise ValueError(f"{where} links: the run has no [modflow6]")
+    if set(ex) - HEC_EXCHANGE_KEYS:
+        raise ValueError(f"{where} with links takes {', '.join(sorted(HEC_EXCHANGE_KEYS))}; "
+                         f"{sorted(set(ex) - HEC_EXCHANGE_KEYS)} aren't built beside HEC (docs/design/mf6-beside-hec.md)")
+    if not isinstance(ex.get("map"), str) or not ex["map"]:
+        raise ValueError(f"{where} links need map: each river entry's cell to its link")
+    if c.get("modflow6", {}).get("models"):
+        raise ValueError(f"{where} links with several groundwater models aren't built")
+    links = ex["links"]
+    if not isinstance(links, dict) or not links:
+        raise ValueError(f"{where} links names each link's routes, {{<link> = {{gain = \"hms:<source>\", loss = "
+                         f"\"hms:<diversion>\"}}}}; got {links!r}")
+    seen: dict[str, str] = {}
+    for name, v in links.items():
+        w = f"{where} links {name!r}"
+        if not isinstance(v, dict) or set(v) - {"gain", "loss", "stage"} or not {"gain", "loss"} <= set(v):
+            raise ValueError(f"{w} is {{gain = <route>, loss = <route>}} (and stage = \"ras\" on HEC-RAS's reach)")
+        kinds = set()
+        for k in ("gain", "loss"):
+            r = v[k]
+            if not isinstance(r, str) or not r.startswith(("hms:", "ras:")) or len(r) < 5:
+                raise ValueError(f"{w}: its {k} is an hms: or ras: route; got {r!r}")
+            if r in seen:
+                raise ValueError(f"{w}: {r!r} is also {seen[r]}; each link's routes are its own")
+            seen[r] = f"link {name!r}'s"
+            kinds.add(r[:3])
+        if len(kinds) != 1:
+            raise ValueError(f"{w}: its gain and loss are on one model's stream, both hms: or both ras:")
+        model = kinds.pop()
+        if f"hec{model}" not in c:
+            raise ValueError(f"{w}: its routes are {model}:, and the run has no [hec{model}]")
+        stage = v.get("stage", "fixed")
+        if stage not in ("fixed", "ras") or (stage == "ras" and model != "ras"):
+            raise ValueError(f"{w}: stage is \"fixed\" (the river package's input) or, on HEC-RAS's reach, \"ras\" "
+                             f"(its water surface); got {stage!r}")
+    used = [x.get(k) for x in c.get("users", []) for k in ("withdrawal", "return", "land_return", "ground_return")]
+    used += [r for x in c.get("users", []) for r in (x.get("parts") or {}).values()]
+    for u in c.get("utilities", []):
+        used += [x.get("route") for x in u.get("sources", []) if isinstance(x, dict)]
+        used += [u.get("outfall")] + [o.get("route") for o in u.get("outfalls", []) if isinstance(o, dict)]
+    used += [r for v in c.get("hechms", {}).get("outlets", {}).values() for r, _ in outlet_parts(v)]
+    used += list(c.get("hecras", {}).get("outlets", {}).values())
+    used += [r for st in c.get("sites", []) for r in [*(st.get("outfalls") or {}).values(), st.get("flooding")]]
+    clash = sorted({r for r in used if isinstance(r, str) and r in seen})
+    if clash:
+        raise ValueError(f"{where} links: {clash} are also used by a user, a system, a site or an outlet; each link's "
+                         "routes are its own (its shortfall is the link's)")
 
 
 SHARES_SUM = 1e-9   # how far an outlet's shares may sum from 1 (a study's weights written out in full)
