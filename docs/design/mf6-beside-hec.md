@@ -121,11 +121,12 @@ the link's own loss and without its own gain (decision 4), so it is the SWAT+ li
 less what the link owes. Tomorrow HEC-HMS caps the diversion at tomorrow's inflow, so a falling limb can still leave a
 little owed, carried on. *Proposed:* yes.
 
-**6. A HEC-RAS link: a gain lateral and a loss lateral at the same river station, the loss under RAS's withdrawal
-limit.** One sign a lateral (RAS's own rule), so two laterals; at the same station, so the section above both carries
-neither. The loss lateral is a withdrawal lateral like a user's, with its `[hecras] limits` (default `max_share =
-0.5` of yesterday's flow above [A]); MODFLOW 6's limit uses tomorrow's cap (that share of today's flow above) less
-what is owed. Nothing on RAS's first day (it has no yesterday) is no loss here: the first day's due is zero.
+**6. A HEC-RAS link: a gain lateral and a loss lateral on the same reach, the loss under RAS's withdrawal limit.**
+One sign a lateral (RAS's own rule), so two laterals. The loss lateral is a withdrawal lateral like a user's, with
+its `[hecras] limits` (default `max_share = 0.5` of yesterday's flow above [A]); MODFLOW 6's limit uses tomorrow's
+cap (that share of today's flow above the loss's limiting section) less what is owed, and less the link's own gain
+where the gain enters above that section (it would be counted as water the creek has). Gain and loss on different
+reaches is refused. Nothing on RAS's first day (it has no yesterday) is no loss here: the first day's due is zero.
 *Proposed:* yes, with the default share kept. The study may set `passby_m3s` or a larger share for these laterals.
 
 **7. The RIV stage on RAS's reach: HEC-RAS's water surface at the day's end [A], per section.** The map's `section`
