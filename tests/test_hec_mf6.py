@@ -26,6 +26,7 @@ from conftest import ROOT, RUNS
 
 EX = ROOT / "examples" / "hec"
 HMS_HOME = Path(os.environ.get("HECHMS_HOME", "/Applications/HEC-HMS-4.14.app"))
+RAS_ENGINE = Path(os.environ.get("HECRAS_ENGINE", Path.home() / "repos/hecras-bmi/work/engines/7.0.1"))
 STAGED = C.cache_dir() / "hec"
 
 
@@ -210,9 +211,11 @@ def _need_gw():
 
 
 def _run(name: str, days: int, path: Path = EX / "hms_mf6.toml", save: Path | None = None,
-         restart: Path | None = None, change=None):
+         restart: Path | None = None, change=None, inspect=None):
+    """Run ``path`` for ``days``; ``inspect(b)`` looks at the models before they're finalized."""
     from basinledger.driver import Basin
     os.environ.setdefault("HECHMS_HOME", str(HMS_HOME))
+    os.environ.setdefault("HECRAS_ENGINE", str(RAS_ENGINE))
     cfg = C.load(path)
     cfg.run_folder, cfg.days = RUNS, days
     if change is not None:
@@ -225,6 +228,8 @@ def _run(name: str, days: int, path: Path = EX / "hms_mf6.toml", save: Path | No
         b.write_outputs()
         if save is not None:
             b.save(save)
+        if inspect is not None:
+            inspect(b)
     finally:
         b.finalize()
     return b
@@ -478,5 +483,88 @@ def test_hms_mf6_restart_carries_what_is_owed():
     _run("restart-hms-mf6-owed-first", 2, save=RUNS / "restart-hms-mf6-owed-state", change=_losing(False))
     b = _run("restart-hms-mf6-owed-restarted", 3, restart=RUNS / "restart-hms-mf6-owed-state", change=_losing(False))
     assert _t(a, "exchange:74006:owed")[1] > 0
+    for f in ("ledger.csv", "series.csv"):
+        assert filecmp.cmp(a.folder / "outputs" / f, b.folder / "outputs" / f, shallow=False), f
+
+
+# ---------- MODFLOW 6 under HEC-RAS: the Saline River's reach over the synthetic aquifer (saline_mf6.toml) ----------
+SALINE_MF6 = EX / "saline_mf6.toml"
+
+
+def _need_ras():
+    pytest.importorskip("hecras_bmi")
+    if not RAS_ENGINE.exists():
+        pytest.skip(f"no HEC-RAS Linux engine at {RAS_ENGINE} (set HECRAS_ENGINE)")
+    if shutil.which("docker") is None:
+        pytest.skip("HEC-RAS's Linux engine runs through Docker here, and there is no docker")
+    if not (STAGED / "saline" / "p01" / "Saline.p01.tmp.hdf").exists():
+        pytest.skip(f"the Saline plan isn't staged in {STAGED}: uv run python examples/hec/saline/build.py")
+
+
+def _ras_losing(cfg):
+    cfg.mf6_builder_args = dict(cfg.mf6_builder_args, strt=94.5, bed=30.0)   # below the river, its bed leaky
+
+
+def test_saline_mf6_config(monkeypatch, tmp_path):
+    monkeypatch.setenv("HECRAS_ENGINE", str(tmp_path))   # any folder: the config only checks one is given
+    cfg = C.load(SALINE_MF6)
+    assert cfg.exchange["links"] == {"saline": {"gain": "ras:gain", "loss": "ras:loss", "stage": "ras"}}
+
+
+@pytest.mark.slow
+def test_ras_gain_reaches_the_lateral_the_next_day():
+    """A gaining river: each day's gain is the next day's flow in HEC-RAS's gain lateral (less the lateral's rounding,
+    booked), the loss lateral takes nothing, and the links close. The river entries sit at HEC-RAS's water surface at
+    their sections at the day's end (decision 7), never below their bottoms."""
+    _need_ras()
+    seen = {}
+
+    def inspect(b):
+        st = b.mf6.get("STAGE", b.mf6.model, "RIV").astype(float)
+        seen["stage"] = np.array([st[i] for i in b._ras_sections])
+        seen["ras"] = np.array([max(b.ras.stage(sec), b.exchange._rbot[i]) for i, sec in b._ras_sections.items()])
+
+    b = _run("saline-mf6-gain", 3, path=SALINE_MF6, inspect=inspect)
+    x = _t(b, "exchange:saline:to_stream")
+    assert np.all(x > 0)
+    # HEC-RAS's lateral rounds the flow it's given (to about 1e-3 m3 a day): what it leaves is owed and carried
+    assert np.allclose(_t(b, "route:ras:gain:delivered")[1:], x[:-1], rtol=0, atol=0.01)
+    assert np.all(_t(b, "route:ras:loss:delivered") == 0)
+    assert np.allclose(_t(b, "exchange:saline:owed"), 0, atol=0.01)
+    assert np.array_equal(seen["stage"], seen["ras"])
+    assert np.ptp(seen["stage"]) > 0.5                         # the reach's own surface, falling downstream
+    r = b.link_report()
+    assert abs(r["residual_m3"]) < 1e-6 * r["exchanged_m3"]
+
+
+@pytest.mark.slow
+def test_ras_loss_held_to_the_withdrawal_cap():
+    """A losing river with the limit: MODFLOW 6's stages are lowered until the loss is about HEC-RAS's cap for the
+    next day (half of today's flow above the loss lateral [A]); the loss lateral takes it the next day, up to that cap,
+    and what the cap leaves is owed and taken the day after (decision 5's carried water)."""
+    _need_ras()
+    b = _run("saline-mf6-loss", 4, path=SALINE_MF6, change=_ras_losing)
+    x, due = _t(b, "exchange:saline:to_stream"), _t(b, "exchange:saline:due")
+    owed, cap = _t(b, "exchange:saline:owed"), _t(b, "route:ras:loss:allowed")
+    took = _t(b, "route:ras:loss:delivered")
+    assert np.all(x < 0) and np.all(_t(b, "exchange:saline:stage_lowered_m") > 0)
+    assert due[0] == 0 and np.allclose(due[1:], x[:-1] - owed[:-1], rtol=1e-12, atol=1e-6)
+    assert np.all(took[1:] <= cap[1:] + 0.01)                  # HEC-RAS never takes past its cap
+    # the limit works at each outer iteration's heads, and the day's last heads move it a little: within 10% here
+    assert np.all(-x[:-1] <= 1.1 * cap[1:])
+    assert np.allclose(took, -_t(b, "exchange:saline:applied"), atol=0.01)
+    r = b.link_report()
+    assert abs(r["residual_m3"]) < 1e-6 * r["exchanged_m3"] and r["owed_m3"] < 0.01 * r["exchanged_m3"]
+
+
+@pytest.mark.slow
+def test_ras_mf6_restart_is_the_unbroken_run():
+    """Saved after the first day of a losing river (water owed), restarted: the unbroken run, byte for byte."""
+    _need_ras()
+    a = _run("restart-saline-mf6-unbroken", 3, path=SALINE_MF6, change=_ras_losing)
+    _run("restart-saline-mf6-first", 1, path=SALINE_MF6, save=RUNS / "restart-saline-mf6-state", change=_ras_losing)
+    b = _run("restart-saline-mf6-restarted", 3, path=SALINE_MF6, restart=RUNS / "restart-saline-mf6-state",
+             change=_ras_losing)
+    assert _t(a, "exchange:saline:due")[1] < 0
     for f in ("ledger.csv", "series.csv"):
         assert filecmp.cmp(a.folder / "outputs" / f, b.folder / "outputs" / f, shallow=False), f
