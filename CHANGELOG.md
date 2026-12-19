@@ -27,7 +27,8 @@
   reach (`stage = "ras"`, the map's `section` column) [A]. Refused: a source upstream of its own diversion, gain and
   loss on different RAS reaches, RAS groundwater interflow beside a RAS link, a link's route shared with a user,
   utility, outlet or site, and SFR, drains, lakes, same-day timing and several models beside HEC (not built). The
-  example's creek gains from the aquifer and HEC-HMS carries it to the outlet the next day.
+  example's creek gains from the aquifer and HEC-HMS carries it to the outlet the next day. New example
+  `examples/hec/saline_mf6.toml`: MODFLOW 6 under HEC-RAS's Saline reach (flow only), its exchange through two laterals.
 
 ## 0.54.0 (2026-12-18)
 

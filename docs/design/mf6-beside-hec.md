@@ -169,6 +169,22 @@ exchange on), profiled on Andrew's Mac on Dec 18, 2026 while it ran PEST++ (load
 HEC-HMS is the whole cost: it recomputes each day as its own window. MODFLOW 6's share grows with the study's grid
 (the example's is 200 cells), not with HEC. An unloaded Mac should be faster; this is an upper figure for Tifton.
 
+## As built: the HEC-RAS link on the engine
+
+`examples/hec/saline_mf6.toml`: the Saline study's HEC-RAS plan 01 (flow only) over the synthetic aquifer, set under
+the Campus-Maple reach, its exchange through plan 01's two zero-flow campus laterals (the loss lateral above the
+gain's, so the gain is not in the loss's cap). Checked (tests/test_hec_mf6.py):
+
+- A gaining river: each day's gain is in the gain lateral the next day. HEC-RAS rounds a lateral's flow (about 1e-3 m3
+  a day), and that is owed and carried. MODFLOW 6's river entries sit at HEC-RAS's water surface at their sections.
+- A losing river with the limit (about 0.25 m3/s above the loss lateral, so a cap near 11,000 m3 a day): the stages
+  are lowered 1.6 to 1.7 m. On the first day the loss came out 4% over the next day's cap (447 m3), because the limit
+  works at each converged outer iteration's heads and the day's last heads move it a little. That water was owed and
+  taken the next day, and HEC-RAS never took past its cap. At the end of the run 0.01 m3 was still owed.
+- Saved after a day with water owed and restarted: the unbroken run, byte for byte.
+
+The day with HEC-RAS and MODFLOW 6 took about 4 s on the loaded Mac.
+
 ## Not built here
 
 - MODFLOW 6's head under a RAS reach setting RAS's groundwater interflow (the later round of `hec-slots.md`).
