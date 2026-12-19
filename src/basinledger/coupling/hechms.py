@@ -69,8 +69,8 @@ its share, with its part's volume. The volume requested on the route stays HEC-H
 MODFLOW 6's cells the same day (coupling/recharge.py's ``HmsRecharge``), and groundwater layer 2 is a pass-through:
 its outflow to baseflow is booked each day (``hms:gw2:outflow``) and held, over the run, to ``layer2_tolerance`` (1%
 [A]) of the recharge (``check_run``), since MODFLOW 6's discharge to the streams is the baseflow it would count
-twice. Where hechms-bmi doesn't report the layer's outflow yet, it is booked NaN, a warning says so, and the check
-isn't made.
+twice (hechms-bmi 0.4.0's OUTFLOW-GW-2). Where an older hechms-bmi doesn't report it, it is booked NaN, a warning
+says so, and the check isn't made.
 
 **Checks.** Each junction's outflow equals what flows into it, every day (``hms:junctions:residual``, held to zero).
 The land column isn't closed: hechms-bmi doesn't report soil evapotranspiration, the groundwater layers' outflows or

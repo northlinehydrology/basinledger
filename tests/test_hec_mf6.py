@@ -267,14 +267,13 @@ def test_wells_and_ground_beside_hms(hms_mf6):
 
 @pytest.mark.slow
 def test_layer2_booked(hms_mf6):
-    """Layer 2's outflow is booked each day: NaN until hechms-bmi reports it, then the run checks it."""
+    """Layer 2's outflow is booked each day (hechms-bmi 0.4.0's OUTFLOW-GW-2) and the example's pass-through holds it
+    well under 1% of the recharge (about 3e-5 of it on Tifton)."""
     b = hms_mf6
     out = _t(b, "hms:gw2:outflow")
-    assert len(out) == b.days
-    if not b.hms.layer2_checked:
-        assert np.all(np.isnan(out))
-    else:
-        assert np.nansum(out) <= 0.01 * np.nansum(_t(b, "hms:recharge")) + 1.0
+    assert len(out) == b.days and b.hms.layer2_checked
+    assert np.all(out >= 0) and out.sum() > 0               # a linear reservoir never quite empties
+    assert out.sum() <= 1e-3 * _t(b, "hms:recharge").sum()
 
 
 @pytest.mark.slow
