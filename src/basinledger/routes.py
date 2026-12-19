@@ -139,6 +139,8 @@ class Router:
                     for sub, _ in self.groups[route]:
                         self.check(sub)
                     self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"], rtol=FLOAT32)
+                elif kind(route)[0] == "well" and self.stepped:  # its cells' requests held for the period's end
+                    self.ledger.pair(r + "requested", [r + "delivered", r + "held_change"])
                 elif kind(route)[0] == "well" and not self.stepped and self._reduces(route):
                     self.reducible.add(route)
                     self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"])
@@ -409,14 +411,24 @@ class Router:
                     self.ledger.enter(f"route:{r}:shortfall", self.req.get(r, 0.0) - got_r)
 
     def hold_wells(self):
-        """Each day at MODFLOW 6's own steps: the wells' requests booked and added to the step's."""
+        """Each day at MODFLOW 6's own steps: the wells' requests booked and added to the step's. A well over several
+        cells holds each cell's entry (<name>#1, ...) and is booked as one route."""
         for name in self.wells:
             r = f"well:{name}"
+            q = self.req.get(r, 0.0)
             if r in self.used:
-                q = self.req.get(r, 0.0)
                 self.ledger.enter(f"route:{r}:requested", q)
-                self.ledger.enter(f"route:{r}:held_change", q)  # the step's end takes it back out (read_held_wells)
-                self.held[r] += q
+                self.ledger.enter(f"route:{r}:held_change", q)  # the step's end takes it back out (let_go_wells)
+            self.held[r] += q
+        for route in self._held_groups():
+            q = self.req.get(route, 0.0)
+            self.ledger.enter(f"route:{route}:requested", q)
+            self.ledger.enter(f"route:{route}:held_change", q)
+            self.held[route] += q
+
+    def _held_groups(self) -> list[str]:
+        """The well routes over several cells in use, at MODFLOW 6's own steps."""
+        return [g for g in self.groups if g in self.used and kind(g)[0] == "well"]
 
     def release_wells(self, days: int):
         """After each of MODFLOW 6's own steps is prepared: each well pumps its period's held volume at the period's
@@ -429,14 +441,19 @@ class Router:
             self.mf6.set_wells(pkg, list(by), list(by.values()))
 
     def read_step_wells(self):
-        """After each of MODFLOW 6's own steps in the period: what each well pumped over it (added up for the day)."""
+        """After each of MODFLOW 6's own steps in the period: what each well pumped over it (added up for the day), a
+        well over several cells what its cells pumped."""
         sim: dict[str, np.ndarray] = {}
+        got = {}
         for name, (pkg, i) in self._entries.items():
             r = f"well:{name}"
+            if pkg not in sim:
+                sim[pkg] = self.mf6.simvals(pkg)
+            got[r] = -sim[pkg][i]
             if r in self.used:
-                if pkg not in sim:
-                    sim[pkg] = self.mf6.simvals(pkg)
-                self.ledger.enter(f"route:{r}:delivered", -sim[pkg][i])
+                self.ledger.enter(f"route:{r}:delivered", got[r])
+        for route in self._held_groups():
+            self.ledger.enter(f"route:{route}:delivered", float(sum(got[s] for s, _ in self.groups[route])))
 
     def let_go_wells(self):
         """At the period's end, after its steps: each well's held volume let go."""
@@ -444,6 +461,8 @@ class Router:
             r = f"well:{name}"
             if r in self.used:
                 self.ledger.enter(f"route:{r}:held_change", -self.held.get(r, 0.0))
+        for route in self._held_groups():
+            self.ledger.enter(f"route:{route}:held_change", -self.held.get(route, 0.0))
         self.held = defaultdict(float)
 
     def _site_land(self, route: str, name: str):

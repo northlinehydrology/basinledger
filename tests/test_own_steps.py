@@ -227,3 +227,39 @@ def test_a_run_ends_on_a_periods_end(libmf6, tmp_path, days, match):
         warnings.simplefilter("ignore")
         with pytest.raises(ValueError, match=match):
             Basin(cfg, run=f"own-ends-{days}", days=days).finalize()
+
+
+# ---------- a well over several cells at its own steps ----------
+def test_a_well_over_several_cells_pumps_at_own_steps(libmf6):
+    """A well over several cells (``cells``) holds each cell's request at MODFLOW 6's own steps and pumps it at the
+    period's end, as a well at one cell does: before, its cells were never held, so it pumped nothing and its route
+    booked nothing. Over a run that ends at a period's end it pumps what the daily run pumps, cell by cell."""
+    import dataclasses
+    from basinledger.driver import Basin
+
+    def go(steps):
+        cfg = C.load(EX / "groundwater.toml")
+        cfg.run_folder = RUNS
+        cfg.rules, cfg.outputs = [], {}
+        cfg.mf6_steps = steps
+        cfg.mf6_builder_args = {"monthly": steps == "own"}
+        cfg.wells = [dataclasses.replace(cfg.wells[0], package="wel_spread", add=True, cell=None,
+                                         cells=(((0, 20, 28), 0.75), ((0, 22, 28), 0.25)))]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            b = Basin(cfg, run=f"own-cells-{steps}", days=59)
+            try:
+                b.run()
+                return b.ledger.table(), b.mf6.simvals("wel_spread")
+            finally:
+                b.finalize()
+
+    daily, _ = go("daily")
+    own, rates = go("own")
+    r = "route:well:pw1:"
+    asked = np.asarray(own[r + "requested"])
+    np.testing.assert_array_equal(asked, daily[r + "requested"])
+    assert np.nansum(own[r + "delivered"]) == pytest.approx(np.sum(asked), rel=1e-12)
+    assert np.nansum(own[r + "delivered"]) == pytest.approx(np.sum(daily[r + "delivered"]), rel=1e-12)
+    assert abs(np.nansum(own[r + "held_change"])) < 1e-9 * np.sum(asked)
+    assert rates[0] == pytest.approx(3 * rates[1], rel=1e-12) and rates[0] < 0  # February's rates, by the weights
