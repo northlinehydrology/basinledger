@@ -73,7 +73,7 @@ day's end, MODFLOW 6 solves, and what the aquifer gave the stream goes to HEC-RA
    entries, so the same depth over the overlap. *Alternative:* each entry's own exchange onto its own cells, which
    needs the exchange per entry, not per link (each entry its own link would do it, at the cost of more routes).
 
-5. **The loss: not built yet; a 2D link with no loss is held to gaining. L1 or L2 is Andrew's call.** Until one is
+5. **The loss: not built yet; a 2D link with no loss is held to gaining. L1 or L2 is Andrew's call; L2 failed its check.** Until one is
    built a 2D link has no `loss`: its water for the limit is zero, so MODFLOW 6's solve lowers its stages until it
    gains, and the limit must be on (`[exchange] limit = false` with a loss-less link is refused). When a loss lands,
    its water for the limit is the water on its cells (`hec_exchange.mesh_water`: each cell's depth times its plan
@@ -102,9 +102,32 @@ day's end, MODFLOW 6 solves, and what the aquifer gave the stream goes to HEC-RA
      HEC-RAS infiltrates standing water in a cell and not only the rain falling on it), and decision 3 to
      become "the linked area's infiltration is the link's alone".
 
-   *Recommendation:* L2. It takes the water where the aquifer takes it, caps itself cell by cell, is booked from
-   HEC-RAS's own per-cell output, and needs no change to a study's geometry. L1 is the fallback if HEC-RAS's
-   infiltration can't be set per cell per window.
+   **L2 checked on the engine (Dec 20, 2026): it fails.** Bald Eagle 2D plan 06 (gridded rain), 2 h windows,
+   hecras-bmi `ras2d-cells`, numbers from RAS's per-cell cumulative infiltration and Volume Accounting:
+
+   - *Per-cell values between windows (check 1):* Deficit and Constant rates written into the plan between windows
+     take effect at the next window. Raising 20 cells' rate from 0 to 0.5 in/hr took 198.6 m3 more in each later
+     window, and the area's volume fell by the same amount (198.57 m3). Curve numbers written between windows are
+     ignored: CN 98 on 20 dry cells in the rain changed nothing, matching to the last digit.
+   - *Standing water (check 2): not infiltrated.* Each cell infiltrates the smaller of the rain falling on it and its
+     rate, and nothing from the water standing on it. This holds for Deficit and Constant, Green-Ampt with saturated
+     soil, and curve number. Channel cells 1.6-3.3 m deep at 0.5 in/hr (12.7 mm/hr) took exactly their rain each
+     window: 3.42, 3.43 and 3.64 mm. At 2 in/hr they took the same, at 0.0072 mm of rain they took 0.0072 mm, and with
+     rain set to zero they took 0. A rate of 100 in/hr on 2 m of water with no rain took 0.
+   - The rest, for the record: a plan's infiltration can be switched to Deficit and Constant by writing its HDF
+     (check 3). A cell's take never exceeds its rain, so depths stay non-negative and Volume Accounting's error is the
+     control's (check 4). 50% impervious halves the take (check 5). A restart with changed rates matches the unbroken
+     run bit for bit (check 6).
+
+   So L2 can't take water from a wet channel, and a losing stretch is wet. Writing extra rain for the cell to
+   infiltrate would be a workaround: the water the aquifer takes would be water the link adds, not water from the
+   stretch. One lead remains unchecked. The engine holds an `INFILTRATE_SURFACE_WATER` card in its curve-number
+   reader, which is not read from the plan HDF as far as its strings show. Whether RAS Mapper exposes it would need
+   the Parallels VM.
+
+   *Recommendation:* L1, unless that card is exposed and works, which would make L2 possible again. L1 takes the
+   water from the stretch's own cells, through the line, and the engine caps the take by what reaches the line. Its
+   costs are an internal line per link in the study's geometry and hecras-bmi reading back the applied flow.
 
 6. **What leaves a 2D area isn't routed.** A plan of 2D areas alone has no cross sections for `[hecras] outlets`,
    which may be empty for it (refused for a plan with cross sections). The water leaving through the area's boundary
