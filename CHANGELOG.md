@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.54.1 (2026-12-20)
+
+- **The check of a site's watering allows SWMM's rounding** (asked Dec 20, 2026 by the Little River study, whose
+  2011-2025 run stopped on day 4,800 with `site:kenney_fort:watering` 0 m3 and `watering:swmm` -1.7e-6 m3). SWMM's
+  side is its precipitation on the watered subcatchments less their rain, a day's change in running totals since the
+  run's start, so it rounds as the rain check's does: the pair `watering` = `watering:swmm` now carries the bound
+  `precipitation:rounding` (about 1e-3 m3 a day after thirteen years on Kenney Fort), as `rain:set` =
+  `precipitation` already did. No number changes: runs that closed before are byte-identical.
+
 ## 0.54.0 (2026-12-18)
 
 - **The electricity to lift a well's water** (`[[wells]] pump = {user, efficiency, discharge_head_m, surface_m}`;

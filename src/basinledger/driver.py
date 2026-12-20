@@ -1869,7 +1869,9 @@ class Basin:
                 L.pair(k + f"watering:{w.name}:{'from_outside' if w.file is not None else 'from_route'}",
                        k + f"watering:{w.name}:set")
             L.pair(k + "watering", [k + f"watering:{w.name}:set" for w in s.watering])
-            L.pair(k + "watering", k + "watering:swmm")
+            # SWMM's side is its precipitation on the watered subcatchments less their rain: a day's change in running
+            # totals since the run's start, so it rounds as the rain check's does (0 where the site sets no rain)
+            L.pair(k + "watering", k + "watering:swmm", bound=k + "precipitation:rounding")
         if site.aquifers:
             self._site_rivers_checked = False
         site.rain_bound = None
