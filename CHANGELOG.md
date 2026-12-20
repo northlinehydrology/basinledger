@@ -16,12 +16,42 @@
   it. Not with `[transport]`, `[salt]` or `[replay]` yet. New example `examples/synthetic/wellfield.toml` (three
   wells on the refined DISV grid, one running dry); `build_small_disv` takes a convertible top layer, Newton,
   AUTO_FLOW_REDUCE and the WEL package's cells, writing the same files as before at their defaults. Runs without
-  wellfields are byte-identical to 0.54.0.
+  wellfields are byte-identical to 0.55.0.
 - **Fixed: a well over several cells at MODFLOW 6's own steps pumped nothing.** Its cells' requests weren't held, so
   at `[modflow6] steps = "own"` a well with `cells` pumped nothing and its route booked nothing, and the user's water
   left the ledger without a pair failing. Each cell is now held and pumped at the period's end, and the route books
   `requested = delivered + held_change` as a one-cell well does; two months at own steps pump what the daily run
   pumps, cell by cell. Runs at own steps on one-cell wells are byte-identical.
+
+## 0.55.0 (2026-12-20)
+
+- **MODFLOW 6 beside HEC-HMS and HEC-RAS** (docs/design/mf6-beside-hec.md; asked Dec 18, 2026 by the Saline-Raisin
+  study, to give its well users an aquifer before calibration). `[modflow6]` is no longer refused beside `[hechms]` or
+  `[hecras]`; it steps daily, after both HEC models. `[hechms] recharge = "modflow6"` puts HEC-HMS's aquifer recharge
+  (groundwater layer 2's percolation, which leaves HEC-HMS) onto MODFLOW 6's cells the same day, by `[recharge] map`
+  (subbasins to cells) scaled to the subbasins' areas so the map places and never adds; `hms:recharge` =
+  `recharge:made` = `recharge:sent` = `recharge:received` every day, and `[recharge.delay]` works as under SWAT+.
+  Layer 2 is a pass-through under MODFLOW 6: its outflow to baseflow is booked (`hms:gw2:outflow`) and held over the
+  run to `[hechms] layer2_tolerance` (1% [A]) of the recharge, from hechms-bmi 0.4.0's `OUTFLOW-GW-2` (now pinned,
+  `hechms-bmi>=0.4`); the example's pass-through (storage 1 in, percolation 19.68 in/hr, routing 10000 h) sends about
+  3e-5 of it to baseflow. Wells, `[[ground]]` returns and well users run beside the HEC slots as in any
+  run with MODFLOW 6. Saving and restarting with HEC-HMS and MODFLOW 6 is the unbroken run, byte for byte. A site's
+  `recharge_map` beside HEC-HMS's recharge, UZF and `steps = "own"` are refused (not built). Runs without
+  `[modflow6]` are unchanged. New example `examples/hec/hms_mf6.toml`.
+- **The stream exchange with HEC's routes** (`[exchange] links`; docs/design/mf6-beside-hec.md, decisions 1 and 4 to
+  8). Each link pairs MODFLOW 6's RIV entries (by `[exchange] map`, as under SWAT+) with two routes: a gain (an `hms:`
+  source or a `ras:` lateral) and a loss (an `hms:` diversion or a `ras:` withdrawal lateral). What the aquifer gives
+  the stream one day enters the gain the next; what it takes leaves by the loss the next. With `limit`, MODFLOW 6's
+  solve lowers the link's stages until the loss is no more than the water there: a HEC-HMS diversion's inflow that day,
+  or HEC-RAS's withdrawal cap less the link's gain where it enters above, less what is owed. What HEC can't give or
+  take is owed and carried (`exchange:<link>:owed`); MODFLOW 6's exchange = what HEC applied + what is owed, every
+  day, and the run fails if more than `owed_tolerance` (1%) is still owed at the end. RIV stage is fixed in the model
+  where HEC-HMS owns the stream (`stage = "fixed"`), and HEC-RAS's water surface at the day's end per section on RAS's
+  reach (`stage = "ras"`, the map's `section` column) [A]. Refused: a source upstream of its own diversion, gain and
+  loss on different RAS reaches, RAS groundwater interflow beside a RAS link, a link's route shared with a user,
+  utility, outlet or site, and SFR, drains, lakes, same-day timing and several models beside HEC (not built). The
+  example's creek gains from the aquifer and HEC-HMS carries it to the outlet the next day. New example
+  `examples/hec/saline_mf6.toml`: MODFLOW 6 under HEC-RAS's Saline reach (flow only), its exchange through two laterals.
 
 ## 0.54.0 (2026-12-18)
 

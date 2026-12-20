@@ -1,0 +1,31 @@
+name = "saline-mf6"
+description = """MODFLOW 6 under HEC-RAS (docs/design/mf6-beside-hec.md, decisions 6 to 8): the Saline-Raisin study's
+HEC-RAS model (round 2, plan 01, flow only) over aquifer.py's synthetic aquifer, set under the Campus-Maple reach
+(datum 150.3 m). The ten creek cells take HEC-RAS's water surface at their sections each day; what the aquifer gives
+the river enters plan 01's zero-flow dewatering lateral the next day, and what it takes leaves by its zero-flow intake
+lateral under HEC-RAS's withdrawal limit (half of yesterday's flow above it [A]). For the engine's tests only: the
+aquifer and its numbers mean nothing. Staged by examples/hec/saline/build.py."""
+
+[run]
+folder = "../../runs/saline-mf6"
+start = 2025-06-24
+days = 3
+
+[hecras]                                   # HEC's Linux engine from $HECRAS_ENGINE (or engine = "<its folder>")
+plan = "{cache}/hec/saline/p01/Saline.p01.tmp.hdf"
+outlets = {"Saline River/Campus-Maple/97" = "outfall:maple"}   # Maple Rd, USGS 04176400
+
+[hecras.boundaries]                        # plan 01's zero-flow campus laterals
+gain = "River: Saline River  Reach: Campus-Maple  RS: 18247 to 18097"
+loss = "River: Saline River  Reach: Campus-Maple  RS: 18397 to 18247"
+
+[modflow6]
+builder = "aquifer:build"
+builder_args = {datum = 150.3}             # the creek's stage at 246.3 m, near the reach's water surface
+model = "gwf"
+
+[exchange]                                 # the river to and from HEC-RAS, the next day
+package = "riv"
+map = "maps/riv_ras_links.csv"             # the creek cells, each at a section of the reach
+links = {saline = {gain = "ras:gain", loss = "ras:loss", stage = "ras"}}
+limit = true

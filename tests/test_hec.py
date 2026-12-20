@@ -76,7 +76,7 @@ outlets = {"Fall River/Lower Reach/9.3" = "outfall:fall"}
 
 @pytest.mark.parametrize("extra, match", [
     ('[swatplus]\nproject = "x"\n', "take the surface model's place"),
-    ('[modflow6]\nworkspace = "x"\n', "isn't built yet"),
+    ('[modflow6]\nworkspace = "x"\nsteps = "own"\n', "steps it daily"),
 ])
 def test_one_owner(tmp_path, extra, match):
     with pytest.raises(ValueError, match=match):

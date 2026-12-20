@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.54.0).** Built and tested:
+**Status: early (0.55.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -233,6 +233,12 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   own heat split each day into its change in storage, its exchange with the air and the heat its engine's water
   error carries, from the engine's own steps, the residual held to a bound (hecras-bmi 0.6); saved and restarted
   to the byte (hecras-bmi 0.10, hechms-bmi 0.3), and continued on a plan or control ending later;
+- MODFLOW 6 beside HEC-HMS and HEC-RAS (docs/design/mf6-beside-hec.md): HEC-HMS's aquifer recharge onto MODFLOW 6's
+  cells the same day (`[hechms] recharge = "modflow6"`), its groundwater layer 2 a pass-through whose baseflow is held
+  to a tolerance (hechms-bmi 0.4); the stream exchange through HEC's routes (`[exchange] links`): a gain into an HMS
+  source or RAS lateral and a loss from an HMS diversion or RAS withdrawal lateral the next day, the loss held with
+  `limit` to the water there, what HEC can't give or take owed and carried, and RIV stage from HEC-RAS's water surface
+  per section; wells and well users beside the HEC slots; saved and restarted to the byte;
 - any of these models alone or with the others, the surface model optional (`[run] start` and `days` give the
   run's clock without one; `[run] utc_offset` states its days against UTC, and NextGen's hours and SWAT+'s days made
   hourly are put on it): MODFLOW 6 with users, a SWMM site alone or over MODFLOW 6, users alone (their weather
@@ -351,7 +357,7 @@ The extras:
 - **`grid`:** pypsa-bmi (0.1.2 or later), for the grid slot (`[grid]`): a PyPSA network dispatched a day at a time.
 - **`aermod`:** aermod-bmi (0.2 or later), for AERMOD in the run (`[aermod]`), with its AERMOD and AERMET builds
   (`aermod-bmi build --aermet`, gfortran).
-- **`hechms`, `hecras`:** hechms-bmi (0.3 or later) and hecras-bmi (0.10 or later), for the HEC slots, with HEC's
+- **`hechms`, `hecras`:** hechms-bmi (0.4 or later) and hecras-bmi (0.10 or later), for the HEC slots, with HEC's
   own programs (HEC-HMS; HEC-RAS's Linux engine, and its water quality engine on Windows or in a Parallels VM).
 
 Elsewhere (macOS 14 or older, an Intel Mac, Linux on ARM or with an older glibc), pip installs the packages without
@@ -619,6 +625,7 @@ and returns that share the next day. See [docs/design.md](docs/design.md#water-u
 | Capture | a well's pumping equals the extra release from storage, the water the streams lose and the extra boundary inflow, every day |
 | Depletion | MODFLOW 6 through the coupling within 2% of Glover and Balmer (1954) for a well beside a straight river |
 | Water temperature through HEC-RAS | the study's baseline through daily windows matches hecras-bmi's unbroken run within the daily windows' floor as measured (0.007 C with HEC-RAS's own cell lengths, 0.009 C with the channel's); the weather written from the forcing reads back value for value; a route's heat sent = taken by RAS + rounding within its bound, at the stated temperature; RAS's heat in - out + surface + the engine's water error's heat - the change in stored heat = the residual, within its bound, every day; the budget's output leaves every temperature bit-identical; a cooler return cools the reach below; HEC-HMS's hourly points reach RAS as HEC-HMS computed them (requested = delivered + rounding + shape, each within its bound; the heat mixed at each point, sent = taken + rounding + mix) and HEC-HMS runs the same with the link daily; a saved run restarted is the unbroken run byte for byte, every output file (the baseline, a return, an intake, HEC-HMS's hours into RAS; either cell length; and continued on a plan and control ending later); missing weather or a boundary without a temperature refused |
+| MODFLOW 6 beside HEC | HEC-HMS's recharge = what MODFLOW 6's cells receive every day; layer 2's baseflow under 1% of the recharge; each day's gain reaches HEC's source or lateral the next day; HEC-RAS's loss held to its withdrawal cap, what it can't take owed and taken later; MODFLOW 6's exchange = what HEC applied + what is owed; RIV stage = HEC-RAS's water surface; a restart is the unbroken run, byte for byte |
 | Stream temperature | each reach's heat balance closes, and the reaches' heat in the ledger every day; a return mixes at its own temperature, and returned water with none stated enters at the ground's temperature; a temperature, heat or input that isn't a finite number stops the day, naming the reach; during the run equals the after-run module to the printed files' rounding; a rule runs a user dry the day after its reach is warmer than stated; restarts carry it |
 | Salt | for each of two species, the land's store, every water body and the whole system (with GWT's storage) close every day; conductance from both species; each calendar year's road salt and each source's amount applied whole, on its days; multipliers scale an input group's mass; land to streams, recharge to GWT, the streams' losses to the aquifer's source and the soil link sent = received; the precipitation's concentration (raised by evapotranspiration, as the chloride mass balance has it) and a uniform inflow concentration reached at steady state; recharge mass placed on the cells as the water is; a pulse of road salt arrives in the stream and the rest stays in the land and the aquifer, the difference from a run without it adding to the pulse every day; gains reach the stream the next day; lakes at a fixed stage carry it; restarts bit for bit |
 | Replay | from a float64 record, the coupled run's concentrations, salt, transport and user lines bit for bit every day (dry cells too); from float32, within 1e-6; from 16 bits, every pair within the record's booked precision and every account closed; a salt multiplier changes only the salt; porosity and weathering may change; a SWAT+ or MODFLOW 6 parameter, the flow model's files, the users, starting heads or too many days refused; restarts bit for bit, from a replay's state or a full run's; a recording run restarted carries its record on day for day; the forward model replays |

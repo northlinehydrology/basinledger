@@ -20,6 +20,11 @@ What it builds, as a study would build its own models before a run (Basin Ledger
   its canopy, as a study's gridMET reference ET is read), its control moved to Sep 3 to 6, 1998. The gage ``PET``
   reads the project's own series in ``et.dss``: ``weather/tifton_eto.csv``'s daily values spread evenly over each
   day's hours, so the project run natively is the run the example links (tests/test_hec.py).
+- ``hec/tifton_gw``: ``tifton_user`` over a month (Sep 3 to Oct 3, 1998) for MODFLOW 6 under it
+  (docs/design/mf6-beside-hec.md): groundwater layer 2 a pass-through (its storage small, its percolation large, its
+  routing coefficient and baseflow such that it gives none), layer 1 half full at the start so water reaches the
+  aquifer on the first days, and the stream exchange's pair at the subbasin's outlet, a source ``Gw in`` and a
+  specified-flow diversion ``Gw out`` (the subbasin drains through it), each read from a gage of its own.
 - ``hec/ras/groundwater``: HEC-RAS's groundwater interflow example (Fall River and Butte Creek), preprocessed.
 """
 
@@ -93,6 +98,73 @@ def tifton_user(samples: Path, hms: Path, out: Path) -> Path:
     hours = [hec_minutes(START - dt.timedelta(days=1)) + 60 * k for k in range(24 * (DAYS + 3))]
     with Engine(hms, mounts=[out]) as eng:
         for path in ("/USERS/IN/FLOW//1HOUR/OBS/", "/USERS/DV/FLOW//1HOUR/OBS/"):
+            eng.write(out / "users.dss", path, hours, [0.0] * len(hours), "CFS", "INST-VAL")
+    return prj.hms
+
+
+GW_DAYS = 30
+# layer 2 passes its water through (docs/design/mf6-beside-hec.md, decision 2) [A]: inches, in/hr, hours, cfs.
+# HEC-HMS 4.14's limits: percolation 19.68 in/hr, routing coefficient 10000 h. About 1 in of storage doesn't throttle
+# layer 1's percolation (0.01 in takes 3% off it) and passes 99.997% through (hechms-bmi 0.4.0's findings on Tifton).
+PASS_THROUGH = {"Initial Gw1 Storage Percent": "50", "Initial Gw2 Storage Percent": "0",
+                "Groundwater 2 Storage Capacity": "1", "Groundwater 2 Maximum Percolation": "19.68",
+                "Groundwater 2 Routing Coefficient": "10000", "GW-2 Initial Baseflow": "0"}
+EXCHANGE_PAIR = """Source: Gw in
+     Canvas X: 246000
+     Canvas Y: 3507000
+     Downstream: Station I
+     Flow Method: GAGE_FLOW
+     Flow Gage: Gw in gage
+     End Flow Method:
+End:
+
+Diversion: Gw out
+     Canvas X: 243000
+     Canvas Y: 3509000
+     Downstream: Dv
+     Flow Diverter: Specified
+     Flow Gage: Gw out gage
+     End Flow Diverter:
+End:
+
+"""
+EXCHANGE_GAGES = """
+Gage: Gw in gage
+     Gage: Gw in gage
+     Gage Type: Flow
+     Data Source Type: External DSS
+     Filename: users.dss
+     Pathname: /USERS/GW IN/FLOW//1HOUR/OBS/
+End:
+
+Gage: Gw out gage
+     Gage: Gw out gage
+     Gage Type: Flow
+     Data Source Type: External DSS
+     Filename: users.dss
+     Pathname: /USERS/GW OUT/FLOW//1HOUR/OBS/
+End:
+"""
+
+
+def tifton_gw(samples: Path, hms: Path, out: Path) -> Path:
+    """``tifton_user`` over GW_DAYS with layer 2 a pass-through and the exchange's source and diversion."""
+    from hechms_bmi.engine import Engine
+    from hechms_bmi.project import Project, edit_file, hec_minutes
+
+    tifton_user(samples, hms, out)
+    prj = Project.find(out)
+    prj.set_window(RUN, START, START + dt.timedelta(days=GW_DAYS))
+    basin = prj.basin_file(RUN)
+    text = basin.read_text()
+    i = text.index("Basin Layer Properties:")
+    basin.write_text(text[:i] + EXCHANGE_PAIR + text[i:])
+    edit_file(basin, "Subbasin", "74006", {"Downstream": "Gw out", **PASS_THROUGH})
+    prj.gage_file.write_text(prj.gage_file.read_text() + EXCHANGE_GAGES)
+    hours = [hec_minutes(START - dt.timedelta(days=1)) + 60 * k for k in range(24 * (GW_DAYS + 3))]
+    with Engine(hms, mounts=[out]) as eng:
+        for path in ("/USERS/IN/FLOW//1HOUR/OBS/", "/USERS/DV/FLOW//1HOUR/OBS/", "/USERS/GW IN/FLOW//1HOUR/OBS/",
+                     "/USERS/GW OUT/FLOW//1HOUR/OBS/"):
             eng.write(out / "users.dss", path, hours, [0.0] * len(hours), "CFS", "INST-VAL")
     return prj.hms
 
@@ -245,6 +317,7 @@ def main():
     print(tifton_user(samples, hms, root / "tifton_user"))
     print(tifton_snow(samples, root / "tifton_snow"))
     print(tifton_et(samples, hms, root / "tifton_et"))
+    print(tifton_gw(samples, hms, root / "tifton_gw"))
     print(ras_groundwater(models, root / "ras" / "groundwater"))
 
 
