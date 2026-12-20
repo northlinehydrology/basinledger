@@ -1,0 +1,140 @@
+# MODFLOW 6's exchange with HEC-RAS's 2D flow areas (proposed Dec 20, 2026, asked by a study)
+
+Status: proposed; the decisions below are Andrew's ("We might as well do hec ras 2d communication with modflow",
+Dec 20, 2026, for the Saline-Raisin study). It extends `mf6-beside-hec.md` (the exchange through HEC's routes,
+decisions 1 and 4 to 8) from HEC-RAS's 1D reaches to its 2D flow areas. [A] marks an assumption.
+
+## Why
+
+`mf6-beside-hec.md` links MODFLOW 6's river entries to HEC-RAS 1D: the stage from a section's water surface, the
+gain into a lateral, the loss out of a withdrawal lateral. A stream or floodplain HEC-RAS carries in a 2D flow area
+has no laterals and no sections. hecras-bmi 0.10 already reports each 2D cell's water surface and depth and takes
+each cell's rain. Two things were missing: a way to add water to a cell that isn't rain, and a way to take water out
+of one.
+
+## What a run looks like
+
+```toml
+[hecras]
+plan = "{cache}/hec/ras/bald_eagle_2d/BaldEagleDamBrk.p06.tmp.hdf"
+outlets = {}                               # a 2D area alone: no cross sections
+
+[exchange]
+package = "riv"
+map = "maps/riv_mesh_links.csv"            # the link's river entries, as for any link
+links = {creek = {gain = "ras:cells:creek", stage = "mesh", mesh = "maps/riv_mesh.csv"}}
+limit = true
+```
+
+`maps/riv_mesh.csv` lists, for each of the link's river entries, the 2D cells over it and the area each shares with
+the entry's cell (`object, layer, row, col, cell, area_m2`; `cell` as hecras-bmi names it, `<2D area>/<index>`).
+`hec_exchange.mesh_overlay` writes it from the river cells' polygons and the mesh's (shapely, the `gis` extra);
+the run reads only the CSV. `examples/hec/aquifer_2d.py` shows it for the example.
+
+## The day
+
+The order is the 1D link's: HEC-RAS runs the day, MODFLOW 6's river stages are set from HEC-RAS's surface at the
+day's end, MODFLOW 6 solves, and what the aquifer gave the stream goes to HEC-RAS the next day.
+
+## Decisions for Andrew
+
+1. **The stage: the area-weighted water surface of the wet 2D cells over each entry [A].** Each river entry's stage
+   is the mean of the water surfaces at the day's end of the 2D cells over it, weighted by the area each shares with
+   the entry, over the cells at least 1 mm deep (`MESH_WET_M` [A]), never below the entry's bottom. Where none is wet,
+   the stage is the entry's bottom: a dry stream can gain and loses nothing. Same timing as 1D decision 7 (the day's
+   end, not its mean). *Alternatives:* the deepest cell's surface (a channel cell under a coarse river cell); the
+   day's mean surface (hecras-bmi would have to read every output time).
+
+2. **The gain: water added to the link's 2D cells, carried on the plan's gridded rain.** hecras-bmi 0.11 adds an
+   input, `cell_water__added_volume_flow_rate` (m3 s-1 per cell), which it writes into the plan's gridded rain as
+   extra depth over the cell's plan area (`Cells Surface Area`) at every stamp of the window, and reports what each
+   cell was given as written (`cell_water__added_volume`). Basin Ledger books it on its own route,
+   `ras:cells:<link>` (requested = delivered + rounding, as a lateral is), never as rain. Checked on the engine
+   (Bald Eagle 2D, plan 06, 6 h, 2 m3/s on 20 cells): HEC-RAS's precipitation on those cells rose by the 864,000 m3
+   given (largest difference per cell 7e-8 of it), nowhere else, and the 2D area's volume rose by that less what the
+   cells' curve-number infiltration took (2,781.5 m3), matching HEC-RAS's own volume accounting to its precision.
+   Single precision rounds each stamp: the bound is 2^-22 of the cells' rain over the day (which carries the added
+   water) plus 1e-6 m3 a cell; what HEC-RAS didn't take is owed and carried, as for a 1D lateral.
+   *Alternatives:* an internal boundary line's inflow (none of the staged plans has an internal line, and it puts
+   the water in at a line, not where the aquifer gives it); a storage area connected to the 2D area (a structure to
+   add to the study's model).
+   *What it needs:* a plan with gridded rain on the link's 2D area. A plan whose 2D rain is a precipitation
+   hydrograph (FEMA's BLE models, Brushy Creek's among them) can't take a gain this way until hecras-bmi writes the
+   hydrograph out as a gridded raster when it stages the plan (a hecras-bmi change, not built).
+
+3. **No infiltration on a linked 2D area (refused).** HEC-RAS's infiltration takes from rain and added water alike,
+   and doesn't say which, so part of the gain would leave the run unbooked (0.3% in the check above, on a wet day).
+   hecras-bmi can't switch it off per cell, so a link's 2D area must have none; the example's plan has its
+   infiltration taken out (`examples/hec/build.py`). *Alternative:* keep infiltration and book what it took on the
+   link's cells beyond the plan's own as an estimate [A]. A precipitation hydrograph on the same area is refused too.
+
+4. **How a link's gain is spread [A]: by the area its cells share with its river entries.** A link's gain is one
+   number a day (as for 1D); it goes onto the link's cells in proportion to the area each shares with the link's
+   entries, so the same depth over the overlap. *Alternative:* each entry's own exchange onto its own cells, which
+   needs the exchange per entry, not per link (each entry its own link would do it, at the cost of more routes).
+
+5. **The loss: not built yet; a 2D link with no loss is held to gaining. L1 or L2 is Andrew's call.** Until one is
+   built a 2D link has no `loss`: its water for the limit is zero, so MODFLOW 6's solve lowers its stages until it
+   gains, and the limit must be on (`[exchange] limit = false` with a loss-less link is refused). When a loss lands,
+   its water for the limit is the water on its cells (`hec_exchange.mesh_water`: each cell's depth times its plan
+   area) less what it owes, as in 1D.
+
+   What the engine does (L1 test, Dec 20, 2026, Bald Eagle 2D plan 03, 2 h windows, hecras-bmi 0.10.0 with its
+   refusal of a negative flow on a 2D line lifted in memory): HEC-RAS 7.0.1 takes a negative flow on a 2D boundary
+   line, but only as much as reaches the line's cells, step by step. Asked for -200 m3/s after 2 h at +500, it applied
+   -200 at the first step, then the flow fell as the line's cells drained (-0.07 m3/s at the window's end); the area
+   lost 96,700 m3 of the 1.44e6 asked, with no volume error and no negative depths. At -20 m3/s it took 24% of what
+   was asked. hecras-bmi reported the flow as set (-200 m3/s, -1.44e6 m3), which is wrong for a flow the engine cuts:
+   a negative flow on a 2D line needs the applied flow read back from RAS's output series for the line.
+
+   - **L1: an internal boundary line per link (or per stretch), its negative flow the loss.** Needs hecras-bmi to
+     allow negative flows on 2D lines and read back the applied flow; Basin Ledger books what wasn't applied as
+     owed, like a lateral's shortfall. The water leaves at a line, from the cells along it, so the loss is
+     concentrated there and limited by the inflow to those cells, not taken where the aquifer takes it. Each link
+     needs an internal line in the study's geometry (RasGeomPreprocess on Linux, or RAS Mapper in the VM): a change
+     to the study's model, and untested, since no staged model has an internal line.
+   - **L2: infiltration on the link's cells as the sink.** hecras-bmi would set each linked cell's infiltration for
+     the window (a constant rate, the link's loss over the cells' area, by the area they share with the link's
+     entries, as the gain is spread), and HEC-RAS reports what each cell infiltrated, so the loss booked is what was
+     taken, from where the aquifer takes it, capped by the water in each cell as the engine steps. Needs hecras-bmi to
+     write HEC-RAS's infiltration layer per cell per window (its layout under `Geometry/2D Flow Areas/<area>/
+     Infiltration` to be worked out and checked on the engine, the way the gridded rain was, including that
+     HEC-RAS infiltrates standing water in a cell and not only the rain falling on it), and decision 3 to
+     become "the linked area's infiltration is the link's alone".
+
+   *Recommendation:* L2. It takes the water where the aquifer takes it, caps itself cell by cell, is booked from
+   HEC-RAS's own per-cell output, and needs no change to a study's geometry. L1 is the fallback if HEC-RAS's
+   infiltration can't be set per cell per window.
+
+6. **What leaves a 2D area isn't routed.** A plan of 2D areas alone has no cross sections for `[hecras] outlets`,
+   which may be empty for it (refused for a plan with cross sections). The water leaving through the area's boundary
+   lines leaves the run, as `ras:reaches:remainder` already holds 2D storage and rain unchecked. Routing a 2D
+   boundary line's outflow is a separate change.
+
+7. **One link per 2D cell.** Two links may not share a cell: what the cell was given would be theirs together.
+
+## Refused
+
+A 2D link without gridded rain on its area, with infiltration or a precipitation hydrograph there, with a gain route
+other than `ras:cells:<link>`, with a loss (not built), without the limit, sharing a 2D cell with another link, or
+whose mesh map misses one of its river entries.
+
+## As built: checked on the engine
+
+`examples/hec/bald_eagle_2d_mf6.toml`: Bald Eagle 2D (plan 06, a dam break on Sep 9 and 10, 2018, its infiltration
+taken out) over `aquifer_2d.py`'s synthetic aquifer, 26 river entries under 107 2D cells. `tests/test_ras2d_mf6.py`,
+on HEC-RAS 7.0.1 with hecras-bmi 0.11 (unreleased; Basin Ledger's `hecras` extra moves to `hecras-bmi>=0.11` when
+it is):
+
+- **Gaining** (heads at 200 m, over the flood): day 1's gain, 141,098.48 m3, was added to the link's cells on day 2;
+  single precision left 0.0003 m3, owed and carried; `route:ras:cells:creek:rounding_excess` zero; the link closes
+  (residual 0).
+- **The stage:** every entry at the area-weighted surface of the wet cells over it (all 107 wet in the flood),
+  never below its bottom.
+- **Losing, before the loss is built** (heads 3 m over the ground, under the flood's 179 to 197.6 m): the limit
+  lowered the link's stages 4.7 and 10.3 m and held the loss to 4.6 m3 a day, owed.
+- **Restart:** saved after day 1 with water due, restarted: the unbroken run's ledger and series, byte for byte.
+- **Refused:** the plan with its curve-number infiltration (hecras-bmi's own `baldeagle-2d-rain`).
+- **Speed:** about 4.3 min a simulated day (HEC-RAS's 18,066 cells at its own time step, 10-minute output) on the
+  Mac under the Rappahannock calibration's load; MODFLOW 6's share is negligible. Brushy Creek's BLE timing check
+  is still to run, once, at the end (decision 2: its rain is a hydrograph, so it can be timed but can't take a gain).
