@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **The stream exchange onto HEC-RAS's 2D cells** (`[exchange] links`, `stage = "mesh"`; docs/design/ras2d-exchange.md;
+  asked Dec 20, 2026 for the Saline-Raisin study). A link whose river entries lie under a 2D flow area names a mesh
+  map (`mesh`: each entry's 2D cells and the area each shares with it; `hec_exchange.mesh_overlay` writes it). Each
+  entry's stage is the area-weighted water surface of the wet cells over it at the day's end [A], never below its
+  bottom, its bottom where none is wet. Its gain is water added to those cells the next day, spread by shared area
+  [A], booked on its own route `ras:cells:<link>` (requested = delivered + single precision's rounding, owed and
+  carried), through hecras-bmi 0.11's added water on 2D cells (carried on the plan's gridded rain; needs gridded
+  rain on the area). No loss yet (its design is a decision for Andrew): a 2D link has no loss route and the limit
+  holds it to gaining. Refused: no gridded rain, infiltration or a precipitation hydrograph on the linked area, a
+  2D cell shared by two links, the limit off. A plan of 2D areas alone takes `[hecras] outlets = {}` (what leaves a
+  2D area isn't routed). New example `examples/hec/bald_eagle_2d_mf6.toml` (Bald Eagle 2D, plan 06, staged without
+  infiltration by examples/hec/build.py).
+
 ## 0.55.0 (2026-12-20)
 
 - **MODFLOW 6 beside HEC-HMS and HEC-RAS** (docs/design/mf6-beside-hec.md; asked Dec 18, 2026 by the Saline-Raisin
