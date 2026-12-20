@@ -145,6 +145,31 @@ day's end, MODFLOW 6 solves, and what the aquifer gave the stream goes to HEC-RA
    water from the stretch's own cells, through the line, and the engine caps the take by what reaches the line. Its
    costs are an internal line per link in the study's geometry and hecras-bmi reading back the applied flow.
 
+   **L1 checked on an internal line (Dec 20, 2026).** An internal flow line `L1 Link` was added to Bald Eagle 2D
+   plan 06's geometry text (`.g09`) with a zero flow hydrograph in its `.u03`, and Windows HEC-RAS 7.0.1 built it
+   (`hecras-bmi-stage build`): the plan HDF lists it as `Internal`, with its cells and their stations
+   (`Geometry/Boundary Condition Lines/Internal Cells`), and RAS's output gives its flow and its flow per cell. 2 h
+   windows, hecras-bmi `ras2d-cells` with the refusal of a negative flow lifted in memory, from window 2:
+
+   - *A line on one wet cell is exact.* A 150 ft line inside channel cell 17296 (1-2 m deep): at -5 and -50 m3/s
+     the area's volume fell by exactly what was asked (36,000 and 360,000 m3 a window, against a run with the line
+     at zero), Volume Accounting's error was the control's (-0.049, -0.084 acre-ft), no depth went negative, and the
+     channel kept the cell wet (its depth fell from 1.55 to 1.0 m at -50 m3/s, then recovered). A restart after
+     window 2 matched the unbroken run bit for bit.
+   - *A line over a dry cell books water it doesn't take.* A 707 ft line across the channel lies on three cells (the
+     channel cell and a bank cell each side). RAS splits the line's flow over its cells by length, wet or dry, reports
+     the whole flow as applied and books it as outflow; what a dry cell couldn't give goes into Volume Accounting's
+     error. At -5 m3/s the bank cell that stayed dry had 1.25 m3/s, 9,000 m3, booked over window 2; the area lost
+     26,681 m3 of the 36,000 asked, and the error rose by 9,258 m3. At -50 m3/s it lost 224,417 of 360,000 m3 and
+     the error was 110 acre-ft. Unlike an external line (above), an internal line's reported flow isn't cut, so
+     reading it back doesn't find the shortfall.
+
+   So L1 holds with two rules: a link's line lies only on cells that stay wet (channel cells: one cell, or a short
+   run of channel cells along the stretch), and hecras-bmi checks each line cell's depth through the window and
+   refuses or flags a window in which a line cell with a share went dry, since RAS's own numbers then overstate the
+   loss. The water a line can take is not the water on its cells (cell 17296 held about 9,000 m3 and gave 360,000
+   m3 in 2 h): the channel keeps it full, so the limit is the stretch's flow, as for a 1D lateral.
+
 6. **What leaves a 2D area isn't routed.** A plan of 2D areas alone has no cross sections for `[hecras] outlets`,
    which may be empty for it (refused for a plan with cross sections). The water leaving through the area's boundary
    lines leaves the run, as `ras:reaches:remainder` already holds 2D storage and rain unchecked. Routing a 2D
