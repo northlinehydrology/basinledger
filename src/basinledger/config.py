@@ -1934,7 +1934,8 @@ HEC_EXCHANGE_KEYS = {"package", "map", "links", "limit", "limit_tolerance", "lim
 def _hec_links(path: Path, c: dict) -> None:
     """``[exchange] links``: MODFLOW 6's stream exchange to HEC-HMS's and HEC-RAS's routes (coupling/hec_exchange.py;
     docs/design/mf6-beside-hec.md). Each link names a ``gain`` and a ``loss`` route on one HEC model, and with HEC-RAS
-    may take its stage from RAS's water surface (``stage = "ras"``)."""
+    may take its stage from RAS's water surface (``stage = "ras"``), or lie under HEC-RAS's 2D cells (``stage =
+    "mesh"``, its ``mesh`` map; gain ``ras:cells:<link>``; no loss route yet; docs/design/ras2d-exchange.md)."""
     ex = c.get("exchange", {})
     if "links" not in ex:
         return
@@ -1958,10 +1959,24 @@ def _hec_links(path: Path, c: dict) -> None:
     seen: dict[str, str] = {}
     for name, v in links.items():
         w = f"{where} links {name!r}"
-        if not isinstance(v, dict) or set(v) - {"gain", "loss", "stage"} or not {"gain", "loss"} <= set(v):
+        mesh = isinstance(v, dict) and v.get("stage") == "mesh"
+        if mesh:
+            if set(v) - {"gain", "stage", "mesh"} or not {"gain", "mesh"} <= set(v):
+                raise ValueError(f"{w} under HEC-RAS's 2D cells is {{gain = \"ras:cells:{name}\", stage = \"mesh\", "
+                                 "mesh = <map>}} (a 2D link's loss isn't built yet: it is held to gaining)")
+            if v["gain"] != f"ras:cells:{name}":
+                raise ValueError(f"{w}: a 2D link's gain is \"ras:cells:{name}\" (water added to its 2D cells); got "
+                                 f"{v['gain']!r}")
+            if not isinstance(v["mesh"], str) or not v["mesh"]:
+                raise ValueError(f"{w}: mesh is a CSV of its river entries' 2D cells (object, layer, row, col, cell, "
+                                 "area_m2)")
+            if ex.get("limit") is False:
+                raise ValueError(f"{w}: a 2D link with no loss route needs the limit on ([exchange] limit), which "
+                                 "holds it to gaining")
+        elif not isinstance(v, dict) or set(v) - {"gain", "loss", "stage"} or not {"gain", "loss"} <= set(v):
             raise ValueError(f"{w} is {{gain = <route>, loss = <route>}} (and stage = \"ras\" on HEC-RAS's reach)")
         kinds = set()
-        for k in ("gain", "loss"):
+        for k in (("gain",) if mesh else ("gain", "loss")):
             r = v[k]
             if not isinstance(r, str) or not r.startswith(("hms:", "ras:")) or len(r) < 5:
                 raise ValueError(f"{w}: its {k} is an hms: or ras: route; got {r!r}")
@@ -1975,7 +1990,7 @@ def _hec_links(path: Path, c: dict) -> None:
         if f"hec{model}" not in c:
             raise ValueError(f"{w}: its routes are {model}:, and the run has no [hec{model}]")
         stage = v.get("stage", "fixed")
-        if stage not in ("fixed", "ras") or (stage == "ras" and model != "ras"):
+        if stage not in ("fixed", "ras", "mesh") or (stage in ("ras", "mesh") and model != "ras"):
             raise ValueError(f"{w}: stage is \"fixed\" (the river package's input) or, on HEC-RAS's reach, \"ras\" "
                              f"(its water surface); got {stage!r}")
     used = [x.get(k) for x in c.get("users", []) for k in ("withdrawal", "return", "land_return", "ground_return")]
@@ -2064,9 +2079,10 @@ def _hecras(path: Path, base: Path, c: dict) -> dict | None:
     if bad:
         raise ValueError(f"{where} boundaries: names {bad} can't be route names (no colons)")
     outlets = r.get("outlets", {})
-    if not isinstance(outlets, dict) or not outlets:
+    # given, and empty only for a plan of 2D areas alone (RasSlot checks): ``outlets = {}``
+    if not isinstance(outlets, dict) or ("outlets" not in r):
         raise ValueError(f"{where} outlets maps each cross section where RAS's water leaves (river/reach/station) to "
-                         "a route: nothing leaves silently")
+                         "a route: nothing leaves silently (a plan of 2D areas alone: outlets = {})")
     outlets = {x: _hec_route(path, f"[hecras] outlets {x!r}", v) for x, v in outlets.items()}
     if any(v.startswith(("ras:", "hms:")) for v in outlets.values()):
         raise ValueError(f"{where} outlets: RAS's outflow goes to an outfall: or offsite: route (into HEC-HMS or RAS "
