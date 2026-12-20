@@ -3,6 +3,9 @@
 A route is a string naming a source or sink:
 
     well:<name>                   a MODFLOW 6 well (withdrawal)
+    wellfield:<name>              several MODFLOW 6 wells by fixed shares ([[wellfields]]; withdrawal): each day's
+                                  request split by share, each well booked as its own well: route, the wellfield
+                                  booked as their sum (docs/design/wellfields.md)
     swat:place_of_use:<name>      a SWAT+ water allocation place of use, taking from its channel (withdrawal)
     swat:point_source:<name>      a SWAT+ daily point source into its channel (discharge)
     ground:<name>                 water into an aquifer cell, through a WEL entry injecting it (discharge): a septic
@@ -56,8 +59,8 @@ from .coupling import swatplus as S
 from .ledger import FLOAT32
 from .units import DAY
 
-KINDS = ("well", "swat:place_of_use", "swat:point_source", "ground", "land", "swmm", "hms", "ras", "outfall",
-         "offsite")
+KINDS = ("well", "wellfield", "swat:place_of_use", "swat:point_source", "ground", "land", "swmm", "hms", "ras",
+         "outfall", "offsite")
 LAND_SOIL = "land_irrigation_water__infiltration_volume_flow_rate"  # m3 s-1 per HRU, set for the next day, read back
 LAND_RUNOFF = "land_irrigation_water__runoff_volume_flow_rate"     # m3 s-1 per HRU, the same
 LAND_MASS = "land_irrigation_water_{x}__mass_flow_rate"            # kg s-1 per HRU into the top layer (no3, solp)
@@ -97,8 +100,11 @@ class Router:
         self.lands = lands or {}
         self.hrus = swat.names(LAND_SOIL) if self.lands else []
         # a well or ground return over several cells: its route -> [(each cell's own route, weight)]; each cell is
-        # an entry of its own above (<name>#1, #2, ...), and the route's request is split among them by weight
+        # an entry of its own above (<name>#1, #2, ...), and the route's request is split among them by weight. A
+        # wellfield (wellfield:<name>): its wells' routes by share, each well a route of its own, booked as one
         self.groups: dict[str, list[tuple[str, float]]] = {}
+        # each wellfield's well -> its wellfield (wellfield:<name>): the well's water is asked through it only
+        self.fields: dict[str, str] = {}
         self.places = swat.names(S.DEMAND) if swat is not None and swat.has(S.DEMAND) else []
         # SWAT+'s point sources Basin Ledger added (``points``, [swatplus] point_sources and the like), in SWAT+'s
         # order, and their places on its grid: only these are set daily; the project's own recall objects (sewer
@@ -130,7 +136,13 @@ class Router:
         self.hms = None
         self.ras = None
 
-    def check(self, route: str):
+    def check(self, route: str, via: str | None = None):
+        field = self.fields.get(route)
+        if field is not None and via != field:
+            raise ValueError(f"route {route!r} is a well of {field}: its water is asked through {field} only, so what "
+                             "it pumps is the wellfield's (docs/design/wellfields.md)")
+        if kind(route)[0] == "wellfield" and route not in self.groups:
+            raise KeyError(f"route {route!r}: no [[wellfields]] named {kind(route)[1]!r}")
         if route in self.groups:  # booked as one route: requested, and delivered over its cells
             if route not in self.used:
                 self.used.add(route)
@@ -139,6 +151,18 @@ class Router:
                     for sub, _ in self.groups[route]:
                         self.check(sub)
                     self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"], rtol=FLOAT32)
+                elif kind(route)[0] == "wellfield":  # each well its own route, the wellfield their sum
+                    for sub, _ in self.groups[route]:
+                        self.check(sub, via=route)
+                    if self.stepped:  # what was asked today is pumped at the period's end or held till then
+                        self.ledger.pair(r + "requested", [r + "delivered", r + "held_change"])
+                    elif self._reduces(route):  # what its wells pumped, and what they couldn't (B4)
+                        self.reducible.add(route)
+                        self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"])
+                    else:
+                        self.ledger.pair(r + "requested", r + "delivered")
+                elif kind(route)[0] == "well" and self.stepped:  # its cells' requests held for the period's end
+                    self.ledger.pair(r + "requested", [r + "delivered", r + "held_change"])
                 elif kind(route)[0] == "well" and not self.stepped and self._reduces(route):
                     self.reducible.add(route)
                     self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"])
@@ -212,9 +236,13 @@ class Router:
 
     def request(self, route: str, m3: float):
         self.check(route)
+        self._add(route, m3)
+
+    def _add(self, route: str, m3: float):
+        """A route's request, and its group's (a wellfield's wells, a well's cells) by their shares."""
         self.req[route] += m3
         for sub, w in self.groups.get(route, ()):
-            self.req[sub] += m3 * w
+            self._add(sub, m3 * w)
 
     def request_split(self, route: str, per_entry):
         """A route's day split among its entries by the user's own amounts (m3, one an entry of its group, in order;
@@ -320,6 +348,10 @@ class Router:
             return False
         subs = [x for x, _ in self.groups.get(route, ())] or [route]
         for x in subs:
+            if x in self.groups:  # a wellfield's well over several cells
+                if self._reduces(x):
+                    return True
+                continue
             w = self.wells.get(kind(x)[1])
             if w is None:
                 continue
@@ -407,16 +439,42 @@ class Router:
                 self.ledger.enter(f"route:{r}:delivered", got_r)
                 if r in self.reducible:  # what it couldn't pump (B4): AUTO_FLOW_REDUCE, a shut-off
                     self.ledger.enter(f"route:{r}:shortfall", self.req.get(r, 0.0) - got_r)
+        for route in self._fields_used():  # each wellfield: the sum of what its wells were asked and pumped
+            r = f"route:{route}:"
+            q, v = self.req.get(route, 0.0), self._field_sum(route, "delivered")
+            self.ledger.enter(r + "requested", q)
+            self.ledger.enter(r + "delivered", v)
+            if route in self.reducible:
+                self.ledger.enter(r + "shortfall", q - v)
+
+    def _fields_used(self) -> list[str]:
+        return [g for g in self.groups if g in self.used and kind(g)[0] == "wellfield"]
+
+    def _field_sum(self, route: str, x: str) -> float:
+        """A wellfield's account: its wells' today, added up in its order."""
+        return float(sum(self.ledger.today(f"route:{s}:{x}") for s, _ in self.groups[route]))
 
     def hold_wells(self):
-        """Each day at MODFLOW 6's own steps: the wells' requests booked and added to the step's."""
+        """Each day at MODFLOW 6's own steps: the wells' requests booked and added to the step's. A well over several
+        cells holds each cell's entry (<name>#1, ...) and is booked as one route."""
         for name in self.wells:
             r = f"well:{name}"
+            q = self.req.get(r, 0.0)
             if r in self.used:
-                q = self.req.get(r, 0.0)
                 self.ledger.enter(f"route:{r}:requested", q)
-                self.ledger.enter(f"route:{r}:held_change", q)  # the step's end takes it back out (read_held_wells)
-                self.held[r] += q
+                self.ledger.enter(f"route:{r}:held_change", q)  # the step's end takes it back out (let_go_wells)
+            self.held[r] += q
+        for route in self._held_groups():
+            q = self.req.get(route, 0.0)
+            self.ledger.enter(f"route:{route}:requested", q)
+            self.ledger.enter(f"route:{route}:held_change", q)
+            self.held[route] += q
+
+    def _held_groups(self) -> list[str]:
+        """The well routes over several cells, and the wellfields, in use at MODFLOW 6's own steps: wells before
+        wellfields, so a wellfield's well over several cells is added up before the wellfield."""
+        return ([g for g in self.groups if g in self.used and kind(g)[0] == "well"] +
+                [g for g in self.groups if g in self.used and kind(g)[0] == "wellfield"])
 
     def release_wells(self, days: int):
         """After each of MODFLOW 6's own steps is prepared: each well pumps its period's held volume at the period's
@@ -429,14 +487,20 @@ class Router:
             self.mf6.set_wells(pkg, list(by), list(by.values()))
 
     def read_step_wells(self):
-        """After each of MODFLOW 6's own steps in the period: what each well pumped over it (added up for the day)."""
+        """After each of MODFLOW 6's own steps in the period: what each well pumped over it (added up for the day), a
+        well over several cells what its cells pumped."""
         sim: dict[str, np.ndarray] = {}
+        got = {}
         for name, (pkg, i) in self._entries.items():
             r = f"well:{name}"
+            if pkg not in sim:
+                sim[pkg] = self.mf6.simvals(pkg)
+            got[r] = -sim[pkg][i]
             if r in self.used:
-                if pkg not in sim:
-                    sim[pkg] = self.mf6.simvals(pkg)
-                self.ledger.enter(f"route:{r}:delivered", -sim[pkg][i])
+                self.ledger.enter(f"route:{r}:delivered", got[r])
+        for route in self._held_groups():  # (a wellfield's well over several cells added up above)
+            got[route] = float(sum(got[s] for s, _ in self.groups[route]))
+            self.ledger.enter(f"route:{route}:delivered", got[route])
 
     def let_go_wells(self):
         """At the period's end, after its steps: each well's held volume let go."""
@@ -444,6 +508,8 @@ class Router:
             r = f"well:{name}"
             if r in self.used:
                 self.ledger.enter(f"route:{r}:held_change", -self.held.get(r, 0.0))
+        for route in self._held_groups():
+            self.ledger.enter(f"route:{route}:held_change", -self.held.get(route, 0.0))
         self.held = defaultdict(float)
 
     def _site_land(self, route: str, name: str):

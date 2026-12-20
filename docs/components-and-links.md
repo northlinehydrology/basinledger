@@ -126,6 +126,7 @@ their meaning.
 | groundwater exchange, soil, reservoirs, HRU irrigation | SWAT+ | both | exchange, groundwater to soil, lakes, irrigation |
 | a share of a channel's outflow | SWAT+ | sends | kettles link (`[kettles]`, swatplus-bmi 0.21.0) |
 | well | MODFLOW 6 | receives a request, reports what it pumped | `well:<n>` |
+| wellfield: several wells by fixed shares | MODFLOW 6 | receives a request, split among its wells by share; reports what they pumped, each well and the sum | `wellfield:<n>` |
 | recharge | MODFLOW 6 | receives | recharge link (from the surface model, sites and kettles) |
 | heads | MODFLOW 6 | read | rules, outputs |
 | river, SFR, LAK, drains | MODFLOW 6 | both | exchange, lakes, groundwater to soil |
@@ -364,7 +365,9 @@ pins to it, only when that makes sense against the Rappahannock study.
   groundwater models coupled together (an LGR inset and its parent) take the step's length on every view.
 - What's held is its own account (`recharge:held_change`, `route:well:<n>:held_change`), so every pair closes every
   day: what was sent equals what was received plus the change in what's held
-  (`recharge:sent_to_groundwater`).
+  (`recharge:sent_to_groundwater`). A well over several cells holds each cell's entry and books its route as one
+  (until Dec 19, 2026 its cells weren't held, so it pumped nothing); a wellfield books its own request and what's
+  held beside its wells'.
 - Refused with own steps: the exchange, rivers, transport, groundwater into the soil, irrigation, lakes,
   multi-aquifer wells, restarts and saving, and since the merge of 0.24.0 `[[ground]]` returns, `[riparian_et]`,
   `[budget]` areas, `[salt]` and `[replay]` (each exchanges with MODFLOW 6 daily, or reads its daily budget). Rules reading heads need
@@ -496,6 +499,36 @@ is where its hours are added up; and every component of a run agrees on both.
   epaswmm-bmi (docs/requests.md, epaswmm-bmi 1): its inputs can't put water on a subcatchment during the run exactly.
 - Not yet: rules setting model inputs directly. A rule acts on water through a user's controls, as here; a transfer
   from any source route to a `swmm:` node, scheduled by a rule, is the next step there.
+
+## Wellfields (Dec 19, 2026)
+
+A water system that reports one withdrawal total pumps it from several wells. `[[wellfields]]` names a wellfield and
+its wells by fixed shares, and the route `wellfield:<name>` is a withdrawal like any other: a user's, or a water
+system's source (design note: `docs/design/wellfields.md`).
+
+```toml
+[[wellfields]]
+name = "milan"
+wells = {"well:milan_1" = 0.4, "well:milan_2" = 0.3, "well:milan_3" = 0.3}   # [[wells]] entries; shares sum to 1
+
+[[users]]
+name = "milan"
+withdrawal = "wellfield:milan"
+```
+
+- Each day the request is split by share. Each well is booked as its own route (`route:well:<w>:requested`,
+  `:delivered`, and `:shortfall` where it may pump less: AUTO_FLOW_REDUCE, a multi-aquifer well), and the wellfield
+  as their sum (`route:wellfield:<n>:requested` = `:delivered` + `:shortfall`), so every pair closes per well and in
+  total. A well that can't pump its share leaves it unmet; the others don't make it up.
+- The total is under its own kind, so the groundwater budget's pumping (`route:well:*:delivered`) counts each well
+  once. A user taking its delivered water back is given the wellfield's share.
+- The shares follow the HEC-HMS outlets' rule (`config.route_shares`): above 0, summing to 1 within `SHARES_SUM`,
+  each route once. A well is in one wellfield at most and asked for its water only through it.
+- Daily and at MODFLOW 6's own steps (each well's share held, the wellfield's request and what's held booked), on
+  DIS and DISV grids, with wells the model has or Basin Ledger adds (`add = true`), and wells over several cells.
+  Restarts carry on to the byte. Not with `[transport]`, `[salt]` or `[replay]` yet.
+- Checked in `tests/test_wellfields.py` on `examples/synthetic/wellfield.toml`: three wells on the refined DISV
+  grid, one of them running dry.
 
 ## Still open, for when it's built
 

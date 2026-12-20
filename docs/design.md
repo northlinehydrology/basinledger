@@ -316,6 +316,9 @@ A component with a daily or other step works the same way. The driver only asks 
 **Routing.** Each user's config names where its withdrawal comes from and where its return goes:
 
 - `well:<name>`: pumped from a MODFLOW 6 well;
+- `wellfield:<name>`: pumped from several MODFLOW 6 wells by fixed shares (`[[wellfields]]`; Dec 19, 2026): a
+  water system reporting one total over its wells. Each well is booked as its own `well:` route, the wellfield as
+  their sum (docs/design/wellfields.md);
 - `swat:place_of_use:<name>`: a SWAT+ water allocation demand, taken the same day from its channel, or from its
   reservoir (`{name, reservoir = "res30"}`, Nov 25, 2026). A channel's is taken from its outflow after routing. A
   reservoir's is taken from its storage after the day's inflow and before its release. What the source couldn't

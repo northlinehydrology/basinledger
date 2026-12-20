@@ -677,8 +677,12 @@ class Basin:
             self._part("[[land]]", lambda: lands.update(self._lands(cfg, swat_dir)))
         for name, subs in cfg.place_groups.items():  # a place over several channels (B14): its intakes by weight
             groups[f"swat:place_of_use:{name}"] = [(f"swat:place_of_use:{s}", w) for s, w in subs]
+        for name, shares in cfg.wellfields.items():  # a wellfield: its wells by share (docs/design/wellfields.md),
+            total = math.fsum(shares.values())     # the shares made to sum to 1 to the float, so it books whole
+            groups[f"wellfield:{name}"] = [(r, w / total) for r, w in shares.items()]
         self.router = Router(self.sw, self.mf6, wells, L, grounds, lands, points=getattr(self, "_bl_points", None))
         self.router.groups = groups
+        self.router.fields = {r: f"wellfield:{name}" for name, shares in cfg.wellfields.items() for r in shares}
         self.router.hec = {k for k, c in (("hms", cfg.hechms), ("ras", cfg.hecras)) if c is not None}
         # the sites' watering groups, for the routes onto them (land:<site>:<group>; True: the group has a file)
         self.router.site_groups = {s.name: {w.name: w.file is not None for w in s.watering} for s in cfg.sites}
@@ -1253,7 +1257,8 @@ class Basin:
             if k in ("utility", "plant"):
                 if name not in self.utilities:
                     raise KeyError(f"user {u.name}: no utility named {name!r}")
-            elif not (k == "well" and name in self._wells_left_out):
+            elif not (k == "well" and name in self._wells_left_out) and not (
+                    k == "wellfield" and any(r[5:] in self._wells_left_out for r in self.cfg.wellfields.get(name, ()))):
                 self.router.check(route)
         supply, back = kind(u.withdrawal)[0], kind(u.returns)[0]
         k = f"user:{u.name}:"
@@ -1301,7 +1306,7 @@ class Basin:
             L.pair(k + "withdrawal", [k + "consumption", k + "return", k + "storage_less_gain"])
         if back == "none" and parts:
             raise ValueError(f"user {u.name}: returns by destination, and no return route; give it one")
-        if self._land_of(u) is not None and supply not in ("well", "swat:place_of_use", "utility"):
+        if self._land_of(u) is not None and supply not in ("well", "wellfield", "swat:place_of_use", "utility"):
             raise ValueError(f"user {u.name}: water onto the land comes from a well, an intake or a water system, "
                              f"not {u.withdrawal}")
         if self._scaled_by_delivery(u):
@@ -1681,6 +1686,7 @@ class Basin:
                                    "discharge": w.pump["discharge_head_m"], "nodes": np.array(nodes, int),
                                    "weights": np.array(weights, float), "surface": np.array(surface, float)}
         routes = {f"well:{w}" for w in self._pumps}
+        routes |= {f"wellfield:{f}" for f, shares in cfg.wellfields.items() if set(shares) & routes}  # and theirs
         plants = {m.name for m in self.grid.plants}
         for u in cfg.users:
             if u.name in plants and u.withdrawal in routes:
@@ -3239,9 +3245,10 @@ class Basin:
                     L.enter(f"transport:{sp}:land:{name}:received", float((v * f).sum()))
 
     def _land_after_modflow(self, L):
-        """A user on a well putting its water on the land: its day at the share its well delivered, held overnight."""
+        """A user on a well (or a wellfield) putting its water on the land: its day at the share its well delivered,
+        held overnight."""
         for u, _ in self.users:
-            if self._land_of(u) is not None and kind(u.withdrawal)[0] == "well":
+            if self._land_of(u) is not None and kind(u.withdrawal)[0] in ("well", "wellfield"):
                 r = f"route:{u.withdrawal}:"
                 asked, got = L.today(r + "requested"), L.today(r + "delivered")
                 self._user_share(L, u, min(got / asked, 1.0) if asked > 0 else 1.0)
@@ -4783,7 +4790,8 @@ class Basin:
             got = L.today(k + "delivered", math.nan)
             if got != got:
                 got = w
-                if kind(u.withdrawal)[0] == "well" and not self.router.stepped and u.withdrawal in self.router.reducible:
+                if kind(u.withdrawal)[0] in ("well", "wellfield") and not self.router.stepped and \
+                        u.withdrawal in self.router.reducible:
                     r = f"route:{u.withdrawal}:"
                     asked, pumped = L.today(r + "requested"), L.today(r + "delivered")
                     got = w * min(pumped / asked, 1.0) if asked > 0 else w

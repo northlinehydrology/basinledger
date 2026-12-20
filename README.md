@@ -265,6 +265,7 @@ Examples:
   `groundwater.toml`, `site_alone.toml`, `site_groundwater.toml`, `site_user.toml` (a user returning into the
   campus's drainage, and a rule reading the campus), `campuses.toml` (two campuses on one channel) and `users_alone.toml` run without a surface model;
   `campus_handover.toml` hands a campus's land from SWAT+ to SWMM mid-run and passes its sediment;
+  `wellfield.toml` puts a town on three wells by fixed shares, one running dry, on a vertex grid;
 - **[Plaster Creek](examples/plaster-creek/), Michigan:** the worked example below;
 - **[Michigan cold-stream screen](examples/michigan-cold-streams/):** a script that scores Michigan's gaged basins for
   a cold-stream study from public data. A worked example on the Dowagiac River, a groundwater-fed trout stream in
@@ -601,6 +602,7 @@ and returns that share the next day. See [docs/design.md](docs/design.md#water-u
 | Recharge by HRU | pixels split exactly among cells; each HRU's percolation × its SWAT+ area reaches its own cells and no other, every day; the total equals SWAT+'s own aquifer recharge every day |
 | Recharge delay | the store closes every day and never releases less than nothing; a steady inflow fills it to inflow × tau; an annual cycle kept and lagged as 1 / sqrt(1 + (ωτ)²) and atan(ωτ) / ω (89% and 27.7 d at 30 d); on the models, sent = released + the store's change every day and MODFLOW 6 takes the release, each zone's cells their own store's; tau = 0 is the run without it; a restart bit for bit; MODFLOW 6 at its own steps; a calibration multiplier |
 | Wells | pumped = requested = the user's withdrawal, every day |
+| Wellfields | a user's day split among its wells by share; each well's pairs and the wellfield's (their sum) close every day, one well running dry; MODFLOW 6's own WEL flows; each well counted once in the budget; DIS, DISV, own steps, restarts to the byte |
 | MODFLOW 6's budget | closes every day to 1e-7 of the gross flow, with and without pumping |
 | Physics | pumping draws down most at the well, and depletes the river by less than it pumps, more over time |
 | Surface routes | SWAT+ takes what was asked (or reports the shortfall); the channel's flow changes the same day by what the users put in and took out |
