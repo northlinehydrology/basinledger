@@ -73,7 +73,7 @@ day's end, MODFLOW 6 solves, and what the aquifer gave the stream goes to HEC-RA
    entries, so the same depth over the overlap. *Alternative:* each entry's own exchange onto its own cells, which
    needs the exchange per entry, not per link (each entry its own link would do it, at the cost of more routes).
 
-5. **The loss: not built yet; a 2D link with no loss is held to gaining. L1 or L2 is Andrew's call; L2 failed its checks.** Until one is
+5. **The loss: L1, an internal boundary line per link (Andrew, Dec 20, 2026, after L2 failed its checks); being built, so a 2D link with no loss is still held to gaining.** Until one is
    built a 2D link has no `loss`: its water for the limit is zero, so MODFLOW 6's solve lowers its stages until it
    gains, and the limit must be on (`[exchange] limit = false` with a loss-less link is refused). When a loss lands,
    its water for the limit is the water on its cells (`hec_exchange.mesh_water`: each cell's depth times its plan
@@ -141,7 +141,7 @@ day's end, MODFLOW 6 solves, and what the aquifer gave the stream goes to HEC-RA
    Cells at 100 in/hr report 5,080 mm a window from about 2 m of water, with no cap. The card changes the hydrology
    module's bookkeeping, not the 2D solver's water. Restarts still match bit for bit.
 
-   *Recommendation:* L1. L2 is closed for HEC-RAS 7.0.1. L1 takes the
+   *Decided (Andrew, Dec 20, 2026):* L1. L2 is closed for HEC-RAS 7.0.1. L1 takes the
    water from the stretch's own cells, through the line, and the engine caps the take by what reaches the line. Its
    costs are an internal line per link in the study's geometry and hecras-bmi reading back the applied flow.
 
