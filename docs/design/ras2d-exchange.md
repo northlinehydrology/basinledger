@@ -73,7 +73,7 @@ day's end, MODFLOW 6 solves, and what the aquifer gave the stream goes to HEC-RA
    entries, so the same depth over the overlap. *Alternative:* each entry's own exchange onto its own cells, which
    needs the exchange per entry, not per link (each entry its own link would do it, at the cost of more routes).
 
-5. **The loss: not built yet; a 2D link with no loss is held to gaining. L1 or L2 is Andrew's call; L2 failed its check.** Until one is
+5. **The loss: not built yet; a 2D link with no loss is held to gaining. L1 or L2 is Andrew's call; L2 failed its checks.** Until one is
    built a 2D link has no `loss`: its water for the limit is zero, so MODFLOW 6's solve lowers its stages until it
    gains, and the limit must be on (`[exchange] limit = false` with a loss-less link is refused). When a loss lands,
    its water for the limit is the water on its cells (`hec_exchange.mesh_water`: each cell's depth times its plan
@@ -125,7 +125,23 @@ day's end, MODFLOW 6 solves, and what the aquifer gave the stream goes to HEC-RA
    reader, which is not read from the plan HDF as far as its strings show. Whether RAS Mapper exposes it would need
    the Parallels VM.
 
-   *Recommendation:* L1, unless that card is exposed and works, which would make L2 possible again. L1 takes the
+   **The lead, checked (Dec 20, 2026): it fails too.** RAS Mapper doesn't show the setting (its only curve-number
+   option is "SCS Initial Reset Time"), and neither the plan HDF nor the `.p##` holds it. The engine reads it from a
+   hydrology card file named in the `.b##`'s `Extra Commands` block (`Extra Commands` / `       1` / `CARD_FILE` /
+   `'cards.txt'`, the file in the run folder). The card file holds `HYDROLOGY_REGION_BEGIN`, `NAME <2D area>`,
+   `<DEFICIT_CONSTANT|CURVE_NUMBER|GREEN_AMPT>_BEGIN`, `INFILTRATE_SURFACE_WATER ON`, `END` and `END`. It is read
+   after the plan HDF, and cards it omits keep the HDF's values. All three methods take the card. hecras-bmi could
+   write it: its per-window `.b06` keeps the block.
+
+   With the card on, RAS *reports* infiltration from standing water at the cell's rate, with no rain: 25.4 mm per
+   2 h at 0.5 in/hr, 101.6 mm at 2 in/hr, Green-Ampt the same, and curve number at its 0.12 in/hr minimum after the
+   first window. But **none of that water leaves the cells.** Each cell's depth, the area's volume and Volume
+   Accounting (Precip Excess 264.539 acre-ft, Vol Ending 1,244.06 acre-ft, Error -0.051 acre-ft) match the run
+   without the card to every digit. The extra 1.1e6 m3 reported over four windows has no matching volume change.
+   Cells at 100 in/hr report 5,080 mm a window from about 2 m of water, with no cap. The card changes the hydrology
+   module's bookkeeping, not the 2D solver's water. Restarts still match bit for bit.
+
+   *Recommendation:* L1. L2 is closed for HEC-RAS 7.0.1. L1 takes the
    water from the stretch's own cells, through the line, and the engine caps the take by what reaches the line. Its
    costs are an internal line per link in the study's geometry and hecras-bmi reading back the applied flow.
 
