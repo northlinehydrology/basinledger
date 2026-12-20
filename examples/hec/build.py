@@ -26,6 +26,9 @@ What it builds, as a study would build its own models before a run (Basin Ledger
   aquifer on the first days, and the stream exchange's pair at the subbasin's outlet, a source ``Gw in`` and a
   specified-flow diversion ``Gw out`` (the subbasin drains through it), each read from a gage of its own.
 - ``hec/ras/groundwater``: HEC-RAS's groundwater interflow example (Fall River and Butte Creek), preprocessed.
+- ``hec/ras/bald_eagle_2d``: HEC's Bald Eagle Creek 2D model with gridded rain (plan 06 as hecras-bmi stages it,
+  18,066 cells, Sep 9 to 14, 2018), its 2D area's infiltration taken out so water added to its cells all stays
+  (docs/design/ras2d-exchange.md). The rain is read from the plan HDF, so the DSS file isn't copied.
 """
 
 from __future__ import annotations
@@ -308,6 +311,21 @@ def ras_groundwater(models: Path, out: Path) -> Path:
     return next(out.glob("*.p01.tmp.hdf"))
 
 
+def ras_bald_eagle_2d(models: Path, out: Path) -> Path:
+    import h5py
+
+    if out.exists():
+        shutil.rmtree(out)
+    shutil.copytree(models / "baldeagle-2d-rain", out, ignore=shutil.ignore_patterns("Precipitation"))
+    plan = next(out.glob("*.p06.tmp.hdf"))
+    with h5py.File(plan, "r+") as h:
+        for a in h["Geometry/2D Flow Areas"]:
+            g = h[f"Geometry/2D Flow Areas/{a}"]
+            if isinstance(g, h5py.Group) and "Infiltration" in g:
+                del g["Infiltration"]
+    return plan
+
+
 def main():
     home = Path.home()
     samples = Path(os.environ.get("HECHMS_SAMPLES", home / "repos/hechms-bmi/work/samples/samples"))
@@ -319,6 +337,7 @@ def main():
     print(tifton_et(samples, hms, root / "tifton_et"))
     print(tifton_gw(samples, hms, root / "tifton_gw"))
     print(ras_groundwater(models, root / "ras" / "groundwater"))
+    print(ras_bald_eagle_2d(models, root / "ras" / "bald_eagle_2d"))
 
 
 if __name__ == "__main__":
