@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.55.0 (2026-12-20)
 
 - **MODFLOW 6 beside HEC-HMS and HEC-RAS** (docs/design/mf6-beside-hec.md; asked Dec 18, 2026 by the Saline-Raisin
   study, to give its well users an aquifer before calibration). `[modflow6]` is no longer refused beside `[hechms]` or
