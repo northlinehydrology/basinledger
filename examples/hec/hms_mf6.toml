@@ -1,0 +1,58 @@
+name = "hec-hms-mf6"
+description = """MODFLOW 6 under HEC-HMS (docs/design/mf6-beside-hec.md): HEC's Tifton sample with layer 2 passing its
+water through (examples/hec/build.py, tifton_gw) over a synthetic two-layer aquifer that covers its subbasin
+(aquifer.py). HEC-HMS's recharge goes onto the aquifer's cells the same day; a town pumps a well and returns part of
+it to the ground through drain fields; a plant draws from HEC-HMS's diversion and returns to its source, as in
+hms_alone.toml. For the engine's tests only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/hec-hms-mf6"
+start = 1998-09-03
+days = 30
+
+[forcing]
+tifton = "weather/tifton_month.csv"
+
+[hechms]                                   # HEC-HMS from $HECHMS_HOME (or hms = "<its install>")
+project = "{cache}/hec/tifton_gw/tifton.hms"
+run = "1970 simulation"
+rain = {"Gage 38" = "forcing:tifton"}
+outlets = {"Station I" = "outfall:creek"}
+recharge = "modflow6"                      # layer 2's percolation, onto the aquifer's cells
+
+[modflow6]
+builder = "aquifer:build"
+model = "gwf"
+
+[recharge]
+package = "rch"
+map = "all:74006"                          # the subbasin over every cell (they cover it exactly)
+
+[[wells]]
+name = "town1"
+package = "wel_town"
+add = true
+cell = [1, 2, 3]
+
+[[ground]]
+name = "septic"
+package = "septic"
+add = true
+cell = [0, 7, 6]
+
+[[users]]
+name = "town"
+component = "basinledger.testing:SyntheticUser"
+config = "user.toml"
+withdrawal = "well:town1"                  # from the aquifer, no longer the stream at the outlet
+return = "ground:septic"                   # drain fields, to the water table
+
+[[users]]
+name = "plant"
+component = "basinledger.testing:SyntheticUser"
+config = "user.toml"
+withdrawal = "hms:Dv"
+return = "hms:In"
+
+[outputs]
+heads = [{name = "town1", cell = [1, 2, 3]}, {name = "creek", cell = [0, 5, 5]}]

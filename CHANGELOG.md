@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **MODFLOW 6 beside HEC-HMS and HEC-RAS** (docs/design/mf6-beside-hec.md; asked Dec 18, 2026 by the Saline-Raisin
+  study, to give its well users an aquifer before calibration). `[modflow6]` is no longer refused beside `[hechms]` or
+  `[hecras]`; it steps daily, after both HEC models. `[hechms] recharge = "modflow6"` puts HEC-HMS's aquifer recharge
+  (groundwater layer 2's percolation, which leaves HEC-HMS) onto MODFLOW 6's cells the same day, by `[recharge] map`
+  (subbasins to cells) scaled to the subbasins' areas so the map places and never adds; `hms:recharge` =
+  `recharge:made` = `recharge:sent` = `recharge:received` every day, and `[recharge.delay]` works as under SWAT+.
+  Layer 2 is a pass-through under MODFLOW 6: its outflow to baseflow is booked (`hms:gw2:outflow`) and held over the
+  run to `[hechms] layer2_tolerance` (1% [A]) of the recharge, from hechms-bmi 0.4.0's `OUTFLOW-GW-2` (now pinned,
+  `hechms-bmi>=0.4`); the example's pass-through (storage 1 in, percolation 19.68 in/hr, routing 10000 h) sends about
+  3e-5 of it to baseflow. Wells, `[[ground]]` returns and well users run beside the HEC slots as in any
+  run with MODFLOW 6. Saving and restarting with HEC-HMS and MODFLOW 6 is the unbroken run, byte for byte. A site's
+  `recharge_map` beside HEC-HMS's recharge, UZF and `steps = "own"` are refused (not built). Runs without
+  `[modflow6]` are unchanged. New example `examples/hec/hms_mf6.toml`.
+
 ## 0.54.0 (2026-12-18)
 
 - **The electricity to lift a well's water** (`[[wells]] pump = {user, efficiency, discharge_head_m, surface_m}`;

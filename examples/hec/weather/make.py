@@ -33,3 +33,19 @@ Path(__file__).with_name("tifton_winter.csv").write_text("\n".join(lines) + "\n"
 # spreading them over the hours is checked to the bit. The numbers mean nothing.
 lines = ["date,tifton"] + [f"1998-09-{3 + d:02d},{v}" for d, v in enumerate((4.37, 5.21, 3.93))]
 Path(__file__).with_name("tifton_eto.csv").write_text("\n".join(lines) + "\n")
+
+# weather/tifton_month.csv: a made-up month of hourly rain for MODFLOW 6 under HEC-HMS (Sep 3 to Oct 2, 1998): the
+# three days of tifton.csv, then a storm every fifth day, alternating 40 mm and 10 mm over six hours. The numbers mean
+# nothing; they give the soil and the groundwater layers water to pass to the aquifer, and the loop days to be timed.
+import datetime as dt
+
+month = dict(rain)
+for d in range(5, 30, 5):
+    total = 40.0 if (d // 5) % 2 else 10.0
+    month.update({(d, h): total * w for h, w in zip(range(10, 16), (0.1, 0.2, 0.3, 0.2, 0.1, 0.1))})
+lines = ["time,precipitation"]
+for d in range(30):
+    day = dt.date(1998, 9, 3) + dt.timedelta(days=d)
+    for h in range(24):
+        lines.append(f"{day.isoformat()}T{h:02d}:00,{round(month.get((d, h), 0.0), 6)}")
+Path(__file__).with_name("tifton_month.csv").write_text("\n".join(lines) + "\n")

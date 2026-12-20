@@ -65,6 +65,13 @@ constant rate, so a storm's peak reaches HEC-RAS. An outlet split by shares hand
 its share, with its part's volume. The volume requested on the route stays HEC-HMS's own over the day
 (``FLOW-CUMULATIVE``); the RAS slot books how it differs from the trapezoid of the points.
 
+**Under MODFLOW 6** (``recharge = "modflow6"``; docs/design/mf6-beside-hec.md). The aquifer recharge goes onto
+MODFLOW 6's cells the same day (coupling/recharge.py's ``HmsRecharge``), and groundwater layer 2 is a pass-through:
+its outflow to baseflow is booked each day (``hms:gw2:outflow``) and held, over the run, to ``layer2_tolerance`` (1%
+[A]) of the recharge (``check_run``), since MODFLOW 6's discharge to the streams is the baseflow it would count
+twice (hechms-bmi 0.4.0's OUTFLOW-GW-2). Where an older hechms-bmi doesn't report it, it is booked NaN, a warning
+says so, and the check isn't made.
+
 **Checks.** Each junction's outflow equals what flows into it, every day (``hms:junctions:residual``, held to zero).
 The land column isn't closed: hechms-bmi doesn't report soil evapotranspiration, the groundwater layers' outflows or
 water in transit in transforms, baseflow reservoirs and reaches (docs/requests.md). The terms it reports are booked,
@@ -100,10 +107,18 @@ AIR = "land_surface_air__temperature"                 # degC per subbasin, the u
 SNOWPACK = ("snowpack__liquid-equivalent_depth", "snowpack_liquid_water__depth")   # m per subbasin
 THROUGHFALL = "canopy_water__throughfall_depth_last_update"            # m per subbasin over the update: onto the pack
 DRAINAGE = "land_surface_water__rain_and_snowmelt_depth_last_update"   # m, likewise: the liquid reaching the ground
+# groundwater layer 2's outflow to baseflow (OUTFLOW-GW-2), m per subbasin over the update: held near zero when
+# MODFLOW 6 owns the aquifer (layer 2 a pass-through; docs/design/mf6-beside-hec.md, decision 2). hechms-bmi reports
+# it from its release with the layers' terms; before, the check is booked NaN and not made.
+LAYER2_OUT = "groundwater_layer_2_water__outflow_depth_last_update"
 RESERVOIR = "reservoir_water__volume"
 FORCING_DSS = "basinledger_forcing.dss"
 SQ_MILE = 2589988.110336  # m2
 KM2 = 1e6
+
+
+class HmsLayer2Unchecked(UserWarning):
+    """HEC-HMS's groundwater layer 2 under MODFLOW 6 with no outflow reported to check its pass-through by."""
 
 
 @dataclass
@@ -397,6 +412,7 @@ class HmsSlot:
         self.bmi = HecHmsBmi()
         self.bmi.initialize(str(toml))
         b = self.bmi
+        self._layer2 = LAYER2_OUT in b.get_output_var_names()
         self.names = b.object_ids(b.get_var_grid(VOLUME))
         self.index = {n: i for i, n in enumerate(self.names)}
         self.subbasins = b.object_ids(b.get_var_grid(PRECIP)) if PRECIP in b.get_output_var_names() else []
@@ -537,8 +553,11 @@ class HmsSlot:
         if RECHARGE in b.get_output_var_names():
             rch = float((np.nan_to_num(np.asarray(b.get_value_ptr(RECHARGE), float)) * self.area).sum())
         L.enter("hms:recharge", rch)
-        if self.cfg.get("recharge"):
+        if self.cfg.get("recharge") == "modflow6":   # onto MODFLOW 6's cells in its day (recharge.HmsRecharge)
+            L.enter("hms:gw2:outflow", self._layer2_outflow())
+        elif self.cfg.get("recharge"):
             rt.request(self.cfg["recharge"], rch)
+        self.vol = vol   # each element's day, for the stream exchange's water (inflow)
         # the land: what's reported, and the remainder (not checked; docs/design/hec-slots.md, decision 7)
         et = 0.0
         for v in ET:
@@ -556,6 +575,38 @@ class HmsSlot:
         L.enter("hms:land:remainder", rain + sources - et - rch - diverted - sum(out.values()) - ds - dr)
         self._stores, self._reservoirs = stores, res
         return out
+
+    def _layer2_outflow(self) -> float:
+        """Groundwater layer 2's outflow to baseflow over the day, m3 (NaN where hechms-bmi doesn't report it)."""
+        b = self.bmi
+        if not self._layer2:
+            return math.nan
+        return float((np.nan_to_num(np.asarray(b.get_value_ptr(LAYER2_OUT), float)) * self.area).sum())
+
+    @property
+    def layer2_checked(self) -> bool:
+        """Whether hechms-bmi reports layer 2's outflow, so its pass-through is checked."""
+        return self._layer2
+
+    def inflow(self, element: str) -> float:
+        """What flowed into an element over the day just run, m3 (its upstream elements' outflow volumes)."""
+        return self._inflow(self.vol, element)
+
+    def check_run(self, L) -> str | None:
+        """Under MODFLOW 6: layer 2's baseflow over the run against ``layer2_tolerance`` of HEC-HMS's recharge. Returns
+        what is wrong, or None."""
+        if self.cfg.get("recharge") != "modflow6" or not self.layer2_checked:
+            return None
+        t = L.table()
+        out = float(np.nansum(t["hms:gw2:outflow"]))
+        rch = float(np.nansum(t["hms:recharge"]))
+        tol = float(self.cfg.get("layer2_tolerance", 0.01))
+        if out > tol * max(rch, 0.0) + 1.0:
+            return (f"HEC-HMS's groundwater layer 2 gave {out:.6g} m3 of baseflow over the run, against "
+                    f"{rch:.6g} m3 of recharge to MODFLOW 6 ([hechms] layer2_tolerance {tol:g}): MODFLOW 6's discharge "
+                    "to the streams is that baseflow, so it counts twice; set layer 2 to pass its water through "
+                    "(docs/design/mf6-beside-hec.md, decision 2)")
+        return None
 
     def _points(self, element: str, d: int, volume: float) -> tuple[np.ndarray, np.ndarray, float]:
         """An outlet's day as HEC-HMS computed it: its ``FLOW`` points at the control's interval (s from the day's
