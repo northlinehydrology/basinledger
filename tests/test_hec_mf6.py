@@ -26,6 +26,7 @@ from conftest import ROOT, RUNS
 
 EX = ROOT / "examples" / "hec"
 HMS_HOME = Path(os.environ.get("HECHMS_HOME", "/Applications/HEC-HMS-4.14.app"))
+RAS_ENGINE = Path(os.environ.get("HECRAS_ENGINE", Path.home() / "repos/hecras-bmi/work/engines/7.0.1"))
 STAGED = C.cache_dir() / "hec"
 
 
@@ -210,9 +211,11 @@ def _need_gw():
 
 
 def _run(name: str, days: int, path: Path = EX / "hms_mf6.toml", save: Path | None = None,
-         restart: Path | None = None, change=None):
+         restart: Path | None = None, change=None, inspect=None):
+    """Run ``path`` for ``days``; ``inspect(b)`` looks at the models before they're finalized."""
     from basinledger.driver import Basin
     os.environ.setdefault("HECHMS_HOME", str(HMS_HOME))
+    os.environ.setdefault("HECRAS_ENGINE", str(RAS_ENGINE))
     cfg = C.load(path)
     cfg.run_folder, cfg.days = RUNS, days
     if change is not None:
@@ -225,6 +228,8 @@ def _run(name: str, days: int, path: Path = EX / "hms_mf6.toml", save: Path | No
         b.write_outputs()
         if save is not None:
             b.save(save)
+        if inspect is not None:
+            inspect(b)
     finally:
         b.finalize()
     return b
@@ -308,3 +313,258 @@ def test_hms_mf6_restart_with_the_delay():
     sent, rel = _t(a, "recharge:sent"), _t(a, "recharge:delay:released")
     assert np.all(rel < sent)   # the store holds some back
     assert filecmp.cmp(a.folder / "outputs" / "ledger.csv", b.folder / "outputs" / "ledger.csv", shallow=False)
+
+
+# ---------- the stream exchange to HEC's routes: config, anywhere ----------
+LINKS = """
+[exchange]
+package = "riv"
+map = "maps/riv_links.csv"
+links = {"74006" = {gain = "hms:Gw in", loss = "hms:Gw out"}}
+"""
+
+
+def test_config_takes_links(tmp_path):
+    cfg = C.load(_write(tmp_path, BASE + LINKS))
+    assert cfg.exchange["links"] == {"74006": {"gain": "hms:Gw in", "loss": "hms:Gw out"}}
+
+
+@pytest.mark.parametrize("change, match", [
+    (('gain = "hms:Gw in"', 'gain = "ras:x"'), "both hms: or both ras:"),
+    (('gain = "hms:Gw in"', 'gain = "well:x"'), "an hms: or ras: route"),
+    (('loss = "hms:Gw out"}', 'loss = "hms:Gw out", stage = "ras"}'), "stage is"),
+    (('loss = "hms:Gw out"', 'loss = "hms:Gw in"'), "each link's routes are its own"),
+    (('map = "maps/riv_links.csv"\n', 'map = "maps/riv_links.csv"\ndrains = {package = "drn", map = "x.csv"}\n'),
+     "aren't built beside HEC"),
+    (('package = "riv"\nmap = "maps/riv_links.csv"\n', 'package = "riv"\n'), "need map"),
+])
+def test_links_refusals(tmp_path, change, match):
+    with pytest.raises(ValueError, match=match):
+        C.load(_write(tmp_path, BASE + LINKS.replace(*change)))
+
+
+def test_links_need_the_hec_model_named(tmp_path):
+    with pytest.raises(ValueError, match="the run has no \\[hecras\\]"):
+        C.load(_write(tmp_path, BASE + LINKS.replace('"hms:Gw in"', '"ras:a"').replace('"hms:Gw out"', '"ras:b"')))
+
+
+def test_links_routes_are_their_own(tmp_path):
+    user = '\n[[users]]\nname = "u"\ncomponent = "basinledger.testing:SyntheticUser"\nconfig = "user.toml"\n' \
+           'withdrawal = "hms:Gw out"\nreturn = "outfall:x"\n'
+    with pytest.raises(ValueError, match="also used by a user"):
+        C.load(_write(tmp_path, BASE + LINKS + user))
+
+
+def test_links_need_hec(tmp_path):
+    text = BASE.split("[hechms]")[0] + '[swatplus]\nproject = "x"\n[modflow6]\nworkspace = "mf6"\n' + LINKS
+    with pytest.raises(ValueError, match="neither"):
+        C.load(_write(tmp_path, text))
+
+
+# ---------- the stream exchange on stand-ins ----------
+class _Day:
+    def __init__(self, today):
+        self.t = today
+
+    def today(self, k, default=0.0):
+        return self.t.get(k, default)
+
+
+def test_requests_put_a_gain_on_the_source_and_a_loss_on_the_diversion():
+    from basinledger.coupling import hec_exchange as HX
+    links = {"a": HX.Link("a", "hms:In a", "hms:Out a"), "b": HX.Link("b", "ras:in", "ras:out")}
+    assert HX.requests({"a": 120.0, "b": -40.0}, links) == {"hms:In a": 120.0, "hms:Out a": 0.0, "ras:in": 0.0,
+                                                           "ras:out": 40.0}
+
+
+def test_side_carries_what_hec_didnt_take():
+    """A loss the diversion couldn't take is owed (positive, carried into the next due); a gain HEC-RAS took less of
+    (its rounding) is carried the other sign; due = applied + shortfall either way."""
+    from basinledger.coupling import hec_exchange as HX
+    lk = HX.Link("a", "ras:in", "ras:out")
+    applied, carry = HX.side(_Day({"route:ras:out:delivered": 600.0}), -1000.0, lk)
+    assert (applied, carry) == (-600.0, 400.0)
+    applied, carry = HX.side(_Day({"route:ras:in:delivered": 499.9}), 500.0, lk)
+    assert applied == 499.9 and carry == pytest.approx(-0.1) and applied - carry == pytest.approx(500.0)
+
+
+def test_hms_link_problems():
+    from basinledger.coupling import hec_exchange as HX
+    from basinledger.coupling.hechms import Element
+    el = {"S": Element("Subbasin", "S", "D"), "D": Element("Diversion", "D", "J", gage="g1"),
+          "G": Element("Source", "G", "J", gage="g2"), "Up": Element("Source", "Up", "D", gage="g3"),
+          "J": Element("Junction", "J", None)}
+    for e in el.values():
+        if e.downstream:
+            el[e.downstream].upstream.append(e.name)
+    ok = {"a": HX.Link("a", "hms:G", "hms:D")}
+    assert HX.hms_problems(ok, el) == []
+    assert "drains through its diversion" in HX.hms_problems({"a": HX.Link("a", "hms:Up", "hms:D")}, el)[0]
+    assert "through a source" in HX.hms_problems({"a": HX.Link("a", "hms:D", "hms:D")}, el)[0]
+
+
+def test_ras_places_and_stages():
+    from basinledger.coupling import hec_exchange as HX
+    assert HX.lateral_place("River: Fall River  Reach: Lower Reach  RS: 9.3 to 8.1") == ("Fall River/Lower Reach",
+                                                                                          9.3, 8.1)
+    assert HX.ras_gain_above("River: F  Reach: L  RS: 9.3", "F/L/9.0")
+    assert not HX.ras_gain_above("River: F  Reach: L  RS: 8.5", "F/L/9.0")
+    assert not HX.ras_gain_above("River: F  Reach: U  RS: 12", "F/L/9.0")   # another reach [A]
+    st = HX.ras_stages(np.array([5.0, 5.0, 5.0]), np.array([1.0, 4.0, 1.0]), {0: "x", 1: "y"},
+                       {"x": 3.5, "y": 2.0}.__getitem__)
+    assert st.tolist() == [3.5, 4.0, 5.0]   # RAS's water surface, never below the bottom; entries not RAS's kept
+
+
+def test_ras_sections_from_the_map(tmp_path):
+    from basinledger.coupling import hec_exchange as HX
+    (tmp_path / "m.csv").write_text("object,node,section\nh,0,\nr,1,F/L/9.0\nr,2,F/L/8.0\n")
+    links = {"h": HX.Link("h", "hms:a", "hms:b"), "r": HX.Link("r", "ras:a", "ras:b", "ras")}
+    secs = HX.read_sections("m.csv", tmp_path, None, np.array([0, 1, 2]), links)
+    assert secs == {1: "F/L/9.0", 2: "F/L/8.0"}
+    (tmp_path / "m.csv").write_text("object,node,section\nr,1,\n")
+    with pytest.raises(ValueError, match="names a section"):
+        HX.read_sections("m.csv", tmp_path, None, np.array([0, 1, 2]), links)
+
+
+# ---------- the stream exchange, run (HEC-HMS) ----------
+@pytest.mark.slow
+def test_gain_reaches_hms_the_next_day(hms_mf6):
+    """The example's creek gains (the water table starts above it): each day's gain is the next day's source inflow,
+    whole, and HEC-HMS's outlet carries it; MODFLOW 6's exchange = what HEC-HMS applied + in transit."""
+    b = hms_mf6
+    x = _t(b, "exchange:74006:to_stream")
+    assert np.all(x > 0)
+    assert np.allclose(_t(b, "route:hms:Gw in:delivered")[1:], x[:-1], rtol=1e-12, atol=0)
+    assert np.all(_t(b, "route:hms:Gw out:delivered") == 0)
+    r = b.link_report()
+    assert abs(r["residual_m3"]) < 1e-6 * r["exchanged_m3"] and np.isclose(r["in_transit_m3"], x[-1], rtol=1e-12, atol=0)
+
+
+def _losing(limit: bool):
+    def change(cfg):
+        cfg.mf6_builder_args = {"strt": 94.5, "bed": 30.0}   # the water table below the creek, its bed leaky
+        cfg.exchange = dict(cfg.exchange, limit=limit)
+    return change
+
+
+@pytest.mark.slow
+def test_loss_held_to_the_diversions_water():
+    """A losing creek with the limit: on the first days its stage is lowered until it loses no more than the
+    subbasin's flow into the diversion that day, and the diversion gives it all the next day."""
+    _need_gw()
+    b = _run("hec-hms-mf6-losing", 3, change=_losing(True))
+    x = _t(b, "exchange:74006:to_stream")
+    assert np.all(x < 0) and _t(b, "exchange:74006:stage_lowered_m")[0] > 0
+    assert np.allclose(_t(b, "exchange:74006:owed"), 0, atol=1e-6)   # HEC-HMS's inflow less outflow: rounding
+    assert np.allclose(_t(b, "route:hms:Gw out:delivered")[1:], -x[:-1], rtol=1e-12, atol=1e-6)
+
+
+@pytest.mark.slow
+def test_loss_owed_when_hms_cant_give_it():
+    """Without the limit the creek loses more than the diversion's inflow: what it couldn't take is owed and carried
+    into the next due (due = applied + shortfall; tomorrow's due = today's exchange + what is owed), and the link
+    still closes over the run."""
+    _need_gw()
+    b = _run("hec-hms-mf6-owed", 4, change=_losing(False))
+    due, applied, owed = (_t(b, f"exchange:74006:{k}") for k in ("due", "applied", "owed"))
+    x = _t(b, "exchange:74006:to_stream")
+    assert owed.max() > 0
+    assert np.allclose(due, applied - owed, rtol=1e-12, atol=1e-6)
+    assert np.allclose(due[1:], x[:-1] - owed[:-1], rtol=1e-12, atol=1e-6)   # a loss is negative, owed positive
+    r = b.link_report()
+    assert abs(r["residual_m3"]) < 1.0
+
+
+@pytest.mark.slow
+def test_hms_mf6_restart_carries_what_is_owed():
+    """Saved on a day the link owes water, restarted: the unbroken run, byte for byte."""
+    _need_gw()
+    a = _run("restart-hms-mf6-owed-unbroken", 3, change=_losing(False))
+    _run("restart-hms-mf6-owed-first", 2, save=RUNS / "restart-hms-mf6-owed-state", change=_losing(False))
+    b = _run("restart-hms-mf6-owed-restarted", 3, restart=RUNS / "restart-hms-mf6-owed-state", change=_losing(False))
+    assert _t(a, "exchange:74006:owed")[1] > 0
+    for f in ("ledger.csv", "series.csv"):
+        assert filecmp.cmp(a.folder / "outputs" / f, b.folder / "outputs" / f, shallow=False), f
+
+
+# ---------- MODFLOW 6 under HEC-RAS: the Saline River's reach over the synthetic aquifer (saline_mf6.toml) ----------
+SALINE_MF6 = EX / "saline_mf6.toml"
+
+
+def _need_ras():
+    pytest.importorskip("hecras_bmi")
+    if not RAS_ENGINE.exists():
+        pytest.skip(f"no HEC-RAS Linux engine at {RAS_ENGINE} (set HECRAS_ENGINE)")
+    if shutil.which("docker") is None:
+        pytest.skip("HEC-RAS's Linux engine runs through Docker here, and there is no docker")
+    if not (STAGED / "saline" / "p01" / "Saline.p01.tmp.hdf").exists():
+        pytest.skip(f"the Saline plan isn't staged in {STAGED}: uv run python examples/hec/saline/build.py")
+
+
+def _ras_losing(cfg):
+    cfg.mf6_builder_args = dict(cfg.mf6_builder_args, strt=94.5, bed=30.0)   # below the river, its bed leaky
+
+
+def test_saline_mf6_config(monkeypatch, tmp_path):
+    monkeypatch.setenv("HECRAS_ENGINE", str(tmp_path))   # any folder: the config only checks one is given
+    cfg = C.load(SALINE_MF6)
+    assert cfg.exchange["links"] == {"saline": {"gain": "ras:gain", "loss": "ras:loss", "stage": "ras"}}
+
+
+@pytest.mark.slow
+def test_ras_gain_reaches_the_lateral_the_next_day():
+    """A gaining river: each day's gain is the next day's flow in HEC-RAS's gain lateral (less the lateral's rounding,
+    booked), the loss lateral takes nothing, and the links close. The river entries sit at HEC-RAS's water surface at
+    their sections at the day's end (decision 7), never below their bottoms."""
+    _need_ras()
+    seen = {}
+
+    def inspect(b):
+        st = b.mf6.get("STAGE", b.mf6.model, "RIV").astype(float)
+        seen["stage"] = np.array([st[i] for i in b._ras_sections])
+        seen["ras"] = np.array([max(b.ras.stage(sec), b.exchange._rbot[i]) for i, sec in b._ras_sections.items()])
+
+    b = _run("saline-mf6-gain", 3, path=SALINE_MF6, inspect=inspect)
+    x = _t(b, "exchange:saline:to_stream")
+    assert np.all(x > 0)
+    # HEC-RAS's lateral rounds the flow it's given (to about 1e-3 m3 a day): what it leaves is owed and carried
+    assert np.allclose(_t(b, "route:ras:gain:delivered")[1:], x[:-1], rtol=0, atol=0.01)
+    assert np.all(_t(b, "route:ras:loss:delivered") == 0)
+    assert np.allclose(_t(b, "exchange:saline:owed"), 0, atol=0.01)
+    assert np.array_equal(seen["stage"], seen["ras"])
+    assert np.ptp(seen["stage"]) > 0.5                         # the reach's own surface, falling downstream
+    r = b.link_report()
+    assert abs(r["residual_m3"]) < 1e-6 * r["exchanged_m3"]
+
+
+@pytest.mark.slow
+def test_ras_loss_held_to_the_withdrawal_cap():
+    """A losing river with the limit: MODFLOW 6's stages are lowered until the loss is about HEC-RAS's cap for the
+    next day (half of today's flow above the loss lateral [A]); the loss lateral takes it the next day, up to that cap,
+    and what the cap leaves is owed and taken the day after (decision 5's carried water)."""
+    _need_ras()
+    b = _run("saline-mf6-loss", 4, path=SALINE_MF6, change=_ras_losing)
+    x, due = _t(b, "exchange:saline:to_stream"), _t(b, "exchange:saline:due")
+    owed, cap = _t(b, "exchange:saline:owed"), _t(b, "route:ras:loss:allowed")
+    took = _t(b, "route:ras:loss:delivered")
+    assert np.all(x < 0) and np.all(_t(b, "exchange:saline:stage_lowered_m") > 0)
+    assert due[0] == 0 and np.allclose(due[1:], x[:-1] - owed[:-1], rtol=1e-12, atol=1e-6)
+    assert np.all(took[1:] <= cap[1:] + 0.01)                  # HEC-RAS never takes past its cap
+    # the limit works at each outer iteration's heads, and the day's last heads move it a little: within 10% here
+    assert np.all(-x[:-1] <= 1.1 * cap[1:])
+    assert np.allclose(took, -_t(b, "exchange:saline:applied"), atol=0.01)
+    r = b.link_report()
+    assert abs(r["residual_m3"]) < 1e-6 * r["exchanged_m3"] and r["owed_m3"] < 0.01 * r["exchanged_m3"]
+
+
+@pytest.mark.slow
+def test_ras_mf6_restart_is_the_unbroken_run():
+    """Saved after the first day of a losing river (water owed), restarted: the unbroken run, byte for byte."""
+    _need_ras()
+    a = _run("restart-saline-mf6-unbroken", 3, path=SALINE_MF6, change=_ras_losing)
+    _run("restart-saline-mf6-first", 1, path=SALINE_MF6, save=RUNS / "restart-saline-mf6-state", change=_ras_losing)
+    b = _run("restart-saline-mf6-restarted", 3, path=SALINE_MF6, restart=RUNS / "restart-saline-mf6-state",
+             change=_ras_losing)
+    assert _t(a, "exchange:saline:due")[1] < 0
+    for f in ("ledger.csv", "series.csv"):
+        assert filecmp.cmp(a.folder / "outputs" / f, b.folder / "outputs" / f, shallow=False), f

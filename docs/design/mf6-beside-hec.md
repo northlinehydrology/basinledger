@@ -124,11 +124,12 @@ the link's own loss and without its own gain (decision 4), so it is the SWAT+ li
 less what the link owes. Tomorrow HEC-HMS caps the diversion at tomorrow's inflow, so a falling limb can still leave a
 little owed, carried on. *Proposed:* yes.
 
-**6. A HEC-RAS link: a gain lateral and a loss lateral at the same river station, the loss under RAS's withdrawal
-limit.** One sign a lateral (RAS's own rule), so two laterals; at the same station, so the section above both carries
-neither. The loss lateral is a withdrawal lateral like a user's, with its `[hecras] limits` (default `max_share =
-0.5` of yesterday's flow above [A]); MODFLOW 6's limit uses tomorrow's cap (that share of today's flow above) less
-what is owed. Nothing on RAS's first day (it has no yesterday) is no loss here: the first day's due is zero.
+**6. A HEC-RAS link: a gain lateral and a loss lateral on the same reach, the loss under RAS's withdrawal limit.**
+One sign a lateral (RAS's own rule), so two laterals. The loss lateral is a withdrawal lateral like a user's, with
+its `[hecras] limits` (default `max_share = 0.5` of yesterday's flow above [A]); MODFLOW 6's limit uses tomorrow's
+cap (that share of today's flow above the loss's limiting section) less what is owed, and less the link's own gain
+where the gain enters above that section (it would be counted as water the creek has). Gain and loss on different
+reaches is refused. Nothing on RAS's first day (it has no yesterday) is no loss here: the first day's due is zero.
 *Proposed:* yes, with the default share kept. The study may set `passby_m3s` or a larger share for these laterals.
 
 **7. The RIV stage on RAS's reach: HEC-RAS's water surface at the day's end [A], per section.** The map's `section`
@@ -152,6 +153,37 @@ unbroken run with HEC-HMS and MODFLOW 6.
 
 **11. The daily loop's speed.** Measured on the example and reported in "As built". The study's estimate
 (MF6_SCOPE.md) is 3 to 5 s a simulated day, dominated by HEC-HMS's compute.
+
+## As built: the daily loop's speed
+
+`examples/hec/hms_mf6.toml`, 30 days (Tifton, one subbasin on the aquifer, a 10 x 10 two-layer MODFLOW 6 grid, the
+exchange on), profiled on Andrew's Mac on Dec 18, 2026 while it ran PEST++ (load about 150 on 14 cores):
+
+| | s per simulated day |
+|---|---|
+| The whole day | 2.33 |
+| HEC-HMS (hechms-bmi 0.4.0) | 2.32: its compute 1.80, reading its results 0.45, writing its inputs 0.07 |
+| MODFLOW 6's day with the exchange and recharge | 0.007 |
+| Start-up (once) | 29 s |
+
+HEC-HMS is the whole cost: it recomputes each day as its own window. MODFLOW 6's share grows with the study's grid
+(the example's is 200 cells), not with HEC. An unloaded Mac should be faster; this is an upper figure for Tifton.
+
+## As built: the HEC-RAS link on the engine
+
+`examples/hec/saline_mf6.toml`: the Saline study's HEC-RAS plan 01 (flow only) over the synthetic aquifer, set under
+the Campus-Maple reach, its exchange through plan 01's two zero-flow campus laterals (the loss lateral above the
+gain's, so the gain is not in the loss's cap). Checked (tests/test_hec_mf6.py):
+
+- A gaining river: each day's gain is in the gain lateral the next day. HEC-RAS rounds a lateral's flow (about 1e-3 m3
+  a day), and that is owed and carried. MODFLOW 6's river entries sit at HEC-RAS's water surface at their sections.
+- A losing river with the limit (about 0.25 m3/s above the loss lateral, so a cap near 11,000 m3 a day): the stages
+  are lowered 1.6 to 1.7 m. On the first day the loss came out 4% over the next day's cap (447 m3), because the limit
+  works at each converged outer iteration's heads and the day's last heads move it a little. That water was owed and
+  taken the next day, and HEC-RAS never took past its cap. At the end of the run 0.01 m3 was still owed.
+- Saved after a day with water owed and restarted: the unbroken run, byte for byte.
+
+The day with HEC-RAS and MODFLOW 6 took about 4 s on the loaded Mac.
 
 ## Not built here
 
