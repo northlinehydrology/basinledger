@@ -136,5 +136,7 @@ it is):
 - **Restart:** saved after day 1 with water due, restarted: the unbroken run's ledger and series, byte for byte.
 - **Refused:** the plan with its curve-number infiltration (hecras-bmi's own `baldeagle-2d-rain`).
 - **Speed:** about 4.3 min a simulated day (HEC-RAS's 18,066 cells at its own time step, 10-minute output) on the
-  Mac under the Rappahannock calibration's load; MODFLOW 6's share is negligible. Brushy Creek's BLE timing check
-  is still to run, once, at the end (decision 2: its rain is a hydrograph, so it can be timed but can't take a gain).
+  Mac under the Rappahannock calibration's load; MODFLOW 6's share is negligible. Brushy Creek's BLE model (403,801 cells, FEMA's, through hecras-bmi
+  alone: its rain is a hydrograph, so it can be timed but can't take a gain, decision 2): one 6-hour window took
+  811 s of HEC-RAS, about 54 min a simulated day on the same loaded Mac, 22 times the cells for 12 times the time.
+  A study at that size runs a day an hour: a year's daily run is two weeks of one machine.
