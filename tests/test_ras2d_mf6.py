@@ -1,12 +1,14 @@
 """MODFLOW 6's exchange with HEC-RAS's 2D flow areas (docs/design/ras2d-exchange.md).
 
 The mesh map, the stage and the config's refusals run anywhere. The runs need HEC-RAS's Linux engine ($HECRAS_ENGINE,
-default ~/repos/hecras-bmi/work/engines/7.0.1), hecras-bmi 0.11 and HEC's Bald Eagle 2D model staged by
-examples/hec/build.py (``ras/bald_eagle_2d``); without them they skip.
+default ~/repos/hecras-bmi/work/engines/7.0.1), hecras-bmi 0.12 and HEC's Bald Eagle 2D model with its internal lines
+staged by examples/hec/build.py (``ras/bald_eagle_2d``, from hecras-bmi's baldeagle-2d-line); without them they skip.
 
 What they hold: each day's gain is the water added to the link's 2D cells the next day (less single precision's
 rounding, owed and carried); the river entries sit at the area-weighted surface of the wet cells over them; the link
-closes; a run saved and restarted is the unbroken run, byte for byte; a 2D area with infiltration is refused.
+closes; a run saved and restarted is the unbroken run, byte for byte; a 2D area with infiltration is refused. A losing
+creek's loss leaves through its internal line the next day, within its limit, the rest owed; a loss line off the
+link's cells or on the area's outer line is refused.
 """
 
 from __future__ import annotations
@@ -110,25 +112,69 @@ def test_a_link_with_no_loss():
     assert HX.side(L(), 5.0, lk["creek"]) == (4.5, -0.5)
 
 
+def test_a_day_that_runs_a_line_dry_is_run_again_with_less():
+    """hecras-bmi refuses a day whose internal line ran a cell dry (DryLineError, nothing advanced): the slot halves
+    that line's take and runs the day again, then none after DRY_HALVINGS; the cut is the line's, booked as limited."""
+    hb = pytest.importorskip("hecras_bmi")
+    if not hasattr(hb, "DryLineError"):
+        pytest.skip("hecras-bmi older than 0.12")
+    from basinledger.coupling import hecras as H
+
+    class Bmi:   # dry while the line takes more than 10 m3 s-1
+        def __init__(self):
+            self.q, self.runs = 0.0, 0
+
+        def set_value_at_indices(self, name, idx, q):
+            self.q = float(q[0])
+
+        def update(self):
+            self.runs += 1
+            if -self.q > 10.0:
+                raise hb.DryLineError("dry", {3: [7]})
+
+    slot = H.RasSlot.__new__(H.RasSlot)
+    slot.bmi, slot.lines = Bmi(), {"ras:line": 3}
+    slot.bmi.q = -40.0
+    take = {"ras:line": (50 * H.DAY, 40 * H.DAY, 60 * H.DAY)}
+    cut = slot._update_lines(take)
+    assert slot.bmi.runs == 3 and slot.bmi.q == -10.0          # 40, 20, then 10 m3 s-1
+    assert take["ras:line"][1] == 10 * H.DAY and cut == {"ras:line": 30 * H.DAY}
+
+    slot.bmi, take = Bmi(), {"ras:line": (1e9, 1e9, 1e9)}
+    slot.bmi.q = -1e9 / H.DAY
+    cut = slot._update_lines(take)
+    assert take["ras:line"][1] == 0.0 and cut["ras:line"] == 1e9   # never fits: none, after DRY_HALVINGS
+    assert slot.bmi.runs == H.DRY_HALVINGS + 2
+
+
 # ---------------------------------------------------------------- the config
 
 def test_config(monkeypatch, tmp_path):
     monkeypatch.setenv("HECRAS_ENGINE", str(tmp_path))
     cfg = C.load(TOML)
-    assert cfg.exchange["links"] == {"creek": {"gain": "ras:cells:creek", "stage": "mesh", "mesh": "maps/riv_mesh.csv"}}
+    assert cfg.exchange["links"] == {"creek": {"gain": "ras:cells:creek", "loss": "ras:creek_line", "stage": "mesh",
+                                               "mesh": "maps/riv_mesh.csv"}}
     assert cfg.hecras["outlets"] == {}
     text = TOML.read_text()
     for old, new, match in [
         ('gain = "ras:cells:creek"', 'gain = "ras:cells:other"', "a 2D link's gain is"),
-        ('stage = "mesh",', 'loss = "ras:x", stage = "mesh",', "loss isn't built yet"),
-        (', mesh = "maps/riv_mesh.csv"', "", "loss isn't built yet"),
-        ("limit = true", "limit = false", "needs the limit on"),
+        ('loss = "ras:creek_line"', 'loss = "ras:cells:x"', "a 2D link's loss is a ras: route"),
+        ('loss = "ras:creek_line"', 'loss = "hms:x"', "a 2D link's loss is a ras: route"),
+        (', mesh = "maps/riv_mesh.csv"', "", "under HEC-RAS's 2D cells is"),
+        ('loss = "ras:creek_line", ', "", None),
+        ('loss = "ras:creek_line", ', "LIMIT", "needs the limit on"),
     ]:
         p = EX / "_ras2d_test.toml"
-        p.write_text(text.replace(old, new))
+        changed = text.replace(old, "" if new == "LIMIT" else new)
+        if new == "LIMIT":   # no loss and no limit
+            changed = changed.replace("limit = true", "limit = false")
+        p.write_text(changed)
         try:
-            with pytest.raises(ValueError, match=match):
-                C.load(p)
+            if match is None:   # a 2D link without a loss is held to gaining
+                assert "loss" not in C.load(p).exchange["links"]["creek"]
+            else:
+                with pytest.raises(ValueError, match=match):
+                    C.load(p)
         finally:
             p.unlink()
 
@@ -141,8 +187,8 @@ def _need():
     if not (STAGED / "BaldEagleDamBrk.p06.tmp.hdf").is_file():
         pytest.skip(f"Bald Eagle 2D isn't staged in {STAGED} (examples/hec/build.py)")
     from hecras_bmi import bmi
-    if getattr(bmi, "INPUT_ADDED", None) != "cell_water__added_volume_flow_rate":
-        pytest.skip("hecras-bmi older than 0.11 (no added water on 2D cells)")
+    if not hasattr(bmi, "DryLineError"):
+        pytest.skip("hecras-bmi older than 0.12 (no withdrawals on 2D internal lines)")
 
 
 def _run(name, days, save=None, restart=None, change=None, inspect=None):
@@ -218,11 +264,66 @@ def test_restart_is_the_unbroken_run(gaining):
         assert filecmp.cmp(a.folder / "outputs" / f, b.folder / "outputs" / f, shallow=False), f
 
 
+@pytest.fixture(scope="module")
+def losing():
+    """The aquifer started at 176 m (its upper layer's bottom is 170.9 m; the creek's water surface over its entries
+    about 179 m and up), so the creek loses: through its internal line from day 2."""
+    _need()
+
+    def change(cfg):
+        cfg.mf6_builder_args = {"head": 176.0}
+
+    return _run("ras2d-mf6-loss", 3, change=change)
+
+
+@pytest.mark.slow
+def test_loss_leaves_through_the_line_the_next_day(losing):
+    """Each day's loss is asked of the creek's line the next day, at most its limit (half the creek's inflow to the
+    line's cell the day before; nothing on the first day): what HEC-RAS took is booked, what it didn't is owed and
+    carried, and the link closes."""
+    b = losing
+    x = _t(b, "exchange:creek:to_stream")
+    assert np.all(x < 0)
+    r = "route:ras:creek_line:"
+    want, got, lim = _t(b, r + "requested"), _t(b, r + "delivered"), _t(b, r + "limited")
+    assert want[0] == 0 and np.allclose(want[1:], -x[:-1])
+    assert np.all(got >= 0) and np.any(got[1:] > 0)
+    assert np.all(got <= _t(b, r + "allowed") * (1 + 1e-6) + 1e-3)
+    assert np.allclose(want, got + lim + _t(b, r + "rounding"), atol=1e-6)
+    assert np.all(_t(b, r + "rounding_excess") == 0)
+    assert np.allclose(_t(b, "exchange:creek:applied"), -got)
+    assert np.allclose(_t(b, "ras:withdrawn"), got)
+    rep = b.link_report()
+    assert abs(rep["residual_m3"]) < 1e-6 * rep["exchanged_m3"]
+
+
+@pytest.mark.slow
+def test_a_loss_line_off_the_links_cells_is_refused():
+    _need()
+
+    def change(cfg):
+        cfg.hecras["boundaries"] = {"creek_line": "2D: BaldEagleCr BCLine: Channel Line"}
+
+    with pytest.raises(ValueError, match="aren't the link's"):
+        _run("ras2d-mf6-offline", 1, change=change)
+
+
+@pytest.mark.slow
+def test_a_loss_on_an_outer_line_is_refused():
+    _need()
+
+    def change(cfg):
+        cfg.hecras["boundaries"] = {"creek_line": "2D: BaldEagleCr BCLine: Upstream Inflow"}
+
+    with pytest.raises(ValueError, match="isn't a lateral inflow"):
+        _run("ras2d-mf6-outer", 1, change=change)
+
+
 def test_infiltration_refused():
     _need()
-    plan = next((MODELS / "baldeagle-2d-rain").glob("*.p06.tmp.hdf"), None)
+    plan = next((MODELS / "baldeagle-2d-line").glob("*.p06.tmp.hdf"), None)   # as staged: with its infiltration
     if plan is None:
-        pytest.skip(f"hecras-bmi's baldeagle-2d-rain isn't staged in {MODELS}")
+        pytest.skip(f"hecras-bmi's baldeagle-2d-line isn't staged in {MODELS}")
 
     def change(cfg):
         cfg.hecras["plan"] = str(plan)

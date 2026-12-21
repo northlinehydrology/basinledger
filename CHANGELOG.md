@@ -9,11 +9,15 @@
   bottom, its bottom where none is wet. Its gain is water added to those cells the next day, spread by shared area
   [A], booked on its own route `ras:cells:<link>` (requested = delivered + single precision's rounding, owed and
   carried), through hecras-bmi 0.11's added water on 2D cells (carried on the plan's gridded rain; needs gridded
-  rain on the area). No loss yet (its design is a decision for Andrew): a 2D link has no loss route and the limit
-  holds it to gaining. Refused: no gridded rain, infiltration or a precipitation hydrograph on the linked area, a
-  2D cell shared by two links, the limit off. A plan of 2D areas alone takes `[hecras] outlets = {}` (what leaves a
-  2D area isn't routed). New example `examples/hec/bald_eagle_2d_mf6.toml` (Bald Eagle 2D, plan 06, staged without
-  infiltration by examples/hec/build.py).
+  rain on the area). Its loss (`loss = "ras:<name>"`, Andrew's choice L1) leaves through an internal line of the
+  2D area on the link's own cells the next day, as a negative flow (hecras-bmi 0.12): at most half the line's cells'
+  inflow from the rest of the area the day before [A], nothing on the first day; a day that runs the line's cell dry
+  is refused by hecras-bmi and run again with the take halved (at most six times, then none), the cut booked as
+  limited (`route:<loss>:dry_cut`) and owed. Without a loss the limit holds a 2D link to gaining. Refused: no gridded
+  rain, infiltration or a precipitation hydrograph on the linked area, a 2D cell shared by two links, a loss line off
+  the link's cells or on the area's outer line, no loss and the limit off. A plan of 2D areas alone takes `[hecras] outlets = {}` (what leaves a
+  2D area isn't routed). New example `examples/hec/bald_eagle_2d_mf6.toml` (Bald Eagle 2D, plan 06 with internal lines
+  (hecras-bmi's baldeagle-2d-line), staged without infiltration by examples/hec/build.py).
 
 ## 0.55.0 (2026-12-20)
 

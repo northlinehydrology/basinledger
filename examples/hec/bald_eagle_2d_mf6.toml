@@ -3,7 +3,9 @@ description = """MODFLOW 6 under HEC-RAS's 2D cells (docs/design/ras2d-exchange.
 with gridded rain (plan 06, 18,066 cells, its infiltration taken out; examples/hec/build.py) over aquifer_2d.py's
 synthetic aquifer on a 2 km square of the valley. The creek's 26 river entries take the area-weighted water surface
 of the wet 2D cells over them each day; what the aquifer gives the creek is added to those cells the next day
-(ras:cells:creek). No loss route yet: the limit holds the link to gaining. What leaves the 2D area at its boundary
+(ras:cells:creek); what it takes from the creek leaves through an internal line inside one of the creek's channel
+cells the next day (ras:creek_line; the plan staged with its lines by hecras-bmi's tools/internal_lines.py), at most
+half the creek's inflow to that cell the day before. What leaves the 2D area at its boundary
 lines isn't routed (a 2D plan has no outlet sections). For the engine's tests only: the aquifer and its numbers mean
 nothing."""
 
@@ -15,6 +17,7 @@ days = 2
 [hecras]                                   # HEC's Linux engine from $HECRAS_ENGINE (or engine = "<its folder>")
 plan = "{cache}/hec/ras/bald_eagle_2d/BaldEagleDamBrk.p06.tmp.hdf"
 outlets = {}                               # a 2D area alone: no cross sections
+boundaries = {creek_line = "2D: BaldEagleCr BCLine: Creek Line"}   # the creek's loss line, inside channel cell 13336
 
 [modflow6]
 builder = "aquifer_2d:build"
@@ -23,5 +26,5 @@ model = "gwf"
 [exchange]                                 # the creek to HEC-RAS's 2D cells, the next day
 package = "riv"
 map = "maps/riv_mesh_links.csv"            # the creek's river entries
-links = {creek = {gain = "ras:cells:creek", stage = "mesh", mesh = "maps/riv_mesh.csv"}}
+links = {creek = {gain = "ras:cells:creek", loss = "ras:creek_line", stage = "mesh", mesh = "maps/riv_mesh.csv"}}
 limit = true

@@ -34,8 +34,15 @@ of stream one HEC model owns, and its two routes take the exchange to that model
   ``mesh_overlay`` writes it). Each entry's stage is the area-weighted water surface of the wet cells under it at the
   day's end [A], never below its bottom, and its bottom where none is wet (a dry stream loses nothing). Its gain is
   water added to those cells the next day (``ras:cells:<link>``, hecras-bmi's added water, carried on the plan's
-  gridded rain), spread over them by the area they share with the link's entries [A]. A 2D link with no ``loss``
-  takes no loss: with the limit its water for a loss is zero, so MODFLOW 6's solve holds it to gaining.
+  gridded rain), spread over them by the area they share with the link's entries [A]. Its loss (``loss = "ras:<name>"``,
+  ``[hecras] boundaries`` naming one of the 2D area's internal lines, lying on the link's own cells) is a negative flow
+  on that line the next day, as a withdrawal lateral's: at most its limit, ``max_share`` of yesterday's inflow to the
+  line's cells from the rest of the area (hecras-bmi 0.12's ``internal_line_water__inflow_volume``, the stream's flow
+  where the line lies). HEC-RAS 7.0.1 books a dry cell's share of a line's flow as taken though it isn't, so a day that
+  runs a line's cell dry is refused and run again with the line's take halved (hecras.py's ``DRY_HALVINGS``); what
+  it didn't take is owed, as on 1D. The link's water for the limit is the line's cap for tomorrow less today's gain
+  [A], less what it owes. A 2D link with no ``loss`` takes no loss: with the limit its water for a loss is zero, so
+  MODFLOW 6's solve holds it to gaining.
 
 Refused: a link's route that a user, a system, a site, HEC-HMS's outlets or another link also uses; a gain on one
 model and a loss on the other; an HEC-HMS gain that isn't a source or a loss that isn't a diversion, or a source

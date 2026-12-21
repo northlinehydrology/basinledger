@@ -73,7 +73,7 @@ day's end, MODFLOW 6 solves, and what the aquifer gave the stream goes to HEC-RA
    entries, so the same depth over the overlap. *Alternative:* each entry's own exchange onto its own cells, which
    needs the exchange per entry, not per link (each entry its own link would do it, at the cost of more routes).
 
-5. **The loss: L1, an internal boundary line per link (Andrew, Dec 20, 2026, after L2 failed its checks); being built, so a 2D link with no loss is still held to gaining.** Until one is
+5. **The loss: L1, an internal boundary line per link (Andrew, Dec 20, 2026, after L2 failed its checks); built (hecras-bmi 0.12). A 2D link with no loss is still held to gaining.** Until one is
    built a 2D link has no `loss`: its water for the limit is zero, so MODFLOW 6's solve lowers its stages until it
    gains, and the limit must be on (`[exchange] limit = false` with a loss-less link is refused). When a loss lands,
    its water for the limit is the water on its cells (`hec_exchange.mesh_water`: each cell's depth times its plan
@@ -170,6 +170,18 @@ day's end, MODFLOW 6 solves, and what the aquifer gave the stream goes to HEC-RA
    loss. The water a line can take is not the water on its cells (cell 17296 held about 9,000 m3 and gave 360,000
    m3 in 2 h): the channel keeps it full, so the limit is the stretch's flow, as for a 1D lateral.
 
+   **As built (Dec 20, 2026).** A 2D link's `loss = "ras:<name>"` names, through `[hecras] boundaries`, an internal
+   line of its 2D area lying on the link's own cells (refused otherwise, and on an outer line). Each day's loss is
+   asked of the line the next day as a negative flow, constant over the day, as on a withdrawal lateral: at most its
+   limit, `max_share` (0.5 [A]) of yesterday's inflow to the line's cells from the rest of the area (hecras-bmi's
+   `internal_line_water__inflow_volume_last_update`, from HEC-RAS's face flows), or that less `passby_m3s`; nothing on
+   the first day [A]. hecras-bmi refuses a day that runs a line's cell dry (`DryLineError`, nothing advanced); the
+   slot runs it again with the line's take halved, at most six times, then with none, and books the cut
+   (`route:<loss>:dry_cut`) with the limited water, so the link owes it, as on 1D. The link's water for MODFLOW 6's
+   limit is the line's cap for tomorrow less today's gain [A], less what it owes. A line is placed in the study's
+   geometry (RAS Mapper, or hecras-bmi's `tools/internal_lines.py` with Windows HEC-RAS building its cells) across
+   the stretch's channel, on cells that stay wet.
+
 6. **What leaves a 2D area isn't routed.** A plan of 2D areas alone has no cross sections for `[hecras] outlets`,
    which may be empty for it (refused for a plan with cross sections). The water leaving through the area's boundary
    lines leaves the run, as `ras:reaches:remainder` already holds 2D storage and rain unchecked. Routing a 2D
@@ -180,8 +192,8 @@ day's end, MODFLOW 6 solves, and what the aquifer gave the stream goes to HEC-RA
 ## Refused
 
 A 2D link without gridded rain on its area, with infiltration or a precipitation hydrograph there, with a gain route
-other than `ras:cells:<link>`, with a loss (not built), without the limit, sharing a 2D cell with another link, or
-whose mesh map misses one of its river entries.
+other than `ras:cells:<link>`, with a loss that isn't an internal line of its area on its own cells, with neither a loss
+nor the limit, sharing a 2D cell with another link, or whose mesh map misses one of its river entries.
 
 ## As built: checked on the engine
 

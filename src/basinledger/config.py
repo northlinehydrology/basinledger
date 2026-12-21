@@ -1935,7 +1935,8 @@ def _hec_links(path: Path, c: dict) -> None:
     """``[exchange] links``: MODFLOW 6's stream exchange to HEC-HMS's and HEC-RAS's routes (coupling/hec_exchange.py;
     docs/design/mf6-beside-hec.md). Each link names a ``gain`` and a ``loss`` route on one HEC model, and with HEC-RAS
     may take its stage from RAS's water surface (``stage = "ras"``), or lie under HEC-RAS's 2D cells (``stage =
-    "mesh"``, its ``mesh`` map; gain ``ras:cells:<link>``; no loss route yet; docs/design/ras2d-exchange.md)."""
+    "mesh"``, its ``mesh`` map; gain ``ras:cells:<link>``; loss, if any, a ``ras:`` route on one of the 2D area's internal
+    lines, else the limit holds it to gaining; docs/design/ras2d-exchange.md)."""
     ex = c.get("exchange", {})
     if "links" not in ex:
         return
@@ -1961,22 +1962,27 @@ def _hec_links(path: Path, c: dict) -> None:
         w = f"{where} links {name!r}"
         mesh = isinstance(v, dict) and v.get("stage") == "mesh"
         if mesh:
-            if set(v) - {"gain", "stage", "mesh"} or not {"gain", "mesh"} <= set(v):
-                raise ValueError(f"{w} under HEC-RAS's 2D cells is {{gain = \"ras:cells:{name}\", stage = \"mesh\", "
-                                 "mesh = <map>}} (a 2D link's loss isn't built yet: it is held to gaining)")
+            if set(v) - {"gain", "loss", "stage", "mesh"} or not {"gain", "mesh"} <= set(v):
+                raise ValueError(f"{w} under HEC-RAS's 2D cells is {{gain = \"ras:cells:{name}\", loss = \"ras:<an "
+                                 "internal line>\", stage = \"mesh\", mesh = <map>}} (without a loss it is held to "
+                                 "gaining)")
+            if "loss" in v and (not isinstance(v["loss"], str) or not v["loss"].startswith("ras:")
+                                or v["loss"].startswith("ras:cells:")):
+                raise ValueError(f"{w}: a 2D link's loss is a ras: route on an internal line of its 2D area ([hecras] "
+                                 f"boundaries names it); got {v['loss']!r}")
             if v["gain"] != f"ras:cells:{name}":
                 raise ValueError(f"{w}: a 2D link's gain is \"ras:cells:{name}\" (water added to its 2D cells); got "
                                  f"{v['gain']!r}")
             if not isinstance(v["mesh"], str) or not v["mesh"]:
                 raise ValueError(f"{w}: mesh is a CSV of its river entries' 2D cells (object, layer, row, col, cell, "
                                  "area_m2)")
-            if ex.get("limit") is False:
+            if "loss" not in v and ex.get("limit") is False:
                 raise ValueError(f"{w}: a 2D link with no loss route needs the limit on ([exchange] limit), which "
                                  "holds it to gaining")
         elif not isinstance(v, dict) or set(v) - {"gain", "loss", "stage"} or not {"gain", "loss"} <= set(v):
             raise ValueError(f"{w} is {{gain = <route>, loss = <route>}} (and stage = \"ras\" on HEC-RAS's reach)")
         kinds = set()
-        for k in (("gain",) if mesh else ("gain", "loss")):
+        for k in (("gain", "loss") if not mesh or "loss" in v else ("gain",)):
             r = v[k]
             if not isinstance(r, str) or not r.startswith(("hms:", "ras:")) or len(r) < 5:
                 raise ValueError(f"{w}: its {k} is an hms: or ras: route; got {r!r}")
