@@ -19,6 +19,34 @@
   2D area isn't routed). New example `examples/hec/bald_eagle_2d_mf6.toml` (Bald Eagle 2D, plan 06 with internal lines
   (hecras-bmi's baldeagle-2d-line), staged without infiltration by examples/hec/build.py).
 
+- **The check of a site's watering allows SWMM's rounding** (released for 0.54 as 0.54.1; asked Dec 20, 2026 by the
+  Little River study, whose 2011-2025 run stopped on day 4,800 with `site:kenney_fort:watering` 0 m3 and
+  `watering:swmm` -1.7e-6 m3). SWMM's side is its precipitation on the watered subcatchments less their rain, a day's
+  change in running totals since the run's start, so it rounds as the rain check's does: the pair `watering` =
+  `watering:swmm` now carries the bound `precipitation:rounding`, as `rain:set` = `precipitation` already did. No
+  number changes.
+
+- **Wellfields: one withdrawal over several wells by fixed shares** (`[[wellfields]]`, route `wellfield:<name>`;
+  docs/design/wellfields.md; asked Dec 19, 2026 by the Saline-Raisin study, whose town water systems report one
+  total over 2 to 8 wells each). `wells = {"well:<a>" = 0.4, ...}` names `[[wells]]` entries and their shares, under
+  the HEC-HMS outlets' rule, now one function (`config.route_shares`): above 0, summing to 1 within `SHARES_SUM`,
+  each route once; the run divides them by their sum. Each day a user's (or a water system's source's) request is
+  split by share; each well is booked as its own `well:` route (`requested = delivered + shortfall` where it may pump
+  less: AUTO_FLOW_REDUCE, a multi-aquifer well), and the wellfield as their sum
+  (`route:wellfield:<n>:requested = delivered + shortfall`), so the groundwater budget's pumping counts each well
+  once. A well that can't pump its share leaves it unmet. A user taking its delivered water back is given the
+  wellfield's share. Daily and at MODFLOW 6's own steps (`held_change`), on DIS and DISV, with added wells and wells
+  over several cells; restarts to the byte. A well is in one wellfield at most and asked for its water only through
+  it. Not with `[transport]`, `[salt]` or `[replay]` yet. New example `examples/synthetic/wellfield.toml` (three
+  wells on the refined DISV grid, one running dry); `build_small_disv` takes a convertible top layer, Newton,
+  AUTO_FLOW_REDUCE and the WEL package's cells, writing the same files as before at their defaults. Runs without
+  wellfields are byte-identical to 0.55.0.
+- **Fixed: a well over several cells at MODFLOW 6's own steps pumped nothing.** Its cells' requests weren't held, so
+  at `[modflow6] steps = "own"` a well with `cells` pumped nothing and its route booked nothing, and the user's water
+  left the ledger without a pair failing. Each cell is now held and pumped at the period's end, and the route books
+  `requested = delivered + held_change` as a one-cell well does; two months at own steps pump what the daily run
+  pumps, cell by cell. Runs at own steps on one-cell wells are byte-identical.
+
 ## 0.55.0 (2026-12-20)
 
 - **MODFLOW 6 beside HEC-HMS and HEC-RAS** (docs/design/mf6-beside-hec.md; asked Dec 18, 2026 by the Saline-Raisin

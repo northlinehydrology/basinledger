@@ -1,0 +1,45 @@
+name = "synthetic-wellfield"
+description = """A town on three wells by fixed shares, a wellfield (docs/design/wellfields.md): the small aquifer on
+its refined vertex grid (DISV) with a thin convertible top layer over a confined second one, the river in the second
+(model.py, build_small_disv). The town's first well is the model's own, in the top layer, on a WEL package with
+AUTO_FLOW_REDUCE, so it pumps less as the water table nears the layer's bottom; the other two are wells the model
+doesn't have, added in the second layer. The town reports one total a day and the wellfield splits it 0.4, 0.3, 0.3.
+No surface model: the run's clock is its own. For the engine's tests only: the numbers are round, not data."""
+
+[run]
+folder = "../../runs/synthetic-wellfield"
+start = 2010-01-01
+days = 30
+
+[modflow6]
+builder = "model:build_small_disv"
+# the top layer 100 to 88.2 m, the water table starting 2.8 m above its bottom; AUTO_FLOW_REDUCE at half the
+# layer's thickness, so the town's first well pumps less from its first day [A]
+builder_args = {upper = 88.2, newton = true, strt = 91.0, auto_flow_reduce = 0.5, wells = [[0, 8]]}
+
+[[wells]]
+name = "town_1"
+cell = [0, 8]                       # layer, icell2d: a 40 m cell of the refined block, the model's own WEL entry
+
+[[wells]]
+name = "town_2"
+package = "wel_town"
+cell = [1, 21]
+add = true                          # a well the model doesn't have: Basin Ledger adds it to the run's copy
+
+[[wells]]
+name = "town_3"
+package = "wel_town"
+cell = [1, 25]
+add = true
+
+[[wellfields]]
+name = "town"
+wells = {"well:town_1" = 0.4, "well:town_2" = 0.3, "well:town_3" = 0.3}
+
+[[users]]
+name = "town"
+component = "basinledger.testing:SyntheticUser"
+config = "small_user.toml"
+withdrawal = "wellfield:town"
+return = "outfall:creek"
