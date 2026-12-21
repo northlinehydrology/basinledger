@@ -365,6 +365,8 @@ def _withdrawal_slot(temperature=False):
     slot.limits = {"ras:point": {"passby_m3s": 0.2}}
     slot.above, slot._above, slot.w_cell, slot.day_w = {}, {}, {}, {}
     slot.withdrawals, slot.routes = {"ras:up", "ras:lat", "ras:point", "ras:line"}, set()
+    slot.lines = {}   # "In" is the 2D area's outer line, not an internal one (hecras-bmi 0.12's internal_line)
+    slot.bmi = type("NoLines", (), {"internal_line": staticmethod(lambda i: None)})()
     return slot
 
 

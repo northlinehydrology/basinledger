@@ -1085,7 +1085,7 @@ class RasSlot:
         i = self.boundary[route]
         name = self.flow_names[i]
         line = self.bmi.internal_line(i) if hasattr(self.bmi, "internal_line") else None
-        if line is not None:   # a 2D area's internal line (hecras-bmi 0.11): its limit on its cells' inflow
+        if line is not None:   # a 2D area's internal line (hecras-bmi 0.12): its limit on its cells' inflow
             if self.temperature:
                 raise ValueError(f"route {route!r}: a withdrawal on a 2D line with water temperature isn't built")
             self.lines[route] = i
