@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The check of a site's watering allows SWMM's rounding** (released for 0.54 as 0.54.1; asked Dec 20, 2026 by the
+  Little River study, whose 2011-2025 run stopped on day 4,800 with `site:kenney_fort:watering` 0 m3 and
+  `watering:swmm` -1.7e-6 m3). SWMM's side is its precipitation on the watered subcatchments less their rain, a day's
+  change in running totals since the run's start, so it rounds as the rain check's does: the pair `watering` =
+  `watering:swmm` now carries the bound `precipitation:rounding`, as `rain:set` = `precipitation` already did. No
+  number changes.
+
 - **Wellfields: one withdrawal over several wells by fixed shares** (`[[wellfields]]`, route `wellfield:<name>`;
   docs/design/wellfields.md; asked Dec 19, 2026 by the Saline-Raisin study, whose town water systems report one
   total over 2 to 8 wells each). `wells = {"well:<a>" = 0.4, ...}` names `[[wells]]` entries and their shares, under
