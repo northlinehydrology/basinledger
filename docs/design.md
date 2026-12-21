@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 18, 2026, release 0.54.0). Built and tested on synthetic examples:
+Status (Dec 20, 2026, release 0.54.1). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -1248,7 +1248,8 @@ For the site:
 - `site:<site>:watering` = the groups' `set`: an inflow of its own in the site's balance (`site:<site>:in`);
 - `site:<site>:watering:swmm`: what SWMM put on the watered subcatchments beyond the rain set there (their
   precipitation since the day's mark, less their gages' rain on their areas), paired with `watering`: all of it landed
-  where it was put;
+  where it was put. Its precipitation rounds as the rain's does, so the pair allows `precipitation:rounding` (since
+  0.54.1: Little River's day 4,800 read 1.7e-6 m3 from SWMM on 0 m3 set);
 - `site:<site>:precipitation` is SWMM's precipitation less the watering, so it stays the forcing's rain alone, and the
   rain checks compare it as before: `rain:set` = `precipitation` within `precipitation:rounding`, and beside SWAT+
   `rain:set` = SWAT+'s rain on the land within `rain:bound`. SWMM's precipitation is the day's change in running
