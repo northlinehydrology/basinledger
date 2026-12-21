@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.56.0 (2026-12-21)
 
 - **The stream exchange onto HEC-RAS's 2D cells** (`[exchange] links`, `stage = "mesh"`; docs/design/ras2d-exchange.md;
   asked Dec 20, 2026 for the Saline-Raisin study). A link whose river entries lie under a 2D flow area names a mesh
