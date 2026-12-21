@@ -160,6 +160,29 @@ def test_each_groups_water_lands_and_conserves(watered):
     assert {t[0] for t in sections["RAINGAGES"]} == {"RG1", gage["LAWN"], gage["LOT"]}
 
 
+def test_the_swmm_side_is_checked_to_swmms_rounding(tmp_path):
+    """SWMM's watering is its precipitation on the watered subcatchments less their rain, a day's change in running
+    totals that round as the run goes on: the pair allows the rain check's rounding bound, not 1e-6 m3 alone (the
+    Little River study's day 4,800: 0 set, -1.7e-6 m3 from SWMM)."""
+    b = basin(load(watering=groups(tmp_path)), "site-watered-pairs", days=2)
+    try:
+        bounds = {(a, recs): bound for a, recs, _, bound in b.ledger.pairs}
+        assert bounds[(K + "watering", (K + "watering:swmm",))] == K + "precipitation:rounding"
+        assert bounds[(K + "rain:set", (K + "precipitation",))] == K + "precipitation:rounding"
+    finally:
+        b.finalize()
+    from basinledger.ledger import Ledger
+    for swmm, rounding, ok in ((-1.7e-6, 1e-3, True), (-1.7e-6, 0.0, False), (-2e-3, 1e-3, False)):
+        L = Ledger()
+        L.pair("w", "w:swmm", bound="r")
+        L.enter("w", 0.0), L.enter("w:swmm", swmm), L.enter("r", rounding)
+        if ok:
+            L.close_day()
+        else:
+            with pytest.raises(AssertionError):
+                L.close_day()
+
+
 def test_with_and_without(watered, dry):
     """The rain, and its checks, are the same with water and without; the water goes where water goes."""
     (t, _), _ = watered
