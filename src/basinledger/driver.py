@@ -719,10 +719,12 @@ class Basin:
         if ex and ex.get("links"):
             self.hec_links = HX.links_from_config(ex)
             for lk in self.hec_links.values():   # a link's loss from HEC-RAS is a withdrawal lateral, as a user's
-                if lk.model == "ras":
+                if lk.model == "ras" and lk.loss is not None:
                     self.router.ras_out.add(lk.loss)
             for lk in self.hec_links.values():
                 for r in (lk.gain, lk.loss):
+                    if r is None:
+                        continue
                     self._part("[exchange]", lambda r=r: self.router.check(r))
                 k = f"exchange:{lk.name}:"
                 L.pair(k + "due", [k + "applied", k + "shortfall"], rtol=FLOAT32)
@@ -1490,6 +1492,21 @@ class Basin:
             from .coupling.hecras import RasSlot
             self.ras = rt.ras = RasSlot(cfg.hecras, self.start, self.days, self.folder, self._hourly)
             self.ras.withdrawals = set(rt.ras_out)   # before its routes are checked
+            self.ras.cell_names = {lk.gain for lk in (self.hec_links or {}).values() if lk.stage == "mesh"}
+            self._link_cells = {}
+            if self.ras.cell_names:   # each 2D link's cells for its gain, from its mesh map (the stages wait for MODFLOW 6)
+                ids, taken = self.ras.mesh()[0], {}
+                for lk in self.hec_links.values():
+                    if lk.stage != "mesh":
+                        continue
+                    cells, shared = HX.mesh_cells(lk.mesh, cfg.folder, lk, ids)
+                    both = sorted({taken[c] for c in cells.tolist() if c in taken})
+                    if both:
+                        raise ValueError(f"[exchange] link {lk.name!r} shares 2D cells with links {both}; each 2D cell "
+                                         "is one link's (what it was given would be the links' together)")
+                    taken.update({c: lk.name for c in cells.tolist()})
+                    self._link_cells[lk.name] = cells
+                    self.ras.add_cells(lk.gain, cells, shared)
         if cfg.hechms is not None:
             from .coupling.hechms import HmsSlot
             self.hms = rt.hms = HmsSlot(cfg.hechms, self.start, self.days, self.folder, self._hourly, L)
@@ -1540,11 +1557,25 @@ class Basin:
             if bad:
                 raise ValueError("; ".join(bad))
         self._ras_gain_above = {}
-        ras = [lk for lk in links.values() if lk.model == "ras"]
+        ras = [lk for lk in links.values() if lk.model == "ras" and lk.stage != "mesh"]
         if ras and self.ras.has_interflow:
             raise ValueError(f"[exchange] links {[lk.name for lk in ras]} exchange HEC-RAS's reach with MODFLOW 6, and "
                              "the plan has groundwater interflows of its own, which would count that exchange twice; "
                              "turn them off in the plan (docs/design/mf6-beside-hec.md, decision 8)")
+        for lk in links.values():   # a 2D link's loss: an internal line on the link's own cells
+            if lk.model != "ras" or lk.stage != "mesh" or lk.loss is None:
+                continue
+            if lk.loss not in self.ras.lines:
+                raise ValueError(f"[exchange] link {lk.name!r}: its loss {lk.loss!r} is "
+                                 f"{self.ras.flow_names[self.ras.boundary[lk.loss]]!r}, not an internal line of a 2D "
+                                 "area; a 2D link loses through an internal line (docs/design/ras2d-exchange.md, "
+                                 "decision 5)")
+            line = self.ras.bmi.internal_line(self.ras.lines[lk.loss])
+            off = sorted(set(line.cells.tolist()) - set(self._link_cells[lk.name].tolist()))
+            if off:
+                raise ValueError(f"[exchange] link {lk.name!r}: its loss line lies on 2D cells {off} that aren't the "
+                                 "link's (its mesh map's); the line takes the stretch's water, so it lies on the "
+                                 "stretch's cells")
         for lk in ras:
             names = self.ras.flow_names
             g, w = names[self.ras.boundary[lk.gain]], names[self.ras.boundary[lk.loss]]
@@ -1562,6 +1593,10 @@ class Basin:
             applied, owed = side[name]
             if lk.model == "hms":
                 have = self.hms.inflow(lk.loss[4:])
+            elif lk.loss is None:   # a 2D link with no loss route: no water for a loss, so it is held to gaining
+                have = 0.0
+            elif lk.stage == "mesh":   # its line's cap for tomorrow, less today's gain onto its cells [A]
+                have = self.ras.allowed(lk.loss) - max(applied, 0.0)
             else:
                 have = self.ras.allowed(lk.loss)
                 if self._ras_gain_above.get(name):
@@ -1570,12 +1605,18 @@ class Basin:
         return out
 
     def _hec_stages(self):
-        """The RAS links' river entries at HEC-RAS's water surface at their sections today, before MODFLOW 6's day."""
-        if not getattr(self, "_ras_sections", None):
+        """The RAS links' river entries at HEC-RAS's water surface today, before MODFLOW 6's day: at their sections
+        on a 1D reach, over their 2D cells in a 2D flow area (coupling/hec_exchange.py's ``mesh_stages``)."""
+        mesh = getattr(self, "_mesh_links", None)
+        if not getattr(self, "_ras_sections", None) and not mesh:
             return
         pkg = self.exchange.package
         st = self.mf6.get("STAGE", self.mf6.model, pkg.upper()).astype(float)
-        st = HX.ras_stages(st, self.exchange._rbot, self._ras_sections, self.ras.stage)
+        if getattr(self, "_ras_sections", None):
+            st = HX.ras_stages(st, self.exchange._rbot, self._ras_sections, self.ras.stage)
+        if mesh:   # HEC-RAS has run the day already (HEC-HMS, HEC-RAS, then MODFLOW 6)
+            _, _, ws, depth = self.ras.mesh()
+            st = HX.mesh_stages(st, self.exchange._rbot, list(mesh.values()), ws, depth)
         self.mf6.set_stage(pkg, st)
 
     def _hms_recharge(self, cfg, saved, L, HMS):
@@ -5427,6 +5468,18 @@ class Basin:
                 raise ValueError(f"[exchange] map: sections {bad[:5]} aren't cross sections of HEC-RAS's plan")
         elif any(lk.stage == "ras" for lk in self.hec_links.values()):
             raise ValueError("[exchange] map: a link at HEC-RAS's water surface names each entry's section in a CSV")
+        self._mesh_links = {}
+        for lk in self.hec_links.values():
+            if lk.stage != "mesh":
+                continue
+            ids = self.ras.mesh()[0]
+            ml = HX.read_mesh(lk.mesh, self.cfg.folder, mf.node, mf.package_nodes(pkg), lk, ids)
+            mapped = {i for i, k in enumerate(cmap.entry_channel) if cmap.channels[k] == lk.name}
+            if set(ml.entries) != mapped:
+                raise ValueError(f"[exchange] link {lk.name!r}: its mesh map {lk.mesh!r} covers river entries "
+                                 f"{sorted(ml.entries)[:5]} and the exchange map gives it {sorted(mapped)[:5]}; "
+                                 "each of the link's entries needs its 2D cells")
+            self._mesh_links[lk.name] = ml
 
     def _drains_moved(self) -> bool:
         """Whether the exchange has drains whose moves into a coupled channel's reaches are cut, their water the

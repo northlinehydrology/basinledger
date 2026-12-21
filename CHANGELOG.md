@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **The stream exchange onto HEC-RAS's 2D cells** (`[exchange] links`, `stage = "mesh"`; docs/design/ras2d-exchange.md;
+  asked Dec 20, 2026 for the Saline-Raisin study). A link whose river entries lie under a 2D flow area names a mesh
+  map (`mesh`: each entry's 2D cells and the area each shares with it; `hec_exchange.mesh_overlay` writes it). Each
+  entry's stage is the area-weighted water surface of the wet cells over it at the day's end [A], never below its
+  bottom, its bottom where none is wet. Its gain is water added to those cells the next day, spread by shared area
+  [A], booked on its own route `ras:cells:<link>` (requested = delivered + single precision's rounding, owed and
+  carried), through hecras-bmi 0.11's added water on 2D cells (carried on the plan's gridded rain; needs gridded
+  rain on the area). Its loss (`loss = "ras:<name>"`, Andrew's choice L1) leaves through an internal line of the
+  2D area on the link's own cells the next day, as a negative flow (hecras-bmi 0.12): at most half the line's cells'
+  inflow from the rest of the area the day before [A], nothing on the first day; a day that runs the line's cell dry
+  is refused by hecras-bmi and run again with the take halved (at most six times, then none), the cut booked as
+  limited (`route:<loss>:dry_cut`) and owed. Without a loss the limit holds a 2D link to gaining. Refused: no gridded
+  rain, infiltration or a precipitation hydrograph on the linked area, a 2D cell shared by two links, a loss line off
+  the link's cells or on the area's outer line, no loss and the limit off. A plan of 2D areas alone takes `[hecras] outlets = {}` (what leaves a
+  2D area isn't routed). New example `examples/hec/bald_eagle_2d_mf6.toml` (Bald Eagle 2D, plan 06 with internal lines
+  (hecras-bmi's baldeagle-2d-line), staged without infiltration by examples/hec/build.py).
+
 - **The check of a site's watering allows SWMM's rounding** (released for 0.54 as 0.54.1; asked Dec 20, 2026 by the
   Little River study, whose 2011-2025 run stopped on day 4,800 with `site:kenney_fort:watering` 0 m3 and
   `watering:swmm` -1.7e-6 m3). SWMM's side is its precipitation on the watered subcatchments less their rain, a day's

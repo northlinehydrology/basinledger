@@ -98,6 +98,18 @@ XS_STAGE = "cross_section_water_surface__elevation"          # m
 XS_FLOW = "cross_section_water__volume_flow_rate"            # m3 s-1
 SA_VOLUME = "storage_area_water__volume"                     # m3
 INTERFLOW = "groundwater_interflow_water__volume_last_update"   # m3, positive into the ground
+# HEC-RAS's 2D cells (hecras-bmi 0.11): water added to a cell (carried on the plan's gridded rain), its surface and depth
+ADDED = "cell_water__added_volume_flow_rate"                   # m3 s-1 per 2D cell (input)
+ADDED_VOLUME = "cell_water__added_volume_last_update"          # m3 per 2D cell, over the update, as written
+CELL_RAIN = "cell_water__precipitation_depth_last_update"      # m per 2D cell, HEC-RAS's (the added water in it)
+CELL_SURFACE = "cell_water_surface__elevation"                 # m
+CELL_DEPTH = "cell_water__depth"                               # m
+CELL_AREA = "cell_surface__area"                               # m2, each 2D cell's plan area
+LINE_IN = "internal_line_water__inflow_volume_last_update"     # m3 per flow boundary: an internal 2D line's cells'
+                                                               # inflow from the rest of the area over the update
+DRY_HALVINGS = 6   # a day whose internal line ran a cell dry is run again with the line's take halved, at most this
+                   # often, then with none (hecras-bmi's DryLineError; docs/design/ras2d-exchange.md)
+FLOAT32_HALF_ULP = 2.0 ** -24
 MAX_SHARE = 0.5  # a withdrawal's default limit: this share of yesterday's mean flow above its lateral [A]
 MIN_DEPTH = 0.01  # m: with a withdrawal, the shallowest a water quality cell may run before the run stops [A]
 ROUNDING = 2e-6  # HEC-RAS's single precision: the rounding allowed, relative, beside the .b##'s eight characters
@@ -390,6 +402,10 @@ class RasSlot:
                            f"{self.flow_names}")
         self.boundary = {f"ras:{k}": self.flow_names.index(v) for k, v in cfg["boundaries"].items()}
         self.sections = b.object_ids(b.get_var_grid(XS_STAGE)) if XS_STAGE in names else []
+        if self.sections and not cfg["outlets"]:
+            raise ValueError("[hecras] outlets maps each cross section where RAS's water leaves to a route; the plan "
+                             "has cross sections (only a plan of 2D flow areas alone may leave it empty: what leaves "
+                             "a 2D area isn't routed, docs/design/ras2d-exchange.md)")
         bad = sorted(set(cfg["outlets"]) - set(self.sections))
         if bad:
             raise KeyError(f"[hecras] outlets {bad} aren't cross sections of the plan (river/reach/station)")
@@ -398,7 +414,10 @@ class RasSlot:
         self.has_interflow = INTERFLOW in names
         self._sa: float | None = None   # the storage areas' volume at the last midnight (NaN before the first day)
         self.routes: set[str] = set()   # routes into RAS
+        self.cell_routes: dict[str, tuple[np.ndarray, np.ndarray]] = {}   # route -> its 2D cells and their shares
+        self.cell_names: set[str] = set()   # the 2D links' routes (the driver names them before checking routes)
         self.withdrawals: set[str] = set()   # routes users draw from (the driver names them before checking routes)
+        self.lines: dict[str, int] = {}      # withdrawal route on a 2D area's internal line -> its flow boundary
         self.limits = {f"ras:{k}": v for k, v in cfg.get("limits", {}).items()}
         self.above: dict[str, int] = {}      # withdrawal route -> the cross section above its lateral
         self._above: dict[str, float] = {}   # its mean flow there yesterday, m3 s-1
@@ -1007,7 +1026,47 @@ class RasSlot:
         """The day's mean water temperature in the cell above an outlet section, deg C (NaN without temperature)."""
         return self.day_out.get(section, math.nan)
 
+    def mesh(self):
+        """The 2D cells: their names (``<2D area>/<index>``), plan areas (m2), and the water surface and depth at the
+        last day's end (m; NaN before the first)."""
+        b = self.bmi
+        if CELL_SURFACE not in b.get_output_var_names():
+            raise ValueError("[hecras] the plan has no 2D flow areas")
+        return (b.object_ids(b.get_var_grid(CELL_SURFACE)), np.asarray(b.get_value_ptr(CELL_AREA), float),
+                np.asarray(b.get_value_ptr(CELL_SURFACE), float), np.asarray(b.get_value_ptr(CELL_DEPTH), float))
+
+    def add_cells(self, route: str, cells: np.ndarray, shared: np.ndarray) -> None:
+        """A route that adds water to 2D cells (``ras:cells:<link>``; docs/design/ras2d-exchange.md): its day's water
+        spread over ``cells`` by ``shared`` (areas, m2) [A], each cell's share as water added to it over the day. The
+        plan must carry gridded rain on those cells' 2D areas, with no infiltration and no precipitation hydrograph
+        there (infiltration would take part of the added water and the run couldn't say how much)."""
+        if ADDED not in self.bmi.get_input_var_names():
+            raise ValueError(f"route {route!r}: water added to HEC-RAS's 2D cells is carried on the plan's gridded "
+                             "rain, and this plan has none (or hecras-bmi is older than 0.11)")
+        ids = self.mesh()[0]
+        areas = sorted({ids[i].rsplit("/", 1)[0] for i in cells})
+        import h5py
+        with h5py.File(self.cfg["plan"], "r") as h:
+            p = h.get("Event Conditions/Meteorology/Precipitation/2D Flow Areas")
+            hy = h.get("Event Conditions/Unsteady/Boundary Conditions/Precipitation Hydrographs")
+            for a in areas:
+                if p is None or a not in p:
+                    raise ValueError(f"route {route!r}: 2D area {a!r} has no gridded rain to carry added water")
+                if "Infiltration" in h[f"Geometry/2D Flow Areas/{a}"]:
+                    raise ValueError(f"route {route!r}: 2D area {a!r} has infiltration, which would take part of the "
+                                     "water added to its cells and drop it (docs/design/ras2d-exchange.md, decision 3)")
+                if hy is not None and f"2D: {a}" in hy:
+                    raise ValueError(f"route {route!r}: 2D area {a!r} has a precipitation hydrograph as well as "
+                                     "gridded rain")
+        shared = np.asarray(shared, float)
+        self.cell_routes[route] = (np.asarray(cells, int), shared / shared.sum())
+
     def check_route(self, route: str) -> int:
+        if route.startswith("ras:cells:"):
+            if route not in self.cell_names:
+                raise KeyError(f"route {route!r}: water onto HEC-RAS's 2D cells is a 2D link's gain "
+                               "([exchange] links, stage = \"mesh\", gain = \"ras:cells:<link>\")")
+            return -1
         if route not in self.boundary:
             raise KeyError(f"route {route!r}: [hecras] boundaries names {sorted(self.boundary)}; give the flow boundary "
                            "a short name there")
@@ -1019,11 +1078,20 @@ class RasSlot:
 
     def _check_withdrawal(self, route: str):
         """A withdrawal's lateral: a lateral inflow (hecras-bmi refuses a negative flow on any other boundary), the
-        cross section above it, and with temperature the one water quality cell it lies in."""
-        if route in self.above:
+        cross section above it, and with temperature the one water quality cell it lies in; or a 2D area's internal
+        line. Checked once: the router checks a route again each day."""
+        if route in self.above or route in self.lines:
             return
         i = self.boundary[route]
         name = self.flow_names[i]
+        line = self.bmi.internal_line(i) if hasattr(self.bmi, "internal_line") else None
+        if line is not None:   # a 2D area's internal line (hecras-bmi 0.12): its limit on its cells' inflow
+            if self.temperature:
+                raise ValueError(f"route {route!r}: a withdrawal on a 2D line with water temperature isn't built")
+            self.lines[route] = i
+            self.limits[route] = self.limits.get(route, {"max_share": MAX_SHARE})
+            self._above[route] = 0.0   # no yesterday on the first day: nothing taken, all of it limited [A]
+            return
         door = ValueError(f"route {route!r}: {name!r} isn't a lateral inflow; a withdrawal draws from a point or "
                           "uniform lateral (a negative flow at an upstream end or a 2D line draws through the model's "
                           "door)")
@@ -1057,7 +1125,9 @@ class RasSlot:
         self._above[route] = 0.0
 
     def allowed(self, route: str) -> float:
-        """The most a withdrawal may take today, m3: its limit on yesterday's mean flow above its lateral."""
+        """The most a withdrawal may take today, m3: its limit on yesterday's mean flow above its lateral, or for a
+        2D area's internal line on yesterday's mean inflow to the line's cells from the rest of the area (the stream's
+        flow where the line lies)."""
         q, lim = max(self._above[route], 0.0), self.limits[route]
         if "passby_m3s" in lim:
             return max(q - lim["passby_m3s"], 0.0) * DAY
@@ -1092,7 +1162,12 @@ class RasSlot:
             q.append(-take[route][1] / DAY)
         if idx:
             b.set_value_at_indices(FLOW, np.array(idx), np.array(q))
-        b.update()
+        if self.cell_routes:   # each 2D route's day over its cells, by their shares
+            add = np.zeros(len(np.asarray(b.get_value_ptr(CELL_AREA))))
+            for route, (c, w) in self.cell_routes.items():
+                np.add.at(add, c, rt.req.get(route, 0.0) / DAY * w)
+            b.set_value(ADDED, add)
+        dry = self._update_lines(take)
         took = np.asarray(b.get_value_ptr(BOUNDARY_VOLUME), float) if self.flow_names else np.zeros(0)
         if sub:
             self._book_series(L, rt, d, sub, took)
@@ -1118,12 +1193,30 @@ class RasSlot:
             L.enter(r + "rounding_excess", max(abs(asked - got) - rounding_bound(asked / DAY) - 1e-3, 0.0))
             L.enter(r + "allowed", cap)
             L.enter(r + "flow_above", self._above[route])
+            if route in self.lines:
+                L.enter(r + "dry_cut", dry.get(route, 0.0))
             withdrawn += got
+        added = 0.0
+        if self.cell_routes:
+            vol = np.asarray(b.get_value_ptr(ADDED_VOLUME), float)
+            rain = np.asarray(b.get_value_ptr(CELL_RAIN), float) * np.asarray(b.get_value_ptr(CELL_AREA), float)
+            for route, (c, _) in sorted(self.cell_routes.items()):
+                r = f"route:{route}:"
+                want, got = rt.req.get(route, 0.0), float(vol[c].sum())
+                # each stamp's value single precision before and after the water was added: at most 2^-23 of the
+                # cells' rain over the day (which carries the added water), plus a millilitre per cell
+                bound = 2 * FLOAT32_HALF_ULP * 2 * float(rain[c].sum()) + 1e-6 * len(c)
+                L.enter(r + "requested", want)
+                L.enter(r + "delivered", got)
+                L.enter(r + "rounding", want - got)
+                L.enter(r + "rounding_excess", max(abs(want - got) - bound, 0.0))
+                added += got
+            L.enter("ras:cells:added", added)
         routed = {self.boundary[r] for r in self.routes | self.withdrawals}
         for i, n in enumerate(self.flow_names):
             if i not in routed:  # the plan's own series: water from outside the run
                 L.enter(f"ras:boundary:{n}:own", float(took[i]))
-        inflow = float(took.sum()) + withdrawn   # what came in; the withdrawals apart
+        inflow = float(took.sum()) + withdrawn + added   # what came in; the withdrawals apart
 
         xs = np.asarray(b.get_value_ptr(XS_VOLUME), float) if self.sections else np.zeros(0)
         out = {}
@@ -1149,11 +1242,42 @@ class RasSlot:
             self._after_withdrawals(d, xs, eng)
         return out
 
+    def _update_lines(self, take: dict[str, tuple[float, float, float]]) -> dict[str, float]:
+        """Run the day. A day in which a withdrawal on a 2D area's internal line ran one of its cells dry is refused by
+        hecras-bmi (HEC-RAS would book the dry cell's share as taken; ``DryLineError``, nothing advanced): it runs
+        again with that line's take halved, at most ``DRY_HALVINGS`` times, then with none. ``take`` is updated to
+        what was asked in the end; returns each line's cut, m3 (booked as limited, so the link owes it)."""
+        b = self.bmi
+        cut = {r: 0.0 for r in self.lines if r in take}
+        if not cut:
+            b.update()
+            return cut
+        from hecras_bmi import DryLineError
+        for attempt in range(DRY_HALVINGS + 2):
+            try:
+                b.update()
+                return cut
+            except DryLineError as e:
+                hit = [r for r in sorted(cut) if self.lines[r] in e.dry and take[r][1] > 0]
+                if not hit:
+                    raise
+                for r in hit:
+                    want, asked, cap = take[r]
+                    new = asked / 2 if attempt < DRY_HALVINGS else 0.0
+                    take[r] = (want, new, cap)
+                    cut[r] += asked - new
+                    b.set_value_at_indices(FLOW, np.array([self.lines[r]]), np.array([-new / DAY]))
+        raise RuntimeError("unreachable: a line with no take can't run dry")
+
     def _after_withdrawals(self, d: int, xs: np.ndarray, eng: dict | None):
         """Each withdrawal's flow above for tomorrow's limit; the run stopped if the river ran backwards or a cell ran
         nearly dry (a limit set too loosely)."""
         for route, k in self.above.items():
             self._above[route] = float(xs[k]) / DAY   # today's mean flow at the section above
+        if self.lines:   # each internal line's cells' inflow today
+            inflow = np.asarray(self.bmi.get_value_ptr(LINE_IN), float)
+            for route, i in self.lines.items():
+                self._above[route] = float(inflow[i]) / DAY
         back = [self.sections[k] for k in np.flatnonzero(xs < 0)]
         if back:
             raise RuntimeError(f"day {d}: with withdrawals on, HEC-RAS's flow over the day ran backwards at {back[:5]}: "
@@ -1173,6 +1297,8 @@ class RasSlot:
         return float(self.bmi.get_value_ptr(XS_FLOW)[self.sections.index(section)])
 
     def declare(self, L):
+        for route in sorted(self.cell_names):   # requested = delivered + rounding is the router's (routes.py)
+            L.zero(f"route:{route}:rounding_excess", atol=0.0)
         for route in sorted(self.routes):
             L.zero(f"route:{route}:rounding_excess", atol=0.0)
             series = route in self.subdaily
