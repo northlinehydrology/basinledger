@@ -527,3 +527,48 @@ def test_a_capture_map(libmf6, tmp_path):
     assert west[0] > west[1] > west[2] and west[0] > 0.5 > west[2]   # the nearer stream gives more
     rows = list(csv.DictReader(open(write(res, tmp_path / "capture.csv"))))
     assert {r["source"] for r in rows} >= {"west", "east", "closure"}
+
+
+def test_land_uses_by_phase_become_a_scenarios_land_change(ctx, tmp_path):
+    """A phase's land_use, on the record's stated HRUs, is a [land_change] row on the phase's date; the phases the
+    user gets carry none; the set writes the scenario's schedule, which the case adds to [land_change] and runs from
+    the run's first day."""
+    import datetime as dt
+    phases = [{"from": "2010-12-01", "multiplier": 0, "land_use": "gras_lum"},
+              {"from": "2011-06-01", "multiplier": 1, "land_use": "urbn_lum"}]
+    row = _row(online=None, phases=json.dumps(phases), hrus=json.dumps({"hru0001": 2000}))
+    p = P.place(P.record(row), ctx, _rules())
+    assert p.land_rows == [("hru0001", dt.date(2010, 12, 1), "gras_lum"), ("hru0001", dt.date(2011, 6, 1), "urbn_lum")]
+    assert [set(x) for x in p.tables["users"][0]["phases"]] == [{"from", "multiplier"}] * 2
+    assert any("land use by phase" in n for n in p.notes)
+    s = P.scenario_set([p], TOWN, "set", base=tmp_path, warm_up={"days": 10}, run={"days": 20})
+    assert s["scenario"][0]["land_change"] == "set_land/u1.csv"
+    assert (tmp_path / "set_land" / "u1.csv").read_text().splitlines() == [
+        "hru,date,land_use", "hru0001,2010-12-01,gras_lum", "hru0001,2011-06-01,urbn_lum"]
+    loaded = SC.load_set(P.write_set(s, tmp_path / "set.toml"))
+    assert SC.from_first_day(loaded, "u1")
+    cfg, _ = SC.case_config(loaded, "u1")
+    assert cfg.land_change.schedule[-1] == (tmp_path / "set_land" / "u1.csv").resolve()
+    with pytest.raises(ValueError, match="give base"):
+        P.scenario_set([p], TOWN, "set")
+
+
+@pytest.mark.parametrize("kw, why", [
+    (dict(hrus=None), "give hrus"),
+    (dict(impervious=0.5), "not both"),
+    (dict(phases=json.dumps([{"from": "2010-12-01", "land_use": "site:east"}])), "SWAT\\+ land use"),
+])
+def test_land_uses_by_phase_refused(ctx, kw, why):
+    row = dict(online=None, phases=json.dumps([{"from": "2010-12-01", "land_use": "gras_lum"}]),
+               hrus=json.dumps({"hru0001": 2000}))
+    row.update(kw)
+    with pytest.raises(P.PlacementError, match=why):
+        P.place(P.record(_row(**row)), ctx, _rules())
+
+
+def test_land_uses_by_phase_need_swatplus():
+    c = P.context_from_example(GROUND)
+    row = _row(online=None, phases=json.dumps([{"from": "2010-12-01", "land_use": "gras_lum"}]),
+               hrus=json.dumps({"hru0001": 2000}), supply="offsite:x", **{"return": "outfall:y"})
+    with pytest.raises(P.PlacementError, match="needs SWAT\\+"):
+        P.place(P.record(row), c, _rules())

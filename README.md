@@ -576,7 +576,9 @@ Water users can be placed from a table (CSV or GeoJSON: a point or a polygon in 
 online date or phases, supply and return, footprint) into a set of scenarios, on whatever models the run has: the
 placer puts wells in active cells near the site, snaps an intake or outfall to the nearest stream cell's channel,
 works out the SWAT+ HRUs' land under the footprint, and refuses what can't be placed, with the reason. A footprint's
-impervious land can go to a nested SWMM site from a template, with or without detention. `basinledger capture` maps,
+impervious land can go to a nested SWMM site from a template, with or without detention. A record's phases may give
+a SWAT+ `land_use` for its stated HRUs, which the scenario set writes as a `[land_change]` schedule (a scenario's
+`land_change` key: schedule files added to the example's). `basinledger capture` maps,
 for candidate well cells on a steady model, the share of a well's water each stream reach gives (docs/design.md,
 "Placing water users"):
 

@@ -43,6 +43,13 @@
     footprint, every footprint HRU with its row. It sets nothing; the site's handover moves the land as before.
     Refused: a site without `from`, another date, an HRU outside the footprint, a footprint HRU without its row, and a
     land use row on a dated site's HRU on or after its `from`.
+  - A scenario's `land_change` (a schedule file or a list) adds its rows after the example's `[land_change]` files.
+    Its curve number clones add rows to landuse.lum, which a saved SWAT+ state can't carry, so such a case runs from
+    the run's first day, as a case with sites does.
+  - Placement: a record's phase may give `land_use`, a SWAT+ land use its stated `hrus` change to on the phase's
+    date, each whole HRU. `scenario_set` writes the rows to `<base>/<set>_land/<scenario>.csv` as the scenario's
+    `land_change`. Refused: land uses by phase without `hrus`, with `impervious`, a `site:` land use, and on a run
+    without SWAT+.
 - **Trajectory maps and schedules from dated land maps** (`trajectories.py`): the trajectory map QSWAT+ makes HRUs
   from (counted changes only, a floor in cells per zone), the lookup naming each trajectory's land use, and the
   `[land_change]` schedule from each HRU's trajectory.

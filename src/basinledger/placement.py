@@ -304,6 +304,7 @@ class Record:
     storm_to: str | None = None         # land: where the site's outfall goes ("stream" or a route)
     options: dict = field(default_factory=dict)   # per-row placement rules (RULE_KEYS)
     user: dict = field(default_factory=dict)      # keys put in the [[users]] table (variables, inputs, ...)
+    land_uses: list = field(default_factory=list)  # (date, SWAT+ land use): its phases' land_use, on its hrus
 
 
 RULE_KEYS = {"well_count", "well_layer", "well_setback_m", "well_reach_m", "well_spacing_m", "well_weights",
@@ -351,7 +352,8 @@ def record(row: dict, geometry=None, base: Path | None = None) -> Record:
       EPSG:4326 for lon/lat, else the grid's); none at all for a user placed by its routes alone;
     - ``component`` and ``config`` (the component's config file, relative to the table's folder);
     - when: ``online`` (a date: on from then), or ``phases`` (Basin Ledger's phases, JSON in a CSV); neither: on
-      from the run's start;
+      from the run's start. A phase may give ``land_use``, a SWAT+ land use its ``hrus`` change to on the phase's date
+      (``[land_change]`` rows; a phase before the user runs gives ``mw = 0`` or ``multiplier = 0``);
     - ``supply``: ``wells``, ``intake``, ``intake:<channel>``, ``intake:res:<reservoir>``, ``reuse:<system>``, or a
       route (``utility:<system>``, ``swmm:<site>:<node>``, ``offsite:<name>``, ...); default ``offsite:supply``;
     - ``return``: ``sewer`` (the supplying system's), ``stream``, ``stream:<channel>``, ``stream:res:<reservoir>``,
@@ -397,12 +399,27 @@ def record(row: dict, geometry=None, base: Path | None = None) -> Record:
         phases = _json(r["phases"], f"{where} phases")
     elif "online" in r:
         phases = [{"from": str(r["online"])}]
+    land_uses = []
+    if isinstance(phases, list):
+        kept = []
+        for p in phases:
+            if isinstance(p, dict) and "land_use" in p:
+                lu = p["land_use"]
+                if not isinstance(lu, str) or not lu.strip() or lu.startswith("site:"):
+                    raise PlacementError(f"{where}: a phase's land_use is a SWAT+ land use (landuse.lum's name); "
+                                         f"got {lu!r}")
+                land_uses.append((p.get("from"), lu.strip()))
+                p = {k: v for k, v in p.items() if k != "land_use"}
+            kept.append(p)
+        phases = kept
     if phases is not None:
         from .phases import parse
         try:
-            parse(where, phases)
+            parsed = parse(where, phases)
         except ValueError as e:
             raise PlacementError(str(e)) from None
+        dates = {str(p.get("from")): q.start for p, q in zip(phases, parsed)}
+        land_uses = [(dates[str(d)], lu) for d, lu in land_uses]
     area = None
     if "area_m2" in r and "acres" in r:
         raise PlacementError(f"{where}: area_m2 or acres, not both")
@@ -425,6 +442,12 @@ def record(row: dict, geometry=None, base: Path | None = None) -> Record:
         raise PlacementError(f"{where}: detention_m3 and release_m3s go together, each above 0")
     if (det is not None or "storm_to" in r) and imp is None:
         raise PlacementError(f"{where}: stormwater settings belong to land: give impervious")
+    if land_uses and hrus is None:
+        raise PlacementError(f"{where}: a phase's land_use changes whole SWAT+ HRUs: give hrus, the HRUs that are the "
+                             "footprint's land")
+    if land_uses and imp is not None:
+        raise PlacementError(f"{where}: land uses by phase, or impervious (a SWMM site from the run's first day), not "
+                             "both")
     config = r.get("config")
     if config is not None and base is not None:
         config = str(C._path(base, config))
@@ -435,7 +458,8 @@ def record(row: dict, geometry=None, base: Path | None = None) -> Record:
                   str(r.get("return", f"outfall:{name}")), area, hrus, r.get("station"), r.get("group"),
                   _point(r["intake_at"], f"{where} intake_at") if "intake_at" in r else None,
                   _point(r["return_at"], f"{where} return_at") if "return_at" in r else None,
-                  imp, det, rel, r.get("storm_to"), options, _json(r.get("user", {}), f"{where} user") or {})
+                  imp, det, rel, r.get("storm_to"), options, _json(r.get("user", {}), f"{where} user") or {},
+                  land_uses)
 
 
 def read_table(path: str | Path) -> list[Record]:
@@ -498,6 +522,7 @@ class Placement:
     well_cells: list = field(default_factory=list)  # (cell, weight)
     channel: str | None = None                      # the channel the intake or stream return is on
     middle: tuple | None = None                     # the site's middle, grid coordinates
+    land_rows: list = field(default_factory=list)   # (hru, date, land use): [land_change] rows from its phases
 
     @property
     def name(self) -> str:
@@ -899,7 +924,13 @@ def place(r: Record, ctx: Context, rules: Rules | None = None) -> Placement:
             continue  # the station found under the site wins over the rules' default
         user[k] = copy.deepcopy(v)
     t["users"].append(user)
-    return Placement(r, {k: v for k, v in t.items() if v}, fp, notes, wells, channel, middle)
+    land_rows = []
+    if r.land_uses:
+        _needs(r, ctx, "SWAT+", "land uses by phase")
+        land_rows = [(h, d, lu) for d, lu in r.land_uses for h in sorted(r.hrus)]
+        notes.append("land use by phase on its HRUs " + ", ".join(sorted(r.hrus)) + " (each whole HRU): "
+                     + ", ".join(f"{lu} from {d}" for d, lu in r.land_uses))
+    return Placement(r, {k: v for k, v in t.items() if v}, fp, notes, wells, channel, middle, land_rows)
 
 
 # ---------- bulk ----------
@@ -949,7 +980,9 @@ def scenario_set(placements: list[Placement], example: str | Path, name: str, *,
     (``by = "record"``), one per group (``by = "group"``; a record with none alone), or one for all (``by = "all"``,
     named ``name``). ``example`` (and ``folder``) are written relative to ``base``, the folder the set's file goes
     in. Records that share land in one scenario are refused. ``land`` (land.Land): the land of the records that
-    change it (``impervious`` given), as SWMM sites; such a scenario runs from the run's first day (scenarios.py)."""
+    change it (``impervious`` given), as SWMM sites; such a scenario runs from the run's first day (scenarios.py).
+    Records with land uses by phase give a scenario a ``land_change`` schedule, written to
+    ``<base>/<name>_land/<scenario>.csv``; it too runs from the run's first day."""
     import os
     base = Path(base).resolve() if base else None
 
@@ -996,6 +1029,18 @@ def scenario_set(placements: list[Placement], example: str | Path, name: str, *,
                     sc[k] = v
             if notes:
                 sc["description"] += "; " + "; ".join(notes)
+        rows = sorted((r for p in ps for r in p.land_rows), key=lambda r: (r[1], r[0]))
+        if rows:
+            if base is None:
+                raise ValueError(f"scenario {key!r}: records with land uses by phase write a schedule file; give base "
+                                 "(the folder the set's file goes in)")
+            path = base / f"{name}_land" / f"{key}.csv"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["hru", "date", "land_use"])
+                w.writerows([h, d.isoformat(), lu] for h, d, lu in rows)
+            sc["land_change"] = rel(path)
         s["scenario"].append(sc)
     if combinations:
         s["combination"] = [dict(x) for x in combinations]
