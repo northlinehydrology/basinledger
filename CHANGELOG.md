@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **Needs swatplus-bmi 0.25.0**, which renamed 112 of its BMI variables to CSDMS Standard Names (its
+  docs/standard-names.md gives each old and new name). Basin Ledger reads and sets SWAT+ by the new names; no number
+  changes. Where swatplus-bmi is built on the machine rather than shipped in its wheel (macOS 14 or older, an Intel
+  Mac, Linux on ARM), run `swatplus-bmi build` again: its exchange build changed. A SWAT+ state saved by an earlier
+  build (a warm-up's) is refused by the new one, so warm-ups are run again.
+- No config file changes. Configs give SWAT+'s constituent codes, not swatplus-bmi variables (`[transport.<sp>]
+  surface = "no3"`, a site's `loads = {NO3 = "no3"}`), and keep them; the weather names Basin Ledger passes to a
+  user's component (`atmosphere_bottom_air__max_of_temperature` and the rest) are unchanged.
+- A replay record (`[replay] record`) is format 2, keyed by the new names. A record made by an earlier Basin Ledger is
+  refused by name and format; record the flow run again.
+
 ## 0.56.0 (2026-12-21)
 
 - **The stream exchange onto HEC-RAS's 2D cells** (`[exchange] links`, `stage = "mesh"`; docs/design/ras2d-exchange.md;

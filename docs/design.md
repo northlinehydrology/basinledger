@@ -827,7 +827,7 @@ transport species on the constituent, such as a SWAT+ daily and MODFLOW 6 monthl
 built.
 
 - **What SWAT+ takes.** swatplus-bmi 0.18.0 sets a point source's day's load for nitrate (`no3`) and soluble
-  phosphorus (`solp`), `point_source_water_<x>__mass_flow_rate` in kg s-1, and for the salt ions of SWAT+'s salt
+  phosphorus (`solp`), `point-source_water_<x>__mass_flow_rate` in kg s-1, and for the salt ions of SWAT+'s salt
   model. swatplus-bmi 0.22.0 (Dec 5, 2026) sets the rest of the recall record the same way: sediment (`sed`) and its
   size classes (`san`, `sil`, `cla`, `sag`, `lag`, `grv`), organic N and P (`orgn`, `sedp`), ammonium (`nh3`),
   nitrite (`no2`), chlorophyll a (`chla`), CBOD (`cbod`) and dissolved oxygen (`dox`), all in kg s-1. SWAT+ doesn't
@@ -851,7 +851,7 @@ built.
   - each point source and constituent: `point_source:<ps>:<x>:from_sites:kg` is paired with the sum of the sites'
     `passed` accounts on it and with `point_source:<ps>:<x>:set:kg` (what Basin Ledger set, as kg s-1 for the
     day), and `set` with `point_source:<ps>:<x>:received:kg`, SWAT+'s recall object's mass that day read back
-    (`point_source_water_<x>__mass_flow_rate` after the day; SWAT+'s 4-byte reals, so `FLOAT32`).
+    (`point-source_water_<x>__mass_flow_rate` after the day; SWAT+'s 4-byte reals, so `FLOAT32`).
 - **Beside `[transport]`, never twice.** A point source's load of a constituent is set once a day. Where a transport
   species carries the constituent into SWAT+'s point sources, its loads are set from every sender's mass, a site's
   through `species`; `loads` on that constituent is refused at start-up, naming the species to map the pollutant to
@@ -867,8 +867,9 @@ built.
   need a `loads` of its own, as a site's: not asked for yet.
 - **Sediment's ledger (Dec 5, 2026; closed with swatplus-bmi 0.22.0's budget).** The sites' sediment is booked as it
   passes (each outfall, each point source, what SWAT+'s recall object carried), and then in each channel it reaches,
-  from the channel's sediment budget as SWAT+ reports it (swatplus-bmi's `channel_water_sed__*`, from `ch_sed_bud`
-  and the channel's and floodplain's stored sediment; kg s-1 over the day, booked in kg):
+  from the channel's sediment budget as SWAT+ reports it (swatplus-bmi's `channel_water_sediment__*` and the sediment
+  through the channel's ends, from `ch_sed_bud` and the channel's and floodplain's stored sediment; kg s-1 over the day,
+  booked in kg):
 
   | Account (`channel:<c>:sed:`) | What SWAT+ reports |
   |---|---|
@@ -1422,8 +1423,8 @@ ways:
 
 **One-way: recharge and wells (built).**
 
-- After SWAT+'s day, the driver reads each aquifer's recharge (`soil_water_table__recharge_rate`, m s-1), or each
-  HRU's percolation (Recharge from HRUs, below).
+- After SWAT+'s day, the driver reads each aquifer's recharge (`soil_water_sat-zone_top__recharge_volume_flux`, m s-1),
+  or each HRU's percolation (Recharge from HRUs, below).
 - The area map spreads it over cells. A cell's rate is the sum over the objects covering it of rate × overlap area,
   divided by the cell's area. Volume is kept exactly.
 - The rate goes into MODFLOW 6's recharge package for the same day.
@@ -1438,8 +1439,8 @@ and when depletion reaches a stream. It is not enough to change the streamflow S
 **Recharge from HRUs (built Nov 8, 2026; `[recharge] source = "hru"`).** SWAT+'s aquifer is lumped per subbasin, so
 mapping aquifers to cells spreads recharge evenly within each subbasin: a cell under row crops on outwash takes the
 same rate as one under forest on till. Bailey et al. (2025) map HRU recharge to cells by area. Basin Ledger does the
-same with swatplus-bmi 0.6.0's `soil_water__percolation_rate`: each HRU's percolation out of the bottom of its soil
-profile, the day just done.
+same with swatplus-bmi 0.6.0's `soil_water__percolation_volume_flux`: each HRU's percolation out of the bottom of its
+soil profile, the day just done.
 
 - **The map** gives each HRU's ground in each cell (object, cell, area_m2; the cell as layer, row, col or layer,
   icell2d), from HRU polygons (flopy's GridIntersect) or, where HRUs are raster classes on a structured grid, from their
@@ -1531,13 +1532,13 @@ should also come back up, so the soil and its plants can use it and a saturated 
 glacial-drift basins this is likely the larger effect: a shallow water table supplies wetland ET through the summer,
 and one-way recharge can't represent it.
 
-swatplus-bmi's `gw-soil` branch adds `soil_layer_water__groundwater_inflow_rate`: per HRU soil layer, m s-1 over the
-HRU's area, set for the next day, at least zero, and refused in a project that runs SWAT+'s own gwflow. SWAT+ adds it
-to the layers where gwflow puts its own (`gwflow_soil`, before the day's infiltration and percolation) and counts it
-in `gwsoilq` (`hru_wb`, `basin_wb`). Then SWAT+ moves it as any soil water: to the plants, out as lateral flow, down
-as percolation, or to the surface where the profile can't hold it. Read back after the day, it is what went in. The
-same branch reads each layer as SWAT+ keeps it (bottom depth, water, saturation, field capacity), which sizes and
-places the transfer.
+swatplus-bmi's `gw-soil` branch adds `soil_layer_water__groundwater_inflow_volume_flux`: per HRU soil layer, m s-1 over
+the HRU's area, set for the next day, at least zero, and refused in a project that runs SWAT+'s own gwflow. SWAT+ adds
+it to the layers where gwflow puts its own (`gwflow_soil`, before the day's infiltration and percolation) and counts it
+in `gwsoilq` (`hru_wb`, `basin_wb`). Then SWAT+ moves it as any soil water: to the plants, out as lateral flow, down as
+percolation, or to the surface where the profile can't hold it. Read back after the day, it is what went in. The same
+branch reads each layer as SWAT+ keeps it (bottom depth, water, saturation, field capacity), which sizes and places the
+transfer.
 
 ```toml
 [groundwater_to_soil]
@@ -1651,16 +1652,16 @@ through a river (RIV) or a streamflow routing (SFR) package, and that exchange r
   - This is done in the run's copy of the SWAT+ inputs, not in SWAT+'s code. SWAT+ 62.0.1 returns flow when the depth
     to water is at or above `flo_min` (m) and allows revap above `revap_min`, so both are set to a depth the water
     table can't reach (−1e6 m), and `rchg_dp` is zero. SWAT+'s aquifer then only receives recharge and holds it.
-  - The ledger holds SWAT+'s aquifer outflow (`aquifer_water__volume_outflow_rate`) at zero every day.
+  - The ledger holds SWAT+'s aquifer outflow (`aquifer_water~outgoing__volume_flow_rate`) at zero every day.
   - A test checks that SWAT+'s aquifer storage grows by exactly the recharge sent to MODFLOW 6.
   - Recharge is counted once, in MODFLOW 6.
 - **Per channel, net.** The exchange on day *d* is summed per SWAT+ channel through the channel map (`all:<channel>`,
   or a CSV of RIV cells by channel). The driver adds one point source (`gw_<channel>`) and one place of use
   (`seep_<channel>`) per coupled channel to the run's copy of the project.
 - **Into SWAT+.** Since swatplus-bmi 0.2.0, the day's net exchange is set directly as the channel's groundwater
-  exchange (`channel_water__groundwater_volume_exchange_rate`) on day *d*+1. A gain joins the channel's inflow before
-  routing. A loss comes out of the day's outflow, no more than is there, and counts as SWAT+'s channel seepage, so
-  SWAT+'s channel balance closes. The ledger enters what SWAT+ reports it actually exchanged.
+  exchange (`channel_water__groundwater_exchange_volume_flow_rate`) on day *d*+1. A gain joins the channel's inflow
+  before routing. A loss comes out of the day's outflow, no more than is there, and counts as SWAT+'s channel seepage,
+  so SWAT+'s channel balance closes. The ledger enters what SWAT+ reports it actually exchanged.
   - Before 0.2.0, the exchange went through one point source and one water allocation place of use per channel.
   - A negative point source would not work: SWAT+ 62.0.1 records it in full even when the channel can't supply it.
 - **Limited by supply (built Nov 6, 2026; `[exchange] limit`, on by default).** A channel's net exchange (its
@@ -1815,7 +1816,7 @@ The ledger enters, every day, each transfer as sent and as received, plus each c
     (`water_user_intake_water_<species>__mass_concentration`), set each day from the aquifer at a user's well, and a
     return's heat booked at its point source (`route:<point source>:heat_m3C`). Nitrate and soluble P cross every
     SWAT+-MODFLOW 6 link with their mass (Water quality across links, stage 2). Still needed: a return's loads to its
-    point source (swatplus-bmi has `point_source_water_<sp>__mass_flow_rate`; the routing isn't built).
+    point source (swatplus-bmi has `point-source_water_<sp>__mass_flow_rate`; the routing isn't built).
 - **Whole basin.** For each example, a basin-wide check closes over the run:
   - precipitation = evapotranspiration + streamflow out + change in soil, aquifer and channel storage + net user
     consumption + transfers out of the basin;
@@ -1956,18 +1957,18 @@ gauge whole. That is the model's choice, not the coupler's; the books make it vi
     inflow + rain = outflow + evaporation + transmission loss + groundwater loss + outflow taken + diversions
                     + irrigation + gain in storage (channel and floodplain)
 
-| Term | swatplus-bmi (`channel_water__...`) | SWAT+ 62.0.1 |
+| Term | swatplus-bmi (`channel_water__...` unless named in full) | SWAT+ 62.0.1 |
 |---|---|---|
-| inflow | `volume_inflow_rate` | `ch_in_d`: upstream objects, land, aquifers, point sources, transfers, a groundwater gain |
+| inflow | `channel_entrance_water_x-section__volume_flow_rate` | `ch_in_d`: upstream objects, land, aquifers, point sources, transfers, a groundwater gain |
 | rain | `channel_sd:precip` (m3, the daily record) | `ch_wat_d%precip`, added in `sd_channel_sediment3` on a day with inflow |
-| outflow | `volume_outflow_rate` | `ch_out_d`, after everything below |
+| outflow | `channel_exit_water_x-section__volume_flow_rate` | `ch_out_d`, after everything below |
 | evaporation | `channel_sd:evap` (m3, the daily record) | `ch_wat_d%evap` (`ch_rtmusk`) |
 | transmission loss | `transmission_loss_volume_flow_rate` (asked) | `ch_rtmusk`'s `trans_loss` (zero in two-way runs) |
-| groundwater loss | `groundwater_volume_exchange_rate`, its negative | `exch_channel`: a set loss after routing |
-| outflow taken | `outflow_taken_volume_rate` | `exch_channel`: a set share (`[kettles]`) |
+| groundwater loss | `groundwater_exchange_volume_flow_rate`, its negative | `exch_channel`: a set loss after routing |
+| outflow taken | `outflow_taken_volume_flow_rate` | `exch_channel`: a set share (`[kettles]`) |
 | diversions | `diversion_volume_flow_rate` (asked) | `wallo_withdraw`: places of use, Basin Ledger's and the project's |
 | irrigation | `irrigation_withdrawal_volume_flow_rate` | `irrigate` actions, from the channel's storage |
-| storage | `volume` + `floodplain_volume` (asked) | `ch_stor` + `fp_stor` at the day's end |
+| storage | `volume` + `channel_floodplain_water__volume` (asked) | `ch_stor` + `fp_stor` at the day's end |
 
 Nothing is computed but the storage's gain (today's end less yesterday's, as sediment's books do) and the
 groundwater loss: the reported exchange is the gain less what was taken, Basin Ledger sets a channel a gain or a
@@ -2108,7 +2109,7 @@ soluble P) it has:
 - `channel_water_<sp>__groundwater_mass_exchange_rate`, kg s-1, set after the day's gain and read back as the mass
   in or out. A loss now takes the outflow's nitrate, P and salt at its concentration, counted as seepage;
 - `aquifer_water_<sp>__recharge_mass_rate`, kg s-1;
-- `point_source_water_<sp>__mass_flow_rate`, kg s-1, daily recalls.
+- `point-source_water_<sp>__mass_flow_rate`, kg s-1, daily recalls.
 
 But stock SWAT+ 62.0.1's salt module can't run in a project with aquifers or point sources: it stops at start-up or
 on day 1 (soil arrays left unallocated without a pesticide, a double allocation for aquifers, `salt_recall.rec`
@@ -2137,10 +2138,11 @@ order [A]).
   conserving map as the water, so a cell's recharge concentration is the mix of the mass and water its HRUs send it.
   Ledger: `recharge:made` (SWAT+'s leached mass) = `recharge:sent` (on cells with water) + `recharge:no_water` (a
   recharge package can't carry mass without water; zero on the synthetic run), sent = received; nitrate's made is
-  held to SWAT+'s own aquifer recharge mass (`aquifer_water_no3__recharge_mass_rate`) every day, as the water is.
-  With `[recharge] source = "aquifer"` nitrate's mass is per aquifer, every cell under it at one concentration, and a
-  warning says so (`AquiferRechargeMass`). Soluble P has no aquifer path: SWAT+ 62.0.1 leaves leached P out of the
-  recharge hydrograph (it leaves the model in SWAT+ alone), so it needs HRU recharge and is refused otherwise.
+  held to SWAT+'s own aquifer recharge mass (`soil_water_sat-zone_top_nitrate-as-nitrogen__recharge_mass_flow_rate`)
+  every day, as the water is. With `[recharge] source = "aquifer"` nitrate's mass is per aquifer, every cell under it at
+  one concentration, and a warning says so (`AquiferRechargeMass`). Soluble P has no aquifer path: SWAT+ 62.0.1 leaves
+  leached P out of the recharge hydrograph (it leaves the model in SWAT+ alone), so it needs HRU recharge and is refused
+  otherwise.
 - **The reads are NaN in print.prt's skipped years** (swatplus-bmi's `out_made`: SWAT+ makes its daily records only
   after `nyskip`). A run with a species SWAT+ carries sets nyskip to 0 in the run's copy
   (`swatplus.records_every_year`): only what SWAT+ prints and sums changes, not what it simulates.
@@ -2302,11 +2304,12 @@ cold, groundwater-fed reach from a warm, slow one. So the heat balance moved int
   as flow and heads.
 - **What it reads.**
   - The land's water: each HRU's surface runoff, lateral flow and snowmelt (swatplus-bmi 0.20.0's
-    `land_surface_water__runoff_rate`, `soil_water__lateral_flow_rate`, `snowpack__melt_rate`) and its precipitation
-    and snowfall (the generated reads `hru_wb:precip`, `hru_wb:snofall`), summed to the routing units by each HRU's
-    share of the unit's area (`ls_unit.ele`'s `sub_frac`) over the unit's area (`ls_unit.def`). That is how SWAT+
-    builds `lsunit_wb` (`lsu_output.f90`).
-  - The channels' inflow and outflow (`channel_water__volume_inflow_rate`, `__volume_outflow_rate`).
+    `land_surface_water__runoff_volume_flux`, `soil_water__lateral_flow_volume_flux`, `snowpack__melt_volume_flux`) and
+    its precipitation and snowfall (the generated reads `hru_wb:precip`, `hru_wb:snofall`), summed to the routing units
+    by each HRU's share of the unit's area (`ls_unit.ele`'s `sub_frac`) over the unit's area (`ls_unit.def`). That is
+    how SWAT+ builds `lsunit_wb` (`lsu_output.f90`).
+  - The channels' inflow and outflow (`channel_entrance_water_x-section__volume_flow_rate`,
+    `channel_exit_water_x-section__volume_flow_rate`).
   - The day's weather from the gages' records through swatplus-bmi, so a run with `[weather]` series is heated with
     the weather SWAT+ ran on. The after-run module reads the gage files, which hold a `[weather]` series' first days
     only, so it heats such a run with the project's own weather after them; groundwater's default temperature still
@@ -2457,7 +2460,7 @@ weathering source stays available but is expected near zero.
   start-up over the config's.
 - **Outputs** leave in proportion to water at the store's concentration: the water SWAT+ sends to the stream that day
   (surface runoff, lateral flow and tile flow: `hru_wb`'s `surq_gen`, `latq`, `qtile`) and percolation
-  (`soil_water__percolation_rate`, the recharge link's own variable, so the mass and the water are read alike).
+  (`soil_water__percolation_volume_flux`, the recharge link's own variable, so the mass and the water are read alike).
 - **The store's water** is the profile's water at the end of the day, the wilting point's included (chloride is
   dissolved in all of it) [A], plus the water SWAT+ holds back in its surface and lateral lags and an HRU wetland
   (`sw_final`, `wpmm` summed, `lagsurf`, `laglatq`, `wet_stor`). The concentration is the day's mass (yesterday's,
@@ -2829,7 +2832,7 @@ delivered, to its customers; each class's returns carry a stated concentration, 
   - for a salted species, salt.py's water bodies take it (the system reports its mass for the point source, as a
     direct user does; the rest of the point source's water at the stated `point_sources` concentration);
   - for nitrate and soluble P, Basin Ledger sets SWAT+'s point source load before SWAT+'s day
-    (`point_source_water_<x>__mass_flow_rate`): the systems' outfall mass, plus the direct users' reported mass,
+    (`point-source_water_<x>__mass_flow_rate`): the systems' outfall mass, plus the direct users' reported mass,
     plus `[transport.<sp>] point_sources = {<p> = kg m-3}` [A] times the rest of the point source's water (the
     salt balance's rule). Water no one reports and no concentration is stated for carries none, as before 0.17.0,
     and is booked (`transport:<sp>:point_source:<p>:unstated_m3`) with a warning at start-up. Booked:
@@ -3478,7 +3481,7 @@ sources (Mass through the human-system routes, part 2):
 The mass is held overnight with the water and goes in with it the next day:
 
 - into salt's water body at the point source, reported as a system's outfall is;
-- or as SWAT+'s point source load (`point_source_water_<x>__mass_flow_rate`), with the systems' and the users';
+- or as SWAT+'s point source load (`point-source_water_<x>__mass_flow_rate`), with the systems' and the users';
 - or, to `outfall:` or `offsite:`, it leaves.
 
 A transfer's water is its part of what SWAT+ withdrew, not capped at what it asked, so salt's water body loses
@@ -3911,7 +3914,7 @@ these lines; github.com/swat-model/swat2012, tag `rev.692`) and checked against 
   before `sq_volq`; SWAT+ splits the day's water reaching the soil with it into surface runoff and infiltration, as
   always. It refuses a set under Green-Ampt, which computes the curve number again in each step.
 - After SWAT+'s day: S_max read again (an operation today), then S carried to the day's end from SWAT+'s day: PET
-  (`hru_wb:pet`), the water reaching the soil (`land_surface_water__effective_precipitation_rate`, m s-1: SWAT+'s
+  (`hru_wb:pet`), the water reaching the soil (`land_surface_water__effective_precipitation_volume_flux`, m s-1: SWAT+'s
   `precip_eff`, kept where `surface` takes it), surface runoff to the channel (`hru_wb:surq_gen`, SWAT+'s `qday`
   after the surface lag, not `surq_cont`, the runoff generated), tile, lateral and percolation (`hru_wb:qtile`,
   `hru_wb:latq`, `hru_wb:perc`). The `hru_wb` reads are SWAT+'s daily records, so print.prt's `nyskip` is set to 0
@@ -4221,7 +4224,7 @@ The saturated areas then come from MODFLOW 6's heads, placed by the simulated wa
 ### swatplus-bmi's side (its note of Nov 27, 2026: `swatplus-bmi-water-table-hold-design`)
 
 swatplus-bmi's session proposes one variable and two hooks:
-- **The variable: `soil_layer__saturated_zone_flag`.** One flag per HRU layer, 1 or 0. It is set at the pause after
+- **The variable: `soil_layer__sat-zone_flag`.** One flag per HRU layer, 1 or 0. It is set at the pause after
   day d and holds from day d+1 until set again. Which layers are below the table is Basin Ledger's rule.
 - **Hook 1: the hold before runoff.** In `hru_control`, after `et_act` and before `surface`, each held layer's water
   is raised to saturation (`ul`) and `soil%sw` is recomputed, so the day's curve number sees the wet profile. The
@@ -4305,8 +4308,8 @@ sessions on Nov 27, 2026, pending Andrew's decision 2:
   - Reading the inflow back gives what went into each layer, which the ledger books.
   - A held layer above an unheld one is refused. Basin Ledger's flags always run up from the bottom.
 - **A released layer drains for days.** That water arrives as recharge, which is correct, not a leak.
-- **Saturation excess, read-only:** `land_surface_water__saturation_excess_runoff_rate` (HRU, m s-1). It is what leaves
-  the top of the profile in `swr_satexcess` whatever `gw_soil_flag`, already part of SWAT+'s surface runoff (or a
+- **Saturation excess, read-only:** `land_surface_water__saturation-excess_runoff_volume_flux` (HRU, m s-1). It is what
+  leaves the top of the profile in `swr_satexcess` whatever `gw_soil_flag`, already part of SWAT+'s surface runoff (or a
   wetland's inflow). The ledger books it as a part of runoff, not on top of it.
 - **Moving the inflow is a behaviour change for every run that uses it.** At Hook 1 the groundwater raises `soil%sw`
   before the curve number is set, so runoff changes in every coupled run with groundwater up into the soil, today's
@@ -4466,7 +4469,7 @@ The pieces are in `coupling/gwsoil.py`:
   day's flags for the gap, held from the bottom up (`held_layers`). They are set at the next pause.
 - **The inflow** is set per layer as today (`to_layers`, at the depth to water below the land surface).
   swatplus-bmi's Hook 1 places it: held layers first, bottom up; under (A), nothing above the table.
-- **What no layer took** (`soil_water__groundwater_inflow_not_taken_rate`, per HRU) is spread back over the cells
+- **What no layer took** (`soil_water__rejected_groundwater_inflow_volume_flux`, per HRU) is spread back over the cells
   its water came from, by each map row's part of it (`split_back`). It is added to that day's recharge, the same day
   SWAT+ couldn't take it.
 - **`held_lateral`** is swatplus-bmi's option, given at its start. Basin Ledger writes a TOML start file in the run
@@ -4490,9 +4493,9 @@ The pieces are in `coupling/gwsoil.py`:
   carried), and with a swatplus-bmi without the flag, the not-taken read or the saturation-excess read.
 
 swatplus-bmi's interface (its branch `claude/water-table-hold`, 0.17.0, not released):
-- `soil_layer__saturated_zone_flag`: hly, a state, saved;
-- `soil_water__groundwater_inflow_not_taken_rate`: hru, m s-1, read-only;
-- `land_surface_water__saturation_excess_runoff_rate`: hru, m s-1, read-only;
+- `soil_layer__sat-zone_flag`: hly, a state, saved;
+- `soil_water__rejected_groundwater_inflow_volume_flux`: hru, m s-1, read-only;
+- `land_surface_water__saturation-excess_runoff_volume_flux`: hru, m s-1, read-only;
 - the start file's `held_lateral`.
 
 It also notes:
@@ -5427,9 +5430,9 @@ The package is a link's, so `groundwater:boundary:riparian` is zero. Its flow is
 ### swatplus-bmi's side
 
 Nothing new is needed. swatplus-bmi already exposes both (0.13.1 and 0.18.0, from SWAT+ 62.0.1's `hru_control`):
-- `land_surface__potential_evapotranspiration_rate`: HRU, m s-1, read-only. SWAT+'s `pet_day` (after the HRU's
-  `pet_co`), from `hwb_d%pet`.
-- `land_surface__evapotranspiration_rate`: HRU, m s-1, read-only. `hwb_d%et = ep_day + es_day + canev`:
+- `land_surface_water__potential_evapotranspiration_volume_flux`: HRU, m s-1, read-only. SWAT+'s `pet_day` (after the
+  HRU's `pet_co`), from `hwb_d%pet`.
+- `land_surface_water__evapotranspiration_volume_flux`: HRU, m s-1, read-only. `hwb_d%et = ep_day + es_day + canev`:
   transpiration, soil evaporation (with a ponded HRU's water) and canopy evaporation.
 
 Both are the day just run, read at the pause, so they are day d's when MODFLOW 6 solves day d. Caveats, none of them
@@ -5793,7 +5796,7 @@ share = { outwash = 1.0, till = 0.5 }  # each class's share of its channels' out
   day comes from what is left. SWAT+ counts the take in the channel's seepage, so its printed channel balance closes.
   It uses the hook the groundwater loss already has; no new hook in SWAT+. A share of 0 every day is stock SWAT+.
 - **The same day into MODFLOW 6.** After SWAT+'s day the driver reads what was taken
-  (`channel_water__outflow_taken_volume_rate`), spreads it over the depression's cells by area and adds it to the
+  (`channel_water__outflow_taken_volume_flow_rate`), spreads it over the depression's cells by area and adds it to the
   recharge set that day, as a site's infiltration is (`RechargeLink.transfer(extra)`).
 - **The floor.** Recharge has no limit on head. A depression the water table has reached would go on taking water,
   and where the aquifer feeds the same channel (through a river or drains) the water goes round and the head climbs
