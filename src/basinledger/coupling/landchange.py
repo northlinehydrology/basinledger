@@ -31,12 +31,13 @@ HRU is in its first land use's group [A] (Andrew, Dec 22, 2026).
 - ``land:changed:m2``: the area of HRUs whose land use SWAT+ reports changed today, paired with ``land:scheduled:m2``,
   the area the schedule changes today;
 - on a change day, for each HRU changed: ``land_change:<hru>:water_before`` and ``:water_after`` (m3: its soil water by
-  layer and its snow, read before and after the set at the same pause), paired exactly; the standing above-ground mass
-  SWAT+ dropped, ``land_change:<hru>:biomass_kg`` (all of it: ``plant_init`` rebuilds the community, whose plant.ini
-  starting mass enters with that day's growth, since SWAT+ sums the community only in ``pl_community``, later in the
-  day); and the surface residue before less after, ``:residue_kg`` (``plant_init`` resets it to the new community's
-  ``rsdin``, so it can be negative). Both are booked as leaving SWAT+'s books (their nitrogen, phosphorus and the
-  residue in the soil layers aren't offered by swatplus-bmi yet).
+  layer and its snow, read before and after the set at the same pause), paired exactly; and the mass SWAT+'s
+  ``plant_init`` drops and makes, read before and after the set, each summed over the plants as SWAT+ holds them: the
+  old plants' whole mass, nitrogen and phosphorus, all of which leave SWAT+'s books (``land_change:<hru>:plants_kg``,
+  ``:plants_n_kg``, ``:plants_p_kg``), the new plants' plant.ini start (``:plants_started_kg`` and its N and P), the
+  surface residue before less after (``:residue_kg``, ``:residue_n_kg``, ``:residue_p_kg``; reset to the new
+  community's ``rsdin``, so they can be negative), and the fresh residue in the soil layers before less after
+  (``:soil_residue_kg`` and its N and P; reset to 0, so all of it).
 
 An HRU whose land use moved when no row says so, or that didn't move when one does, stops the run on the day.
 
@@ -68,8 +69,19 @@ AREA = "land_surface__area"                         # m2, swatplus-bmi 0.22.0
 SOIL_WATER = "soil_water__depth"                    # m, the profile's water above the wilting point
 LAYER_WATER = "soil_layer_water__depth"             # m, by layer (the hly grid)
 SNOW = "snowpack__liquid-equivalent_depth"          # m
-ABOVE = "land_vegetation__above-ground_mass-per-area_density"  # kg m-2
 RESIDUE = "land_surface_residue__mass-per-area_density"        # kg m-2
+# what a change drops, kg m-2, each summed over the HRU's plants as SWAT+ holds them at the read (swatplus-bmi's
+# design, The land use): the account's name -> the variable
+PLANTS = {"plants_kg": "land_vegetation__mass-per-area_density",
+          "plants_n_kg": "land_vegetation_nitrogen__mass-per-area_density",
+          "plants_p_kg": "land_vegetation_phosphorus__mass-per-area_density"}
+RESIDUES = {"residue_kg": RESIDUE,
+            "residue_n_kg": "land_surface_residue_nitrogen__mass-per-area_density",
+            "residue_p_kg": "land_surface_residue_phosphorus__mass-per-area_density",
+            "soil_residue_kg": "soil_residue__mass-per-area_density",
+            "soil_residue_n_kg": "soil_residue_nitrogen__mass-per-area_density",
+            "soil_residue_p_kg": "soil_residue_phosphorus__mass-per-area_density"}
+MASS = {**PLANTS, **RESIDUES}
 CLONE = "_c"                                        # a clone's name: <land use>_c<n>, <cntable row>_c<n>
 
 
@@ -564,7 +576,7 @@ class LandChange:
         if not sw.has(LAND_USE):
             raise ValueError(f"[land_change] sets each HRU's land use through swatplus-bmi's {LAND_USE}, which the "
                              "installed swatplus-bmi doesn't offer (swatplus-bmi with the land use input, after 0.25.0)")
-        missing = [v for v in (AREA, SOIL_WATER, LAYER_WATER, SNOW, ABOVE, RESIDUE) if not sw.has(v)]
+        missing = [v for v in (AREA, SOIL_WATER, LAYER_WATER, SNOW, *MASS.values()) if not sw.has(v)]
         if missing:
             raise ValueError(f"[land_change]: the installed swatplus-bmi offers no {missing}, which the ledger reads")
         self.names = sw.names(LAND_USE)
@@ -623,12 +635,12 @@ class LandChange:
             hly = self.sw.names(LAYER_WATER)
             layers0 = self.sw.get(LAYER_WATER).copy()
             snow0 = self.sw.get(SNOW).copy()
-            above0, residue0 = self.sw.get(ABOVE).copy(), self.sw.get(RESIDUE).copy()
+            mass0 = {k: self.sw.get(v).copy() for k, v in MASS.items()}
             idx = np.array([self.index[r.hru] for r in rows])
             vals = np.array([self.plan.target[(r.hru, r.date)] for r in rows], float)
             self.sw.set_at(LAND_USE, idx, vals)
             layers1, snow1 = self.sw.get(LAYER_WATER), self.sw.get(SNOW)
-            residue1 = self.sw.get(RESIDUE)
+            mass1 = {k: self.sw.get(v) for k, v in MASS.items()}
             for r, i in zip(rows, idx):
                 a = float(area[i])
                 own = [k for k, n in enumerate(hly) if n == r.hru or n.startswith(r.hru + ":")]
@@ -636,8 +648,11 @@ class LandChange:
                 after = (float(layers1[own].sum()) + float(snow1[i])) * a
                 L.enter(f"land_change:{r.hru}:water_before", before)
                 L.enter(f"land_change:{r.hru}:water_after", after)
-                L.enter(f"land_change:{r.hru}:biomass_kg", float(above0[i]) * a)
-                L.enter(f"land_change:{r.hru}:residue_kg", (float(residue0[i]) - float(residue1[i])) * a)
+                for k in PLANTS:          # all of the old plants go; the new start from plant.ini
+                    L.enter(f"land_change:{r.hru}:{k}", float(mass0[k][i]) * a)
+                    L.enter(f"land_change:{r.hru}:{k.replace('plants', 'plants_started')}", float(mass1[k][i]) * a)
+                for k in RESIDUES:        # the surface residue reset to rsdin, the soil layers' to 0
+                    L.enter(f"land_change:{r.hru}:{k}", (float(mass0[k][i]) - float(mass1[k][i])) * a)
                 scheduled += a
             now = self.sw.get(LAND_USE)
             exp = self.prev.copy()

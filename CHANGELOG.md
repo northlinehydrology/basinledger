@@ -30,7 +30,10 @@
     SWAT+'s outputs byte for byte. The other HRU parameters stay as start-up made them [A].
   - The ledger, every day: `land:area` paired with `land:area:<land use>` and `land:area:group:<group>`;
     `land:changed:m2` paired with `land:scheduled:m2`; on a change day each HRU's soil water and snow before and after
-    the set (m3) paired exactly, and the plant and residue mass dropped (kg) booked. A land use that moved with no row,
+    the set (m3) paired exactly, and the mass SWAT+'s `plant_init` drops and makes (kg) booked: the old plants' whole
+    mass, N and P, the new plants' plant.ini start, and the surface and soil-layer residue, N and P, before less
+    after. On the synthetic example, forest to grass in winter, no plants go and the forest's residue in the soil
+    layers does; grass to urban (no plant community) keeps the surface residue. A land use that moved with no row,
     or a set SWAT+ didn't take, stops the run.
   - Refused at start-up, listed at once: unknown HRUs or land uses, dates outside the run or on its first day, two
     rows for an HRU on one date, a row to the HRU's own land use, urban to non-urban, an

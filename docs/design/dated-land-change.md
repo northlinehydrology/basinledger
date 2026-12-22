@@ -485,11 +485,15 @@ groups = "land/groups.csv"               # optional: land_use,group
   clones counted as their real land use) and with `land:area:group:<group>`; `land:changed:m2` (SWAT+'s land uses
   read, against yesterday's) paired with `land:scheduled:m2`; on a change day, `land_change:<hru>:water_before` and
   `:water_after` (soil water by layer and snow, m3, read before and after the set) paired exactly, and
-  `land_change:<hru>:biomass_kg` and `:residue_kg` booked. The biomass is the whole standing above-ground mass read
-  before the set, not before less after: SWAT+ sums the community (`ab_gr_com`) only in `pl_community`, later in the
-  HRU's day, so a read just after the set still shows the old community; the plant.ini starting mass enters with that
-  day's growth. The residue is before less after (`plant_init` resets `rsd_tot` at once), and it is negative when the
-  new land use's `rsdin` exceeds what was there (forest to grass on Osu: -9,856 kg). A land use that moved with no row, or a set SWAT+ didn't
+  the mass SWAT+'s `plant_init` drops and makes booked in kg, each read before and after the set and summed over
+  the plants as SWAT+ holds them (swatplus-bmi's eight mass reads, PR 38): the old plants' whole mass, N and P, all
+  of which go (`land_change:<hru>:plants_kg`, `:plants_n_kg`, `:plants_p_kg`), the new plants' plant.ini start
+  (`:plants_started_kg` and its N and P), the surface residue before less after (`:residue_kg` and its N and P;
+  reset to the new community's `rsdin`, so negative where that is more than was there: forest to grass on Osu,
+  -9,856 kg), and the fresh residue in the soil layers before less after (`:soil_residue_kg` and its N and P; set to
+  0). SWAT+'s community sums (`ab_gr_com`) are made only in `pl_community`, later in the HRU's day, so they aren't
+  used. A land use with no plant community (`urbn_lum`) rebuilds nothing: the plants and the soil layers' residue go
+  from SWAT+'s reading, and the surface residue stays. A land use that moved with no row, or a set SWAT+ didn't
   take, stops the run on the day. The lag stores aren't read at the set: swatplus-bmi offers them only as the day
   before's printed values, which a set can't change.
 - **Restarts.** A plain restart carries the changed HRUs in SWAT+'s state; Basin Ledger checks SWAT+'s land uses at

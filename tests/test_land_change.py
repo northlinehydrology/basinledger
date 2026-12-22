@@ -313,8 +313,12 @@ class FakeSwat:
     def __init__(self, land_uses, area=(30000.0, 20000.0, 50000.0)):
         self.v = {LC.LAND_USE: np.array(land_uses, float), LC.AREA: np.array(area),
                   LC.SOIL_WATER: np.array([0.1, 0.2, 0.15]), LC.LAYER_WATER: np.array([.04, .06, .1, .1, .05, .1]),
-                  LC.SNOW: np.array([0.01, 0.0, 0.002]), LC.ABOVE: np.array([1.5, 30.0, 0.8]),
-                  LC.RESIDUE: np.array([0.3, 0.5, 0.2])}
+                  LC.SNOW: np.array([0.01, 0.0, 0.002])}
+        # what a change drops, kg m-2: each mass, its N a hundredth of it and its P a thousandth
+        for k, var in LC.MASS.items():
+            m = {"plants": [1.5, 30.0, 0.8], "residue": [0.3, 0.5, 0.2], "soil_residue": [0.4, 0.9, 0.1]}[
+                k.replace("_n_kg", "").replace("_p_kg", "").replace("_kg", "")]
+            self.v[var] = np.array(m) * (0.01 if "_n_" in k else 0.001 if "_p_" in k else 1.0)
         self.grids = {LC.LAYER_WATER: ["hru0001:1", "hru0001:2", "hru0002:1", "hru0002:2", "hru0003:1",
                                        "hru0003:2"]}
         self.sets = []
@@ -334,8 +338,13 @@ class FakeSwat:
         for i, x in zip(idx, values):
             if self.v[var][i] != x:
                 self.v[var][i] = x
-                self.v[LC.ABOVE][i] = 0.0          # the community rebuilt, dormant
-                self.v[LC.RESIDUE][i] = 0.05       # the new community's initial residue
+                for k, var in LC.MASS.items():      # plant_init: the community rebuilt
+                    if k.startswith("plants"):
+                        self.v[var][i] = 0.002          # plant.ini's start
+                    elif k.startswith("residue"):
+                        self.v[var][i] = 0.05 * (0.042 if "_n_" in k else 0.0042 if "_p_" in k else 1.0)  # rsdin
+                    else:
+                        self.v[var][i] = 0.0            # the soil layers' residue, reallocated
 
 
 def _plan(real, start, rows, groups=None):
@@ -378,8 +387,13 @@ def test_the_day_sets_on_the_date_and_books_the_land():
     w = t["land_change:hru0001:water_before"]
     assert w[3] == pytest.approx((0.04 + 0.06 + 0.01) * 30000.0) and np.isnan(w[2])
     np.testing.assert_array_equal(w[3], t["land_change:hru0001:water_after"][3])
-    assert t["land_change:hru0001:biomass_kg"][3] == pytest.approx(1.5 * 30000.0)
+    assert t["land_change:hru0001:plants_kg"][3] == pytest.approx(1.5 * 30000.0)
+    assert t["land_change:hru0001:plants_n_kg"][3] == pytest.approx(0.015 * 30000.0)
+    assert t["land_change:hru0001:plants_started_kg"][3] == pytest.approx(0.002 * 30000.0)
     assert t["land_change:hru0002:residue_kg"][6] == pytest.approx((0.5 - 0.05) * 20000.0)
+    assert t["land_change:hru0002:residue_p_kg"][6] == pytest.approx((0.0005 - 0.05 * 0.0042) * 20000.0)
+    assert t["land_change:hru0002:soil_residue_kg"][6] == pytest.approx(0.9 * 20000.0)
+    assert t["land_change:hru0002:soil_residue_n_kg"][6] == pytest.approx(0.009 * 20000.0)
 
 
 def test_a_land_use_moved_without_a_row_stops_the_run():

@@ -80,10 +80,21 @@ def test_the_land_changes_on_its_dates_and_every_pair_closes(land):
     for d in (GRASS, URBAN):
         before, after = t["land_change:hru0001:water_before"][d], t["land_change:hru0001:water_after"][d]
         assert before > 0 and before == after
-    # Osu's plant.ini starts every community bare (bm_init 0, not growing), so no standing mass leaves in winter;
-    # plant_init resets the surface residue to the new community's rsdin, 10,000 kg/ha
-    assert t["land_change:hru0001:biomass_kg"][GRASS] == 0.0 and t["land_change:hru0001:biomass_kg"][URBAN] == 0.0
-    assert np.isfinite(t["land_change:hru0001:residue_kg"][GRASS]) and t["land_change:hru0001:residue_kg"][GRASS] != 0.0
+    # Osu's plant.ini starts every community bare (bm_init 0, not growing), so no plants leave in winter or start;
+    # plant_init resets the surface residue to the new community's rsdin (10,000 kg/ha, N 0.42 rsdin / 10) and the
+    # soil layers' to 0
+    k = "land_change:hru0001:"
+    for d in (GRASS, URBAN):
+        for m in ("plants_kg", "plants_n_kg", "plants_p_kg", "plants_started_kg"):
+            assert t[k + m][d] == 0.0
+        for m in ("soil_residue_kg", "soil_residue_n_kg", "soil_residue_p_kg"):
+            assert t[k + m][d] >= 0.0
+    # a month after a bare start no residue has reached the soil layers (swatplus-bmi's tests read it after four
+    # years of rice)
+    assert t[k + "soil_residue_kg"][GRASS] == 0.0
+    # urbn_lum has no plant community: plant_init only sets the plant count to 0, so the surface residue stays
+    for m in ("residue_kg", "residue_n_kg", "residue_p_kg"):
+        assert t[k + m][URBAN] == 0.0
     record = (folder / "land_change.json").read_text()
     assert "gras_lum_c1" in record and "urbn_lum_c2" in record
     lines = [ln.split() for ln in (folder / "swatplus" / "lu_change_out.txt").read_text().splitlines()
