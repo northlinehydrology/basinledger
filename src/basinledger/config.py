@@ -124,6 +124,11 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     rule = "leaves"                     #   and land uses named (coupling/soilcover.py). "leaves": a tree's leaves and
     land_uses = ["frst_lum"]            #   the residue, no wood; other plants SWAT+'s own. And/or hrus = ["hru0001"].
                                         #   Off without this section
+    [land_change]                       # optional, SWAT+ only: HRUs' land use changed on dates
+    schedule = "land/changes.csv"       #   (coupling/landchange.py): hru,date,land_use rows, or a list of files (the
+    # groups = "land/groups.csv"        #   base case's, then a scenario's). Set on the date's morning through SWAT+'s
+                                        #   own lu_change; calibrated cn2 carried by curve number clones; area by land
+                                        #   use (and by group: land_use,group) in the ledger. Off without this section
     [soil_hold]                         # optional, SWAT+ only: soil layers held above freezing under snow, each day
     temperature_c = 0.1                 #   before SWAT+'s (coupling/soilhold.py): a layer at or below this [A], in an
     snow_m = 0.010                      #   HRU with more snow water (m) than this [A], is set to it. Both default as
@@ -1154,6 +1159,7 @@ class ExampleConfig:
     routing_fix: str | None = None     # [swatplus] routing_fix: swatplus-bmi's, into its start file; None unset
     channel_surface: str | None = None  # [swatplus] channel_surface: swatplus-bmi's ("swat", "land"); None unset
     soil_cover: object | None = None   # soilcover.Settings: the soil cover SWAT+'s soil evaporation sees
+    land_change: object | None = None  # landchange.Settings: HRUs' land use changed on dates; off if None
     soil_hold: object | None = None    # soilhold.Settings: soil layers held above freezing under snow; off if None
     plant_et_cn: object | None = None  # plantcn.Settings: SWAT2012's plant-ET curve number each day; off if None
     mf6_length_units: str | None = None  # the model's, where its DIS leaves them undefined (coupling/modflow6.py)
@@ -1335,7 +1341,7 @@ def load(path: str | Path) -> ExampleConfig:
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
              "groundwater_to_soil", "irrigation", "lakes", "salt", "replay", "ground", "transfers", "land",
              "soil_cover", "soil_hold", "plant_et_cn", "budget", "riparian_et", "sites", "forcing", "kettles", "grid", "checks", "hechms", "hecras",
-             "aermod", "modflow6_record", "wellfields"}
+             "aermod", "modflow6_record", "wellfields", "land_change"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
     mf = c.get("modflow6", {})
@@ -1409,7 +1415,7 @@ def load(path: str | Path) -> ExampleConfig:
             raise ValueError(f"{path}: a run without a surface model gives [run] start and days")
         needs = [s for s in ("exchange", "rivers", "transport", "weather", "groundwater_to_soil", "irrigation", "lakes",
                              "salt", "transfers", "land", "soil_cover", "soil_hold", "plant_et_cn", "riparian_et",
-                             "replay") if s in c]
+                             "replay", "land_change") if s in c]
         if hec and "links" in c.get("exchange", {}):   # the exchange to HEC's routes (docs/design/mf6-beside-hec.md)
             needs.remove("exchange")
         if needs:
@@ -1532,6 +1538,12 @@ def load(path: str | Path) -> ExampleConfig:
         if rch.get("source") != "hru" or "exchange" not in c or "modflow6" not in c or "swatplus" not in c:
             raise ValueError(f"{path}: [groundwater_to_soil] needs SWAT+, MODFLOW 6, [recharge] source = \"hru\" (the "
                              "HRU map) and the two-way [exchange] (SWAT+'s aquifers passing recharge through)")
+    land_change = None
+    if "land_change" in c:
+        from .coupling.landchange import settings as land_change_settings
+        if "swatplus" not in c:
+            raise ValueError(f"{path}: [land_change] changes SWAT+'s HRUs' land use; a replayed NextGen run has none")
+        land_change = land_change_settings(str(path), base, c["land_change"])
     soil_cover = None
     if "soil_cover" in c:
         from .coupling.soilcover import settings
@@ -1781,6 +1793,7 @@ def load(path: str | Path) -> ExampleConfig:
         routing_fix=sw.get("routing_fix"),
         channel_surface=sw.get("channel_surface"),
         soil_cover=soil_cover,
+        land_change=land_change,
         soil_hold=soil_hold,
         plant_et_cn=plant_et_cn,
         irrigation=irrigation,

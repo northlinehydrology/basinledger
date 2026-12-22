@@ -321,6 +321,9 @@ class Basin:
             if cfg.weather and not saved:  # the days SWAT+ reads before it first pauses, into its files (weather.py)
                 from . import weather as W
                 W.write_first_days(swat_dir, cfg.weather, S._period(swat_dir)[0])
+            self._land_plan = None  # [land_change]: the schedule checked and its curve number clones written
+            if cfg.land_change is not None:
+                self._part("[land_change]", lambda: self._land_change_plan(cfg, swat_dir))
             self.swat = SwatPlusBmi()
             start, options = str(swat_dir), {}
             gs = cfg.groundwater_to_soil
@@ -620,6 +623,9 @@ class Basin:
 
         self.ledger = Ledger()
         L = self.ledger
+        self.land_change = None  # [land_change]: the schedule run at SWAT+'s pause each day (coupling/landchange.py)
+        if getattr(self, "_land_plan", None) is not None:
+            self._part("[land_change]", lambda: self._land_change_start(saved, restart_parameters))
         # recharge: SWAT+ aquifers (or HRUs) -> MODFLOW 6 cells
         self.aquifer_check = None
         self.gw_soil = None
@@ -2037,6 +2043,34 @@ class Basin:
             raise ValueError(f"site {s.name}: gages {site.gages} would keep the .inp's own rain, and the run has a "
                              "surface model with its own: every model runs on the run's one forcing, so give "
                              "rain = {<gage> = \"swatplus\"} or \"forcing:<place>\" ([forcing])")
+
+    # ---------- dated land change (docs/design/dated-land-change.md, coupling/landchange.py) ----------
+    def _land_change_plan(self, cfg, swat_dir):
+        """The schedule checked against the run's copy of SWAT+, with the HRUs other parts of the config read the land
+        use of at start-up refused, and the curve number clones written into the copy."""
+        from .coupling import landchange as LC
+        project = LC.read_project(swat_dir)
+        other = {}
+        sc = cfg.soil_cover
+        if sc is not None:
+            other["[soil_cover]"] = set(sc.hrus) | {h for h, lu in project.hru_lu.items() if lu in sc.land_uses}
+        if cfg.irrigation:
+            other["[irrigation]"] = set(cfg.irrigation)
+        for s in cfg.sites:
+            if s.footprint is not None and s.footprint != "outside":
+                from .coupling.swmm import read_footprint
+                other[f"site {s.name}'s footprint"] = set(read_footprint(s.footprint))
+        for sp, st in (cfg.salt or {}).items():
+            if any(getattr(src, "by", "hru") == "landuse" for src in getattr(st, "sources", ())):
+                other[f"[salt.{sp}] sources by land use"] = set(project.hru_lu)
+        self._land_plan = LC.plan(swat_dir, cfg.land_change, other)
+        LC.write_record(self.folder, self._land_plan)
+
+    def _land_change_start(self, saved, restart_parameters):
+        from .coupling.landchange import LandChange
+        self.land_change = LandChange(self.sw, self._land_plan, self.start, self.days, self.ledger,
+                                      restart_day=self.day, warm_own=restart_parameters == "own",
+                                      saved=(saved or {}).get("land_change") if saved else None)
 
     # ---------- a site's land handed over on a date (docs/design.md, A dated handover of a site's land) ----------
     HANDOVER_TERMS = (("soil_water", "soil_water__depth", 1.0), ("snow", "snowpack__liquid-equivalent_depth", 1.0),
@@ -4626,6 +4660,9 @@ class Basin:
         if self._held:  # users drawing from a site's storage unit: their day at the share it gave
             self._held_returns(L, rt, ("swmm",))
 
+        if self.land_change is not None:  # [land_change]: today's rows set at SWAT+'s pause, and the land's books
+            self.land_change.day(L, today)
+
         # 4. the surface model (SWAT+ live, or the next day of a NextGen run), where the run has one; or HEC-HMS and
         # HEC-RAS in its place
         if self.hms is not None or self.ras is not None:
@@ -6060,6 +6097,7 @@ class Basin:
             **({"channel_surface": self.cfg.channel_surface} if self.cfg.channel_surface is not None else {}),
             **({"sites": sites} if sites else {}),
             **({"hru_area_prev": self._hru_area_prev.tolist()} if getattr(self, "_area_index", None) else {}),
+            **({"land_change": self.land_change.state()} if getattr(self, "land_change", None) is not None else {}),
             **({"hru_water": self.hru_water.state()} if getattr(self, "hru_water", None) is not None else {}),
             **({"plant_et_cn": self.plant_cn.state()} if getattr(self, "plant_cn", None) is not None else {}),
             **({"channel_water": self.channel_water.state()}
