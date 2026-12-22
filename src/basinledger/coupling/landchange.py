@@ -189,7 +189,7 @@ def _cio(project: Path, key: str) -> list[str]:
 def _table(path: Path) -> tuple[list[str], list[list[str]]]:
     """A SWAT+ table: its header's words and its rows' words (a title line, then the header)."""
     lines = path.read_text().splitlines()
-    return lines[1].split(), [ln.split() for ln in lines[2:] if ln.split()]
+    return lines[1].lower().split(), [ln.split() for ln in lines[2:] if ln.split()]
 
 
 @dataclass
@@ -231,7 +231,6 @@ def read_project(folder: str | Path) -> Project:
     soil_file = _cio(folder, "soils")[0]
     soils = {}
     lines = (folder / soil_file).read_text().splitlines()
-    head = lines[1].split()
     k = 2
     while k < len(lines):
         w = lines[k].split()
@@ -239,7 +238,9 @@ def read_project(folder: str | Path) -> Project:
             k += 1
             continue
         name, nly = w[0], int(w[1])
-        soils[name] = (w[head.index("hyd_grp")], w[head.index("texture")] if len(w) > head.index("texture") else "")
+        # by position, as soil_db_read reads it (name, nly, hyd_grp, zmx, anion_excl, crk, texture): headers differ
+        # in case and wording between projects, and a texture is its first word
+        soils[name] = (w[2], w[6] if len(w) > 6 else "")
         k += 1 + nly
     autos = {}
     if lum_files[1] != "null" and (folder / lum_files[1]).exists():
