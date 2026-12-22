@@ -79,7 +79,7 @@ def test_cooling_water_in_phases(tmp_path):
            "consumption": "data_center_cooling_water__consumption_volume_flux",
            "return": "data_center_cooling_water__return_volume_flux", "power": "data_center__electric_power"}
     weather = {"atmosphere_bottom_air__temperature": lambda t: 22 + 8 * math.sin(2 * math.pi * t / 86400),
-               "atmosphere_bottom_air_water_vapor__relative_saturation": lambda t: 60.0}
+               "atmosphere_bottom_air_water~vapor__relative_saturation": lambda t: 60.0}
     report = {"lost_h": "data_center__setpoint_lost_time"}
 
     def user(name, comp, mw=100):

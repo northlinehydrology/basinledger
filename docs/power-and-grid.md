@@ -62,13 +62,13 @@ first hour anyway.
 
 | Variable | Direction | Units | Shape |
 |---|---|---|---|
-| `bus_electric_load__added_power` | in | MW | bus × hour: load on top of the network's own (campuses) |
+| `bus_load~added__power` | in | MW | bus × hour: load on top of the network's own (campuses) |
 | `generator__available_capacity_fraction` | in | 1 | generator × hour: multiplies the generator's `p_max_pu` (derating) |
 | `line__capacity_fraction` | in, optional | 1 | line × hour |
-| `generator__electric_power` | out | MW | generator × hour |
-| `bus__unserved_power` | out | MW | bus × hour |
-| `line__active_power_flow` | out | MW | line × hour |
-| `storage__state_of_charge` | out | MWh | storage × hour |
+| `generator__power` | out | MW | generator × hour |
+| `bus_load~unserved__power` | out | MW | bus × hour |
+| `line__active_power` | out | MW | line × hour |
+| `storage-unit__energy` | out | MWh | storage × hour |
 | `bus__marginal_price` | out | $ MWh-1 | bus × hour |
 
 Generators, buses and lines are also exposed as points grids with coordinates (lines at their midpoints), so maps can

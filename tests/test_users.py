@@ -132,7 +132,7 @@ def test_cooling_water_bmi_plugs_in_without_engine_changes(tmp_path):
                  "power": "data_center__electric_power"}
     # a warm, humid July day: hourly air temperature and humidity
     inputs = {"atmosphere_bottom_air__temperature": lambda t: 24 + 6 * math.sin(2 * math.pi * (t / 3600 - 9) / 24),
-              "atmosphere_bottom_air_water_vapor__relative_saturation": lambda t: 65.0}
+              "atmosphere_bottom_air_water~vapor__relative_saturation": lambda t: 65.0}
     wu = WaterUser("campus", bmi.CoolingWaterBmi(), str(cfg), variables=variables, constituents={}, inputs=inputs)
     use = wu.advance_day(0)
     assert use.withdrawal > 0 and use.consumption > 0

@@ -63,7 +63,7 @@ KINDS = ("well", "wellfield", "swat:place_of_use", "swat:point_source", "ground"
          "outfall", "offsite")
 LAND_SOIL = "land_irrigation_water__infiltration_volume_flow_rate"  # m3 s-1 per HRU, set for the next day, read back
 LAND_RUNOFF = "land_irrigation_water__runoff_volume_flow_rate"     # m3 s-1 per HRU, the same
-LAND_MASS = "land_irrigation_water_{x}__mass_flow_rate"            # kg s-1 per HRU into the top layer (no3, solp)
+LAND_MASS = "land_irrigation_water_{x}__mass_flow_rate"  # kg s-1 per HRU into the top layer, {x} spelled out (swatplus.word)
 
 
 def kind(route: str) -> tuple[str, str]:

@@ -67,7 +67,7 @@ def _capture(mp):
     def wrapped(self, d, uses, L):
         out = window(self, d, uses, L)
         london = self.ids["bus"].index("London")
-        seen["residual"].append(self.bmi.get_value_ptr("bus_electric_load__added_power").reshape(-1, 24)[london].copy())
+        seen["residual"].append(self.bmi.get_value_ptr("bus_load~added__power").reshape(-1, 24)[london].copy())
         seen["served"].append(self._served["onsite"].copy())
         return out
     mp.setattr(GridSlot, "window", wrapped)

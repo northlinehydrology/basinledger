@@ -152,7 +152,7 @@ SMX = "land_surface_water__runoff_curve_number_max_retention_depth"   # m, per H
 TEMPERATURE = "soil_layer__temperature"                                # degC, per HRU layer (hru:layer)
 # m s-1, per HRU: the water reaching the soil surface (SWAT+'s precip_eff, SWAT2012's precipday), kept at the hook;
 # NaN on a day surface didn't run (a wetland or paddy: hru(j)%dbs%surf_stor), which took no curve number
-WATER = "land_surface_water__effective_precipitation_rate"
+WATER = "land_surface_water__effective_precipitation_volume_flux"
 # the day's printed records (hru_control.f90 737-765), mm: SWAT2012's terms by their source
 DAY = {"pet": "hru_wb:pet",          # pet_day
        "qsurf": "hru_wb:surq_gen",   # qday: surface runoff reaching the channel after the lag (sq_surfst.f90 47-49)

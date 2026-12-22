@@ -97,7 +97,7 @@ def _capture(cfg, name, days=DAYS):
     def wrapped(self, d, uses, L):
         window(self, d, uses, L)
         i = self.ids["bus"].index("London")
-        kept["london"].append(self.bmi.get_value_ptr("bus_electric_load__power").reshape(-1, 24)[i].copy())
+        kept["london"].append(self.bmi.get_value_ptr("bus_load__power").reshape(-1, 24)[i].copy())
         if self.scheduled:
             kept["made"].append(uses["diesels"].hourly["output"].copy())
             kept["units"].append({u: {sp: a.copy() for sp, a in x.items()}

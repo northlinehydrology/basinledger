@@ -199,8 +199,8 @@ def test_without_modflow_the_site_books_what_left_the_ponds(tmp_path):
     s = site(tmp_path, inp=edited(tmp_path, *VARIABLE), modflow=False, recharge_map=None)
     try:
         days = [s.advance_day(d) for d in range(10)]
-        system = s._sum("drainage_system_water__exfiltration_volume")
-        own = s._sum("storage_water__exfiltration_volume")
+        system = s._sum("drainage-system_water__time_integral_of_exfiltration_volume_flow_rate")
+        own = s._sum("storage-unit_water__time_integral_of_exfiltration_volume_flow_rate")
     finally:
         s.finalize()
     booked = sum(d.terms["exfiltration"] for d in days)
@@ -248,7 +248,7 @@ def test_a_day_closes_and_matches_swmm_alone(tmp_path):
         for d, day in enumerate(days):
             alone.mark()
             alone.update_until((d + 1) * 86400.0)
-            alone.get_value("outfall_water__outflow_volume_since_mark", out)
+            alone.get_value("outfall_water__since-mark_time_integral_of_volume_flow_rate", out)
             assert day.outfalls["OUT1"] == out[0]
             t = day.terms
             inflow = sum(t[k] for k in ("precipitation", "dry_weather_inflow", "groundwater_inflow", "rdii_inflow",
@@ -456,3 +456,12 @@ def test_land_on_a_footprints_hru_refused(swatplus):
         with pytest.raises(ValueError, match=r"\[\[land\]\] lawns: HRUs \['hru0001'\] are under the footprint of "
                                              "site campus"):
             Basin(cfg, run="site-land-under-footprint").finalize()
+
+
+def test_a_pollutants_load_is_named_by_its_units():
+    """epaswmm-bmi 0.6.0 names a pollutant's totals by what it measures: a mass (MG/L, UG/L), or a number for a
+    count pollutant (#/L); each read since the day's mark."""
+    from basinledger.coupling.swmm import load_total, since
+    assert load_total("TSS", "MG/L") == "outfall_water_tss__time_integral_of_mass_flow_rate"
+    assert load_total("E. coli", "#/L") == "outfall_water_e-coli__time_integral_of_number_flow_rate"
+    assert since(load_total("NO3", "ug/l")) == "outfall_water_no3__since-mark_time_integral_of_mass_flow_rate"

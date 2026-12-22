@@ -32,8 +32,8 @@ import numpy as np
 
 from ..mapping import AreaMap
 
-PET = "land_surface__potential_evapotranspiration_rate"  # HRU, m s-1: SWAT+'s pet_day (hwb_d%pet)
-ET = "land_surface__evapotranspiration_rate"  # HRU, m s-1: ep_day + es_day + canev (hwb_d%et)
+PET = "land_surface_water__potential_evapotranspiration_volume_flux"  # HRU, m s-1: SWAT+'s pet_day (hwb_d%pet)
+ET = "land_surface_water__evapotranspiration_volume_flux"  # HRU, m s-1: ep_day + es_day + canev (hwb_d%et)
 DAY = 86400.0
 ABOVE_ATOL = 1e-9  # riparian_et:above_demand_share's tolerance: EVT takes at most its rate times the cell's area
 PACKAGE = "riparian"

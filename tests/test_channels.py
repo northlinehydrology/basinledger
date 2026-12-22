@@ -267,11 +267,11 @@ def test_the_tolerance_is_stated_and_used():
 # -- start-up and restarts ---------------------------------------------------------------------------------------------
 
 def test_a_swatplus_bmi_without_a_term_is_named():
-    gone = [CH.VAR + "transmission_loss_volume_flow_rate", CH.VAR + "floodplain_volume"]
+    gone = [CH.VAR + "transmission_loss_volume_flow_rate", "channel_floodplain_water__volume"]
     sw = StandInSwat([0, 0, 0], leave_out=gone)
     assert CH.missing(sw) == gone
     with pytest.raises(ValueError, match="offers no channel_water__transmission_loss_volume_flow_rate, "
-                                         "channel_water__floodplain_volume"):
+                                         "channel_floodplain_water__volume"):
         CH.ChannelWater(sw)
 
 
@@ -279,11 +279,12 @@ def test_what_it_reads():
     """Rain and evaporation from SWAT+'s daily channel record (m3); the rest from swatplus-bmi's channel_water
     variables; three of them asked for (docs/requests.md, swatplus-bmi request 10)."""
     assert CH.variables() == [
-        "channel_water__volume_inflow_rate", "channel_sd:precip", "channel_water__volume_outflow_rate",
+        "channel_entrance_water_x-section__volume_flow_rate", "channel_sd:precip",
+        "channel_exit_water_x-section__volume_flow_rate",
         "channel_sd:evap", "channel_water__transmission_loss_volume_flow_rate",
-        "channel_water__outflow_taken_volume_rate", "channel_water__diversion_volume_flow_rate",
+        "channel_water__outflow_taken_volume_flow_rate", "channel_water__diversion_volume_flow_rate",
         "channel_water__irrigation_withdrawal_volume_flow_rate", "channel_water__volume",
-        "channel_water__floodplain_volume", "channel_water__groundwater_volume_exchange_rate"]
+        "channel_floodplain_water__volume", "channel_water__groundwater_exchange_volume_flow_rate"]
 
 
 def test_off_and_unknown_modes_keep_no_books():

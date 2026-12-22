@@ -52,4 +52,4 @@ config = "air/gas.yaml"
 withdrawal = "offsite:utility"
 return = "ras:butte"                       # its blowdown to Butte Creek, in HEC-RAS
 generator = "London Gas"
-inputs = {atmosphere_bottom_air__temperature = 25.0, "atmosphere_bottom_air_water_vapor__relative_saturation" = 60.0}   # [A] a warm, humid hour, every hour
+inputs = {atmosphere_bottom_air__temperature = 25.0, "atmosphere_bottom_air_water~vapor__relative_saturation" = 60.0}   # [A] a warm, humid hour, every hour

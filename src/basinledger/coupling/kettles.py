@@ -22,7 +22,7 @@ footprint switches at once. ``kettles:flooded`` counts the depressions switched 
 SWAT+ side (swatplus-bmi 0.21.0, ``channel_water__outflow_taken_fraction``): set before SWAT+'s day, the share comes
 off the day's outflow after routing and water allocation, before any groundwater loss set the same day, and SWAT+
 counts it in the channel's seepage, so its printed channel balance closes. After the day, what it took is read
-(``channel_water__outflow_taken_volume_rate``) and spread over the depression's cells by the map's areas, so the
+(``channel_water__outflow_taken_volume_flow_rate``) and spread over the depression's cells by the map's areas, so the
 cells receive exactly what was taken.
 
 Ledger: ``kettles:due`` (the share of each channel's outflow before the take, from SWAT+'s reads) against
@@ -42,9 +42,9 @@ from ..mapping import AreaMap
 from ..units import DAY
 
 SHARE = "channel_water__outflow_taken_fraction"      # 1, set for the next day (swatplus-bmi 0.21.0)
-TAKEN = "channel_water__outflow_taken_volume_rate"   # m3 s-1, the day just done
-QOUT = "channel_water__volume_outflow_rate"
-GW_EXCHANGE = "channel_water__groundwater_volume_exchange_rate"
+TAKEN = "channel_water__outflow_taken_volume_flow_rate"   # m3 s-1, the day just done
+QOUT = "channel_exit_water_x-section__volume_flow_rate"
+GW_EXCHANGE = "channel_water__groundwater_exchange_volume_flow_rate"
 
 
 def read_depressions(path: Path) -> list[tuple[str, str]]:

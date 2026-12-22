@@ -1,8 +1,8 @@
 """A nested site: an EPA SWMM 5 model of a campus (or any site) inside the basin, through epaswmm-bmi.
 
 SWMM steps at its own routing step (seconds to minutes) up to each day's end. Each day the driver books what SWMM
-booked, as volumes and masses since the day's start (epaswmm-bmi's ``*_since_mark`` variables), never rates times a
-day:
+booked, as volumes and masses since the day's start (epaswmm-bmi's ``since-mark_time_integral_of_`` variables), never
+rates times a day:
 
 - each outfall's volume goes on a route (``swat:point_source:<name>`` into the channel it drains to the same day,
   ``outfall:<name>`` or ``offsite:<name>``), and its pollutant loads are booked beside it;
@@ -91,7 +91,7 @@ group's dated volumes (a file: water from outside the basin) go on its subcatchm
 subcatchment on a gage of its own in the run's copy carrying its gage's rain plus its water, so SWMM takes it as it
 takes rain. A group with no file takes the water a route ``land:<site>:<group>`` brings (a water system's
 ``land_to``), known only during the run: delivered one day, it goes on the next day over the group's ``hours``, set
-each hour through epaswmm-bmi's ``subcatchment_water__added_volume_flux`` (0.5.0), which adds it to the rain the
+each hour through epaswmm-bmi's ``subcatchment_water~added__volume_flux`` (0.5.0), which adds it to the rain the
 subcatchment's gage gives it from the time it is set. It is booked apart from the rain (``site:<name>:watering``,
 each group's ``from_outside`` or ``from_route`` = ``set``, and ``watering:swmm``, what SWMM put on the watered
 subcatchments beyond their rain), and ``precipitation`` stays the forcing's rain, which the rain checks compare.
@@ -204,7 +204,7 @@ class WateringConfig:
     hours: tuple[float, ...] | None = None
 
 
-# what swatplus-bmi sets on a point source (point_source_water_<x>__mass_flow_rate, kg s-1), besides its salt model's
+# what swatplus-bmi sets on a point source (point-source_water_<x>__mass_flow_rate, kg s-1), besides its salt model's
 # ions: nitrate and soluble P (0.18.0), and the rest of SWAT+'s recall record (0.22.0): sediment and its size classes,
 # organic N and P, ammonium, nitrite, chlorophyll a, CBOD and dissolved oxygen
 POINT_SOURCE_LOADS = ("no3", "solp", "sed", "orgn", "sedp", "nh3", "no2", "chla", "cbod", "dox",
@@ -978,11 +978,12 @@ class SwmmSite(SiteMaps):
                              "route, or let SWMM pond it")
         self.outfalls = outfalls
         self.pollutants = list(b.pollutants)
+        from epaswmm_bmi.inp import pollutant_units
         for sp, pol in cfg.species.items():  # the SWMM pollutant carrying each species, in mass
             if pol not in self.pollutants:
                 raise ValueError(f"site {cfg.name}: species {sp} is carried by {pol!r}, which isn't one of SWMM's "
                                  f"pollutants {self.pollutants}")
-            units = b.get_var_units(f"outfall_water_{_slug(pol)}__outflow_mass")
+            units = b.get_var_units(load_total(pol, pollutant_units(self._sections).get(pol, "")))
             if units != "kg":
                 raise ValueError(f"site {cfg.name}: species {sp}'s pollutant {pol} is in {units}, not a mass "
                                  "(MG/L or UG/L in [POLLUTANTS])")
@@ -993,7 +994,6 @@ class SwmmSite(SiteMaps):
                       if g not in self._watering_gage_names]
         self.nodes = b.object_ids(1)
         from epaswmm_bmi import INPUT_INFLOW
-        from epaswmm_bmi.inp import pollutant_units
         self.inflow_index = {n: int(b.get_object_index(INPUT_INFLOW, n)) for n in self.nodes}
         units = pollutant_units(self._sections)
         self.pollutant_units = {p: units.get(p, "") for p in self.pollutants}
@@ -1018,7 +1018,7 @@ class SwmmSite(SiteMaps):
                 from epaswmm_bmi import groundwater
                 raise ValueError(f"site {cfg.name}: epaswmm-bmi can't reach SWMM's aquifers here: "
                                  f"{groundwater.WHY_NOT or 'its aquifer variables are not offered'}")
-            self.has_aquifer = np.isfinite(self._value("subcatchment_aquifer_water_table__elevation"))
+            self.has_aquifer = np.isfinite(self._value(WATER_TABLE))
             self._aq_prev = self._aquifer_totals()
         if cfg.withdrawals:  # storage units users draw from (routes.py, a swmm: withdrawal)
             from epaswmm_bmi import bmi as eb
@@ -1085,49 +1085,48 @@ class SwmmSite(SiteMaps):
         storage0 = self._storage()
         self._run_day(day)
         rain_set = sum(float(r[day].sum()) * 3600.0 * self._gage_area[g] for g, r in self.rain.items())
-        m = "_since_mark"
-        out = dict(zip(self.outfalls, self._value("outfall_water__outflow_volume" + m)))
+        out = dict(zip(self.outfalls, self._value(since(OUTFALL))))
         loads = {}
         for p in self.pollutants:
-            v = self._value(f"outfall_water_{_slug(p)}__outflow_mass" + m)
+            v = self._value(since(load_total(p, self.pollutant_units[p])))
             for o, kg in zip(self.outfalls, v):
                 loads[(o, p)] = float(kg)
-        infil = self._value("subcatchment_water__infiltration_volume" + m) if self.subcatchments else np.zeros(0)
-        exfil = self._value("storage_water__exfiltration_volume" + m) if self.storages else np.zeros(0)
+        infil = self._value(since(SUB + "infiltration_volume_flow_rate")) if self.subcatchments else np.zeros(0)
+        exfil = self._value(since(UNIT + "exfiltration_volume_flow_rate")) if self.storages else np.zeros(0)
         # seepage: the units' own sums where they are what left (a fixed step, or no pond seeping, and no conduit
         # seeping; always beside MODFLOW 6, where each unit's sum is what its cells get), so a site books the same
         # with or without MODFLOW 6; otherwise the system's total, what left whatever the step
-        exfil_system = self._sum("drainage_system_water__exfiltration_volume" + m)
-        infil_system = self._sum("land_surface_water__infiltration_volume" + m)
+        exfil_system = self._sum(since(DRAIN + "exfiltration_volume_flow_rate"))
+        infil_system = self._sum(since(LAND + "infiltration_volume_flow_rate"))
         # the precipitation as the subcatchments got it: SWMM's system total is one running sum of every subcatchment's
         # every step, so once large it rounds each day's water (1e-5 m3 a day on 300 km2 watered daily), and the
         # forcing's rain is checked against it; the difference is SWMM's own error, in its residual below
-        precip_system = self._sum("land_surface_water__precipitation_volume" + m)
-        precip = (float(self._value("subcatchment_water__precipitation_volume" + m).sum()) if self.subcatchments
+        precip_system = self._sum(since(LAND + "precipitation_leq-volume_flow_rate"))
+        precip = (float(self._value(since(SUB + "precipitation_leq-volume_flow_rate")).sum()) if self.subcatchments
                   else precip_system)
-        rounding = precipitation_rounding(self._sum("subcatchment_water__precipitation_volume"), self.wet_step,
+        rounding = precipitation_rounding(self._sum(SUB + "precipitation_leq-volume_flow_rate"), self.wet_step,
                                           len(self.rain))
-        land = "land_surface_water__"
-        drain = "drainage_system_water__"
         res = self._cumulative_residuals()
         t = {
             "precipitation": precip,
-            "dry_weather_inflow": self._sum(drain + "dry_weather_inflow_volume" + m),
-            "groundwater_inflow": self._sum(drain + "groundwater_inflow_volume" + m),
-            "rdii_inflow": self._sum(drain + "rdii_inflow_volume" + m),
-            "external_inflow": self._sum(drain + "external_inflow_volume" + m),
-            "evaporation": self._sum(land + "evaporation_volume" + m) + self._sum(drain + "evaporation_volume" + m),
+            "dry_weather_inflow": self._sum(since(DRAIN_IN.format("dry-weather"))),
+            "groundwater_inflow": self._sum(since(DRAIN_IN.format("groundwater"))),
+            "rdii_inflow": self._sum(since(DRAIN_IN.format("rdii"))),
+            "external_inflow": self._sum(since(DRAIN_IN.format("external"))),
+            "evaporation": self._sum(since(LAND + "evaporation_volume_flow_rate"))
+                           + self._sum(since(DRAIN + "evaporation_volume_flow_rate")),
             "infiltration": float(infil.sum()) if self.subcatchments else infil_system,
             "exfiltration": float(exfil.sum()) if self.storages and self.units_exact else exfil_system,
-            "snow_removed": self._sum(land + "snow_removal_volume" + m),
-            "outflow": self._sum(drain + "outflow_volume" + m),
-            "flooding": self._sum(drain + "flooding_volume" + m),
+            "snow_removed": self._sum(since(LAND + "snow-removal_volume_flow_rate")),
+            "outflow": self._sum(since(DRAIN_OUT)),
+            "flooding": self._sum(since(DRAIN + "flooding_volume_flow_rate")),
             "storage_change": self._storage() - storage0,
             # runoff (and LID drains) on SWMM's runoff clock, less what reached the drainage system on its routing
             # clock, less runon between subcatchments: water between the two parts of SWMM at midnight
-            "between_surface_and_drainage": (self._sum(land + "runoff_volume" + m) + self._sum(land + "lid_drain_volume" + m)
-                                             - self._sum(land + "runon_volume" + m)
-                                             - self._sum(drain + "wet_weather_inflow_volume" + m)),
+            "between_surface_and_drainage": (self._sum(since(LAND + "runoff_volume_flow_rate"))
+                                             + self._sum(since(LAND + "lid-drain_volume_flow_rate"))
+                                             - self._sum(since(LAND + "runon_volume_flow_rate"))
+                                             - self._sum(since(DRAIN_IN.format("wet-weather")))),
             "swmm_residual": res - self._prev,
         }
         # the system's own terms where the units' differ, so the site still closes on SWMM's error
@@ -1136,7 +1135,7 @@ class SwmmSite(SiteMaps):
         self._prev = res
         withdrawn = {}
         if self.cfg.withdrawals:  # what users took from the storage units, out of SWMM's outflow (epaswmm-bmi)
-            w = self._value("storage_water__withdrawal_volume" + m)
+            w = self._value(since(UNIT + "withdrawal_volume_flow_rate"))
             withdrawn = {st: float(v) for st, v in zip(self.storages, w)}
         t["withdrawal"] = sum(withdrawn.values())
         if self.aquifers:  # its aquifers are the site's own: MODFLOW 6 gets their deep percolation, up or down
@@ -1147,15 +1146,15 @@ class SwmmSite(SiteMaps):
             for g, v in self.watering.items():   # as set on SWMM's areas: each hour's depth over each subcatchment
                 wset[g] = float(v[day].sum()) * self._wset[g]
             if self._filed:   # a file's water: in SWMM's precipitation on its subcatchments, beyond their rain
-                precip = self._value("subcatchment_water__precipitation_volume" + m)
+                precip = self._value(since(SUB + "precipitation_leq-volume_flow_rate"))
                 rain_there = sum(float(self.rain[gage][day].sum()) * 3600.0 * a for gage, a in self._watered_rain)
                 wswmm = float(precip[self._watered].sum()) - rain_there
             if self._added:   # a route's: booked apart from the precipitation by epaswmm-bmi
-                wswmm += self._sum("land_surface_water__added_volume" + m)
+                wswmm += self._sum(since(LAND_ADDED))
             t["watering"] = sum(wset.values())
             # the forcing's rain alone, which the rain checks compare
             t["precipitation"] -= sum(v for g, v in wset.items() if g not in self.route_groups)
-        table = (np.asarray(self._value("subcatchment_aquifer_water_table__elevation"), float)
+        table = (np.asarray(self._value(WATER_TABLE), float)
                  if self.aquifers else None)
         return SiteDay(out, loads, t, recharge, rain_set, withdrawn, self._depths(), wset, wswmm, table, rounding)
 
@@ -1168,7 +1167,7 @@ class SwmmSite(SiteMaps):
         d = {k: now[k] - self._aq_prev[k] for k in now if k != "stored"}
         stored_change = now["stored"] - self._aq_prev["stored"]
         self._aq_prev = now
-        deep = self._value("subcatchment_aquifer_water__deep_percolation_volume_since_mark")
+        deep = self._value(since(DEEP_PERCOLATION))
         on = self.has_aquifer
         t["infiltration"] = float(infil[~on].sum())
         t["aquifer_evaporation"] = d["upper_evaporation"] + d["lower_evaporation"]
@@ -1201,8 +1200,7 @@ class SwmmSite(SiteMaps):
                 "aquifer_surface": self.aquifer_surface}
 
     def _storage(self) -> float:
-        return sum(self._sum(v) for v in ("drainage_system_water__stored_volume", "land_surface_water__stored_volume",
-                                          "land_surface_snow__stored_water_volume"))
+        return sum(self._sum(v) for v in STORES)
 
     def finalize(self):
         self.bmi.finalize()
@@ -1428,3 +1426,32 @@ def _quoted(name: str) -> str:
 def _slug(name: str) -> str:
     import re
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+# epaswmm-bmi's totals (0.6.0): each a time integral of a rate since the run's start, read since the day's mark
+# (``since``, epaswmm-bmi's ``windowed`` with ``SINCE_MARK``)
+SUB = "subcatchment_water__time_integral_of_"
+UNIT = "storage-unit_water__time_integral_of_"
+LAND = "land_surface_water__time_integral_of_"
+DRAIN = "drainage-system_water__time_integral_of_"
+DRAIN_IN = "drainage-system_water~incoming~{}__time_integral_of_volume_flow_rate"   # dry-weather, rdii, external, ...
+DRAIN_OUT = "drainage-system_water~outgoing__time_integral_of_volume_flow_rate"
+LAND_ADDED = "land_surface_water~added__time_integral_of_volume_flow_rate"
+OUTFALL = "outfall_water__time_integral_of_volume_flow_rate"
+DEEP_PERCOLATION = "subcatchment_aquifer_water__time_integral_of_deep_percolation_volume_flow_rate"
+WATER_TABLE = "subcatchment_aquifer_sat-zone_top__elevation"
+STORES = ("drainage-system_water__volume", "land_surface_water__volume",
+          "land_surface_snowpack__liquid-equivalent_volume")
+
+
+def since(total: str) -> str:
+    """A total's name since the last mark (the day's start)."""
+    from epaswmm_bmi import SINCE_MARK, windowed
+    return windowed(total, SINCE_MARK)
+
+
+def load_total(pollutant: str, units: str) -> str:
+    """A pollutant's load through each outfall since the run's start: kg, or a count for a count pollutant (#/L),
+    whose names say number in place of mass (epaswmm-bmi 0.6.0)."""
+    quantity = "number" if units.upper() == "#/L" else "mass"
+    return f"outfall_water_{_slug(pollutant)}__time_integral_of_{quantity}_flow_rate"

@@ -1,7 +1,7 @@
 """Recharge HRU by HRU (``[recharge] source = "hru"``): each HRU's percolation placed on the cells under its ground.
 
 Units: the pixel overlay splits pixels exactly among cells, and the conserving map keeps each HRU's volume. On the
-models (needs swatplus-bmi 0.6.0's ``soil_water__percolation_rate``, skipped otherwise):
+models (needs swatplus-bmi 0.6.0's ``soil_water__percolation_volume_flux``, skipped otherwise):
 
 - Osu_1hru (one HRU recharging one aquifer): the volume sent equals SWAT+'s own aquifer recharge every day (the
   driver holds ``recharge:made`` to ``recharge:swat_aquifers``) and the aquifer path's volume, and MODFLOW 6 takes it
@@ -80,10 +80,10 @@ def need_hru_percolation():
         shutil.copytree(swatplus_refdata() / "Osu_1hru", f"{d}/p")
         m = SwatPlusBmi()
         m.initialize(f"{d}/p")
-        has = "soil_water__percolation_rate" in m.get_output_var_names()
+        has = "soil_water__percolation_volume_flux" in m.get_output_var_names()
         m.finalize()
     if not has:
-        pytest.skip("swatplus-bmi has no soil_water__percolation_rate (0.6.0)")
+        pytest.skip("swatplus-bmi has no soil_water__percolation_volume_flux (0.6.0)")
 
 
 def osu_one_year(source, recharge_map, name):
@@ -142,7 +142,7 @@ class KnownPercolation:
         self._m, self.given = m, []
 
     def get_value(self, name, dest):
-        if name != "soil_water__percolation_rate":
+        if name != "soil_water__percolation_volume_flux":
             return self._m.get_value(name, dest)
         t = self._m.get_current_time() - self._m.get_start_time()
         mm_d = (np.arange(len(dest)) + 1.0) * (1.0 + 0.5 * np.sin(2 * np.pi * t / 365.0))

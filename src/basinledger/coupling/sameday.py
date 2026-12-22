@@ -39,7 +39,7 @@ import numpy as np
 TIMINGS = ("next_day", "same_day")  # [exchange] timing
 LAND_GRIDS = ("hru", "hly", "aqu", "lsu", "bsn", "rec", "pcp", "tmp", "slr", "hmd", "wnd")  # what the exchange can't change: the probe's must be the run's
 CHANNEL_GRIDS = ("cha", "res")  # what the exchange changes
-GW_EXCHANGE = "channel_water__groundwater_volume_exchange_rate"
+GW_EXCHANGE = "channel_water__groundwater_exchange_volume_flow_rate"
 
 
 class ProbeDiverged(AssertionError):

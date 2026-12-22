@@ -210,8 +210,8 @@ def test_swatplus_is_the_same_land_before_and_less_of_it_after(project, swatplus
     shutil.copytree(swatplus_022 / "Osu_1hru", plain)
     S.records_every_year(plain)
     days = HANDOVER + 5
-    names = ("channel_water__volume_outflow_rate", "soil_water__percolation_rate", "soil_water__depth",
-             S.LAND_AREA)
+    names = ("channel_exit_water_x-section__volume_flow_rate", "soil_water__percolation_volume_flux",
+             "soil_water__depth", S.LAND_AREA)
     base = reads(load(plain, sites=[]), "handover-base", days, names)
     moved = reads(load(project), "handover-moved", days, names)
     np.testing.assert_array_equal(moved[names[0]][:HANDOVER], base[names[0]][:HANDOVER])

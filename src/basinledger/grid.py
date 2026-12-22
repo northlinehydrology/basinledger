@@ -381,8 +381,9 @@ class GridSlot:
         self.bus_carrier = {k: (v or "AC") for k, v in c.items()}
         self.sector = any(v not in self.electric for v in self.bus_carrier.values())
         outs, ins = set(b.get_output_var_names()), set(b.get_input_var_names())
+        # a link's ports past bus0 (pypsa-bmi 0.3's link_bus<k>__power, k >= 1)
         self.ports = sorted(int(v[len("link_bus"):].split("__")[0]) for v in outs
-                            if v.startswith("link_bus") and v.endswith("__active_power_flow"))
+                            if v.startswith("link_bus") and v.endswith("__power") and not v.startswith("link_bus0__"))
         if self.sector and self.ids["link"] and not self.ports:
             raise ImportError(f"[grid] {cfg['network']} has buses of {sorted(set(self.bus_carrier.values()) - self.electric)}"
                               ": a sector network needs pypsa-bmi with stores and link ports (0.2 or later)")
@@ -733,7 +734,7 @@ class GridSlot:
             else:
                 avail[j] = 0.0
         if nb:
-            b.set_value("bus_electric_load__added_power", added)
+            b.set_value("bus_load~added__power", added)
         if ng:
             b.set_value("generator__available_capacity_fraction", avail)
         if self.is_link.any():
@@ -746,15 +747,14 @@ class GridSlot:
             return b.get_value_ptr(name).reshape(rows, 24).copy()
 
         n = b.network
-        gen = get("generator__electric_power", ng) * n.generators.loc[self.ids["generator"], "sign"].to_numpy(float)[:, None]
-        unserved = get("bus__unserved_power", nb)
-        load = get("bus_electric_load__power", nb)
-        losses = get("network__transmission_power_loss", 1).sum()
-        sp = get("storage__electric_power", len(self.ids["storage"]))  # positive discharging
+        gen = get("generator__power", ng) * n.generators.loc[self.ids["generator"], "sign"].to_numpy(float)[:, None]
+        unserved = get("bus_load~unserved__power", nb)
+        load = get("bus_load__power", nb)
+        losses = get("network__power_loss", 1).sum()
+        sp = get("storage-unit__power", len(self.ids["storage"]))  # positive discharging
         # each plant unit's electricity (a link's at its electric bus) and fuel: a generator's over the network's
         # efficiency [A], on its own heating-value basis; a link's is what it takes from its fuel bus, as PyPSA has it
-        p = {k: get("link__active_power_flow" if k == 0 else f"link_bus{k}__active_power_flow", nl)
-             for k in [0, *self.ports]} if nl else {}
+        p = {k: get(f"link_bus{k}__power", nl) for k in [0, *self.ports]} if nl else {}
         g = np.zeros((len(self.units), 24))
         fuel = np.zeros_like(g)
         gi = ~self.is_link
@@ -778,7 +778,9 @@ class GridSlot:
                               for x in n.storage_units.loc[self.ids["storage"], "bus"]], bool) if len(sp) else \
                 np.zeros(0, bool)
             sp = np.vstack([sp[su_el], st[st_el]]) if len(sp) or len(st) else sp
-            branch = losses - sum(float(x.sum()) for x in p.values())     # lines and transformers
+            # lines and transformers: pypsa-bmi 0.3 leaves a link's ports at a CO2 bus out of the losses and gives
+            # them NaN in the ports' power, so both sides leave them out
+            branch = losses - sum(float(np.nansum(x)) for x in p.values())
             el_in = np.zeros(24)
             el_out = np.zeros(24)
             conv = 0.0

@@ -92,25 +92,29 @@ from ..config import outlet_parts
 from ..forcing import daily_reference_et
 from ..units import DAY
 
-FLOW_IN = "boundary_water__volume_flow_rate"          # m3 s-1 per flow gage
-VOLUME = "element_water__flow_volume_last_update"     # m3 per element, over the update
-RATE = "element_water__volume_flow_rate"              # m3 s-1 per element, at the update's end
-PRECIP = "atmosphere_water__precipitation_depth_last_update"   # m per subbasin
-RECHARGE = "aquifer_water__recharge_depth_last_update"         # m per subbasin, leaving HEC-HMS
-ET = ("canopy_water__evaporation_depth_last_update", "land_surface_depression_water__evaporation_depth_last_update",
-      "soil_water__evapotranspiration_depth_last_update")
-STORES = ("canopy_water__depth", "land_surface_depression_water__depth", "soil_water__depth",
-          "groundwater_layer_1_water__depth", "groundwater_layer_2_water__depth",
-          "snowpack__liquid-equivalent_depth", "snowpack_liquid_water__depth")   # the pack: frozen, and liquid held
-POTENTIAL = "land_surface_water__potential_evapotranspiration_depth_last_update"   # m per subbasin, over the update
-AIR = "land_surface_air__temperature"                 # degC per subbasin, the update's mean
-SNOWPACK = ("snowpack__liquid-equivalent_depth", "snowpack_liquid_water__depth")   # m per subbasin
-THROUGHFALL = "canopy_water__throughfall_depth_last_update"            # m per subbasin over the update: onto the pack
-DRAINAGE = "land_surface_water__rain_and_snowmelt_depth_last_update"   # m, likewise: the liquid reaching the ground
+# hechms-bmi's names (0.5.0): a depth over the update is the last-update_time_integral_of its rate
+FLOW_IN = "boundary_water__volume_flow_rate"                    # m3 s-1 per flow gage
+VOLUME = "element_water~outgoing__last-update_time_integral_of_volume_flow_rate"   # m3 per element, over the update
+RATE = "element_water~outgoing__volume_flow_rate"               # m3 s-1 per element, at the update's end
+PRECIP = "atmosphere_water__last-update_time_integral_of_precipitation_leq-volume_flux"   # m per subbasin
+RECHARGE = "soil_water_sat-zone_top__last-update_time_integral_of_recharge_volume_flux"   # m per subbasin, leaving it
+ET = ("land_vegetation_canopy_water__last-update_time_integral_of_evaporation_volume_flux",
+      "land_surface_depression_water__last-update_time_integral_of_evaporation_volume_flux",
+      "soil_water__last-update_time_integral_of_evapotranspiration_volume_flux")
+STORES = ("land_vegetation_canopy_water__depth", "land_surface_depression_water__depth", "soil_water__depth",
+          "groundwater_layer~first_water__depth", "groundwater_layer~second_water__depth",
+          "snowpack__liquid-equivalent_depth", "snowpack_water~liquid__depth")   # the pack: frozen, and liquid held
+# m per subbasin, over the update
+POTENTIAL = "land_surface_water__last-update_time_integral_of_potential_evapotranspiration_volume_flux"
+AIR = "atmosphere_bottom_air__last-update_time_average_of_temperature"   # degC per subbasin, the update's mean
+SNOWPACK = ("snowpack__liquid-equivalent_depth", "snowpack_water~liquid__depth")   # m per subbasin
+# m per subbasin over the update: onto the pack, and the liquid reaching the ground
+THROUGHFALL = "land_vegetation_canopy_water__last-update_time_integral_of_throughfall_volume_flux"
+DRAINAGE = "land_surface_water__last-update_time_integral_of_rain-and-snowmelt_volume_flux"
 # groundwater layer 2's outflow to baseflow (OUTFLOW-GW-2), m per subbasin over the update: held near zero when
 # MODFLOW 6 owns the aquifer (layer 2 a pass-through; docs/design/mf6-beside-hec.md, decision 2). hechms-bmi reports
 # it from its release with the layers' terms; before, the check is booked NaN and not made.
-LAYER2_OUT = "groundwater_layer_2_water__outflow_depth_last_update"
+LAYER2_OUT = "groundwater_layer~second_water~outgoing__last-update_time_integral_of_volume_flux"
 RESERVOIR = "reservoir_water__volume"
 FORCING_DSS = "basinledger_forcing.dss"
 SQ_MILE = 2589988.110336  # m2

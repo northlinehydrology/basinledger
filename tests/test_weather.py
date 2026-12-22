@@ -131,7 +131,7 @@ def run_days(cfg, days, read=(W.PCP,), **kw):
         b.step()
         for v in read:
             got[v].append(float(b.sw.get(v)[0]) * (86_400_000.0 if v == W.PCP else 1.0))
-        flow.append(float(b.sw.get("channel_water__volume_outflow_rate")[0]))
+        flow.append(float(b.sw.get("channel_exit_water_x-section__volume_flow_rate")[0]))
     return b, {v: np.array(x) for v, x in got.items()}, np.array(flow)
 
 
@@ -293,10 +293,10 @@ def test_a_user_reads_the_stations_rain_sun_and_wind(swatplus):
     for d in range(10):
         for hour in (0, 5, 13, 23):
             t = 86400.0 * d + 3600.0 * hour
-            assert f[PRECIPITATION](t) == pytest.approx(pcp[d] / 86400.0)   # mm s-1
+            assert f[PRECIPITATION](t) == pytest.approx(pcp[d] / 86400.0 / 1000.0)   # m s-1
             assert f[SHORTWAVE](t) == pytest.approx(slr[d] * 1e6 / 86400.0)  # W m-2
             assert f[WIND](t) == pytest.approx(wnd[d])
     wet = W.changed("precipitation", W.gage_records(proj, PCP_FILE).between(start, start + dt.timedelta(9)),
                     {"precipitation": 2.0})
     g = swatplus_inputs(proj, "s35610n127290e", dt.datetime(2010, 1, 1), 9, {"precipitation": {"series": wet}})
-    assert g[PRECIPITATION](86400.0 * 3) == pytest.approx(2.0 * pcp[3] / 86400.0)
+    assert g[PRECIPITATION](86400.0 * 3) == pytest.approx(2.0 * pcp[3] / 86400.0 / 1000.0)

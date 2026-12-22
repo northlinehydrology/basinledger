@@ -27,16 +27,16 @@ wheels = [
 
 [[package]]
 name = "aermod-bmi"
-version = "0.2.0"
+version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bmipy" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/51/33/09d264ccbf2f2fc06b9a17db98c370797dd79a34756b2ef542d9dda77a4f/aermod_bmi-0.2.0.tar.gz", hash = "sha256:d5cdffa496344a99e75696f9d7396400e6b8296acf5641f9d662a3d8fe9b63e5", size = 203200, upload-time = "2026-12-11T16:45:39.437Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/83/7e/8b6e1d833c9cbedd90e7717bed1ae4ee56a8b87d978d9a13813c343c9e19/aermod_bmi-0.3.0.tar.gz", hash = "sha256:2bff10e3fd2d67bb2c034a0374f65cb2b571c77c19170e0d082c166d5a110002", size = 230229, upload-time = "2026-12-22T14:22:02.48Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/00/17/e71d7119d6b2ad47b99c9468c6adca9dd715d31e22bbeb1aa73e73964af9/aermod_bmi-0.2.0-py3-none-any.whl", hash = "sha256:b7ed82fb943a88b3838cb8fee17a3e09588838dadd88601986ee3a4534b721db", size = 49932, upload-time = "2026-12-11T16:45:38.367Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/1d/8dc48adb0378c7f94662debd3a38f6f7683b7c21675bad594607d12bea59/aermod_bmi-0.3.0-py3-none-any.whl", hash = "sha256:f990165a78ca965e374a12d7148d39373d89f301646c37d6d7d3b1063c72f0f7", size = 51105, upload-time = "2026-12-22T14:22:01.3Z" },
 ]
 
 [[package]]
@@ -156,41 +156,41 @@ gis = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aermod-bmi", marker = "extra == 'aermod'", specifier = ">=0.2" },
+    { name = "aermod-bmi", marker = "extra == 'aermod'", specifier = ">=0.3" },
     { name = "bmipy", specifier = ">=2.0" },
-    { name = "epaswmm-bmi", marker = "extra == 'swmm'", specifier = ">=0.5" },
+    { name = "epaswmm-bmi", marker = "extra == 'swmm'", specifier = ">=0.6" },
     { name = "flopy", specifier = ">=3.9" },
-    { name = "hechms-bmi", marker = "extra == 'hechms'", specifier = ">=0.4" },
-    { name = "hecras-bmi", marker = "extra == 'hecras'", specifier = ">=0.12" },
+    { name = "hechms-bmi", marker = "extra == 'hechms'", specifier = ">=0.5" },
+    { name = "hecras-bmi", marker = "extra == 'hecras'", specifier = ">=0.13.1" },
     { name = "modflowapi", specifier = ">=0.2" },
     { name = "netcdf4", marker = "extra == 'nextgen'", specifier = ">=1.6,<1.7.5" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "pyproj", marker = "extra == 'checks'", specifier = ">=3.6" },
     { name = "pyproj", marker = "extra == 'gis'", specifier = ">=3.6" },
-    { name = "pypsa-bmi", marker = "extra == 'grid'", specifier = ">=0.2" },
+    { name = "pypsa-bmi", marker = "extra == 'grid'", specifier = ">=0.3" },
     { name = "pyyaml", marker = "extra == 'users'", specifier = ">=6" },
     { name = "rasterio", marker = "extra == 'checks'", specifier = ">=1.3" },
     { name = "shapely", marker = "extra == 'checks'", specifier = ">=2" },
     { name = "shapely", marker = "extra == 'gis'", specifier = ">=2" },
-    { name = "swatplus-bmi", specifier = ">=0.24.0" },
-    { name = "waterledger-models", marker = "extra == 'users'", specifier = ">=3.34.0" },
+    { name = "swatplus-bmi", specifier = ">=0.25.0" },
+    { name = "waterledger-models", marker = "extra == 'users'", specifier = ">=3.37.0" },
 ]
 provides-extras = ["users", "nextgen", "gis", "swmm", "grid", "hechms", "hecras", "aermod", "checks"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "aermod-bmi", specifier = ">=0.2" },
+    { name = "aermod-bmi", specifier = ">=0.3" },
     { name = "bmi-tester", specifier = ">=0.5.10" },
-    { name = "epaswmm-bmi", specifier = ">=0.5" },
-    { name = "hechms-bmi", specifier = ">=0.4" },
-    { name = "hecras-bmi", specifier = ">=0.12" },
+    { name = "epaswmm-bmi", specifier = ">=0.6" },
+    { name = "hechms-bmi", specifier = ">=0.5" },
+    { name = "hecras-bmi", specifier = ">=0.13.1" },
     { name = "netcdf4", specifier = ">=1.6,<1.7.5" },
     { name = "pyproj", specifier = ">=3.6" },
-    { name = "pypsa-bmi", specifier = ">=0.2" },
+    { name = "pypsa-bmi", specifier = ">=0.3" },
     { name = "pytest", specifier = ">=8" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "shapely", specifier = ">=2" },
-    { name = "waterledger-models", specifier = ">=3.34.0" },
+    { name = "waterledger-models", specifier = ">=3.37.0" },
 ]
 examples = [
     { name = "marimo", specifier = ">=0.9" },
@@ -782,7 +782,7 @@ wheels = [
 
 [[package]]
 name = "epaswmm-bmi"
-version = "0.5.0"
+version = "0.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bmipy" },
@@ -790,9 +790,9 @@ dependencies = [
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "swmm-toolkit" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4d/a3/d4ad91e2537b3721068e016131c0c22fe3b9ce67c0ec23171196f36bc40c/epaswmm_bmi-0.5.0.tar.gz", hash = "sha256:3174a69284a6eca4876aebbf2d1882c5f407b3ae612778affd6726c460e6676a", size = 291250, upload-time = "2026-12-18T15:20:43.666Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a1/9e/99846924b0d4e47e0299690ef76648372f2a84a26fdce615a77fd3d11daf/epaswmm_bmi-0.6.0.tar.gz", hash = "sha256:7214362d33d9e49816c1edb1539437c23c0a8bd81ff11c29dcc632548cc2daf3", size = 322561, upload-time = "2026-12-22T14:23:23.305Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/23/e2/3c96a40a3ea7dbc5c233cc0f044977d17be84554a1924eb79edd609670bb/epaswmm_bmi-0.5.0-py3-none-any.whl", hash = "sha256:12007ca5d8b7554b0c1c375729636eb50e86a3de8621811fb09ace75385170c2", size = 41624, upload-time = "2026-12-18T15:20:42.094Z" },
+    { url = "https://files.pythonhosted.org/packages/19/5f/e758e893cd7d6142c20db38671e414cafaaa3b358d292a00257677ee2686/epaswmm_bmi-0.6.0-py3-none-any.whl", hash = "sha256:ae63d8c4533e5289f8828b5b82994b7e6f9425456a4b3560fa5c1ab92b5f0ce5", size = 42833, upload-time = "2026-12-22T14:23:22.076Z" },
 ]
 
 [[package]]
@@ -1002,21 +1002,21 @@ wheels = [
 
 [[package]]
 name = "hechms-bmi"
-version = "0.4.0"
+version = "0.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bmipy" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2a/2a/4657e6c0791463e7ae5fe2308ecaf9cec20b2e88242b6ac43b0dcfe5cf55/hechms_bmi-0.4.0.tar.gz", hash = "sha256:23e8206a23fdb94847eb4cce6e37aa3eb92815c25e8117a0f5c089c9c2960d27", size = 134830, upload-time = "2026-12-19T03:23:10.773Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c4/7d/395722aabca1d1ebbe5c0af2fa98eeadf2346064c16de677e4a00d6b1476/hechms_bmi-0.5.0.tar.gz", hash = "sha256:38c61ce57e44fedaf83be235213b5335052c256f72b43147a3bf0060abf5b7fe", size = 160134, upload-time = "2026-12-22T14:06:36.925Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4b/07/af0c997246685cf274d7925f4206424c02b41d51311cb80fc6624c5e5312/hechms_bmi-0.4.0-py3-none-any.whl", hash = "sha256:3c72d4021cd4479aebe73abd8d0ba8be80823ad02d38fc5ebb71f848b9fc0b4a", size = 34264, upload-time = "2026-12-19T03:23:09.23Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/ca/58dfef1a311fc7e595c20387fe79fc0109fc037f724ed6549d4f890ff81b/hechms_bmi-0.5.0-py3-none-any.whl", hash = "sha256:860035e8f3d67532daf980e8ad12df61569fac68b4ecccbf701ee1ce40ced0b0", size = 34652, upload-time = "2026-12-22T14:06:35.81Z" },
 ]
 
 [[package]]
 name = "hecras-bmi"
-version = "0.12.0"
+version = "0.13.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bmipy" },
@@ -1024,9 +1024,9 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c3/f1/5a5870847e8173eff46b14913a765a4537514bbb56afdb06c316d0fc3958/hecras_bmi-0.12.0.tar.gz", hash = "sha256:4050c86dae9947a76c206d06c5c7d4227bf04cfd6b999abf526fbe3e0b86e75c", size = 5653997, upload-time = "2026-12-21T01:25:40.578Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4c/83/bc006c147b9f97daefd885e0b3e37587e43768571f811f28ffa57e86e970/hecras_bmi-0.13.1.tar.gz", hash = "sha256:0d2c8c03901b321e56aed2e490bcbf042821d6e97dabdc0ab514578950d07817", size = 5684912, upload-time = "2026-12-22T14:28:11.323Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/39/ea/431f26127a704a644c9f77b1424966ea6dade57d3e3be190ecd0a5bdfcfc/hecras_bmi-0.12.0-py3-none-any.whl", hash = "sha256:67c653982296b9ac840f4773cdc5043e7227e406c175197acb44417b05b27ed5", size = 88089, upload-time = "2026-12-21T01:25:38.976Z" },
+    { url = "https://files.pythonhosted.org/packages/cb/c0/f321615a1993c3edc54a8b345dc03b23ca971082cec42b274e612a865635/hecras_bmi-0.13.1-py3-none-any.whl", hash = "sha256:c400911d39c5bead8a5bde5f5082d8ec7dea1cf8e2e9f4d4164ec80ae1492a66", size = 88623, upload-time = "2026-12-22T14:28:09.88Z" },
 ]
 
 [[package]]
@@ -2792,7 +2792,7 @@ wheels = [
 
 [[package]]
 name = "pypsa-bmi"
-version = "0.2.0"
+version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bmipy" },
@@ -2802,9 +2802,9 @@ dependencies = [
     { name = "pandas" },
     { name = "pypsa" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/95/c9/aed5e61ddfa26a4546695c4ff78c39168969581f6298b2f139a8533d2750/pypsa_bmi-0.2.0.tar.gz", hash = "sha256:e5d999c6a6e0ad9c108d565d2c54bea68a32cbfbaefc8d6b30ca96ed01e4bd2a", size = 226120, upload-time = "2026-12-10T15:13:33Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/86/f4/719db15c70d46c7ea92517fd8af0e18598f07e2be83e64f802164d25bdf0/pypsa_bmi-0.3.0.tar.gz", hash = "sha256:5a9a3262a1bf72a846ed5849c36307a507226a9ee5a354164dad0829139cee63", size = 256200, upload-time = "2026-12-22T14:52:13.88Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0d/32/b1a27a1cb883e4b388cff0dd5bd21a320a8d6386b64da6b23eb7935e5c67/pypsa_bmi-0.2.0-py3-none-any.whl", hash = "sha256:5e6614c96a8a795f25822585ff1e00c5a5949f81609403c9fa2189ac611851ac", size = 22935, upload-time = "2026-12-10T15:13:31.547Z" },
+    { url = "https://files.pythonhosted.org/packages/0d/28/1c9203497fc0c61360557c98583eb9d844fd2f078cab017da1317e2a65f6/pypsa_bmi-0.3.0-py3-none-any.whl", hash = "sha256:194b0f76f12f7939f5667b0d5c8bb2d8056dc72775943314b60b2c1984ea2e88", size = 24936, upload-time = "2026-12-22T14:52:12.504Z" },
 ]
 
 [[package]]
@@ -3539,7 +3539,7 @@ wheels = [
 
 [[package]]
 name = "swatplus-bmi"
-version = "0.24.0"
+version = "0.25.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bmipy" },
@@ -3547,12 +3547,12 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/60/d2/400b41bae6c86797d4e461b5a7e50e4226f8170aea4a0cd5657053111516/swatplus_bmi-0.24.0.tar.gz", hash = "sha256:c900682baf6df467924f39538a4724ea16ab149ce898553608807a94f1c3f4d4", size = 879696, upload-time = "2026-12-14T05:32:26.167Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/94/c5/d163db47d3868224c95adc48741a915819beae32b22cbe7b13897e29fd21/swatplus_bmi-0.25.0.tar.gz", hash = "sha256:ee342f8a036d75c3b22dce9d7ce3b60d1345f5f418ae526fc5f4634b396f1c0c", size = 915043, upload-time = "2026-12-22T15:18:14.353Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cf/15/0f43acb7a36abbfceee9807a4e817ddf25832ee44bd2090acb770e5c785e/swatplus_bmi-0.24.0-py3-none-any.whl", hash = "sha256:2e2f2a1457524ed98701c378b27e52a7878165112a339a08f94d1a867edee6bb", size = 172099, upload-time = "2026-12-14T05:32:18.185Z" },
-    { url = "https://files.pythonhosted.org/packages/53/f9/de7938f6d895cbae60534d17d108d40e2b6293d68c8c3cb09c5224fb2eeb/swatplus_bmi-0.24.0-py3-none-macosx_15_0_arm64.whl", hash = "sha256:779652d518700e4ecd28acf5c4c11eeb8e36187cc0b4a014b3491f793f0f3831", size = 4705727, upload-time = "2026-12-14T05:32:20.006Z" },
-    { url = "https://files.pythonhosted.org/packages/a5/59/98f5762c26b84f34f230de2b6ac9f0d31d96ef56fac55310d77225946fca/swatplus_bmi-0.24.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:ca5b1e71e4e4cf3f5cbc20be68ccb3d94abc066542b1fd7632b55051e531e88a", size = 5699748, upload-time = "2026-12-14T05:32:21.962Z" },
-    { url = "https://files.pythonhosted.org/packages/35/79/c00556c89bc34a97da5776ba25d88fcd92ad2310de3dd7a4d40e38df31b2/swatplus_bmi-0.24.0-py3-none-win_amd64.whl", hash = "sha256:979c0355450bb7d3bdba6e4b72bc06453344a6e0a84a83f6bd5862c9ea0ca8c9", size = 5528286, upload-time = "2026-12-14T05:32:24.303Z" },
+    { url = "https://files.pythonhosted.org/packages/c0/81/f95f3989da9fbc992bfc60ebcabf6f79c4b9deb084af600eb812dfd25087/swatplus_bmi-0.25.0-py3-none-any.whl", hash = "sha256:56a0e734d572d7f471d2763e9a5636a6651075b4ad5a644a3dca68e129cfae6f", size = 176511, upload-time = "2026-12-22T15:18:08.155Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/a6/7ea9e1241906d3f084b3e73e6cc450f9616283fd827a90b494665f2e1066/swatplus_bmi-0.25.0-py3-none-macosx_15_0_arm64.whl", hash = "sha256:a539f9b5140c860bee5156177ab666e66494fb3fc636e47d8a0ef38542d4d600", size = 4711619, upload-time = "2026-12-22T15:18:09.516Z" },
+    { url = "https://files.pythonhosted.org/packages/60/c0/6f8efff273c94ece327e5a548b56185d1db2ee81a11b8d5fe403c57fe839/swatplus_bmi-0.25.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:5f85a1890f9ba7abfafc63d2ab0a60d14132ae2c6c0f82a4dc145addb31f1e5e", size = 5705077, upload-time = "2026-12-22T15:18:11.042Z" },
+    { url = "https://files.pythonhosted.org/packages/05/b7/5f14034fe4febb57edd56365de54c1200982497905024e96f3f696ad2225/swatplus_bmi-0.25.0-py3-none-win_amd64.whl", hash = "sha256:46d37b5884b3dd6de5967b1875cac4ab9ad8cb0894371d87162d9e6ebce44a10", size = 5533194, upload-time = "2026-12-22T15:18:12.755Z" },
 ]
 
 [[package]]
@@ -3645,16 +3645,16 @@ wheels = [
 
 [[package]]
 name = "waterledger-models"
-version = "3.34.0"
+version = "3.37.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numba" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/18/10/496afb43f00a6750d826265056a5161de8cc22f2cbbfa3d1e21ffb6d3dbf/waterledger_models-3.34.0.tar.gz", hash = "sha256:94f3191cf2e2cfd5c96e9268633a264422fb20c2039fee105a7d3b4596d4fd31", size = 237196, upload-time = "2026-12-16T13:36:03.511Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a3/d5/4b33440ada11486369be0574a451032a72cd1303422a86232c9326cb7891/waterledger_models-3.37.0.tar.gz", hash = "sha256:be72d226c37ff83281ecad67f337f5dd860822855b06e4eb74136a24f7933710", size = 259880, upload-time = "2026-12-22T14:10:56.507Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/44/9c/80dcf12abfd82457578764bcc17d32928928ad3b545ff5763717a8e7a96e/waterledger_models-3.34.0-py3-none-any.whl", hash = "sha256:64e42a4346ba4d29b0804bb1624e52d3787fddd6b37c9e26eafec9da745d2221", size = 272891, upload-time = "2026-12-16T13:36:01.881Z" },
+    { url = "https://files.pythonhosted.org/packages/15/bd/6432c37b4754bd173faabe23a9cb1eb0bf49529768c16575dd6594838dbc/waterledger_models-3.37.0-py3-none-any.whl", hash = "sha256:bae229e5e11f4ad391e80df27f72b08a4ef53ba134c8f09e82b0cd95154c6830", size = 299244, upload-time = "2026-12-22T14:10:55.19Z" },
 ]
 
 [[package]]

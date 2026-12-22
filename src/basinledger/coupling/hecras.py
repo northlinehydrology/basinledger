@@ -91,22 +91,26 @@ import numpy as np
 
 from ..units import DAY
 
-FLOW = "boundary_water__volume_flow_rate"                    # m3 s-1 per flow boundary (input and output)
-BOUNDARY_VOLUME = "boundary_water__volume_last_update"       # m3 per flow boundary, over the update
-XS_VOLUME = "cross_section_water__flow_volume_last_update"   # m3 per cross section, over the update
-XS_STAGE = "cross_section_water_surface__elevation"          # m
-XS_FLOW = "cross_section_water__volume_flow_rate"            # m3 s-1
-SA_VOLUME = "storage_area_water__volume"                     # m3
-INTERFLOW = "groundwater_interflow_water__volume_last_update"   # m3, positive into the ground
+# hecras-bmi's names (0.13.1): a total over the update is the last-update_time_integral_of its rate
+FLOW = "boundary_water__volume_flow_rate"                                         # m3 s-1 per flow boundary (in, out)
+BOUNDARY_VOLUME = "boundary_water__last-update_time_integral_of_volume_flow_rate"   # m3 per flow boundary
+XS_VOLUME = "channel_water_x-section__last-update_time_integral_of_volume_flow_rate"   # m3 per cross section
+XS_STAGE = "channel_water_surface__elevation"                                     # m
+XS_FLOW = "channel_water_x-section__volume_flow_rate"                             # m3 s-1
+SA_VOLUME = "storage-area_water__volume"                                          # m3
+# m3 over the update, positive into the ground
+INTERFLOW = "groundwater-interflow_water__last-update_time_integral_of_volume_flow_rate"
 # HEC-RAS's 2D cells (hecras-bmi 0.11): water added to a cell (carried on the plan's gridded rain), its surface and depth
-ADDED = "cell_water__added_volume_flow_rate"                   # m3 s-1 per 2D cell (input)
-ADDED_VOLUME = "cell_water__added_volume_last_update"          # m3 per 2D cell, over the update, as written
-CELL_RAIN = "cell_water__precipitation_depth_last_update"      # m per 2D cell, HEC-RAS's (the added water in it)
-CELL_SURFACE = "cell_water_surface__elevation"                 # m
-CELL_DEPTH = "cell_water__depth"                               # m
-CELL_AREA = "cell_surface__area"                               # m2, each 2D cell's plan area
-LINE_IN = "internal_line_water__inflow_volume_last_update"     # m3 per flow boundary: an internal 2D line's cells'
-                                                               # inflow from the rest of the area over the update
+ADDED = "model_grid_cell_water~added__volume_flow_rate"          # m3 s-1 per 2D cell (input)
+# m3 per 2D cell, over the update, as written
+ADDED_VOLUME = "model_grid_cell_water~added__last-update_time_integral_of_volume_flow_rate"
+# m per 2D cell over the update: the rain alone, the added water left out (hecras-bmi 0.13)
+CELL_RAIN = "atmosphere_water__last-update_time_integral_of_precipitation_leq-volume_flux"
+CELL_SURFACE = "model_grid_cell_water_surface__elevation"        # m
+CELL_DEPTH = "model_grid_cell_water__depth"                      # m
+CELL_AREA = "model_grid_cell__area"                              # m2, each 2D cell's plan area
+# m3 per flow boundary: an internal 2D line's cells' inflow from the rest of the area over the update
+LINE_IN = "internal-line_water~incoming__last-update_time_integral_of_volume_flow_rate"
 DRY_HALVINGS = 6   # a day whose internal line ran a cell dry is run again with the line's take halved, at most this
                    # often, then with none (hecras-bmi's DryLineError; docs/design/ras2d-exchange.md)
 FLOAT32_HALF_ULP = 2.0 ** -24
@@ -1204,8 +1208,9 @@ class RasSlot:
                 r = f"route:{route}:"
                 want, got = rt.req.get(route, 0.0), float(vol[c].sum())
                 # each stamp's value single precision before and after the water was added: at most 2^-23 of the
-                # cells' rain over the day (which carries the added water), plus a millilitre per cell
-                bound = 2 * FLOAT32_HALF_ULP * 2 * float(rain[c].sum()) + 1e-6 * len(c)
+                # water written as the cells' rain over the day (their rain and the added water), plus a millilitre
+                # per cell
+                bound = 2 * FLOAT32_HALF_ULP * 2 * (float(rain[c].sum()) + got) + 1e-6 * len(c)
                 L.enter(r + "requested", want)
                 L.enter(r + "delivered", got)
                 L.enter(r + "rounding", want - got)

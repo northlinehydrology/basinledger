@@ -2,9 +2,9 @@
 
 Two sources, chosen by ``[recharge] source``:
 
-- **aquifer** (the default): each SWAT+ aquifer's recharge as a depth rate (``soil_water_table__recharge_rate``, m
+- **aquifer** (the default): each SWAT+ aquifer's recharge as a depth rate (``soil_water_sat-zone_top__recharge_volume_flux``, m
   s-1), spread over the cells its map gives it. Every cell under an aquifer takes the same rate.
-- **hru**: each HRU's percolation out of the bottom of its soil profile (``soil_water__percolation_rate``, m s-1,
+- **hru**: each HRU's percolation out of the bottom of its soil profile (``soil_water__percolation_volume_flux``, m s-1,
   swatplus-bmi 0.6.0), spread over the cells under that HRU's ground, so recharge follows land cover, soil and slope
   within a catchment. The map is scaled to each HRU's area in SWAT+ (``AreaMap.conserving``), so the volume sent is
   SWAT+'s percolation times its HRU areas, exactly, and nothing is booked ``by_the_map``. SWAT+ 62.0.1 puts the same
@@ -46,8 +46,8 @@ from ..mapping import AreaMap
 from ..units import DAY
 from .modflow6 import Modflow6
 
-RECHARGE = "soil_water_table__recharge_rate"
-PERCOLATION = "soil_water__percolation_rate"  # per HRU, swatplus-bmi 0.6.0
+RECHARGE = "soil_water_sat-zone_top__recharge_volume_flux"
+PERCOLATION = "soil_water__percolation_volume_flux"  # per HRU, swatplus-bmi 0.6.0
 SOURCES = {"aquifer": RECHARGE, "hru": PERCOLATION}
 # HRU path: the percolation sent against SWAT+'s own aquifer recharge, each read as float32 and each area rounded to
 # 1e-5 ha in the project's files [A]; on days a few small HRUs carry the recharge, the files' precision
@@ -300,8 +300,9 @@ class HmsRecharge(RechargeLink):
     """HEC-HMS's aquifer recharge into MODFLOW 6, one day at a time (``[hechms] recharge = "modflow6"``;
     docs/design/mf6-beside-hec.md).
 
-    Each subbasin's ``AQUIFER RECHARGE`` (hechms-bmi's ``aquifer_water__recharge_depth_last_update``, m over the
-    subbasin in the day: groundwater layer 2's percolation out of its bottom, which leaves HEC-HMS) is spread over the
+    Each subbasin's ``AQUIFER RECHARGE`` (hechms-bmi's
+    ``soil_water_sat-zone_top__last-update_time_integral_of_recharge_volume_flux``, m over the subbasin in the day:
+    groundwater layer 2's percolation out of its bottom, which leaves HEC-HMS) is spread over the
     cells its map gives it. The map is scaled to each subbasin's area in HEC-HMS (``AreaMap.conserving``), so what is
     sent is HEC-HMS's recharge, exactly, and nothing is booked ``by_the_map``. HEC-HMS's day runs before MODFLOW 6's,
     so the day's recharge is the same day's. ``[recharge.delay]`` works as with SWAT+; UZF isn't built here."""

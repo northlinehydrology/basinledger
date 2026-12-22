@@ -50,7 +50,7 @@ what, why, and how Basin Ledger copes until then. Written Nov 4, 2026.
 
 ## swatplus-bmi
 
-*Status: in swatplus-bmi 0.2.0: request 2, channel depth (`channel_water__depth`), and request 4, a channel's groundwater exchange set directly (`channel_water__groundwater_volume_exchange_rate`). Basin Ledger uses both. In swatplus-bmi 0.6.0: request 1, HRU percolation (`soil_water__percolation_rate`), which Basin Ledger's `[recharge] source = "hru"` uses. In swatplus-bmi 0.11.0 (on its branch `lakes-irrigation`, not yet released): reservoirs (6) and HRU irrigation (7), which `[irrigation]` and the lakes use. In swatplus-bmi 0.14.0: the place-of-use fix (5) and the irrigation withdrawal reads (8), with a channel's irrigation taken out of the channel. Still to come: point source loads (3).*
+*Status: in swatplus-bmi 0.2.0: request 2, channel depth (`channel_water__depth`), and request 4, a channel's groundwater exchange set directly (`channel_water__groundwater_exchange_volume_flow_rate`). Basin Ledger uses both. In swatplus-bmi 0.6.0: request 1, HRU percolation (`soil_water__percolation_volume_flux`), which Basin Ledger's `[recharge] source = "hru"` uses. In swatplus-bmi 0.11.0 (on its branch `lakes-irrigation`, not yet released): reservoirs (6) and HRU irrigation (7), which `[irrigation]` and the lakes use. In swatplus-bmi 0.14.0: the place-of-use fix (5) and the irrigation withdrawal reads (8), with a channel's irrigation taken out of the channel. Still to come: point source loads (3).*
 
 1. **HRU percolation (recharge) per HRU**, for mapping recharge to cells by HRU area as Bailey et al. (2025) do. Today
    only aquifer recharge is exposed, and SWAT+'s aquifers are lumped per subbasin.
@@ -109,7 +109,7 @@ what, why, and how Basin Ledger copes until then. Written Nov 4, 2026.
      0.14.0 read `land_irrigation_water__volume_flow_rate`;
    - `land_irrigation_water__runoff_volume_flow_rate` (m3 s-1): water onto the field that runs off, added to
      `irrig(j)%runoff` at the same place, before `surface` adds it to `surfq`;
-   - `land_irrigation_water_no3__mass_flow_rate` and `land_irrigation_water_solp__mass_flow_rate` (kg s-1): the
+   - `land_irrigation_water_nitrate-as-nitrogen__mass_flow_rate` and `land_irrigation_water_phosphorus~soluble__mass_flow_rate` (kg s-1): the
      water's nitrate and soluble P, added to the top layer (`soil1(j)%mn(1)%no3`, `soil1(j)%mp(1)%lab`) that day,
      before the soil routines. SWAT+ 62.0.1 adds upland irrigation's nitrate to no soil; only a paddy's
      (wetland_control.f90).
@@ -132,7 +132,7 @@ what, why, and how Basin Ledger copes until then. Written Nov 4, 2026.
       `ch_fp_wb%tl`), apart from what the exchange's loss and share take: `exch_channel` adds those to
       `ch_wat_d%seep` (`channel_sd:seep`), and with SWAT+'s gwflow on `ch_wat_d%seep` is 0 while `trans_loss` still
       leaves storage;
-    - `channel_water__floodplain_volume` (m3): `fp_stor(ich)%flo` at the day's end (`channel_water__volume` is
+    - `channel_floodplain_water__volume` (m3): `fp_stor(ich)%flo` at the day's end (`channel_water__volume` is
       `ch_stor` only, so a reach over bankfull would show its floodplain's water as made or lost);
     - `channel_water__diversion_volume_flow_rate` (m3 s-1): what SWAT+'s water allocation took from the channel for
       its places of use, `ht2%flo` before `wallo_control` less after (`wallo_withdraw.f90`, case `cha`, takes it
@@ -246,7 +246,7 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
     either way.*
 12. **The plan's starting flows before the first update** (asked Dec 12, 2026, by withdrawals from RAS, Basin Ledger
     0.42.0). Before the first window HEC-RAS hasn't computed its initial conditions, so
-    `cross_section_water__volume_flow_rate` is NaN, and a withdrawal's limit has no flow above it to read on the first
+    `channel_water_x-section__volume_flow_rate` is NaN, and a withdrawal's limit has no flow above it to read on the first
     day: the slot takes nothing that day [A]. The plan's initial flows (its restart's or the first profile's, as the hydraulics start from them) at each
     cross section would give the first day a limit.
 
@@ -274,13 +274,13 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
    - a node inflow into an outfall routed onto the subcatchment put 678 of 720 m3 on it as runon, and SWMM booked the
      other 42 m3 as its own continuity error (5.8%).
 
-   Wanted: a per-subcatchment input, say `subcatchment_water__added_volume_flux` (m s-1 over the subcatchment), that
+   Wanted: a per-subcatchment input, say `subcatchment_water~added__volume_flux` (m s-1 over the subcatchment), that
    - is added to the rain the subcatchment's gage gives it at each runoff step, after the gage's snow split, so it
      lands on the subcatchment's parts and LIDs as rain does and is never snow;
    - applies from the time it is set, exactly: the runoff step in progress ends at that time (SWMM's runoff clock may
      not run past a set), as `update_until` already ends a routing step on the time asked;
    - is booked apart from the precipitation, per subcatchment and for the land surface
-     (`subcatchment_water__added_volume` with `_since_mark`, and a term of its own in `continuity()`'s land surface),
+     (`subcatchment_water~added__time_integral_of_volume_flow_rate` and its `since-mark_` window, and a term of its own in `continuity()`'s land surface),
      so Basin Ledger's rain checks still compare the forcing's rain alone;
    - is replayed by a restart as the other inputs are.
 

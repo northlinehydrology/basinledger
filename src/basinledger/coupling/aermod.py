@@ -59,10 +59,11 @@ from pathlib import Path
 
 import numpy as np
 
-CONC = "air_pollutant__mass_concentration"
-DEPOSITION = ("land_surface_pollutant__deposition_mass_per_area",)          # DEPOS: dry and wet together
-DRY_WET = ("land_surface_pollutant__dry_deposition_mass_per_area",
-           "land_surface_pollutant__wet_deposition_mass_per_area")         # DDEP, WDEP
+CONC = "atmosphere_air_pollutant__mass_concentration"
+# the hour's deposition per area (aermod-bmi 0.3.0's names): DEPOS, dry and wet together; or DDEP and WDEP
+DEPOSITION = ("land_surface_pollutant__one-hour_time_integral_of_deposition_mass_flux",)
+DRY_WET = ("land_surface_pollutant__one-hour_time_integral_of_dry_deposition_mass_flux",
+           "land_surface_pollutant__one-hour_time_integral_of_wet_deposition_mass_flux")
 EMISSION = "source_pollutant__emission_rate"
 GENERATOR = "generator:"  # a source mapped to a grid generator (config.py), not a plant user
 MATCH_M = 0.01           # a receptor in the table is AERMOD's within this, m

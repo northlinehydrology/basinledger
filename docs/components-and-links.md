@@ -173,7 +173,7 @@ points, triggers from standards, operating responses. Each response is booked in
 
 ### 6. The SWMM node port (round B)
 
-A route `swmm:<site>:<node>` sets epaswmm-bmi's `node_water__external_inflow_volume_flow_rate` (m3 s-1) at that node to
+A route `swmm:<site>:<node>` sets epaswmm-bmi's `node_water~incoming~external__volume_flow_rate` (m3 s-1) at that node to
 the day's request divided by 86,400 s, before the site's day. Every pair still closes, with one thing to book: SWMM
 steps a set inflow in as a trapezoid from the rate before. The first routing step after a change carries half a step
 at the old rate (epaswmm-bmi's `test_set_inflow_is_the_same_water_in_every_unit`: 864 m3 asked, 864 − 0.01 × 30 / 2
@@ -252,7 +252,7 @@ run with no surface model took constant inputs only until round C, which gives t
 and held from merging with the rest.
 
 **Round C: model controls.** Rules setting declared model inputs; the run's one forcing into SWMM's rain
-(`rain_gage_water__precipitation_leq-volume_flux`) and into users without a surface model, so every model in a study runs on the
+(`atmosphere_water__precipitation_leq-volume_flux`) and into users without a surface model, so every model in a study runs on the
 study's weather.
 
 **Tests:**
@@ -484,7 +484,7 @@ is where its hours are added up; and every component of a run agrees on both.
   refused; the rule acting the day after the outfall ran high; depths in the outputs.
 - **Drawing from a storage unit (Dec 2, 2026).** A user's withdrawal `swmm:<site>:<unit>` from a storage unit the site
   lists in `withdrawals = {<unit> = <minimum depth, m>}`: water held in a pond reused on site. Before the site's day
-  the request is the unit's withdrawal rate (epaswmm-bmi's `storage_water__withdrawal_volume_flow_rate`); SWMM takes it
+  the request is the unit's withdrawal rate (epaswmm-bmi's `storage-unit_water__withdrawal_volume_flow_rate`); SWMM takes it
   a routing step at a time while the unit is above its minimum depth, never more than it holds. The route books
   `requested` = `delivered` + `shortfall` (`ramp_excess`, the half step a change of rate takes, stays zero); the site
   books `withdrawal` among its outflows, so its balance closes; the user's day is scaled by the share it got and its
