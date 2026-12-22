@@ -227,3 +227,72 @@ def test_land_graded_then_handed_to_a_site_on_its_from(swatplus, tmp_path):
     assert before > 0 and before == after
     record = json.loads((folder / "land_change.json").read_text())
     assert record["site_rows"] == [{"hru": "hru0001", "date": H.DATE.isoformat(), "land_use": "site:east"}]
+
+
+# ---------- the split alone, and the signs of a change over a year (the design's tests 1 and 7) ----------
+YEAR = 365
+WB = ("hru_wb:surq_gen", "hru_wb:perc", "hru_wb:et", "hru_wb:esoil", "hru_wb:pet", "hru_wb:latq", "hru_wb:sw_final",
+      "hru_wb:lagsurf", "hru_ls:sedyld")
+
+
+def _year(project, name, schedule=None):
+    """365 days of the land change example on ``project``, each HRU's daily reads ({read: (days, HRUs)})."""
+    cfg = load(project, land_change=LC.Settings((schedule,), None) if schedule else None)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        b = Basin(cfg, run=name, days=YEAR)
+    out = {v: [] for v in WB}
+    try:
+        for _ in range(YEAR):
+            b.step()
+            for v in WB:
+                out[v].append(b.sw.get(v).astype(np.float64))
+        names = list(b.sw.names(WB[0]))
+    finally:
+        b.finalize()
+    return {v: np.array(x) for v, x in out.items()}, names
+
+
+@pytest.mark.slow
+def test_the_split_alone_changes_only_what_rides_on_the_time_of_concentration(swatplus, tmp_path):
+    """Osu_1hru's 10 ha HRU against three of 3, 2 and 5 ha with the same land (the design's H1-H3): per area, the
+    water each holds and passes on is the one HRU's to the last place, and what SWAT+ works out from an HRU's area
+    (its time of concentration: the surface lag and MUSLE's peak, so sediment) differs. The difference is reported:
+    what a trajectory build's extra HRUs cost before any change."""
+    one, _ = _year(X.write(tmp_path / "one"), "lc-split-one")
+    three, names = _year(X.split(tmp_path / "three"), "lc-split-three")
+    assert names == ["hru0001", "hru0002", "hru0003"]
+    for v in ("hru_wb:perc", "hru_wb:et", "hru_wb:latq", "hru_wb:sw_final"):
+        for k in range(3):
+            np.testing.assert_array_equal(three[v][:, k], one[v][:, 0], err_msg=v)
+    report = {v: {"one_10ha": float(one[v][:, 0].sum()),
+                  **{f"{h}_{a:g}ha": float(three[v][:, k].sum()) for k, (h, a) in enumerate(zip(names, X.SPLIT_HA))}}
+              for v in ("hru_wb:surq_gen", "hru_wb:lagsurf", "hru_ls:sedyld")}
+    print("\nthe split alone, 2010:", json.dumps(report, indent=1))
+    (RUNS / "land_change_split.json").write_text(json.dumps(report, indent=1))
+    assert any(three["hru_ls:sedyld"][:, k].sum() != one["hru_ls:sedyld"][:, 0].sum() for k in range(3))
+
+
+@pytest.mark.slow
+def test_the_signs_of_forest_to_urban(swatplus, tmp_path):
+    """The design's test 7, its signs predicted before the run: the example's forest built on (grass from Feb 1,
+    urbn_lum from Mar 15) sends more of its water off as surface runoff, less down as percolation and less sediment
+    off over the rest of 2010 than the forest kept; all three hold. ET was predicted down too, and it goes up: SWAT+
+    62.0.1's soil evaporation follows the cover (plants and residue) and the soil's water, not an urban land use's
+    impervious share, which enters only its curve number. So the bare urban land evaporates at PET (346 of 347 mm),
+    more than the forest's soil evaporation under 10 t/ha of residue (323 mm; it doesn't grow: plant.ini starts it bare
+    and not growing), and more than a growing forest's ET (157 mm with 50 t/ha and LAI 2 at the start)."""
+    kept, _ = _year(X.write(tmp_path / "kept"), "lc-sign-kept")
+    built, _ = _year(X.write(tmp_path / "built"), "lc-sign-built", EX / "land" / "changes.csv")
+    after = slice(URBAN, YEAR)
+    s = {v: (kept[v][after, 0].sum(), built[v][after, 0].sum()) for v in WB if v != "hru_wb:lagsurf"}
+    print("\nforest kept, then built, Mar 15 to Dec 31 2010 (mm; sediment t/ha):",
+          {k: (round(a, 3), round(b, 3)) for k, (a, b) in s.items()})
+    for v in WB:
+        np.testing.assert_array_equal(built[v][:GRASS], kept[v][:GRASS])        # the same until the first change
+    assert s["hru_wb:surq_gen"][1] > s["hru_wb:surq_gen"][0]
+    assert s["hru_wb:perc"][1] < s["hru_wb:perc"][0]
+    assert s["hru_ls:sedyld"][1] < s["hru_ls:sedyld"][0]
+    # ET: all soil evaporation on the urban land, at PET
+    np.testing.assert_array_equal(built["hru_wb:esoil"][after, 0], built["hru_wb:et"][after, 0])
+    assert s["hru_wb:et"][1] > 0.99 * s["hru_wb:pet"][1] and s["hru_wb:et"][1] > s["hru_wb:et"][0]
