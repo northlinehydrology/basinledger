@@ -1387,7 +1387,7 @@ as it always does. Basin Ledger's side:
 - **Water users** on a SWAT+ station's weather (`forcing = {source = "swatplus"}`) read the series where it replaced
   the files, so the campus and SWAT+ see the same days, made hourly on the sun's clock at the station
   (components-and-links.md, "The run's clock"). Beside temperature and humidity, a user whose component takes
-  them gets the station's precipitation (mm s-1), solar radiation (W m-2) and wind (m s-1), each the day's mean rate
+  them gets the station's precipitation (m s-1), solar radiation (W m-2) and wind (m s-1), each the day's mean rate
   all day (Dec 5, 2026, for the lagoon towns and the ponds, whose water and energy balances lean on rain, sun and
   wind) [A]. SWAT+'s wind is at its own measurement height, so a pond's `wind_height_m` should say so. A `[forcing]`
   place gives a user its precipitation too. Surface pressure isn't passed: CoolingWaterBmi takes it, and a pressure

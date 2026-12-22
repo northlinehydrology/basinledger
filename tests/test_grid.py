@@ -427,7 +427,7 @@ def test_a_restart_on_swatplus_continues_to_the_byte(swatplus):
 
 # ---------- the real plants: GasPlantBmi (released) and ThermalPlantBmi (where installed) ----------
 GAS_INPUTS = {"atmosphere_bottom_air__temperature": 25.0,                    # [A] a warm, humid hour, every hour
-              "atmosphere_bottom_air_water_vapor__relative_saturation": 60.0}
+              "atmosphere_bottom_air_water~vapor__relative_saturation": 60.0}
 
 
 @pytest.mark.skipif(importlib.util.find_spec("waterledger_models.gas") is None,

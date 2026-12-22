@@ -184,7 +184,7 @@ def test_a_daily_component_takes_the_days_weather(swatplus):
             assert f[TEMPERATURE](t) == pytest.approx(0.5 * (tmax[d] + tmin[d]), abs=1e-12)
             assert f[TEMPERATURE_MAX](t) == pytest.approx(tmax[d], abs=1e-12)
             assert f[TEMPERATURE_MIN](t) == pytest.approx(tmin[d], abs=1e-12)
-            assert f[PRECIPITATION](t) == pytest.approx(pcp[d] / 86400.0)
+            assert f[PRECIPITATION](t) == pytest.approx(pcp[d] / 86400.0 / 1000.0)   # m s-1
     assert hourly[TEMPERATURE](0.0) < f[TEMPERATURE](0.0)   # the hourly curve's midnight is below the day's mean
 
 

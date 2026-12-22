@@ -3,16 +3,21 @@
 A user component's weather inputs are set before each of its steps from a forcing source, by CSDMS standard name:
 
     atmosphere_bottom_air__temperature                        degC     from 2 m air temperature
-    atmosphere_bottom_air_water_vapor__relative_saturation    percent  from 2 m specific humidity, temperature and
+    atmosphere_bottom_air_water~vapor__relative_saturation    percent  from 2 m specific humidity, temperature and
                                                                        surface pressure
 
 and, from a SWAT+ station or a ``[forcing]`` place, what a pond's or a lagoon's energy and water balance takes
 (waterledger-models' CoolingPondBmi, TailingsPondBmi, WastewaterLagoonBmi):
 
-    atmosphere_water__liquid_equivalent_precipitation_rate    mm s-1   rain on it
+    atmosphere_water__precipitation_leq-volume_flux           m s-1    rain on it
     land_surface_radiation~incoming~shortwave__energy_flux    W m-2    a SWAT+ station's solar radiation
-    atmosphere_bottom_air_flow__reference_height_speed                         m s-1    a SWAT+ station's wind (SWAT+'s, at its own
+    atmosphere_bottom_air_flow__reference_height_speed        m s-1    a SWAT+ station's wind (SWAT+'s, at its own
                                                                        height: set the component's wind height)
+
+These are the CSDMS Standard Names the BMI wrappers share (swatplus-bmi, hecras-bmi, hechms-bmi), which
+waterledger-models takes from 3.37.0: a component lists only them among its inputs, and the driver sets only the
+inputs a component lists. Precipitation is m s-1, as in every wrapper; waterledger-models turns it into its own
+mm s-1 inside.
 
 and, where the user's forcing names one (``reference_et``), reference evapotranspiration, which lawns, turf and herds
 work from (design 0028, section 3, B0):
@@ -27,8 +32,8 @@ SWAT+'s own PET isn't passed: SWAT+ computes it in its day, after the users' (le
 
 A component whose step is a day (a town's supply system) takes each of these as the day's mean, not the value at
 its step's start (00:00, near the day's minimum temperature), and, where it takes them, the day's maximum and minimum
-temperature, ``atmosphere_bottom_air__diurnal_max_of_temperature`` and ``__min_of_temperature`` (degC; a SWAT+ station's
-own, the hourly series' extremes otherwise): ``daily``.
+temperature, ``atmosphere_bottom_air__diurnal_max_of_temperature`` and ``__diurnal_min_of_temperature`` (degC; a SWAT+
+station's own, the hourly series' extremes otherwise): ``daily``.
 
 Surface pressure isn't passed (the components' default is sea level's): CoolingWaterBmi takes it, and a pressure
 from the station's elevation would change every existing data center's run.
@@ -81,13 +86,14 @@ from pathlib import Path
 import numpy as np
 
 TEMPERATURE = "atmosphere_bottom_air__temperature"
-HUMIDITY = "atmosphere_bottom_air_water_vapor__relative_saturation"
-PRECIPITATION = "atmosphere_water__liquid_equivalent_precipitation_rate"  # mm s-1
-SHORTWAVE = "land_surface_radiation~incoming~shortwave__energy_flux"     # W m-2
-WIND = "atmosphere_bottom_air_flow__reference_height_speed"                                # m s-1
+HUMIDITY = "atmosphere_bottom_air_water~vapor__relative_saturation"
+PRECIPITATION = "atmosphere_water__precipitation_leq-volume_flux"           # m s-1
+SHORTWAVE = "land_surface_radiation~incoming~shortwave__energy_flux"        # W m-2
+WIND = "atmosphere_bottom_air_flow__reference_height_speed"                 # m s-1
 REFERENCE_ET = "atmosphere_bottom_air__reference_evapotranspiration_volume_flux"  # m s-1 [A: name], design 0028
-TEMPERATURE_MAX = "atmosphere_bottom_air__diurnal_max_of_temperature"             # degC, a daily component's (design 0028)
-TEMPERATURE_MIN = "atmosphere_bottom_air__diurnal_min_of_temperature"             # degC
+TEMPERATURE_MAX = "atmosphere_bottom_air__diurnal_max_of_temperature"       # degC, a daily component's (design 0028)
+TEMPERATURE_MIN = "atmosphere_bottom_air__diurnal_min_of_temperature"       # degC
+MM_PER_M = 1000.0
 
 
 class DayMean:
@@ -290,13 +296,15 @@ def swatplus_inputs(project: Path, station: str, run_start: dt.datetime, utc_off
             return min(100.0 * e / saturation_vapor_pressure(temperature(day, before, rec, after, hour)), 100.0)
 
         out[HUMIDITY] = DailyToHourly(tmp, run_start, humidity)
-    for kind, name, factor in (("pcp", PRECIPITATION, 1.0 / 86400.0),   # mm a day -> mm s-1
-                               ("slr", SHORTWAVE, 1e6 / 86400.0),       # MJ m-2 a day -> W m-2
-                               ("wnd", WIND, 1.0)):                     # m s-1
+    # (kind, variable, factor, divisor): precipitation mm a day -> mm s-1 -> m s-1, divided last so that
+    # waterledger-models' mm s-1 inside (m s-1 times 1000) is the rate it had before, where floating point allows
+    for kind, name, factor, div in (("pcp", PRECIPITATION, 1.0 / 86400.0, MM_PER_M),
+                                    ("slr", SHORTWAVE, 1e6 / 86400.0, 1.0),       # MJ m-2 a day -> W m-2
+                                    ("wnd", WIND, 1.0, 1.0)):                     # m s-1
         days = read(kind)
         if days is not None:
             out[name] = DailyToHourly(days, run_start,
-                                      lambda day, before, rec, after, hour, f=factor: max(rec[0], 0.0) * f)
+                                      lambda day, before, rec, after, hour, f=factor, q=div: max(rec[0], 0.0) * f / q)
     return out
 
 
@@ -420,7 +428,7 @@ class Hourly:
 
 
 def hourly_inputs(table: Hourly, run_start: dt.datetime) -> dict[str, HourlySeries]:
-    """Hourly temperature, humidity and precipitation (mm in the hour, as mm s-1) for a user from a ``[forcing]``
+    """Hourly temperature, humidity and precipitation (mm in the hour, as m s-1) for a user from a ``[forcing]``
     place, where it has them."""
     out = {}
     for column, name in (("temperature", TEMPERATURE), ("humidity", HUMIDITY)):
@@ -428,6 +436,6 @@ def hourly_inputs(table: Hourly, run_start: dt.datetime) -> dict[str, HourlySeri
             out[name] = table.series(column, run_start)
     if "precipitation" in table.columns:
         rain = table.series("precipitation", run_start)
-        rain.v = np.asarray(rain.v, dtype=float) / 3600.0
+        rain.v = np.asarray(rain.v, dtype=float) / 3600.0 / MM_PER_M   # mm in the hour -> mm s-1 -> m s-1
         out[PRECIPITATION] = rain
     return out

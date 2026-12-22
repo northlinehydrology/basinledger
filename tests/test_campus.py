@@ -32,7 +32,7 @@ def campus_config(tmp_path):
                    "gain": "data_center_cooling_water__condensate_volume_flux",
                    "power": "data_center__electric_power"},
         forcing={"source": "swatplus", "station": "s35610n127290e"},
-        inputs={"atmosphere_bottom_air_water_vapor__relative_saturation": 70.0,  # Osu_1hru generates humidity [A]
+        inputs={"atmosphere_bottom_air_water~vapor__relative_saturation": 70.0,  # Osu_1hru generates humidity [A]
                 **{f"water_user_intake_water_{c}__mass_concentration": v for c, v in INTAKE.items()}})]
     return cfg
 
