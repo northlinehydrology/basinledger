@@ -59,14 +59,14 @@ DAY = 86400.0
 VAR = "channel_water__"
 # (term, swatplus-bmi variable, to m3 for the day just done): its rates are m3 s-1 over the day; SWAT+'s daily
 # channel_sd record (swatplus-bmi's reads of every printed column) is m3
-IN = (("inflow", VAR + "volume_inflow_rate", DAY), ("rain", "channel_sd:precip", 1.0))
-OUT = (("outflow", VAR + "volume_outflow_rate", DAY), ("evaporation", "channel_sd:evap", 1.0),
+IN = (("inflow", "channel_entrance_water_x-section__volume_flow_rate", DAY), ("rain", "channel_sd:precip", 1.0))
+OUT = (("outflow", "channel_exit_water_x-section__volume_flow_rate", DAY), ("evaporation", "channel_sd:evap", 1.0),
        ("transmission_loss", VAR + "transmission_loss_volume_flow_rate", DAY),
-       ("outflow_taken", VAR + "outflow_taken_volume_rate", DAY),
+       ("outflow_taken", VAR + "outflow_taken_volume_flow_rate", DAY),
        ("diversion", VAR + "diversion_volume_flow_rate", DAY),
        ("irrigation", VAR + "irrigation_withdrawal_volume_flow_rate", DAY))
-EXCHANGE = VAR + "groundwater_volume_exchange_rate"   # positive into the channel; its loss is an out term
-STORAGE = (("channel", VAR + "volume"), ("floodplain", VAR + "floodplain_volume"))  # m3 at the day's end
+EXCHANGE = VAR + "groundwater_exchange_volume_flow_rate"   # positive into the channel; its loss is an out term
+STORAGE = (("channel", VAR + "volume"), ("floodplain", "channel_floodplain_water__volume"))  # m3 at the day's end
 INS = {t for t, *_ in IN}
 TERMS = (*(t for t, *_ in IN), *(t for t, *_ in OUT), "groundwater_loss")
 MODES = ("stop", "warn", "off")

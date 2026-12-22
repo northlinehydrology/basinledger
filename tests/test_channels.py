@@ -267,7 +267,7 @@ def test_the_tolerance_is_stated_and_used():
 # -- start-up and restarts ---------------------------------------------------------------------------------------------
 
 def test_a_swatplus_bmi_without_a_term_is_named():
-    gone = [CH.VAR + "transmission_loss_volume_flow_rate", CH.VAR + "floodplain_volume"]
+    gone = [CH.VAR + "transmission_loss_volume_flow_rate", "channel_floodplain_water__volume"]
     sw = StandInSwat([0, 0, 0], leave_out=gone)
     assert CH.missing(sw) == gone
     with pytest.raises(ValueError, match="offers no channel_water__transmission_loss_volume_flow_rate, "
