@@ -79,6 +79,11 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   water over the run split by land use or HRU (`[outputs] recirculation`, `balance.recirculation`);
 - the soil cover SWAT+'s soil evaporation sees, on the HRUs a study names by HRU or land use: a tree's leaves and
   residue, not its wood (`[soil_cover] rule = "leaves"`; swatplus-bmi 0.16.0);
+- land use changing on dated phases (`[land_change]`; docs/design/dated-land-change.md): a base case's own land
+  history, a campus built in phases, a buildout. Each change runs SWAT+'s own `lu_change` through swatplus-bmi's
+  settable land use, a study's calibrated `cn2` is carried into the new land use by curve number clones in the run's
+  copy, the water on the HRU is held equal before and after, and the area by land use is in the ledger every day; a
+  helper makes the trajectory map and the schedule from dated land maps (`trajectories.py`);
 - soil layers held above freezing under lasting snow, which SWAT+ 62.0.1 lets freeze hard (`[soil_hold]`, through
   swatplus-bmi's settable soil temperature; SWAT+ stays stock);
 - SWAT2012's plant-ET curve number (ICN = 1), which SWAT+ dropped: each HRU's curve number set each day from a
@@ -531,6 +536,11 @@ share = { outwash = 1.0, till = 0.5 }  # the share of each class's outflow taken
 [soil_cover]                   # optional: the soil cover SWAT+'s soil evaporation sees on the HRUs named
 rule = "leaves"                #   "leaves" (leaves + residue) or "swat" (SWAT+'s own, set back: a check)
 land_uses = ["frst_lum"]       #   and/or hrus = ["hru0001"]
+
+[land_change]                  # optional: HRUs' land use changed on dates, through SWAT+'s own lu_change
+schedule = "land/changes.csv"  #   hru,date,land_use (or a list: the base case's, then a scenario's); set on the
+groups = "land/groups.csv"     #   date's morning. groups (optional): land_use,group, the area by group too.
+                               #   Calibrated cn2 carried by curve number clones (land_change.json lists them)
 
 [soil_hold]                    # optional: soil layers held above freezing under snow, each day before SWAT+'s
 temperature_c = 0.1            #   a layer at or below this [A], in an HRU with more snow water than snow_m [A],

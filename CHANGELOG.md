@@ -17,6 +17,31 @@
   turns it into mm s-1 inside, once). A study's `[[users]] inputs` and scripts that name the old weather names move
   with it. A test holds every weather name sent to a waterledger-models user to that user's input names and units.
   No number changes: every reference run is byte-identical.
+- **Dated land change on SWAT+'s HRUs** (`[land_change]`, `coupling/landchange.py`; docs/design/dated-land-change.md,
+  decided Dec 22, 2026). A schedule of `hru,date,land_use` rows (one file or several) sets each HRU's land use on the
+  date's morning through swatplus-bmi's `land_surface__land-use_index`, which runs SWAT+'s own `lu_change`: the plants
+  are rebuilt, CN2 comes from cntable.lum, the water stays. Needs a swatplus-bmi with the land use input (after
+  0.25.0); without one, a run with `[land_change]` is refused at start-up. Without the section nothing changes.
+  - A study's calibrated `cn2` is carried into each land use an HRU changes to: the `cn2` rows of calibration.cal
+    that would apply to the HRU on that land use (by object, hydrologic group, texture and land use name) are made on
+    a clone of the land use's cntable row in the run's copy, in 4-byte reals as SWAT+'s `chg_par` makes them and
+    clamped to cal_parms.cal's range. One clone per land use and set of rows, named `<land use>_c<n>`; none where no
+    row applies. An HRU starts on its own land use with SWAT+'s own calibration.cal, so a schedule with no rows gives
+    SWAT+'s outputs byte for byte. The other HRU parameters stay as start-up made them [A].
+  - The ledger, every day: `land:area` paired with `land:area:<land use>` and `land:area:group:<group>`;
+    `land:changed:m2` paired with `land:scheduled:m2`; on a change day each HRU's soil water and snow before and after
+    the set (m3) paired exactly, and the plant and residue mass dropped (kg) booked. A land use that moved with no row,
+    or a set SWAT+ didn't take, stops the run.
+  - Refused at start-up, listed at once: unknown HRUs or land uses, dates outside the run or on its first day, two
+    rows for an HRU on one date, a row to the HRU's own land use, `site:` rows (not built), urban to non-urban, an
+    `ov_mann` not in ovn_table.lum, a change in tile drains or septic, a land use whose schedule has auto operations
+    no HRU starts with, wetland and paddy HRUs, HRUs `[soil_cover]`, `[irrigation]`, a site's footprint or a salt
+    source by land use reads at start-up, a dated or plant-conditioned `cn2` row on a changing HRU, a warm start with
+    own parameters after a change, and a restart with other clones. Warned: a change into a scheduled land use on a
+    date other than Jan 1.
+- **Trajectory maps and schedules from dated land maps** (`trajectories.py`): the trajectory map QSWAT+ makes HRUs
+  from (counted changes only, a floor in cells per zone), the lookup naming each trajectory's land use, and the
+  `[land_change]` schedule from each HRU's trajectory.
 
 ## 0.56.0 (2026-12-21)
 
