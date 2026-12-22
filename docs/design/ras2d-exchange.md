@@ -46,15 +46,15 @@ day's end, MODFLOW 6 solves, and what the aquifer gave the stream goes to HEC-RA
    day's mean surface (hecras-bmi would have to read every output time).
 
 2. **The gain: water added to the link's 2D cells, carried on the plan's gridded rain.** hecras-bmi 0.11 adds an
-   input, `cell_water__added_volume_flow_rate` (m3 s-1 per cell), which it writes into the plan's gridded rain as
+   input, `model_grid_cell_water~added__volume_flow_rate` (m3 s-1 per cell), which it writes into the plan's gridded rain as
    extra depth over the cell's plan area (`Cells Surface Area`) at every stamp of the window, and reports what each
-   cell was given as written (`cell_water__added_volume`). Basin Ledger books it on its own route,
+   cell was given as written (`model_grid_cell_water~added__time_integral_of_volume_flow_rate`). Basin Ledger books it on its own route,
    `ras:cells:<link>` (requested = delivered + rounding, as a lateral is), never as rain. Checked on the engine
    (Bald Eagle 2D, plan 06, 6 h, 2 m3/s on 20 cells): HEC-RAS's precipitation on those cells rose by the 864,000 m3
    given (largest difference per cell 7e-8 of it), nowhere else, and the 2D area's volume rose by that less what the
    cells' curve-number infiltration took (2,781.5 m3), matching HEC-RAS's own volume accounting to its precision.
-   Single precision rounds each stamp: the bound is 2^-22 of the cells' rain over the day (which carries the added
-   water) plus 1e-6 m3 a cell; what HEC-RAS didn't take is owed and carried, as for a 1D lateral.
+   Single precision rounds each stamp: the bound is 2^-22 of the water written as the cells' rain over the day (their
+   rain, which hecras-bmi 0.13 gives without the added water, plus the added water) plus 1e-6 m3 a cell; what HEC-RAS didn't take is owed and carried, as for a 1D lateral.
    *Alternatives:* an internal boundary line's inflow (none of the staged plans has an internal line, and it puts
    the water in at a line, not where the aquifer gives it); a storage area connected to the 2D area (a structure to
    add to the study's model).
@@ -174,7 +174,7 @@ day's end, MODFLOW 6 solves, and what the aquifer gave the stream goes to HEC-RA
    line of its 2D area lying on the link's own cells (refused otherwise, and on an outer line). Each day's loss is
    asked of the line the next day as a negative flow, constant over the day, as on a withdrawal lateral: at most its
    limit, `max_share` (0.5 [A]) of yesterday's inflow to the line's cells from the rest of the area (hecras-bmi's
-   `internal_line_water__inflow_volume_last_update`, from HEC-RAS's face flows), or that less `passby_m3s`; nothing on
+   `internal-line_water~incoming__last-update_time_integral_of_volume_flow_rate`, from HEC-RAS's face flows), or that less `passby_m3s`; nothing on
    the first day [A]. hecras-bmi refuses a day that runs a line's cell dry (`DryLineError`, nothing advanced); the
    slot runs it again with the line's take halved, at most six times, then with none, and books the cut
    (`route:<loss>:dry_cut`) with the limited water, so the link owes it, as on 1D. The link's water for MODFLOW 6's

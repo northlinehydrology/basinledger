@@ -246,7 +246,7 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
     either way.*
 12. **The plan's starting flows before the first update** (asked Dec 12, 2026, by withdrawals from RAS, Basin Ledger
     0.42.0). Before the first window HEC-RAS hasn't computed its initial conditions, so
-    `cross_section_water__volume_flow_rate` is NaN, and a withdrawal's limit has no flow above it to read on the first
+    `channel_water_x-section__volume_flow_rate` is NaN, and a withdrawal's limit has no flow above it to read on the first
     day: the slot takes nothing that day [A]. The plan's initial flows (its restart's or the first profile's, as the hydraulics start from them) at each
     cross section would give the first day a limit.
 

@@ -508,7 +508,7 @@ temperature series holds.
   negative flow there too), a lateral users' or sites' water also goes into (one sign a lateral), and with
   temperature a lateral over more than one water quality cell (its heat leaves at one cell's temperature).
 - **The day.** Users run first; the slot sets each withdrawal as a negative flow constant over the day, at most its
-  limit on yesterday's mean flow at the section above (from `cross_section_water__flow_volume_last_update`). The
+  limit on yesterday's mean flow at the section above (from `channel_water_x-section__last-update_time_integral_of_volume_flow_rate`). The
   first day has no yesterday (HEC-RAS computes its starting flows in its first run), so it takes nothing [A]: booked
   limited, the user scaled to zero. After RAS's day: `route:ras:<name>:requested` = delivered + shortfall, the
   shortfall = limited + rounding (RAS's eight characters, held to their bound), delivered being HEC-RAS's own volume
@@ -597,7 +597,7 @@ stated the boundary keeps its own series (1.3); other sub-daily links come later
   reads a boundary's flow from the hydraulics' output, so it sees HEC-HMS's hydrograph only if every point is an
   output time. Refused otherwise, naming both intervals.
 - **Water, per route and day.** `requested` (the route's volume: HEC-HMS's `FLOW-CUMULATIVE` plus the rest) =
-  `delivered` (HEC-RAS's trapezoid of the points as written, `boundary_water__volume_last_update`) + `rounding` (the
+  `delivered` (HEC-RAS's trapezoid of the points as written, `boundary_water__last-update_time_integral_of_volume_flow_rate`) + `rounding` (the
   `.b##`'s eight characters in cfs; `rounding_excess` against the series' bound, held to zero) + `shape` (HEC-HMS's
   volume less the trapezoid of its own points; `shape_excess` against 1e-9 of the day's volume plus 1e-9 m3, held to
   zero). HEC-HMS integrates `FLOW-CUMULATIVE` by the trapezoid of the same points, so the shape is round-off; if a
