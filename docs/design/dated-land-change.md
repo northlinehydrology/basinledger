@@ -512,13 +512,46 @@ groups = "land/groups.csv"               # optional: land_use,group
   a change equal to the unbroken run, and a warm start with own parameters refused. These skip until a swatplus-bmi
   with the land use input is installed.
 
-**Not built yet** (from the test plan and the design above):
+**Built after the first round (Dec 22, 2026):**
 
-- `site:<name>` rows: land handed to a SWMM site on a date stays the site's own `from` (Dec 5 handover).
-- Placement writing a placed user's footprint rows from its phases.
-- Test plan items 1 (the split alone), 7 (signs of runoff, percolation, ET and sediment), 9 (`tconc` kept, measured),
-  12 beyond what is booked (N and P of the mass dropped: not offered by swatplus-bmi), 13 (cost of 1,000 changes) and
-  15 (Ames_sub1 schedules). Each needs a multi-HRU synthetic project or Ames_sub1, which the synthetic example doesn't
-  have yet.
-- Manure allocation, refused by swatplus-bmi until tested.
+- **Site rows.** `site:<name>` rows in a schedule: the site's footprint HRUs handed to it on its `from` (the Dec 5
+  handover), every footprint HRU with its row, on that date only; land use rows on a dated site's HRUs on or after its
+  `from` are refused.
+- **Placed users' phases.** A placed user's phase may carry a `land_use` for its stated `hrus`; placement writes those
+  rows into the scenario's `land_change` (refused with `impervious`, with a `site:` land use, or without SWAT+).
+- **The mass dropped, with N and P.** Read per plant through swatplus-bmi (PR 38's eight mass reads) and booked as
+  above.
+- **Item 31, found by the Ames tests.** An HRU that started on a schedule without auto operations has no decision
+  table counters (stock SWAT+ sizes them once, from the first schedule), and `lu_change` doesn't remake them: a change
+  into a schedule with autos read past them the next day (a segfault). Refused at start-up here and by swatplus-bmi's
+  set.
+- **Manure allocation stays refused.** `mallo_control` runs after the scenario tables and before the pause, so on a
+  change day it would judge manure demand on the old land use; it indexes the HRU's counters by the database id, and
+  reads `mallo%src(0)`. No reference project has `manure_allo.mnu` to test against.
 
+**Measured (the test plan's numbers, Dec 22, 2026):**
+
+- **1, the split alone** (Osu_1hru, 10 ha against 3, 2 and 5 ha, 2010): percolation, ET, lateral flow and soil
+  water identical every day; the surface lag differs through the time of concentration (1,062 mm a year through the
+  lag in the one HRU, 638-847 mm in the three), sediment by 3-5% (0.352 t/ha against 0.361-0.369). What a trajectory
+  build's extra HRUs cost before any change.
+- **7, signs** (Osu_1hru, forest to grass Feb 1 to urban Mar 15, against the forest kept, to Dec 31): surface runoff
+  668 to 785 mm, percolation 399 to 265 mm, sediment 0.352 to 0.300 t/ha, as predicted. ET was predicted down and
+  rises, 323 to 346 mm: SWAT+'s soil evaporation follows the cover and the soil's water, and an urban land use's
+  impervious share enters only its curve number, so the bare urban HRU evaporates at PET (346 of 347 mm). On
+  Ames_sub1, crops to urban on Jan 1 1976: runoff 5 to 314 mm, ET 943 to 315 mm, sediment 0.012 to 0.624 t/ha, and the
+  other eleven HRUs identical to the run without the change.
+- **9, `tconc` kept** (Ames_sub1 hru0004 built on Jan 1 1976, against urban from 1975): 1976 surface runoff 314
+  against 466 mm (-33%), sediment 0.62 against 3.32 t/ha (-81%); the HRU built from the start holds nothing in its
+  surface lag (its short time of concentration releases it the same day) and the built one 1.6 mm. Part of this is
+  1975's soil water under crops, part is `tconc`: decision 6's [A] is large for runoff peaks and sediment on a changed
+  HRU, which is the case for sending the upstream question and for a study to say so.
+- **13, cost** (Ames_sub1, 1,092 changes in 1975 against none): 3.0 s against 3.1 s, no measurable time a change.
+- **15, schedules** (Ames_sub1): a change starts a schedule at its first year (mgt_08's four-year corn rotation
+  plants on Apr 28, its first year's date, on the changed HRU and May 3 on the HRU in its second year); a change on
+  Jun 1 warns and grows no corn that year; item 30 and item 31 refused.
+
+**Still open:**
+
+- The A1 parts of item 13 (scaled to 39,100 HRUs); only D is built.
+- The `tconc` question upstream, drafted and not sent (decision 6).

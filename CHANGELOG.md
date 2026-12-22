@@ -17,6 +17,10 @@
   turns it into mm s-1 inside, once). A study's `[[users]] inputs` and scripts that name the old weather names move
   with it. A test holds every weather name sent to a waterledger-models user to that user's input names and units.
   No number changes: every reference run is byte-identical.
+- **[land_change] refuses a schedule an HRU's decision table counters don't hold** (item 31): stock SWAT+ sizes an
+  HRU's counters for auto operations once, from its first schedule, so an HRU that started without auto operations
+  can't change into a schedule with them. **soils.sol is read by position**, as SWAT+ reads it, so a project whose
+  headers are in capitals (Ames_sub1) runs.
 - **Dated land change on SWAT+'s HRUs** (`[land_change]`, `coupling/landchange.py`; docs/design/dated-land-change.md,
   decided Dec 22, 2026). A schedule of `hru,date,land_use` rows (one file or several) sets each HRU's land use on the
   date's morning through swatplus-bmi's `land_surface__land-use_index`, which runs SWAT+'s own `lu_change`: the plants
