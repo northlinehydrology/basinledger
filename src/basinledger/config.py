@@ -128,7 +128,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     schedule = "land/changes.csv"       #   (coupling/landchange.py): hru,date,land_use rows, or a list of files (the
     # groups = "land/groups.csv"        #   base case's, then a scenario's). Set on the date's morning through SWAT+'s
                                         #   own lu_change; calibrated cn2 carried by curve number clones; area by land
-                                        #   use (and by group: land_use,group) in the ledger. Off without this section
+                                        #   use (and by group: land_use,group) in the ledger. A land_use of
+                                        #   site:<name> names a [[sites]]'s handover on its from. Off without this
+                                        #   section
     [soil_hold]                         # optional, SWAT+ only: soil layers held above freezing under snow, each day
     temperature_c = 0.1                 #   before SWAT+'s (coupling/soilhold.py): a layer at or below this [A], in an
     snow_m = 0.010                      #   HRU with more snow water (m) than this [A], is set to it. Both default as

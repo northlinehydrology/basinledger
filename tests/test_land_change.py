@@ -9,6 +9,7 @@ in test_land_change_run.py.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import importlib.util
 import warnings
 from pathlib import Path
@@ -76,7 +77,6 @@ def test_schedule_rows_in_date_order_across_files(tmp_path):
 @pytest.mark.parametrize("rows, why", [
     ([("hru0001", "2011-1-1", "urld")], "YYYY-MM-DD"),
     ([("hru0001", "2011-01-01", "urld"), ("hru0001", "2011-01-01", "urhd")], "already changes"),
-    ([("hru0001", "2011-01-01", "site:east")], "isn't built"),
     ([("hru0001", "2011-01-01", "")], "gives hru, date and land_use"),
 ])
 def test_schedule_refused(tmp_path, rows, why):
@@ -242,6 +242,40 @@ def test_features_reading_land_use_at_startup_are_refused_on_a_changing_hru(proj
     with pytest.raises(ValueError, match=r"\[soil_cover\] reads its land use"):
         LC.plan(project, settings(schedule(tmp_path, [("hru0001", "2010-02-01", "gras_lum")])),
                 {"[soil_cover]": {"hru0001"}})
+
+
+# ---------- site: rows (the land handed to a SWMM site on its from) ----------
+EAST = {"east": (dt.date(2010, 3, 1), {"hru0001": 32500.0})}
+
+
+def test_a_site_row_on_its_from_with_a_change_before_it(project, tmp_path):
+    """Graded to grass, then handed to the site on its from: the land use row is set, the site row is checked and
+    recorded and sets nothing (the study's own table moves the land, the driver holds it to the footprint)."""
+    rows = [("hru0001", "2010-02-01", "gras_lum"), ("hru0001", "2010-03-01", "site:east")]
+    pl = LC.plan(project, settings(schedule(tmp_path, rows)), {}, EAST)
+    assert [(r.hru, r.land_use) for r in pl.rows] == [("hru0001", "gras_lum")]
+    assert [(r.hru, r.date, r.land_use) for r in pl.site_rows] == [("hru0001", dt.date(2010, 3, 1), "site:east")]
+    assert set(pl.target) == {("hru0001", dt.date(2010, 2, 1))}
+    LC.write_record(tmp_path, pl)
+    rec = json.loads((tmp_path / "land_change.json").read_text())
+    assert rec["site_rows"] == [{"hru": "hru0001", "date": "2010-03-01", "land_use": "site:east"}]
+
+
+@pytest.mark.parametrize("rows, sites, why", [
+    ([("hru0001", "2010-03-01", "site:west")], EAST, "no \\[\\[sites\\]\\] 'west'"),
+    ([("hru0001", "2010-03-02", "site:east")], EAST, "must agree"),
+    ([("hru0001", "2010-03-01", "site:east")], {"east": (None, {"hru0001": 32500.0})}, "has no from date"),
+    ([("hru0001", "2010-03-01", "site:east")], {"east": (dt.date(2010, 3, 1), {"hru0002": 1.0})},
+     "isn't in site east's footprint"),
+    ([("hru0001", "2010-03-01", "site:east")], {"east": (dt.date(2010, 3, 1), {"hru0001": 1.0, "hru0002": 1.0})},
+     "give every HRU of the footprint its site: row"),
+    ([("hru0001", "2010-03-01", "site:east"), ("hru0001", "2010-03-15", "gras_lum")], EAST,
+     "on or after site east's from"),
+    ([("hru0001", "2010-03-01", "gras_lum")], EAST, "on or after site east's from"),
+])
+def test_site_rows_refused(project, tmp_path, rows, sites, why):
+    with pytest.raises(ValueError, match=why):
+        LC.plan(project, settings(schedule(tmp_path, rows)), {}, sites)
 
 
 def test_a_scheduled_land_use_partway_through_a_year_warns(tmp_path):

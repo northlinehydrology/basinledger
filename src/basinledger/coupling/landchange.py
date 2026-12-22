@@ -40,6 +40,14 @@ HRU is in its first land use's group [A] (Andrew, Dec 22, 2026).
 
 An HRU whose land use moved when no row says so, or that didn't move when one does, stops the run on the day.
 
+**A site's land** (``site:<name>`` rows; docs/design.md, A dated handover of a site's land). A row whose land use is
+``site:<name>`` says the HRU's land goes to that SWMM site on the date. It sets nothing: the site's own ``from`` hands
+the land over, through the study's ``hru_fr_update`` table, and the driver holds each HRU's drop to the footprint and
+books the water. The row must name a site with a ``from``, on that date, for an HRU of its footprint, and once a site
+is named every HRU of its footprint has its row. Before ``from`` a dated site's HRUs may change land use (graded, then
+handed over); from then their land is split between SWAT+ and the site, and a change there is refused. An undated
+site's HRUs (SWMM's from the first day, their share set at start-up) can't change land use.
+
 The pieces: ``Settings`` and ``settings`` (the config's section), ``read_schedule``, ``Project`` (the SWAT+ files it
 reads), ``plan`` (the start-up checks and the clones, written into the run's copy) and ``LandChange`` (the day).
 """
@@ -109,8 +117,8 @@ class Row:
 
 def read_schedule(files) -> list[Row]:
     """Every row of the schedule files, in date order. Refused: a file without the columns hru, date and land_use; a
-    date that isn't YYYY-MM-DD; two rows for one HRU on one date (in one file or across them); a ``site:`` row (the
-    land handed to a SWMM site on the date, in the design, isn't built: a site's handover is its own ``from``)."""
+    date that isn't YYYY-MM-DD; two rows for one HRU on one date (in one file or across them). A ``site:<name>`` row
+    is kept as it is: ``plan`` checks it against the site's ``from`` and footprint."""
     rows, seen, problems = [], {}, []
     for path in files:
         path = Path(path)
@@ -129,10 +137,6 @@ def read_schedule(files) -> list[Row]:
                     continue
                 if not hru or not lu:
                     problems.append(f"{where}: a row gives hru, date and land_use")
-                    continue
-                if lu.startswith("site:"):
-                    problems.append(f"{where}: land_use {lu!r}: land handed to a SWMM site on a date isn't built "
-                                    "in [land_change]; give the site its own from date ([[sites]] from)")
                     continue
                 if (hru, d) in seen:
                     problems.append(f"{where}: {hru} already changes on {d} ({seen[(hru, d)]})")
@@ -348,6 +352,7 @@ class Plan:
     start_lu: dict[str, int]          # every HRU's land use index at start-up
     clones: list[dict]                # name, land_use, cntable, cntable_row, cn2 rows, curve numbers
     groups: dict[str, str]
+    site_rows: list[Row] = field(default_factory=list)   # site:<name> rows: the land handed over, set by nothing here
 
     def expected(self, names: list[str], date: dt.date) -> np.ndarray:
         """Each HRU's land use index (in ``names``' order) on ``date``, its rows dated then included."""
@@ -358,17 +363,25 @@ class Plan:
         return np.array([lu[h] for h in names], float)
 
 
-def plan(swat_dir: Path, s: Settings, other: dict | None = None) -> Plan:
+def plan(swat_dir: Path, s: Settings, other: dict | None = None,
+         sites: dict[str, tuple[dt.date | None, dict[str, float]]] | None = None) -> Plan:
     """Read and check the schedule against the run's copy of the SWAT+ project, and write the curve number clones into
     it (landuse.lum and cntable.lum, rows added after the project's own). ``other``: what other parts of the config
-    read land use at start-up, by HRU: {why: set of HRUs}; a changing HRU in any is refused. Raises ValueError listing
-    every problem; a warning for a change into a scheduled land use partway through a year."""
+    read land use at start-up, by HRU: {why: set of HRUs}; a changing HRU in any is refused. ``sites``: each SWMM
+    site's ``from`` (None: the run's first day) and footprint (HRU -> m2), for ``site:<name>`` rows and the land uses
+    of a dated site's HRUs before it. Raises ValueError listing every problem; a warning for a change into a scheduled
+    land use partway through a year."""
     swat_dir = Path(swat_dir)
     p = read_project(swat_dir)
-    rows = read_schedule(s.schedule)
+    every = read_schedule(s.schedule)
+    rows = [r for r in every if not r.land_use.startswith("site:")]
+    site_rows = [r for r in every if r.land_use.startswith("site:")]
     groups = read_groups(s.groups)
     names = p.names
-    problems = []
+    problems = _site_problems(site_rows, rows, sites or {})
+    for r in site_rows:
+        if r.hru not in p.hru_ids:
+            problems.append(f"{r.source}: SWAT+ has no HRU {r.hru}")
     for r in rows:
         if r.hru not in p.hru_ids:
             problems.append(f"{r.source}: SWAT+ has no HRU {r.hru}")
@@ -469,8 +482,46 @@ def plan(swat_dir: Path, s: Settings, other: dict | None = None) -> Plan:
     if clones:
         _write_clones(p, clones)
     plan_ = Plan(rows, hrus, real, target, {h: names.index(lu) + 1 for h, lu in p.hru_lu.items()},
-                 [{k: v for k, v in c.items() if not k.startswith("_")} for c in clones], groups)
+                 [{k: v for k, v in c.items() if not k.startswith("_")} for c in clones], groups, site_rows)
     return plan_
+
+
+def _site_problems(site_rows: list[Row], rows: list[Row],
+                   sites: dict[str, tuple[dt.date | None, dict[str, float]]]) -> list[str]:
+    """``site:<name>`` rows against the sites, and land use rows on a dated site's HRUs against its ``from``. A site row
+    hands nothing over: the site's own ``from`` does (the study's ``hru_fr_update`` table, held to the footprint by the
+    driver). So the row must name a site with a ``from``, on that date, for an HRU of its footprint, and once a site is
+    named every HRU of its footprint has its row. A land use row on a dated site's HRU is before ``from``: from then
+    the HRU's land is split between SWAT+ and the site, and a change there isn't built."""
+    problems = []
+    named = {}
+    for r in site_rows:
+        name = r.land_use[len("site:"):]
+        if name not in sites:
+            problems.append(f"{r.source}: there is no [[sites]] {name!r}")
+            continue
+        start, land = sites[name]
+        named.setdefault(name, set()).add(r.hru)
+        if start is None:
+            problems.append(f"{r.source}: site {name} has no from date, so its land is SWMM's from the run's first "
+                            "day: a site: row is for a site whose land is handed over on a date")
+        elif r.date != start:
+            problems.append(f"{r.source}: {r.hru} is handed to site {name} on {r.date}, and the site's from is "
+                            f"{start}: they must agree")
+        if r.hru not in land:
+            problems.append(f"{r.source}: {r.hru} isn't in site {name}'s footprint")
+    for name, hrus in named.items():
+        missing = sorted(set(sites[name][1]) - hrus)
+        if missing:
+            problems.append(f"site {name}: the schedule hands {sorted(hrus)} over, and its footprint has "
+                            f"{missing} too: give every HRU of the footprint its site: row")
+    for r in rows:
+        for name, (start, land) in sites.items():
+            if start is not None and r.hru in land and r.date >= start:
+                problems.append(f"{r.source}: {r.hru} changes to {r.land_use} on {r.date}, on or after site "
+                                f"{name}'s from ({start}): from then its land is split between SWAT+ and the site, "
+                                "and a land use change there isn't built")
+    return problems
 
 
 def _name_fits(name: str):
@@ -623,4 +674,5 @@ def write_record(folder: Path, pl: Plan):
     (Path(folder) / "land_change.json").write_text(json.dumps({
         "rows": [{"hru": r.hru, "date": r.date.isoformat(), "land_use": r.land_use,
                   "index": pl.target[(r.hru, r.date)]} for r in pl.rows],
+        "site_rows": [{"hru": r.hru, "date": r.date.isoformat(), "land_use": r.land_use} for r in pl.site_rows],
         "clones": pl.clones}, indent=1))

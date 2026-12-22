@@ -27,6 +27,12 @@ def write(dest: Path = PROJECT, start: str = START) -> Path:
     if dest.exists():
         shutil.rmtree(dest)
     shutil.copytree(swatplus_refdata() / "Osu_1hru", dest)
+    return upland(dest, start)
+
+
+def upland(dest: Path, start: str = START) -> Path:
+    """An Osu_1hru project at ``dest`` made upland in place: its HRU starts as ``start``, with no paddy."""
+    dest = Path(dest)
     path = dest / "hru-data.hru"
     lines = path.read_text().splitlines()
     head = lines[1].split()

@@ -33,12 +33,16 @@
     the set (m3) paired exactly, and the plant and residue mass dropped (kg) booked. A land use that moved with no row,
     or a set SWAT+ didn't take, stops the run.
   - Refused at start-up, listed at once: unknown HRUs or land uses, dates outside the run or on its first day, two
-    rows for an HRU on one date, a row to the HRU's own land use, `site:` rows (not built), urban to non-urban, an
+    rows for an HRU on one date, a row to the HRU's own land use, urban to non-urban, an
     `ov_mann` not in ovn_table.lum, a change in tile drains or septic, a land use whose schedule has auto operations
     no HRU starts with, wetland and paddy HRUs, HRUs `[soil_cover]`, `[irrigation]`, a site's footprint or a salt
-    source by land use reads at start-up, a dated or plant-conditioned `cn2` row on a changing HRU, a warm start with
+    source by land use reads at start-up (a dated site's HRUs may change before its `from`), a dated or plant-conditioned `cn2` row on a changing HRU, a warm start with
     own parameters after a change, and a restart with other clones. Warned: a change into a scheduled land use on a
     date other than Jan 1.
+  - A `site:<name>` row names a `[[sites]]` handover in the schedule: on the site's `from`, for an HRU of its
+    footprint, every footprint HRU with its row. It sets nothing; the site's handover moves the land as before.
+    Refused: a site without `from`, another date, an HRU outside the footprint, a footprint HRU without its row, and a
+    land use row on a dated site's HRU on or after its `from`.
 - **Trajectory maps and schedules from dated land maps** (`trajectories.py`): the trajectory map QSWAT+ makes HRUs
   from (counted changes only, a floor in cells per zone), the lookup naming each trajectory's land use, and the
   `[land_change]` schedule from each HRU's trajectory.

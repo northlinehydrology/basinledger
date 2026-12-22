@@ -2056,14 +2056,18 @@ class Basin:
             other["[soil_cover]"] = set(sc.hrus) | {h for h, lu in project.hru_lu.items() if lu in sc.land_uses}
         if cfg.irrigation:
             other["[irrigation]"] = set(cfg.irrigation)
+        sites = {}
         for s in cfg.sites:
             if s.footprint is not None and s.footprint != "outside":
                 from .coupling.swmm import read_footprint
-                other[f"site {s.name}'s footprint"] = set(read_footprint(s.footprint))
+                land = read_footprint(s.footprint)
+                sites[s.name] = (s.start, land)
+                if s.start is None:      # the land is SWMM's from the first day, its HRUs' share set at start-up
+                    other[f"site {s.name}'s footprint"] = set(land)
         for sp, st in (cfg.salt or {}).items():
             if any(getattr(src, "by", "hru") == "landuse" for src in getattr(st, "sources", ())):
                 other[f"[salt.{sp}] sources by land use"] = set(project.hru_lu)
-        self._land_plan = LC.plan(swat_dir, cfg.land_change, other)
+        self._land_plan = LC.plan(swat_dir, cfg.land_change, other, sites)
         LC.write_record(self.folder, self._land_plan)
 
     def _land_change_start(self, saved, restart_parameters):

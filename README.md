@@ -540,7 +540,8 @@ land_uses = ["frst_lum"]       #   and/or hrus = ["hru0001"]
 [land_change]                  # optional: HRUs' land use changed on dates, through SWAT+'s own lu_change
 schedule = "land/changes.csv"  #   hru,date,land_use (or a list: the base case's, then a scenario's); set on the
 groups = "land/groups.csv"     #   date's morning. groups (optional): land_use,group, the area by group too.
-                               #   Calibrated cn2 carried by curve number clones (land_change.json lists them)
+                               #   Calibrated cn2 carried by curve number clones (land_change.json lists them).
+                               #   A row's land_use may be site:<name>: the land handed to that [[sites]] on its from
 
 [soil_hold]                    # optional: soil layers held above freezing under snow, each day before SWAT+'s
 temperature_c = 0.1            #   a layer at or below this [A], in an HRU with more snow water than snow_m [A],

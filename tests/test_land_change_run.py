@@ -13,6 +13,8 @@ They need a swatplus-bmi with ``land_surface__land-use_index`` (after 0.25.0) an
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
+import json
 import filecmp
 import importlib.util
 import warnings
@@ -174,3 +176,43 @@ def test_a_warm_start_with_own_parameters_after_a_change_is_refused(land):
         w.finalize()
         with pytest.raises(ValueError, match="warm start"):
             Basin(cfg, run="lc-own", days=DAYS, restart=RUNS / "lc-state-own", restart_parameters="own")
+
+
+# ---------- a site's land: graded, then handed to SWMM on the site's from (the design's test 14) ----------
+_hspec = importlib.util.spec_from_file_location("handover_for_land_change", EX / "handover.py")
+H = importlib.util.module_from_spec(_hspec)
+_hspec.loader.exec_module(H)
+GRADED = 19                        # 2010-01-20: hru0001, forest, to grass before the east campus's from (day 31)
+HANDED = (H.DATE - dt.date(2010, 1, 1)).days
+
+
+def test_land_graded_then_handed_to_a_site_on_its_from(swatplus, tmp_path):
+    """The handover example (campus_handover.toml), upland forest, with a schedule: hru0001 changes to grass on Jan 20,
+    set through SWAT+'s lu_change, and its east campus land is handed over on the site's from (Feb 1) by the study's own
+    hru_fr_update, which the site: row names. Every pair closes over 40 days: the land use's area, the water carried
+    across the set, the HRU's drop held to the footprint and the water handed with it."""
+    pytest.importorskip("epaswmm_bmi")
+    from swatplus_bmi import SwatPlusBmi
+    if not hasattr(SwatPlusBmi, "land_uses"):
+        pytest.skip("needs a swatplus-bmi with the land use input (land_surface__land-use_index)")
+    project = X.upland(H.write(tmp_path / "Osu_1hru_handover"))       # upland forest, as land_change.toml's
+    sched = tmp_path / "changes.csv"
+    sched.write_text(f"hru,date,land_use\nhru0001,{dt.date(2010, 1, 1) + dt.timedelta(GRADED)},gras_lum\n"
+                     f"hru0001,{H.DATE},site:east\n")
+    cfg = C.load(EX / "campus_handover.toml")
+    cfg.run_folder = RUNS
+    cfg.swat_project = project
+    cfg.land_change = LC.Settings((sched,), None)
+    t, _, folder = run(cfg, "lc-site", days=40)
+    whole, kept = H.HRU_M2, H.HRU_M2 - H.LAND_M2
+    gras = t["land:area:gras_lum"]
+    assert np.all(gras[:GRADED] == 0.0)
+    np.testing.assert_allclose(gras[GRADED:HANDED], whole, rtol=1e-6)
+    np.testing.assert_allclose(gras[HANDED:], kept, rtol=1e-6)        # what stays SWAT+'s is grass
+    np.testing.assert_array_equal(t["land:area"], gras + t["land:area:frst_tems_lum"])
+    assert t["land:changed:m2"][GRADED] > 0 and t["land:changed:m2"][HANDED] == 0.0
+    np.testing.assert_allclose(t["swat:hru:hru0001:area_handed"][HANDED], H.LAND_M2, rtol=1e-6)
+    before, after = (t[f"land_change:hru0001:water_{k}"][GRADED] for k in ("before", "after"))
+    assert before > 0 and before == after
+    record = json.loads((folder / "land_change.json").read_text())
+    assert record["site_rows"] == [{"hru": "hru0001", "date": H.DATE.isoformat(), "land_use": "site:east"}]
