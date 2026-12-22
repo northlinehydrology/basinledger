@@ -190,7 +190,7 @@ def test_the_pumping_is_in_the_campus_load_evenly_over_the_day(tmp_path, monkeyp
     def wrapped(self, d, uses, L, pumping=None):
         out = window(self, d, uses, L, pumping)
         london = self.ids["bus"].index("London")
-        seen.append(self.bmi.get_value_ptr("bus_electric_load__added_power").reshape(-1, 24)[london]
+        seen.append(self.bmi.get_value_ptr("bus_load~added__power").reshape(-1, 24)[london]
                     - uses["campus"].hourly["power"])
         return out
     monkeypatch.setattr(GridSlot, "window", wrapped)
