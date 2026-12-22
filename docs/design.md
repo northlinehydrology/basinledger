@@ -1307,7 +1307,7 @@ hours = [4, 5, 6, 7]               # needed: the route's day over these hours
 - **When.** The system holds its land water overnight, as it holds its septic water (chain.py), and releases it the
   next day as the route's request, before the sites' day. The driver spreads the day's request over the group's
   `hours` and sends it to the site's worker with the day.
-- **How SWMM takes it.** epaswmm-bmi 0.5.0 opens the group's subcatchments for `subcatchment_water__added_volume_flux`
+- **How SWMM takes it.** epaswmm-bmi 0.5.0 opens the group's subcatchments for `subcatchment_water~added__volume_flux`
   (`added_water` in the site's TOML): each goes on a hidden gage of its own whose rain is its own gage's plus the
   water, so SWMM takes it as rain, on its parts and its LIDs, from the time it is set (epaswmm-bmi docs/swmm-notes.md,
   Water added on a subcatchment). The site steps the day in pieces (`SwmmSite._run_day`): at each hour where the
@@ -1316,7 +1316,7 @@ hours = [4, 5, 6, 7]               # needed: the route's day over these hours
   own copy goes in the run's folder.
 - **The ledger.** The route books `requested` and `delivered` (= the group's `set`), paired; the group books
   `from_route` (the route's day) = `set` in place of `from_outside`. `watering:swmm` adds SWMM's added water
-  (`land_surface_water__added_volume_since_mark`), which epaswmm-bmi books apart from the precipitation, so
+  (`land_surface_water~added__since-mark_time_integral_of_volume_flow_rate`), which epaswmm-bmi books apart from the precipitation, so
   `precipitation` needs nothing taken out for a route's group and stays the forcing's rain; `watering`, `rain:set`
   and the rain checks are as for a file.
 - **Restarts.** The water set is kept with the file groups' (`watering:<group>`) and replayed with the same pieces,

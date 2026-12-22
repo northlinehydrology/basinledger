@@ -158,7 +158,7 @@ gis = [
 requires-dist = [
     { name = "aermod-bmi", marker = "extra == 'aermod'", specifier = ">=0.2" },
     { name = "bmipy", specifier = ">=2.0" },
-    { name = "epaswmm-bmi", marker = "extra == 'swmm'", specifier = ">=0.5" },
+    { name = "epaswmm-bmi", marker = "extra == 'swmm'", specifier = ">=0.6" },
     { name = "flopy", specifier = ">=3.9" },
     { name = "hechms-bmi", marker = "extra == 'hechms'", specifier = ">=0.4" },
     { name = "hecras-bmi", marker = "extra == 'hecras'", specifier = ">=0.12" },
@@ -181,7 +181,7 @@ provides-extras = ["users", "nextgen", "gis", "swmm", "grid", "hechms", "hecras"
 dev = [
     { name = "aermod-bmi", specifier = ">=0.2" },
     { name = "bmi-tester", specifier = ">=0.5.10" },
-    { name = "epaswmm-bmi", specifier = ">=0.5" },
+    { name = "epaswmm-bmi", specifier = ">=0.6" },
     { name = "hechms-bmi", specifier = ">=0.4" },
     { name = "hecras-bmi", specifier = ">=0.12" },
     { name = "netcdf4", specifier = ">=1.6,<1.7.5" },
@@ -782,7 +782,7 @@ wheels = [
 
 [[package]]
 name = "epaswmm-bmi"
-version = "0.5.0"
+version = "0.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bmipy" },
@@ -790,9 +790,9 @@ dependencies = [
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "swmm-toolkit" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4d/a3/d4ad91e2537b3721068e016131c0c22fe3b9ce67c0ec23171196f36bc40c/epaswmm_bmi-0.5.0.tar.gz", hash = "sha256:3174a69284a6eca4876aebbf2d1882c5f407b3ae612778affd6726c460e6676a", size = 291250, upload-time = "2026-12-18T15:20:43.666Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a1/9e/99846924b0d4e47e0299690ef76648372f2a84a26fdce615a77fd3d11daf/epaswmm_bmi-0.6.0.tar.gz", hash = "sha256:7214362d33d9e49816c1edb1539437c23c0a8bd81ff11c29dcc632548cc2daf3", size = 322561, upload-time = "2026-12-22T14:23:23.305Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/23/e2/3c96a40a3ea7dbc5c233cc0f044977d17be84554a1924eb79edd609670bb/epaswmm_bmi-0.5.0-py3-none-any.whl", hash = "sha256:12007ca5d8b7554b0c1c375729636eb50e86a3de8621811fb09ace75385170c2", size = 41624, upload-time = "2026-12-18T15:20:42.094Z" },
+    { url = "https://files.pythonhosted.org/packages/19/5f/e758e893cd7d6142c20db38671e414cafaaa3b358d292a00257677ee2686/epaswmm_bmi-0.6.0-py3-none-any.whl", hash = "sha256:ae63d8c4533e5289f8828b5b82994b7e6f9425456a4b3560fa5c1ab92b5f0ce5", size = 42833, upload-time = "2026-12-22T14:23:22.076Z" },
 ]
 
 [[package]]

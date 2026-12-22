@@ -274,13 +274,13 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
    - a node inflow into an outfall routed onto the subcatchment put 678 of 720 m3 on it as runon, and SWMM booked the
      other 42 m3 as its own continuity error (5.8%).
 
-   Wanted: a per-subcatchment input, say `subcatchment_water__added_volume_flux` (m s-1 over the subcatchment), that
+   Wanted: a per-subcatchment input, say `subcatchment_water~added__volume_flux` (m s-1 over the subcatchment), that
    - is added to the rain the subcatchment's gage gives it at each runoff step, after the gage's snow split, so it
      lands on the subcatchment's parts and LIDs as rain does and is never snow;
    - applies from the time it is set, exactly: the runoff step in progress ends at that time (SWMM's runoff clock may
      not run past a set), as `update_until` already ends a routing step on the time asked;
    - is booked apart from the precipitation, per subcatchment and for the land surface
-     (`subcatchment_water__added_volume` with `_since_mark`, and a term of its own in `continuity()`'s land surface),
+     (`subcatchment_water~added__time_integral_of_volume_flow_rate` and its `since-mark_` window, and a term of its own in `continuity()`'s land surface),
      so Basin Ledger's rain checks still compare the forcing's rain alone;
    - is replayed by a restart as the other inputs are.
 
