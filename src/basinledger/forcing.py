@@ -11,7 +11,7 @@ and, from a SWAT+ station or a ``[forcing]`` place, what a pond's or a lagoon's 
 
     atmosphere_water__liquid_equivalent_precipitation_rate    mm s-1   rain on it
     land_surface_radiation~incoming~shortwave__energy_flux    W m-2    a SWAT+ station's solar radiation
-    atmosphere_bottom_air_flow__speed                         m s-1    a SWAT+ station's wind (SWAT+'s, at its own
+    atmosphere_bottom_air_flow__reference_height_speed                         m s-1    a SWAT+ station's wind (SWAT+'s, at its own
                                                                        height: set the component's wind height)
 
 and, where the user's forcing names one (``reference_et``), reference evapotranspiration, which lawns, turf and herds
@@ -27,7 +27,7 @@ SWAT+'s own PET isn't passed: SWAT+ computes it in its day, after the users' (le
 
 A component whose step is a day (a town's supply system) takes each of these as the day's mean, not the value at
 its step's start (00:00, near the day's minimum temperature), and, where it takes them, the day's maximum and minimum
-temperature, ``atmosphere_bottom_air__max_of_temperature`` and ``__min_of_temperature`` (degC; a SWAT+ station's
+temperature, ``atmosphere_bottom_air__diurnal_max_of_temperature`` and ``__min_of_temperature`` (degC; a SWAT+ station's
 own, the hourly series' extremes otherwise): ``daily``.
 
 Surface pressure isn't passed (the components' default is sea level's): CoolingWaterBmi takes it, and a pressure
@@ -84,10 +84,10 @@ TEMPERATURE = "atmosphere_bottom_air__temperature"
 HUMIDITY = "atmosphere_bottom_air_water_vapor__relative_saturation"
 PRECIPITATION = "atmosphere_water__liquid_equivalent_precipitation_rate"  # mm s-1
 SHORTWAVE = "land_surface_radiation~incoming~shortwave__energy_flux"     # W m-2
-WIND = "atmosphere_bottom_air_flow__speed"                                # m s-1
+WIND = "atmosphere_bottom_air_flow__reference_height_speed"                                # m s-1
 REFERENCE_ET = "atmosphere_bottom_air__reference_evapotranspiration_volume_flux"  # m s-1 [A: name], design 0028
-TEMPERATURE_MAX = "atmosphere_bottom_air__max_of_temperature"             # degC, a daily component's (design 0028)
-TEMPERATURE_MIN = "atmosphere_bottom_air__min_of_temperature"             # degC
+TEMPERATURE_MAX = "atmosphere_bottom_air__diurnal_max_of_temperature"             # degC, a daily component's (design 0028)
+TEMPERATURE_MIN = "atmosphere_bottom_air__diurnal_min_of_temperature"             # degC
 
 
 class DayMean:

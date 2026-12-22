@@ -170,7 +170,7 @@ def test_the_plant_loads_swatplus_point_source_with_nitrate(swatplus):
     """On the nitrate example: SWAT+ carries nitrate and soluble P in its streams, so the outfall's mass is set as
     the point source's load before SWAT+'s day; with the plant's effluent the channel carries more nitrate."""
     def conc(b):
-        return float(b.sw.get("channel_water_no3__mass_concentration")[0])
+        return float(b.sw.get("channel_water_nitrate-as-nitrogen__mass_concentration")[0])
 
     days = 40
     runs = {}

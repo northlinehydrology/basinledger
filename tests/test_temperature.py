@@ -126,7 +126,8 @@ def test_the_stepper_needs_swatplus_bmi_020(tmp_path):
 
     class Old:
         def has(self, var):
-            return var not in ("land_surface_water__runoff_rate", "soil_water__lateral_flow_rate", "snowpack__melt_rate")
+            return var not in ("land_surface_water__runoff_volume_flux", "soil_water__lateral_flow_volume_flux",
+                               "snowpack__melt_volume_flux")
     with pytest.raises(ValueError, match="swatplus-bmi 0.20.0") as e:
         Stepper(tmp_path, Old(), dt.date(2010, 1, 1))
-    assert "snowpack__melt_rate" in str(e.value)
+    assert "snowpack__melt_volume_flux" in str(e.value)

@@ -101,7 +101,7 @@ WELL_COUNTS = {c: f"water_user_wells__{c}" for c in ("short_count", "dry_count",
 # wilting point) and temperature; and the inputs a user's component takes of its fields' soil [A: names], each the
 # day's value at the end of yesterday, weighted over its HRUs
 SOIL_WATER = "soil_water__depth"                          # m, per HRU
-SOIL_FC = "soil_layer_water__field_capacity_depth"        # m, per HRU layer (hru:layer)
+SOIL_FC = "soil_layer_water__field-capacity_depth"        # m, per HRU layer (hru:layer)
 SOIL_TEMPERATURE = "soil_layer__temperature"              # C, per HRU layer (hru:layer)
 SOIL_INPUTS = {"soil_water__depth": "water",                      # m above the wilting point
                "soil_water__field_capacity_depth": "field_capacity",  # m above the wilting point

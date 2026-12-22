@@ -8,6 +8,7 @@ each point source's constituent with the sites' loads on it, and what was set wi
 from __future__ import annotations
 
 import dataclasses
+import re
 
 import numpy as np
 import pytest
@@ -108,10 +109,11 @@ def test_loads_need_swatplus(libmf6):
 def test_loads_need_swatplus_bmi_to_offer_the_constituent(swatplus, monkeypatch):
     from basinledger.coupling import swatplus as S
     has = S.Swat.has
-    monkeypatch.setattr(S.Swat, "has", lambda self, v: False if v == "point_source_water_solp__mass_flow_rate"
-                        else has(self, v))
+    monkeypatch.setattr(S.Swat, "has", lambda self, v: False
+                        if v == "point-source_water_phosphorus~soluble__mass_flow_rate" else has(self, v))
     with pytest.raises(ValueError, match=r"loads TP = solp: the installed swatplus-bmi offers no "
-                                         r"point_source_water_solp__mass_flow_rate \(swatplus-bmi 0.18.0 or later\)"):
+                                         r"point-source_water_phosphorus~soluble__mass_flow_rate "
+                                         r"\(swatplus-bmi 0.18.0 or later\)"):
         run(with_loads(TP="solp"), 1)
 
 
@@ -122,10 +124,9 @@ def test_the_rest_of_the_record_needs_swatplus_bmi_0_22(swatplus, monkeypatch, x
     name and version."""
     from basinledger.coupling import swatplus as S
     has = S.Swat.has
-    monkeypatch.setattr(S.Swat, "has", lambda self, v: False if v == f"point_source_water_{x}__mass_flow_rate"
-                        else has(self, v))
+    monkeypatch.setattr(S.Swat, "has", lambda self, v: False if v == S.point_load(x) else has(self, v))
     with pytest.raises(ValueError, match=rf"loads TSS = {x}: the installed swatplus-bmi offers no "
-                                         rf"point_source_water_{x}__mass_flow_rate \(swatplus-bmi 0.22.0 or later\)"):
+                                         + re.escape(S.point_load(x)) + r" \(swatplus-bmi 0.22.0 or later\)"):
         run(with_loads(TSS=x), 1)
     assert no_workers_left()
 
@@ -135,9 +136,11 @@ def test_sediment_books_need_swatplus_bmis_channel_budget(swatplus_022, monkeypa
     rather than left unbooked."""
     from basinledger.coupling import swatplus as S
     has = S.Swat.has
-    monkeypatch.setattr(S.Swat, "has", lambda self, v: False if v.startswith("channel_water_sed__") else has(self, v))
+    monkeypatch.setattr(S.Swat, "has", lambda self, v: False if v.startswith("channel") and "_sediment__" in v
+                        else has(self, v))
     with pytest.raises(ValueError, match=r"the sites' sediment into SWAT\+'s channels \['cha01'\]: the installed "
-                                         r"swatplus-bmi offers no channel_water_sed__inflow_mass_rate"):
+                                         r"swatplus-bmi offers no "
+                                         r"channel_entrance_water_x-section_sediment__mass_flow_rate"):
         run(with_loads(TSS="sed"), 1)
     assert no_workers_left()
 
@@ -283,7 +286,7 @@ def _channel_sed_in(cfg, days, name) -> np.ndarray:
         warnings.simplefilter("ignore")
         b = Basin(cfg, run=name, days=days)
     out = []
-    var = "channel_water_sed__inflow_mass_rate"
+    var = "channel_entrance_water_x-section_sediment__mass_flow_rate"
     try:
         i = list(b.sw.names(var)).index("cha01")
         for _ in range(days):

@@ -132,8 +132,8 @@ class FakeSwat:
     the exchange, the place of use takes what it asks of it, up to what is there."""
 
     GRIDS: ClassVar = {"cha": 0, "hru": 1, "pou": 2}
-    VARS: ClassVar = {GW_EXCHANGE: "cha", "channel_water__volume_outflow_rate": "cha", "land_in": "hru",
-            "soil_water__percolation_rate": "hru", "pou_demand": "pou", "pou_withdrawn": "pou"}
+    VARS: ClassVar = {GW_EXCHANGE: "cha", "channel_exit_water_x-section__volume_flow_rate": "cha", "land_in": "hru",
+            "soil_water__percolation_volume_flux": "hru", "pou_demand": "pou", "pou_withdrawn": "pou"}
 
     def __init__(self, land_feedback=False):
         self._grid_ids = dict(self.GRIDS)
@@ -169,9 +169,9 @@ class FakeSwat:
         out = np.maximum(inflow + x, 0.0)
         take = np.minimum(p.get("pou_demand", np.zeros(1)), out)
         self.v[GW_EXCHANGE] = out - inflow
-        self.v["channel_water__volume_outflow_rate"] = out - take
+        self.v["channel_exit_water_x-section__volume_flow_rate"] = out - take
         self.v["pou_withdrawn"] = take
-        self.v["soil_water__percolation_rate"] = 0.1 * land + (take if self.land_feedback else 0.0)
+        self.v["soil_water__percolation_volume_flux"] = 0.1 * land + (take if self.land_feedback else 0.0)
         self.days += 1
 
     def branch(self, folder):
@@ -191,8 +191,9 @@ def _day(sd, probe_x, run_x, demand=0.5):
     sd.set_value("pou_demand", np.array([demand]))
     sd.set_value(GW_EXCHANGE, np.array([probe_x]))
     sd.update()
-    probe = {k: sd.get_value(k, np.empty(1)).copy() for k in ("soil_water__percolation_rate",
-                                                             "channel_water__volume_outflow_rate", "pou_withdrawn")}
+    probe = {k: sd.get_value(k, np.empty(1)).copy()
+             for k in ("soil_water__percolation_volume_flux", "channel_exit_water_x-section__volume_flow_rate",
+                       "pou_withdrawn")}
     changed = sd.lead_day(np.array([run_x]))
     run = {k: sd.get_value(k, np.empty(1)).copy() for k in probe}
     return probe, run, changed
@@ -204,15 +205,15 @@ def test_the_probe_runs_first_and_the_run_after(tmp_path):
     assert not sd.started
     sd.start(tmp_path / "probe")
     probe, run, changed = _day(sd, probe_x=1.0, run_x=-0.5)
-    assert probe["channel_water__volume_outflow_rate"][0] == pytest.approx(4.0 - 0.5)   # 2 + 1 + 1, less the take
-    assert run["channel_water__volume_outflow_rate"][0] == pytest.approx(2.5 - 0.5)     # 2 + 1 - 0.5
+    assert probe["channel_exit_water_x-section__volume_flow_rate"][0] == pytest.approx(4.0 - 0.5)   # 2 + 1 + 1, less the take
+    assert run["channel_exit_water_x-section__volume_flow_rate"][0] == pytest.approx(2.5 - 0.5)     # 2 + 1 - 0.5
     assert m.v[GW_EXCHANGE][0] == pytest.approx(-0.5)                                     # the run's own
     assert sd._p.v[GW_EXCHANGE][0] == pytest.approx(1.0)                                  # the probe's, a day late
-    assert probe["soil_water__percolation_rate"] == run["soil_water__percolation_rate"]  # the land the same
+    assert probe["soil_water__percolation_volume_flux"] == run["soil_water__percolation_volume_flux"]  # the land the same
     assert changed == {}                                                                  # (the channel isn't booked)
     assert m.days == sd._p.days == 1
     # between days, reads are the run's
-    assert sd.get_value("channel_water__volume_outflow_rate", np.empty(1))[0] == pytest.approx(2.0)
+    assert sd.get_value("channel_exit_water_x-section__volume_flow_rate", np.empty(1))[0] == pytest.approx(2.0)
 
 
 def test_a_place_of_use_short_in_one_is_reported(tmp_path):
@@ -226,7 +227,7 @@ def test_a_place_of_use_short_in_one_is_reported(tmp_path):
 def test_the_land_must_be_the_same(tmp_path):
     sd = SameDay(FakeSwat(land_feedback=True))
     sd.start(tmp_path / "probe")
-    with pytest.raises(ProbeDiverged, match="soil_water__percolation_rate"):
+    with pytest.raises(ProbeDiverged, match="soil_water__percolation_volume_flux"):
         _day(sd, probe_x=0.0, run_x=-2.8)
 
 

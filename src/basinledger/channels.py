@@ -12,7 +12,7 @@ from what swatplus-bmi reports of it, and the whole network's:
 
 Each term is SWAT+'s own for the day just done (m3 s-1 over the day, or m3); nothing is computed but the
 storage's change (today's less yesterday's, as sediment's books do) and the groundwater loss, the exchange's negative
-(``channel_water__groundwater_volume_exchange_rate`` is the gain less what was taken; Basin Ledger sets a channel
+(``channel_water__groundwater_exchange_volume_flow_rate`` is the gain less what was taken; Basin Ledger sets a channel
 one or the other on a day, and a gain is in the inflow already).
 
 - **inflow**: what SWAT+ reports entering (upstream channels and lakes, the land, aquifers, point sources, a gain

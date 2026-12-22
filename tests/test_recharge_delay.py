@@ -344,9 +344,9 @@ def test_hru_recharge_by_zone(swatplus, tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         b = Basin(cfg, run="delay-hru-zones", users=False, days=365)
-    if not b.sw.has("soil_water__percolation_rate"):
+    if not b.sw.has("soil_water__percolation_volume_flux"):
         b.finalize()
-        pytest.skip("swatplus-bmi has no soil_water__percolation_rate (0.6.0)")
+        pytest.skip("swatplus-bmi has no soil_water__percolation_volume_flux (0.6.0)")
     area = b.mf6.cell_area
     west = np.zeros(len(area), bool)
     west[[b.mf6.node(0, r, c) for r in range(41) for c in range(20)]] = True

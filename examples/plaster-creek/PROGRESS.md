@@ -89,7 +89,7 @@ stage 1.
 
 ## swatplus-bmi 0.2.0 (November 5, 2026)
 
-- **Done (4d5e63c):** the two-way exchange uses 0.2.0's `channel_water__groundwater_volume_exchange_rate` when it's
+- **Done (4d5e63c):** the two-way exchange uses 0.2.0's `channel_water__groundwater_exchange_volume_flow_rate` when it's
   installed, and enters what SWAT+ actually exchanged. River stage can come from the surface model's channel depth
   (`[rivers] stage = "surface_depth"`). The point-source path stays for 0.1.x.
 - **Tested** against a 0.2.0 build in a scratch folder: the exchange and restart tests pass, and the totals match the

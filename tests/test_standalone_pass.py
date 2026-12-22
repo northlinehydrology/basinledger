@@ -128,7 +128,8 @@ def test_waterledger_models_supply_system(tmp_path):
     cfg.run_folder = RUNS
     cfg.forcing = {"campus": EX / "weather" / "campus.csv"}
     unmeasured = ("atmosphere_bottom_air_water_vapor__relative_saturation",
-                  "land_surface_radiation~incoming~shortwave__energy_flux", "atmosphere_bottom_air_flow__speed",
+                  "land_surface_radiation~incoming~shortwave__energy_flux",
+                  "atmosphere_bottom_air_flow__reference_height_speed",
                   "atmosphere_bottom_air__reference_evapotranspiration_volume_flux")
     cfg.utilities = [{"name": "town", "component": "waterledger_models.users.supply_system:SupplySystemBmi",
                       "config": str(tmp_path / "town.toml"), "forcing": {"source": "forcing", "place": "campus"},

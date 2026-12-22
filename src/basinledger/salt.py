@@ -54,18 +54,18 @@ HRU_READS = {"precip": "hru_wb:precip", "snofall": "hru_wb:snofall", "snomlt": "
              "surq_cont": "hru_wb:surq_cont",  # surface runoff made today (before the lag)
              "latq": "hru_wb:latq", "qtile": "hru_wb:qtile", "sw": "hru_wb:sw_final", "lagsurf": "hru_wb:lagsurf",
              "laglatq": "hru_wb:laglatq", "wet": "hru_wb:wet_stor", "sno": "hru_wb:sno_final", "tmn": "hru_pw:tmn"}
-PERCOLATION = "soil_water__percolation_rate"          # m s-1, the recharge link's own
+PERCOLATION = "soil_water__percolation_volume_flux"          # m s-1, the recharge link's own
 SOIL_WATER = "soil_water__depth"                      # m above the wilting point, for the starting store
-WILTING = "soil_layer_water__wilting_point_depth"     # m per layer
+WILTING = "soil_layer_water__wilting-point_depth"     # m per layer
 CH_VOLUME = "channel_water__volume"                   # m3 at the end of the day
-CH_OUT = "channel_water__volume_outflow_rate"         # m3 s-1
+CH_OUT = "channel_exit_water_x-section__volume_flow_rate"         # m3 s-1
 CH_PRECIP = "channel_sd:precip"                       # m3, rain on the channel
 RES_VOLUME = "reservoir_water__volume"
-RES_OUT = "reservoir_water__volume_outflow_rate"
+RES_OUT = "reservoir_water~outgoing__volume_flow_rate"
 RES_SEEP = "reservoir_water__seepage_volume_flow_rate"
 RES_PRECIP = "reservoir_water__precipitation_volume_flow_rate"
-POINT = "point_source_water__volume_flow_rate"
-WITHDRAWN = "place_of_use_water__volume_withdrawal_rate"
+POINT = "point-source_water__volume_flow_rate"
+WITHDRAWN = "place-of-use_water__withdrawal_volume_flow_rate"
 FERTILIZER = ("hru_nb:fertn", "hru_nb:fertp")         # kg/ha of N and P fertilizer applied today
 COMPONENTS = ("sur", "lat", "til")  # the land's water to the streams, as SWAT+'s routing names its hydrographs
 

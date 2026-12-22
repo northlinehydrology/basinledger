@@ -32,9 +32,9 @@ from pathlib import Path
 
 import numpy as np
 
-QOUT = "channel_water__volume_outflow_rate"   # m3 s-1, per flowpath, daily mean
+QOUT = "channel_exit_water_x-section__volume_flow_rate"   # m3 s-1, per flowpath, daily mean
 DEPTH = "channel_water__depth"                # m, per flowpath, daily mean (t-route's depth)
-RECHARGE = "soil_water_table__recharge_rate"  # m s-1, per catchment, the day's CFE percolation (SOIL_TO_GW_FLUX)
+RECHARGE = "soil_water_sat-zone_top__recharge_volume_flux"  # m s-1, per catchment, the day's CFE percolation (SOIL_TO_GW_FLUX)
 VARS = {QOUT: "m3 s-1", DEPTH: "m"}
 GRID = {QOUT: 0, DEPTH: 0, RECHARGE: 1}
 

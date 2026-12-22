@@ -1061,7 +1061,7 @@ class ReplayBasin(Basin):
             self._transfers_mass()
 
         # outputs: the recorded series, and the salt's
-        channels = rec.info["surface"].get("channel_water__volume_outflow_rate", [])
+        channels = rec.info["surface"].get("channel_exit_water_x-section__volume_flow_rate", [])
         self.out_channels = cfg.outputs.get("channels", channels)
         self._ch_index, self._nexus, self.out_heads = {}, {}, []
         self.series = {k: [] for k in info["series"]}
