@@ -27,16 +27,16 @@ wheels = [
 
 [[package]]
 name = "aermod-bmi"
-version = "0.2.0"
+version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bmipy" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/51/33/09d264ccbf2f2fc06b9a17db98c370797dd79a34756b2ef542d9dda77a4f/aermod_bmi-0.2.0.tar.gz", hash = "sha256:d5cdffa496344a99e75696f9d7396400e6b8296acf5641f9d662a3d8fe9b63e5", size = 203200, upload-time = "2026-12-11T16:45:39.437Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/83/7e/8b6e1d833c9cbedd90e7717bed1ae4ee56a8b87d978d9a13813c343c9e19/aermod_bmi-0.3.0.tar.gz", hash = "sha256:2bff10e3fd2d67bb2c034a0374f65cb2b571c77c19170e0d082c166d5a110002", size = 230229, upload-time = "2026-12-22T14:22:02.48Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/00/17/e71d7119d6b2ad47b99c9468c6adca9dd715d31e22bbeb1aa73e73964af9/aermod_bmi-0.2.0-py3-none-any.whl", hash = "sha256:b7ed82fb943a88b3838cb8fee17a3e09588838dadd88601986ee3a4534b721db", size = 49932, upload-time = "2026-12-11T16:45:38.367Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/1d/8dc48adb0378c7f94662debd3a38f6f7683b7c21675bad594607d12bea59/aermod_bmi-0.3.0-py3-none-any.whl", hash = "sha256:f990165a78ca965e374a12d7148d39373d89f301646c37d6d7d3b1063c72f0f7", size = 51105, upload-time = "2026-12-22T14:22:01.3Z" },
 ]
 
 [[package]]
@@ -156,7 +156,7 @@ gis = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aermod-bmi", marker = "extra == 'aermod'", specifier = ">=0.2" },
+    { name = "aermod-bmi", marker = "extra == 'aermod'", specifier = ">=0.3" },
     { name = "bmipy", specifier = ">=2.0" },
     { name = "epaswmm-bmi", marker = "extra == 'swmm'", specifier = ">=0.6" },
     { name = "flopy", specifier = ">=3.9" },
@@ -179,7 +179,7 @@ provides-extras = ["users", "nextgen", "gis", "swmm", "grid", "hechms", "hecras"
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "aermod-bmi", specifier = ">=0.2" },
+    { name = "aermod-bmi", specifier = ">=0.3" },
     { name = "bmi-tester", specifier = ">=0.5.10" },
     { name = "epaswmm-bmi", specifier = ">=0.6" },
     { name = "hechms-bmi", specifier = ">=0.5" },

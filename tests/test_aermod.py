@@ -140,7 +140,7 @@ def stepped():
 
     def record_get(self, name, dest):
         out = get_value(self, name, dest)
-        if name == "air_pollutant__mass_concentration:ALL":
+        if name == "atmosphere_air_pollutant__mass_concentration:ALL":
             conc.append(np.array(out, float))
         return out
 
