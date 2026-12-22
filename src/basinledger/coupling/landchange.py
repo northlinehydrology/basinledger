@@ -208,6 +208,16 @@ class Project:
     autos: dict[str, int]                 # schedule -> its auto operations (management.sch numb_auto)
     ovn: set[str]                         # ovn_table.lum's names
     files: dict[str, str] = field(default_factory=dict)
+    tables: dict[str, list[str]] = field(default_factory=dict)  # schedule -> its auto operations' decision tables
+    acts: dict[str, int] = field(default_factory=dict)          # lum.dtl: decision table -> its actions
+
+    def counters_fit(self, hru: str, mgt: str) -> bool:
+        """Whether the decision table counters SWAT+ gives ``hru`` once, from its first schedule
+        (hru_dtbl_actions_init), hold schedule ``mgt``'s auto operations: lu_change doesn't remake them
+        (swatplus-bmi's design, item 31)."""
+        new = self.tables.get(mgt, [])
+        old = self.tables.get(self.col(self.hru_lu[hru], "mgt"), [])
+        return len(old) >= len(new) and all(self.acts.get(o, 0) >= self.acts.get(n, 0) for o, n in zip(old, new))
 
     @property
     def names(self) -> list[str]:
@@ -242,7 +252,7 @@ def read_project(folder: str | Path) -> Project:
         # in case and wording between projects, and a texture is its first word
         soils[name] = (w[2], w[6] if len(w) > 6 else "")
         k += 1 + nly
-    autos = {}
+    autos, tables = {}, {}
     if lum_files[1] != "null" and (folder / lum_files[1]).exists():
         sch = (folder / lum_files[1]).read_text().splitlines()[2:]
         k = 0
@@ -251,9 +261,17 @@ def read_project(folder: str | Path) -> Project:
             if len(w) >= 3 and w[1].isdigit() and w[2].isdigit():
                 nops, nauto = int(w[1]), int(w[2])
                 autos[w[0]] = nauto
+                tables[w[0]] = [sch[k + 1 + a].split()[0] for a in range(nauto) if k + 1 + a < len(sch)]
                 k += 1 + nauto + nops
             else:
                 k += 1
+    acts = {}                           # lum.dtl: decision table -> its actions
+    dtl = _cio(folder, "decision_table")
+    if dtl and dtl[0] != "null" and (folder / dtl[0]).exists():
+        for ln in (folder / dtl[0]).read_text().splitlines()[2:]:
+            w = ln.split()
+            if len(w) == 4 and all(x.isdigit() for x in w[1:]):
+                acts[w[0]] = int(w[3])
     ovn = set()
     if lum_files[4] != "null" and (folder / lum_files[4]).exists():
         ovn = {r[0] for r in _table(folder / lum_files[4])[1]}
@@ -263,7 +281,7 @@ def read_project(folder: str | Path) -> Project:
                    {r[ix["name"]]: r[ix["soil"]] for r in h_rows},
                    {r[ix["name"]]: r[ix["surf_stor"]] for r in h_rows},
                    soils, autos, ovn,
-                   {"landuse": lum_files[0], "cntable": lum_files[2], "hru": hru_file})
+                   {"landuse": lum_files[0], "cntable": lum_files[2], "hru": hru_file}, tables, acts)
 
 
 # ---------- the curve number's calibration ----------
@@ -438,6 +456,11 @@ def plan(swat_dir: Path, s: Settings, other: dict | None = None,
                 problems.append(f"{r.source}: {new}'s schedule {mgt} has auto operations and no HRU starts with it, "
                                 "which stock SWAT+ can't run (swatplus-bmi's design, item 30); give an HRU that "
                                 "schedule from the start")
+            elif mgt != "null" and p.autos.get(mgt, 0) > 0 and not p.counters_fit(h, mgt):
+                problems.append(f"{r.source}: {h} starts on {p.col(p.hru_lu[h], 'mgt')}, whose auto operations "
+                                f"differ from {new}'s schedule {mgt}: stock SWAT+ sizes an HRU's decision table "
+                                "counters once, from its first schedule, and lu_change doesn't remake them "
+                                "(swatplus-bmi's design, item 31)")
             if mgt != "null" and (r.date.month, r.date.day) != (1, 1):
                 warnings.warn(f"{r.source}: {h} changes to {new}, whose schedule {mgt} restarts at its first "
                               "operation on or after the run's first day of the year: that year's earlier operations "
