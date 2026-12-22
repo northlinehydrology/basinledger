@@ -291,7 +291,7 @@ HRU_TERMS = {"precipitation": "hru_wb:precip", "irrigation": "hru_wb:irr", "perc
 LEAVES = {"percolation": ("percolation",), "et": ("et_plant", "et_soil"), "lateral": ("lateral", "tile"),
           "surface": ("saturation_excess",)}
 # beside them, booked apart: what water_table's held layers didn't take (m s-1 per HRU), returned to MODFLOW 6
-APART = {"groundwater_not_taken": "soil_water__groundwater_inflow_not_taken_rate"}
+APART = {"groundwater_not_taken": "soil_water__rejected_groundwater_inflow_volume_flux"}
 HRU_FILE = "recirculation_hru.csv"
 
 

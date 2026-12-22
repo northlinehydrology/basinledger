@@ -49,7 +49,7 @@ from . import config as C
 from .chain import UtilityChain, ordered, plan_order
 from .ledger import FLOAT32
 
-FORMAT = 1
+FORMAT = 2  # 2: keyed by swatplus-bmi 0.25.0's variable names
 DHDRY = -1e30  # MODFLOW 6's head in a dry cell
 CHUNK_BYTES = 256 * 2 ** 20  # raw bytes of a chunk of days, about (its first day stored whole, the rest XORed)
 LEVEL = 6  # zlib
@@ -1061,7 +1061,7 @@ class ReplayBasin(Basin):
             self._transfers_mass()
 
         # outputs: the recorded series, and the salt's
-        channels = rec.info["surface"].get("channel_water__volume_outflow_rate", [])
+        channels = rec.info["surface"].get("channel_exit_water_x-section__volume_flow_rate", [])
         self.out_channels = cfg.outputs.get("channels", channels)
         self._ch_index, self._nexus, self.out_heads = {}, {}, []
         self.series = {k: [] for k in info["series"]}

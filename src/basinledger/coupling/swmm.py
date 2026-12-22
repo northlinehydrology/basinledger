@@ -204,9 +204,10 @@ class WateringConfig:
     hours: tuple[float, ...] | None = None
 
 
-# what swatplus-bmi sets on a point source (point_source_water_<x>__mass_flow_rate, kg s-1), besides its salt model's
-# ions: nitrate and soluble P (0.18.0), and the rest of SWAT+'s recall record (0.22.0): sediment and its size classes,
-# organic N and P, ammonium, nitrite, chlorophyll a, CBOD and dissolved oxygen
+# what swatplus-bmi sets on a point source (point-source_water_<x>__mass_flow_rate, kg s-1, with <x> spelled out:
+# swatplus.SPECIES), besides its salt model's ions: nitrate and soluble P (0.18.0), and the rest of SWAT+'s recall
+# record (0.22.0): sediment and its size classes, organic N and P, ammonium, nitrite, chlorophyll a, CBOD and dissolved
+# oxygen
 POINT_SOURCE_LOADS = ("no3", "solp", "sed", "orgn", "sedp", "nh3", "no2", "chla", "cbod", "dox",
                       "san", "sil", "cla", "sag", "lag", "grv")
 SEDIMENT = ("sed", "san", "sil", "cla", "sag", "lag", "grv")   # sediment and its size classes

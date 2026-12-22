@@ -612,18 +612,18 @@ LSU_COLUMNS = ("precip", "snofall", "snomlt", "surq_gen", "latq")  # what the he
 
 # swatplus-bmi's reads the stepper takes: the HRUs' day (0.20.0's three, and the generated reads of the printed
 # hru_wb columns for precipitation and snowfall), the channels' flows and the gages' records
-RUNOFF = "land_surface_water__runoff_rate"           # m s-1, surq_gen
-LATERAL = "soil_water__lateral_flow_rate"            # m s-1, latq
-MELT = "snowpack__melt_rate"                         # m s-1, snomlt
+RUNOFF = "land_surface_water__runoff_volume_flux"    # m s-1, surq_gen
+LATERAL = "soil_water__lateral_flow_volume_flux"     # m s-1, latq
+MELT = "snowpack__melt_volume_flux"                  # m s-1, snomlt
 HRU_READS = {"surq_gen": (RUNOFF, 86400000.0), "latq": (LATERAL, 86400000.0), "snomlt": (MELT, 86400000.0),
              "precip": ("hru_wb:precip", 1.0), "snofall": ("hru_wb:snofall", 1.0)}   # to mm a day
-QIN = "channel_water__volume_inflow_rate"
-QOUT = "channel_water__volume_outflow_rate"
-GAGES = {"tmax": ("tmp", "atmosphere_bottom_air__max_of_temperature", 1.0),
-         "tmin": ("tmp", "atmosphere_bottom_air__min_of_temperature", 1.0),
+QIN = "channel_entrance_water_x-section__volume_flow_rate"
+QOUT = "channel_exit_water_x-section__volume_flow_rate"
+GAGES = {"tmax": ("tmp", "atmosphere_bottom_air__diurnal_max_of_temperature", 1.0),
+         "tmin": ("tmp", "atmosphere_bottom_air__diurnal_min_of_temperature", 1.0),
          "slr": ("slr", "land_surface_radiation~incoming~shortwave__energy_flux", 0.0864),  # W m-2 to MJ m-2 d-1
          "hmd": ("hmd", "atmosphere_bottom_air_water~vapor__relative_saturation", 1.0),
-         "wnd": ("wnd", "atmosphere_bottom_air_flow__speed", 1.0)}
+         "wnd": ("wnd", "atmosphere_bottom_air_flow__reference_height_speed", 1.0)}
 
 
 class Stepper:

@@ -5,8 +5,8 @@ and the head. Each day, after the solve, the exchange is summed per SWAT+ channe
 entries belong to which channel). The next day it goes to SWAT+:
 
 - **swatplus-bmi 0.2.0 and later:** as the channel's groundwater exchange
-  (``channel_water__groundwater_volume_exchange_rate``, positive into the channel). A gain joins the channel's inflow
-  before routing. A loss comes out of the day's outflow, no more than is there, and counts as SWAT+'s channel
+  (``channel_water__groundwater_exchange_volume_flow_rate``, positive into the channel). A gain joins the channel's
+  inflow before routing. A loss comes out of the day's outflow, no more than is there, and counts as SWAT+'s channel
   seepage. Reading the variable after the day gives what was actually exchanged, which is what the ledger enters.
 - **Earlier versions:** a net discharge to the stream enters the channel as a SWAT+ point source, ``gw_<channel>``.
   A net leakage from the stream is taken as a SWAT+ water allocation demand, ``seep_<channel>``. A negative point

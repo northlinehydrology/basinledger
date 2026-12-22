@@ -30,12 +30,12 @@ from pathlib import Path
 import numpy as np
 
 VOLUME = "reservoir_water__volume"                                  # m3, the end of the day
-INFLOW = "reservoir_water__volume_inflow_rate"                      # m3 s-1, the day just done
-OUTFLOW = "reservoir_water__volume_outflow_rate"
+INFLOW = "reservoir_water~incoming__volume_flow_rate"               # m3 s-1, the day just done
+OUTFLOW = "reservoir_water~outgoing__volume_flow_rate"
 PRECIP = "reservoir_water__precipitation_volume_flow_rate"
 EVAP = "reservoir_water__evaporation_volume_flow_rate"
 SEEP = "reservoir_water__seepage_volume_flow_rate"                  # SWAT+'s own, from k
-GW = "reservoir_water__groundwater_volume_exchange_rate"            # m3 s-1, set for the next day, + into it
+GW = "reservoir_water__groundwater_exchange_volume_flow_rate"       # m3 s-1, set for the next day, + into it
 FORMS = ("active", "fixed_stage")
 
 

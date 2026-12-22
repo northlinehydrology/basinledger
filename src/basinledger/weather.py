@@ -44,11 +44,11 @@ from pathlib import Path
 import numpy as np
 
 PCP = "atmosphere_water__precipitation_leq-volume_flux"
-TMAX = "atmosphere_bottom_air__max_of_temperature"
-TMIN = "atmosphere_bottom_air__min_of_temperature"
+TMAX = "atmosphere_bottom_air__diurnal_max_of_temperature"
+TMIN = "atmosphere_bottom_air__diurnal_min_of_temperature"
 SLR = "land_surface_radiation~incoming~shortwave__energy_flux"
 HMD = "atmosphere_bottom_air_water~vapor__relative_saturation"
-WND = "atmosphere_bottom_air_flow__speed"
+WND = "atmosphere_bottom_air_flow__reference_height_speed"
 
 # config key: the BMI variable, the factor from the file's unit to the variable's, the gage file's kind, the column
 # in that file (temperature files hold the maximum and the minimum)

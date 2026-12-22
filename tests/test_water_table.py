@@ -673,7 +673,7 @@ def column_run(cfg, name, days=DAYS, restart=None, save_at=None):
         rec["water"].append(b.sw.get(G.WATER).astype(float))
         rec["ul"].append(b.sw.get(G.SATURATION).astype(float))
         rec["flags"].append(b.sw.get(G.FLAG).astype(float) if b.sw.has(G.FLAG) else np.zeros(6))
-        rec["perc"].append(float(b.sw.get("soil_water__percolation_rate")[0]))
+        rec["perc"].append(float(b.sw.get("soil_water__percolation_volume_flux")[0]))
         rec["head"].append(float(b.mf6.head()[0]))
         f = getattr(b.gw_soil, "flags", None)  # the link's flags from the day's heads, held the next day
         rec["link_flags"].append(np.zeros(6) if f is None else np.asarray(f, float).copy())

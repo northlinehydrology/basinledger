@@ -1,9 +1,9 @@
 """Groundwater up into the soil: MODFLOW 6's water to SWAT+'s HRU soil layers (docs/design.md, Groundwater up into the
-soil). Built Nov 8-9, 2026 on swatplus-bmi 0.7.0's ``soil_layer_water__groundwater_inflow_rate``. Three rules for how
-much water leaves each cell (``rule = "drain"``, chosen Nov 9, ``"gwflow"``, or ``"water_table"``, Nov 27: a drain at
-MODFLOW 6's top, which is the profile's bottom, and SWAT+'s layers below the water table held, docs/design.md, A
-water-table link) and an optional cap (``cap = "none"``, chosen, or ``"room"``), both required in a config. The
-pieces:
+soil). Built Nov 8-9, 2026 on swatplus-bmi 0.7.0's ``soil_layer_water__groundwater_inflow_volume_flux`` (its name since
+0.25.0). Three rules for how much water leaves each cell (``rule = "drain"``, chosen Nov 9, ``"gwflow"``, or
+``"water_table"``, Nov 27: a drain at MODFLOW 6's top, which is the profile's bottom, and SWAT+'s layers below the water
+table held, docs/design.md, A water-table link) and an optional cap (``cap = "none"``, chosen, or ``"room"``), both
+required in a config. The pieces:
 
 - ``cell_shares``: each HRU's share of a cell's mapped ground, which splits a cell's water among the HRUs over it;
 - ``to_layers``: water from each (cell, HRU) row into that HRU's layers below the cell's water table, each in
@@ -512,15 +512,15 @@ def write_piece_package(ws, model: str, package: str, cells: list[tuple[int, ...
 
 # ---------- the link ----------
 
-INFLOW = "soil_layer_water__groundwater_inflow_rate"  # per HRU soil layer, m s-1, set for the next day (0.7.0)
-HRU_INFLOW = "soil_water__groundwater_inflow_rate"    # per HRU, m s-1, gwsoilq
+INFLOW = "soil_layer_water__groundwater_inflow_volume_flux"  # per HRU soil layer, m s-1, set for the next day (0.7.0)
+HRU_INFLOW = "soil_water__groundwater_inflow_volume_flux"  # per HRU, m s-1, gwsoilq
 BOTTOM = "soil_layer_bottom__depth"                   # m below the surface
 WATER = "soil_layer_water__depth"                     # m above the wilting point (st)
-SATURATION = "soil_layer_water__saturation_depth"     # m above the wilting point (ul)
+SATURATION = "soil_layer_water__saturated_depth"      # m above the wilting point (ul)
 # water_table (docs/design.md, A water-table link; swatplus-bmi's hooks)
-FLAG = "soil_layer__saturated_zone_flag"              # per HRU soil layer, 1 held below the water table, a state
-NOT_TAKEN = "soil_water__groundwater_inflow_not_taken_rate"  # per HRU, m s-1: what no layer could take at Hook 1
-SATURATION_EXCESS = "land_surface_water__saturation_excess_runoff_rate"  # per HRU, m s-1, part of its runoff
+FLAG = "soil_layer__sat-zone_flag"                    # per HRU soil layer, 1 held below the water table, a state
+NOT_TAKEN = "soil_water__rejected_groundwater_inflow_volume_flux"  # per HRU, m s-1: what no layer could take at Hook 1
+SATURATION_EXCESS = "land_surface_water__saturation-excess_runoff_volume_flux"  # per HRU, m s-1, part of its runoff
 RULES = ("drain", "gwflow", "water_table")
 # water_table's MODFLOW 6 top: the profile's bottom (decision 3, as built) or the land surface, the drain rule's layout
 # (docs/design.md, Held layers with MODFLOW 6's top at the land surface)

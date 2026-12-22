@@ -15,8 +15,8 @@ path in SWAT+ and is refused.
 
 **The aquifer to the streams.** What the transport model's coupled rivers and drains discharge to a channel today
 (gains and drains, at their cells' concentrations) is due in SWAT+ tomorrow, with the water. Where the day's net
-exchange for the channel is a gain, the gain's mass (``channel_water_<sp>__groundwater_mass_exchange_rate``) is what
-the gains and drains carried, less what the channel's losing entries took the same day at SWAT+'s outflow
+exchange for the channel is a gain, the gain's mass (``channel_water_<sp>__groundwater_exchange_mass_flow_rate``) is
+what the gains and drains carried, less what the channel's losing entries took the same day at SWAT+'s outflow
 concentration for the day just run (none below zero): SWAT+ receives the net, as it receives the net water.
 
 **The streams to the aquifer.** A loss's water enters the aquifer today at no concentration, and its mass a day later,
@@ -30,7 +30,7 @@ exchange's own lag.
 
 **Into the soil** (``[groundwater_to_soil]``): the soil link's water leaves each cell at the cell's concentration and
 is split among the HRUs' layers as the water is (``GroundwaterToSoil.mass_split``); SWAT+ takes it the next day with
-the water (``soil_layer_water_<sp>__groundwater_inflow_mass_rate``).
+the water (``soil_layer_water_<sp>__groundwater_inflow_mass_flow_rate``).
 
 Masses kg, concentrations kg m-3."""
 
@@ -41,13 +41,13 @@ import warnings
 import numpy as np
 
 from ..units import DAY
+from .swatplus import CONCENTRATION, species_var
 
 SPECIES = ("no3", "solp")
 LEACHED = {"no3": "hru_pw:percn", "solp": "hru_ls:lchlabp"}   # kg ha-1, the day just done, per HRU
-AQUIFER_RECHARGE = "aquifer_water_{x}__recharge_mass_rate"      # kg s-1, per SWAT+ aquifer
-GAIN = "channel_water_{x}__groundwater_mass_exchange_rate"      # kg s-1, set with a gain, read back as in or out
-CONCENTRATION = "channel_water_{x}__mass_concentration"         # kg m-3, the day's outflow
-SOIL = "soil_layer_water_{x}__groundwater_inflow_mass_rate"     # kg s-1 per soil layer, set with the water
+AQUIFER_RECHARGE = "soil_water_sat-zone_top_{x}__recharge_mass_flow_rate"  # kg s-1, per SWAT+ aquifer
+GAIN = "channel_water_{x}__groundwater_exchange_mass_flow_rate"  # kg s-1, set with a gain, read back as in or out
+SOIL = "soil_layer_water_{x}__groundwater_inflow_mass_flow_rate"  # kg s-1 per soil layer, set with the water
 
 
 class AquiferRechargeMass(UserWarning):
@@ -127,21 +127,22 @@ class SurfaceMass:
                     raise ValueError("soluble P has no recharge path through SWAT+'s aquifers (SWAT+ 62.0.1 leaves "
                                      "leached P out of the recharge hydrograph): its recharge mass is read HRU by "
                                      "HRU, so it needs [recharge] source = \"hru\"")
-                need.append(AQUIFER_RECHARGE.format(x=x))
+                need.append(species_var(AQUIFER_RECHARGE, x))
         if stream:
-            need += [GAIN.format(x=x), CONCENTRATION.format(x=x)]
+            need += [species_var(GAIN, x), species_var(CONCENTRATION, x)]
         if soil:
-            need.append(SOIL.format(x=x))
+            need.append(species_var(SOIL, x))
         missing = [v for v in need if not sw.has(v)]
         if missing:
             raise ValueError(f"[transport] {x}: swatplus-bmi has no {missing} (0.8.0 or later)")
         if recharge and source == "aquifer":
-            warnings.warn(f"[transport] {x}: recharge mass is SWAT+'s per aquifer ({AQUIFER_RECHARGE.format(x=x)}), "
+            warnings.warn(f"[transport] {x}: recharge mass is SWAT+'s per aquifer "
+                          f"({species_var(AQUIFER_RECHARGE, x)}), "
                           "spread evenly over each aquifer's cells, NOT HRU by HRU: every cell under an aquifer "
                           "takes the same concentration. [recharge] source = \"hru\" maps it as the water is",
                           AquiferRechargeMass, stacklevel=3)
-        if recharge and source == "hru" and sw.names(LEACHED[x]) != sw.names("soil_water__percolation_rate"):
-            raise ValueError(f"{LEACHED[x]}'s HRUs aren't soil_water__percolation_rate's")
+        if recharge and source == "hru" and sw.names(LEACHED[x]) != sw.names("soil_water__percolation_volume_flux"):
+            raise ValueError(f"{LEACHED[x]}'s HRUs aren't soil_water__percolation_volume_flux's")
         # the stream side's state: per channel, the mass due in SWAT+ tomorrow and what the aquifer sent today
         self.due: dict[str, float] = {}       # kg, the gain's mass set in SWAT+ tomorrow
         self.sent: dict[str, float] = {}      # kg, to the channel today (gains and drains)
@@ -181,7 +182,7 @@ class SurfaceMass:
                 raise ValueError(f"{LEACHED[self.x]} is NaN: SWAT+ made no record for the day (print.prt's nyskip "
                                  "years; the driver sets nyskip to 0 in the run's copy)")
         else:
-            kg_m2 = self.sw.get(AQUIFER_RECHARGE.format(x=self.x)) * DAY / self.source_area
+            kg_m2 = self.sw.get(species_var(AQUIFER_RECHARGE, self.x)) * DAY / self.source_area
         made = float(np.sum(kg_m2 * self.source_area))
         if land_kg is not None:
             if self.source != "hru":
@@ -199,7 +200,7 @@ class SurfaceMass:
         the soil."""
         set_ = {}
         if self.stream:
-            var = GAIN.format(x=self.x)
+            var = species_var(GAIN, self.x)
             names = self.sw.names(var)
             idx, vals = [], []
             for i, c in enumerate(names):
@@ -211,7 +212,7 @@ class SurfaceMass:
                 self.sw.bmi.set_value_at_indices(var, np.array(idx), np.asarray(vals, np.float64))
         soil = 0.0
         if self.soil and self.soil_due is not None:
-            self.sw.set(SOIL.format(x=self.x), self.soil_due / DAY)
+            self.sw.set(species_var(SOIL, self.x), self.soil_due / DAY)
             soil = float(self.soil_due.sum())
         return set_, soil
 
@@ -219,12 +220,12 @@ class SurfaceMass:
         """Read what SWAT+'s day did: each exchanged channel's mass received (kg, negative where a loss took mass)
         and its outflow concentration; returns the soil's mass received (kg)."""
         if self.stream:
-            got = dict(zip(self.sw.names(GAIN.format(x=self.x)), self.sw.get(GAIN.format(x=self.x)) * DAY))
+            got = dict(zip(self.sw.names(species_var(GAIN, self.x)), self.sw.get(species_var(GAIN, self.x)) * DAY))
             self.in_swat = {c: float(got[c]) for c in channels}
-            self.c_out = dict(zip(self.sw.names(CONCENTRATION.format(x=self.x)),
-                                  np.nan_to_num(self.sw.get(CONCENTRATION.format(x=self.x)))))
+            self.c_out = dict(zip(self.sw.names(species_var(CONCENTRATION, self.x)),
+                                  np.nan_to_num(self.sw.get(species_var(CONCENTRATION, self.x)))))
         if self.soil:
-            return float(self.sw.get(SOIL.format(x=self.x)).sum() * DAY)
+            return float(self.sw.get(species_var(SOIL, self.x)).sum() * DAY)
         return 0.0
 
     # ---------- MODFLOW 6's day ----------

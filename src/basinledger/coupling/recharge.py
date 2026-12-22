@@ -2,9 +2,10 @@
 
 Two sources, chosen by ``[recharge] source``:
 
-- **aquifer** (the default): each SWAT+ aquifer's recharge as a depth rate (``soil_water_table__recharge_rate``, m
-  s-1), spread over the cells its map gives it. Every cell under an aquifer takes the same rate.
-- **hru**: each HRU's percolation out of the bottom of its soil profile (``soil_water__percolation_rate``, m s-1,
+- **aquifer** (the default): each SWAT+ aquifer's recharge as a depth rate
+  (``soil_water_sat-zone_top__recharge_volume_flux``, m s-1), spread over the cells its map gives it. Every cell
+  under an aquifer takes the same rate.
+- **hru**: each HRU's percolation out of the bottom of its soil profile (``soil_water__percolation_volume_flux``, m s-1,
   swatplus-bmi 0.6.0), spread over the cells under that HRU's ground, so recharge follows land cover, soil and slope
   within a catchment. The map is scaled to each HRU's area in SWAT+ (``AreaMap.conserving``), so the volume sent is
   SWAT+'s percolation times its HRU areas, exactly, and nothing is booked ``by_the_map``. SWAT+ 62.0.1 puts the same
@@ -46,8 +47,8 @@ from ..mapping import AreaMap
 from ..units import DAY
 from .modflow6 import Modflow6
 
-RECHARGE = "soil_water_table__recharge_rate"
-PERCOLATION = "soil_water__percolation_rate"  # per HRU, swatplus-bmi 0.6.0
+RECHARGE = "soil_water_sat-zone_top__recharge_volume_flux"
+PERCOLATION = "soil_water__percolation_volume_flux"  # per HRU, swatplus-bmi 0.6.0
 SOURCES = {"aquifer": RECHARGE, "hru": PERCOLATION}
 # HRU path: the percolation sent against SWAT+'s own aquifer recharge, each read as float32 and each area rounded to
 # 1e-5 ha in the project's files [A]; on days a few small HRUs carry the recharge, the files' precision

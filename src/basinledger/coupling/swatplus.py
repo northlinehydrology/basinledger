@@ -1,8 +1,8 @@
 """SWAT+ through swatplus-bmi: project edits an example needs, and the daily reads and sets the driver uses.
 
 The edits add objects to a copy of a SWAT+ project before it starts: water allocation places of use (withdrawals from
-a channel, set daily through ``place_of_use_water__volume_demand_rate``) and daily point sources (recall objects,
-set daily through ``point_source_water__volume_flow_rate``). They follow the input readers of SWAT+ 62.0.1
+a channel, set daily through ``place-of-use_water__demand_volume_flow_rate``) and daily point sources (recall objects,
+set daily through ``point-source_water__volume_flow_rate``). They follow the input readers of SWAT+ 62.0.1
 (water_allocation_read.f90, recall_read.f90), as swatplus-bmi's tests do. Places of use are of type "out": SWAT+
 delivers their water nowhere, so it leaves SWAT+ and the driver places it.
 """
@@ -14,13 +14,28 @@ from pathlib import Path
 
 import numpy as np
 
-DEMAND = "place_of_use_water__volume_demand_rate"        # m3 s-1, set for the next day
-WITHDRAWN = "place_of_use_water__volume_withdrawal_rate"  # m3 s-1, what SWAT+ took
-POINT = "point_source_water__volume_flow_rate"           # m3 s-1, set for the next day
-QOUT = "channel_water__volume_outflow_rate"
-AQU_OUT = "aquifer_water__volume_outflow_rate"
+DEMAND = "place-of-use_water__demand_volume_flow_rate"   # m3 s-1, set for the next day
+WITHDRAWN = "place-of-use_water__withdrawal_volume_flow_rate"  # m3 s-1, what SWAT+ took
+POINT = "point-source_water__volume_flow_rate"           # m3 s-1, set for the next day
+QOUT = "channel_exit_water_x-section__volume_flow_rate"
+AQU_OUT = "aquifer_water~outgoing__volume_flow_rate"
 DEPTH = "channel_water__depth"                                   # m, swatplus-bmi 0.2.0
-GW_EXCHANGE = "channel_water__groundwater_volume_exchange_rate"  # m3 s-1, positive into the channel, 0.2.0
+GW_EXCHANGE = "channel_water__groundwater_exchange_volume_flow_rate"  # m3 s-1, positive into the channel, 0.2.0
+# SWAT+'s constituent codes, as configs give them, and swatplus-bmi's spelled-out names for them in its variables
+# (0.25.0, CSDMS Standard Names): the salt ions, nitrate and soluble P, and the rest of a point source's recall record
+SPECIES = {"so4": "sulfate", "ca": "calcium", "mg": "magnesium", "na": "sodium", "k": "potassium", "cl": "chloride",
+           "co3": "carbonate", "hco3": "bicarbonate", "no3": "nitrate-as-nitrogen", "solp": "phosphorus~soluble",
+           "sed": "sediment", "orgn": "nitrogen~organic", "sedp": "phosphorus~organic", "nh3": "ammonium-as-nitrogen",
+           "no2": "nitrite-as-nitrogen", "chla": "chlorophyll-a", "cbod": "carbonaceous-biochemical-oxygen-demand",
+           "dox": "oxygen~dissolved", "san": "sediment_sand", "sil": "sediment_silt", "cla": "sediment_clay",
+           "sag": "sediment_aggregate~small", "lag": "sediment_aggregate~large", "grv": "sediment_gravel"}
+POINT_LOAD = "point-source_water_{x}__mass_flow_rate"           # kg s-1, set for the next day
+CONCENTRATION = "channel_water_{x}__mass_concentration"         # kg m-3, the day's outflow
+
+
+def species_var(template: str, x: str) -> str:
+    """swatplus-bmi's variable for SWAT+'s constituent ``x`` (``no3``, ``solp``, ``sed``) in a ``{x}`` template."""
+    return template.format(x=SPECIES[x])
 
 
 def _swatplus_bmi_version() -> tuple[int, int]:

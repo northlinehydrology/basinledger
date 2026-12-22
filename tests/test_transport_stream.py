@@ -213,7 +213,7 @@ def test_recharge_mass_is_placed_where_the_water_goes():
                    np.array([300.0, 100.0, 200.0, 400.0])).conserving(np.array([500.0, 600.0]))
     perc = np.array([0.002, 0.004])          # m d-1
     leached = np.array([0.5, 0.0])           # kg ha-1: h2 leaches none
-    sw = _Sw({"hru_pw:percn": leached, "soil_water__percolation_rate": perc})
+    sw = _Sw({"hru_pw:percn": leached, "soil_water__percolation_volume_flux": perc})
     sm = SurfaceMass(sw, _T(), "no3", recharge=True, stream=False, soil=False, source_area=np.array([500.0, 600.0]))
     c, made, sent, dry = sm.recharge_mass(_Link(amap, perc), _Mf())
     assert made == pytest.approx(0.5 / 1e4 * 500.0, rel=1e-14) and sent == pytest.approx(made) and dry == 0.0
@@ -228,14 +228,14 @@ def test_recharge_mass_is_placed_where_the_water_goes():
 
 
 def test_soluble_p_has_no_aquifer_recharge_path():
-    sw = _Sw({"aquifer_water_solp__recharge_mass_rate": [0.0]})
+    sw = _Sw({"soil_water_sat-zone_top_phosphorus~soluble__recharge_mass_flow_rate": [0.0]})
     with pytest.raises(ValueError, match="source = \"hru\""):
         SurfaceMass(sw, _T(), "solp", recharge=True, stream=False, soil=False, source="aquifer")
 
 
 def test_aquifer_recharge_mass_says_so_loudly():
     from basinledger.coupling.surface_mass import AquiferRechargeMass
-    sw = _Sw({"aquifer_water_no3__recharge_mass_rate": [0.0]})
+    sw = _Sw({"soil_water_sat-zone_top_nitrate-as-nitrogen__recharge_mass_flow_rate": [0.0]})
     with pytest.warns(AquiferRechargeMass, match="NOT HRU by HRU"):
         SurfaceMass(sw, _T(), "no3", recharge=True, stream=False, soil=False, source="aquifer",
                     source_area=np.array([1.0]))

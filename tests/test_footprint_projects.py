@@ -32,10 +32,10 @@ pytestmark = [pytest.mark.slow,
                                  reason="no SWAT+ project with routing units: set BASINLEDGER_SWATPLUS_PROJECT")]
 DAYS = 365
 RTOL = 1e-6
-HRU_VARS = ["soil_water__percolation_rate", "land_surface__evapotranspiration_rate", "hru_wb:surq_gen",
-            "hru_wb:surq_cont", "hru_wb:latq", "hru_wb:qtile", "hru_wb:perc"]
-AQ_VARS = ["soil_water_table__recharge_rate", "aquifer_water__volume_outflow_rate"]
-CH_VARS = ["channel_water__volume_inflow_rate"]
+HRU_VARS = ["soil_water__percolation_volume_flux", "land_surface_water__evapotranspiration_volume_flux",
+            "hru_wb:surq_gen", "hru_wb:surq_cont", "hru_wb:latq", "hru_wb:qtile", "hru_wb:perc"]
+AQ_VARS = ["soil_water_sat-zone_top__recharge_volume_flux", "aquifer_water~outgoing__volume_flow_rate"]
+CH_VARS = ["channel_entrance_water_x-section__volume_flow_rate"]
 ROUTED = ["hru_wb:surq_cont", "hru_wb:latq", "hru_wb:qtile"]  # an HRU's total to its unit, mm on its area
 
 
@@ -174,9 +174,9 @@ def test_recharge_falls_by_the_sites_percolation(handed_over):
     aw, ap = h["areas"]
     for aqu, _, hrus in h["sites"]:
         j, a = aqu - 1, f"aqu{aqu:03d}"
-        was = W["soil_water_table__recharge_rate"][:, j] * 86400 * aw[a]
-        now = P["soil_water_table__recharge_rate"][:, j] * 86400 * ap[a]
-        site = sum(W["soil_water__percolation_rate"][:, i - 1] * 86400 * h["land"][i] for i in hrus)
+        was = W["soil_water_sat-zone_top__recharge_volume_flux"][:, j] * 86400 * aw[a]
+        now = P["soil_water_sat-zone_top__recharge_volume_flux"][:, j] * 86400 * ap[a]
+        site = sum(W["soil_water__percolation_volume_flux"][:, i - 1] * 86400 * h["land"][i] for i in hrus)
         assert site.sum() > 0
         np.testing.assert_allclose(was - now, site, rtol=0, atol=RTOL * was.max(), err_msg=a)
 
@@ -186,9 +186,10 @@ def test_the_channel_takes_in_less_by_the_sites_water(handed_over):
     W, P = h["whole"], h["part"]
     for aqu, cha, hrus in h["sites"]:
         j, k = aqu - 1, cha - 1
-        was = W["channel_water__volume_inflow_rate"][:, k] * 86400
-        now = P["channel_water__volume_inflow_rate"][:, k] * 86400
-        aquifer = (W["aquifer_water__volume_outflow_rate"][:, j] - P["aquifer_water__volume_outflow_rate"][:, j]) * 86400
+        was = W["channel_entrance_water_x-section__volume_flow_rate"][:, k] * 86400
+        now = P["channel_entrance_water_x-section__volume_flow_rate"][:, k] * 86400
+        aq = "aquifer_water~outgoing__volume_flow_rate"
+        aquifer = (W[aq][:, j] - P[aq][:, j]) * 86400
         routed = sum(W[v][:, i - 1] / 1000 * h["land"][i] for i in hrus for v in ROUTED)
         np.testing.assert_allclose(was - now, routed + aquifer, rtol=0, atol=RTOL * was.max(), err_msg=f"sdc {cha}")
 
@@ -203,6 +204,6 @@ def test_the_rest_is_as_it_was(handed_over):
     below = set()
     for _, cha, _ in h["sites"]:
         below |= _downstream(h["outs"], cha)
-    v = "channel_water__volume_inflow_rate"
+    v = "channel_entrance_water_x-section__volume_flow_rate"
     changed = {k + 1 for k in np.nonzero(np.any(W[v] != P[v], axis=0))[0]}
     assert changed == below

@@ -60,6 +60,7 @@ from .coupling import existing as EX
 from .coupling import irrigation as IR
 from .coupling import lakes as LK
 from .coupling import recharge as RC
+from .coupling import surface_mass as SM
 from .coupling import swatplus as S
 from .coupling.exchange import (
     OWED_TOLERANCE,
@@ -445,7 +446,8 @@ class Basin:
         self.mf6 = None
         self.mf6_recorder = None  # [modflow6_record] (mf6_record.py)
         if cfg.has_modflow6:
-            if cfg.surface == "nextgen" and "soil_water_table__recharge_rate" not in self.swat.get_output_var_names():
+            from .coupling.nextgen import RECHARGE as NG_RECHARGE
+            if cfg.surface == "nextgen" and NG_RECHARGE not in self.swat.get_output_var_names():
                 raise NotImplementedError("MODFLOW 6 with NextGen needs CFE's percolation (SOIL_TO_GW_FLUX) in the "
                                           "run's catchment outputs; see coupling/nextgen.py")
             ws = self.folder / "mf6"
@@ -2153,9 +2155,9 @@ class Basin:
                 raise ValueError(f"site {s.name}: loads {p} = {x}, and [transport.{carried[x]}] carries {x} into "
                                  f"SWAT+'s point sources already: give the site species = {{{carried[x]} = \"{p}\"}} "
                                  "so its mass goes with the transport's (a point source's load is set once a day)")
-            if not self.sw.has(f"point_source_water_{x}__mass_flow_rate"):
+            if not self.sw.has(S.species_var(S.POINT_LOAD, x)):
                 raise ValueError(f"site {s.name}: loads {p} = {x}: the installed swatplus-bmi offers no "
-                                 f"point_source_water_{x}__mass_flow_rate (swatplus-bmi {LOADS_SINCE[x]} or later)")
+                                 f"{S.species_var(S.POINT_LOAD, x)} (swatplus-bmi {LOADS_SINCE[x]} or later)")
         points = {o: kind(r)[1] for o, r in s.outfalls.items() if _to_point_source(r)}
         if not points:
             raise ValueError(f"site {s.name}: loads go into SWAT+'s point sources, and none of its outfalls drains to "
@@ -2645,7 +2647,7 @@ class Basin:
                 for sp in self.surface:
                     if sp not in self._ps_species and sp not in self.salt:
                         bad.append(f"transfer {n}: SWAT+ takes no {sp} load on its point sources "
-                                   f"(point_source_water_{self.surface[sp].x}__mass_flow_rate)")
+                                   f"({S.species_var(S.POINT_LOAD, self.surface[sp].x)})")
                 for sp, s in self.salt.items():
                     s.reported_points.setdefault(name, []).append((f"transfer:{n}:{sp}:sent:kg", f"transfer:{n}:sent"))
             tr.declare_mass(self.ledger, species)
@@ -2830,7 +2832,7 @@ class Basin:
                                  "septic off where the routes carry it, or drop the routes' septic")
         if points:
             self._ps_species = {sp: sm.x for sp, sm in self.surface.items()
-                                if self.sw.has(f"point_source_water_{sm.x}__mass_flow_rate")}
+                                if self.sw.has(S.species_var(S.POINT_LOAD, sm.x))}
         for sp in self._ps_species:  # point sources carrying water no one reports and no concentration is stated for
             stated = self.cfg.transport[sp].get("point_sources", {})
             if set(stated) - set(points):
@@ -2923,7 +2925,7 @@ class Basin:
                 out.add(sp)  # salt.py's channels and reservoirs
             elif sp in self.surface:
                 if typ == "cha" and self.cfg.surface == "swatplus" and \
-                        self.sw.has(f"channel_water_{self.surface[sp].x}__mass_concentration"):
+                        self.sw.has(S.species_var(S.CONCENTRATION, self.surface[sp].x)):
                     out.add(sp)  # SWAT+'s outflow concentration; a reservoir's isn't readable
             elif isinstance(tc.get("stream"), (int, float)):
                 out.add(sp)  # stage 1's stated stream concentration
@@ -2941,7 +2943,7 @@ class Basin:
             return self.salt[sp].place_concentration(name)
         if sp in self.surface:
             _, ch = S.place_source(dict(self.cfg.places_of_use)[name])
-            var = f"channel_water_{self.surface[sp].x}__mass_concentration"
+            var = S.species_var(S.CONCENTRATION, self.surface[sp].x)
             return float(self.sw.get(var)[list(self.sw.names(var)).index(ch)])
         return float(self.cfg.transport[sp]["stream"])
 
@@ -3029,7 +3031,7 @@ class Basin:
         names = list(self.sw.names(S.POINT))
         for x in sorted({x for _, x in self._site_loads}):
             kg = {p: self._site_point.get(x, {}).get(f"swat:point_source:{p}", 0.0) for p in names}
-            self.sw.set(f"point_source_water_{x}__mass_flow_rate", np.array([kg[p] / DAY for p in names]))
+            self.sw.set(S.species_var(S.POINT_LOAD, x), np.array([kg[p] / DAY for p in names]))
             for p in names:
                 if (p, x) in self._site_loads:
                     a = f"point_source:{p}:{x}:"
@@ -3040,21 +3042,25 @@ class Basin:
         """What each point source carrying sites' loads carried that day, as SWAT+ read it from its recall record."""
         names = list(self.sw.names(S.POINT))
         for x in sorted({x for _, x in self._site_loads}):
-            got = dict(zip(names, self.sw.get(f"point_source_water_{x}__mass_flow_rate") * DAY))
+            got = dict(zip(names, self.sw.get(S.species_var(S.POINT_LOAD, x)) * DAY))
             for (p, x2) in self._site_loads:
                 if x2 == x:
                     L.enter(f"point_source:{p}:{x}:received:kg", float(got[p]))
 
     # each channel's sediment budget, as SWAT+ reports it (swatplus-bmi 0.22.0; docs/design.md, Sediment's ledger)
-    SED = "channel_water_sed__"
     # (account, variable, sign): in = what entered (inflow, the bank's erosion), out = what left or stayed (the gain in
     # storage, deposition on the floodplain and the bed, outflow, seepage, the outflow share, a groundwater loss: the
     # exchange is reported negative out of the channel, so its loss is the exchange's negative)
-    SED_IN = (("in", "inflow_mass_rate", 1.0), ("bank_erosion", "bank_erosion_mass_rate", 1.0))
-    SED_OUT = (("floodplain_deposition", "floodplain_deposition_mass_rate", 1.0),
-               ("bed_deposition", "bed_deposition_mass_rate", 1.0), ("out", "outflow_mass_rate", 1.0),
-               ("seepage", "seepage_mass_rate", 1.0), ("outflow_taken", "outflow_taken_mass_rate", 1.0),
-               ("groundwater_loss", "groundwater_mass_exchange_rate", -1.0))
+    SED = "channel_water_sediment__"
+    SED_IN = (("in", "channel_entrance_water_x-section_sediment__mass_flow_rate", 1.0),
+              ("bank_erosion", SED + "bank_erosion_mass_flow_rate", 1.0))
+    SED_OUT = (("floodplain_deposition", SED + "floodplain_deposition_mass_flow_rate", 1.0),
+               ("bed_deposition", SED + "bed_deposition_mass_flow_rate", 1.0),
+               ("out", "channel_exit_water_x-section_sediment__mass_flow_rate", 1.0),
+               ("seepage", SED + "seepage_mass_flow_rate", 1.0),
+               ("outflow_taken", SED + "outflow_taken_mass_flow_rate", 1.0),
+               ("groundwater_loss", SED + "groundwater_exchange_mass_flow_rate", -1.0))
+    SED_BED, SED_MASS = SED + "bed_erosion_mass_flow_rate", SED + "mass"
 
     def _site_sediment_channels(self) -> list[str]:
         """The channels the sites' sediment (``sed`` or a size class) reaches through their point sources: the
@@ -3068,19 +3074,18 @@ class Basin:
         """Each channel's sediment budget declared: what entered paired with the gain in storage and what left, every
         day, to SWAT+'s 4-byte reals; the bed's erosion booked beside, as reported (SWAT+ 62.0.1 never adds it to the
         water). The storage the day before: what SWAT+ holds now (its start, or a restart's saved day)."""
-        names = [f"{self.SED}{v}" for _, v, _ in self.SED_IN + self.SED_OUT] + [
-            f"{self.SED}bed_erosion_mass_rate", f"{self.SED}mass"]
+        names = [v for _, v, _ in self.SED_IN + self.SED_OUT] + [self.SED_BED, self.SED_MASS]
         missing = [v for v in names if not self.sw.has(v)]
         if missing:
             raise ValueError(f"the sites' sediment into SWAT+'s channels {self._sed_channels}: the installed "
                              f"swatplus-bmi offers no {', '.join(missing[:3])}{' ...' if len(missing) > 3 else ''} "
                              "(a channel's sediment budget, swatplus-bmi 0.22.0), which the ledger books it by")
-        cha = list(self.sw.names(f"{self.SED}mass"))
+        cha = list(self.sw.names(self.SED_MASS))
         unknown = [c for c in self._sed_channels if c not in cha]
         if unknown:
             raise ValueError(f"point sources drain to channels {unknown}, which SWAT+ doesn't have")
         self._sed_index = np.array([cha.index(c) for c in self._sed_channels])
-        self._sed_mass = self.sw.get(f"{self.SED}mass").astype(np.float64)[self._sed_index]
+        self._sed_mass = self.sw.get(self.SED_MASS).astype(np.float64)[self._sed_index]
         for c in self._sed_channels:
             k = f"channel:{c}:sed:"
             L.pair(k + "entered:kg", [k + a + ":kg" for a, _, _ in self.SED_IN])
@@ -3090,10 +3095,10 @@ class Basin:
     def _site_sediment_read(self, L):
         """Each channel's sediment budget for the day just done, as SWAT+ reports it (kg s-1 over the day, kg),
         booked, never computed: the storage's change is SWAT+'s storage today less yesterday's."""
-        got = {v: self.sw.get(f"{self.SED}{v}").astype(np.float64)[self._sed_index]
+        got = {v: self.sw.get(v).astype(np.float64)[self._sed_index]
                for _, v, _ in self.SED_IN + self.SED_OUT}
-        bed = self.sw.get(f"{self.SED}bed_erosion_mass_rate").astype(np.float64)[self._sed_index]
-        mass = self.sw.get(f"{self.SED}mass").astype(np.float64)[self._sed_index]
+        bed = self.sw.get(self.SED_BED).astype(np.float64)[self._sed_index]
+        mass = self.sw.get(self.SED_MASS).astype(np.float64)[self._sed_index]
         for i, c in enumerate(self._sed_channels):
             k = f"channel:{c}:sed:"
             terms = {a: sign * got[v][i] * DAY for a, v, sign in self.SED_IN + self.SED_OUT}
@@ -3135,7 +3140,7 @@ class Basin:
                 k = f"transport:{sp}:point_source:{p}:"
                 L.enter(k + "sent", kg)
                 L.enter(k + "unstated_m3", 0.0 if p in stated else rest)
-            self.sw.set(f"point_source_water_{x}__mass_flow_rate", rate)
+            self.sw.set(S.species_var(S.POINT_LOAD, x), rate)
 
     def _set_system_intakes(self):
         for user, wu, var, sp, system in self.system_intakes:
@@ -3175,8 +3180,9 @@ class Basin:
             if unknown:
                 bad.append(f"[[land]] {g.name}: concentration for {unknown}, which aren't transported")
         for sp, sm in self.surface.items():
-            if not self.sw.has(LAND_MASS.format(x=sm.x)):
-                bad.append(f"[[land]] carries {sp} through {LAND_MASS.format(x=sm.x)}, which this swatplus-bmi lacks")
+            if not self.sw.has(S.species_var(LAND_MASS, sm.x)):
+                bad.append(f"[[land]] carries {sp} through {S.species_var(LAND_MASS, sm.x)}, which this "
+                           "swatplus-bmi lacks")
         if bad:
             raise ValueError("\n- ".join(["the land routes can't be set as configured:"] + bad))
         self._land_cfg = {g.name: g for g in cfg.land}
@@ -3257,7 +3263,7 @@ class Basin:
                 for name, (_, rows) in self.router.lands.items():
                     for i, w in rows:
                         v[i] += by.get(name, 0.0) * w
-                self.sw.set(LAND_MASS.format(x=self.surface[sp].x), v / DAY)
+                self.sw.set(S.species_var(LAND_MASS, self.surface[sp].x), v / DAY)
             if sp in self.salt:
                 s = self.salt[sp]
                 at = {h: i for i, h in enumerate(s.hrus)}
@@ -3272,7 +3278,7 @@ class Basin:
         routes by what each sent there."""
         from .routes import LAND_MASS
         for sp, sm in self.surface.items():
-            got = self.sw.get(LAND_MASS.format(x=sm.x)) * DAY
+            got = self.sw.get(S.species_var(LAND_MASS, sm.x)) * DAY
             by = self._land_kg.get(sp, {})
             sent = np.zeros(len(got))
             parts = {}
@@ -3971,7 +3977,7 @@ class Basin:
                 L.pair(k + "recharge:made", [k + "recharge:sent", k + "recharge:no_water"])
             if sp in self.surface and self.surface[sp].recharge:
                 if self.surface[sp].x == "no3" and self.cfg.recharge_source == "hru" and \
-                        self.sw.has("aquifer_water_no3__recharge_mass_rate"):
+                        self.sw.has(S.species_var(SM.AQUIFER_RECHARGE, "no3")):
                     # SWAT+'s own aquifer recharge mass, the same leached nitrate summed by aquifer (hru_hyds.f90)
                     L.pair(k + "recharge:made", k + "recharge:swat_aquifers", rtol=RC.AQUIFER_RTOL,
                            bound=k + "recharge:precision")
@@ -4039,9 +4045,9 @@ class Basin:
                 L.enter(k + "recharge:sent", sent)
                 L.enter(k + "recharge:no_water", dry)
                 if self.aquifer_check is not None and sm.x == "no3" and \
-                        self.sw.has("aquifer_water_no3__recharge_mass_rate"):
+                        self.sw.has(S.species_var(SM.AQUIFER_RECHARGE, "no3")):
                     L.enter(k + "recharge:swat_aquifers",
-                            float(np.sum(self.sw.get("aquifer_water_no3__recharge_mass_rate")) * DAY))
+                            float(np.sum(self.sw.get(S.species_var(SM.AQUIFER_RECHARGE, "no3"))) * DAY))
                     # the precision bound of the water's pair, at the day's leached concentration
                     L.enter(k + "recharge:precision", L.today("recharge:precision") * made
                             / max(L.today("recharge:made"), 1e-30))

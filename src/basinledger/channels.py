@@ -12,7 +12,7 @@ from what swatplus-bmi reports of it, and the whole network's:
 
 Each term is SWAT+'s own for the day just done (m3 s-1 over the day, or m3); nothing is computed but the
 storage's change (today's less yesterday's, as sediment's books do) and the groundwater loss, the exchange's negative
-(``channel_water__groundwater_volume_exchange_rate`` is the gain less what was taken; Basin Ledger sets a channel
+(``channel_water__groundwater_exchange_volume_flow_rate`` is the gain less what was taken; Basin Ledger sets a channel
 one or the other on a day, and a gain is in the inflow already).
 
 - **inflow**: what SWAT+ reports entering (upstream channels and lakes, the land, aquifers, point sources, a gain
@@ -59,14 +59,14 @@ DAY = 86400.0
 VAR = "channel_water__"
 # (term, swatplus-bmi variable, to m3 for the day just done): its rates are m3 s-1 over the day; SWAT+'s daily
 # channel_sd record (swatplus-bmi's reads of every printed column) is m3
-IN = (("inflow", VAR + "volume_inflow_rate", DAY), ("rain", "channel_sd:precip", 1.0))
-OUT = (("outflow", VAR + "volume_outflow_rate", DAY), ("evaporation", "channel_sd:evap", 1.0),
+IN = (("inflow", "channel_entrance_water_x-section__volume_flow_rate", DAY), ("rain", "channel_sd:precip", 1.0))
+OUT = (("outflow", "channel_exit_water_x-section__volume_flow_rate", DAY), ("evaporation", "channel_sd:evap", 1.0),
        ("transmission_loss", VAR + "transmission_loss_volume_flow_rate", DAY),
-       ("outflow_taken", VAR + "outflow_taken_volume_rate", DAY),
+       ("outflow_taken", VAR + "outflow_taken_volume_flow_rate", DAY),
        ("diversion", VAR + "diversion_volume_flow_rate", DAY),
        ("irrigation", VAR + "irrigation_withdrawal_volume_flow_rate", DAY))
-EXCHANGE = VAR + "groundwater_volume_exchange_rate"   # positive into the channel; its loss is an out term
-STORAGE = (("channel", VAR + "volume"), ("floodplain", VAR + "floodplain_volume"))  # m3 at the day's end
+EXCHANGE = VAR + "groundwater_exchange_volume_flow_rate"  # positive into the channel; its loss is an out term
+STORAGE = (("channel", VAR + "volume"), ("floodplain", "channel_floodplain_water__volume"))  # m3, the day's end
 INS = {t for t, *_ in IN}
 TERMS = (*(t for t, *_ in IN), *(t for t, *_ in OUT), "groundwater_loss")
 MODES = ("stop", "warn", "off")

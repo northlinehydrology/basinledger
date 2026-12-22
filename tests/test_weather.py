@@ -131,7 +131,7 @@ def run_days(cfg, days, read=(W.PCP,), **kw):
         b.step()
         for v in read:
             got[v].append(float(b.sw.get(v)[0]) * (86_400_000.0 if v == W.PCP else 1.0))
-        flow.append(float(b.sw.get("channel_water__volume_outflow_rate")[0]))
+        flow.append(float(b.sw.get("channel_exit_water_x-section__volume_flow_rate")[0]))
     return b, {v: np.array(x) for v, x in got.items()}, np.array(flow)
 
 
