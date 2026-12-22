@@ -1,0 +1,28 @@
+name = "synthetic-land-change"
+description = """Osu_1hru's one HRU, upland and forest at the start, cleared to grass on Feb 1, 2010 and built on
+(urbn_lum) on Mar 15, 2010 by [land_change] (landchange.py writes the project: run it first). Basin Ledger sets each
+change on its date's morning through SWAT+'s own lu_change, carries the project's calibrated cn2 (+7.714%) into the
+new land uses with curve number clones, and books the land's area by land use and by group, and the water and plants
+on the HRU at each change. Recharge to MODFLOW 6 as in basin.toml. For the engine's tests only: the places and numbers
+mean nothing."""
+
+[run]
+utc_offset = 9                      # Osu_1hru is in Korea: its weather files' days on Korea's standard time [A]
+folder = "../../runs/synthetic-land-change"
+days = 90
+
+[swatplus]
+project = "../../runs/swatplus-projects/Osu_1hru_landchange"   # uv run python examples/synthetic/landchange.py
+
+[modflow6]
+builder = "model:build"
+model = "gwf"
+
+[recharge]
+package = "rch"
+map = "all:aqu001"
+area_check = false        # as in basin.toml: Osu_1hru's 10 ha aquifer spread over the whole grid, on purpose
+
+[land_change]
+schedule = "land/changes.csv"       # hru0001: gras_lum on 2010-02-01, urbn_lum on 2010-03-15
+groups = "land/groups.csv"          # forest, open, developed
