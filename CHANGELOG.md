@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.57.0 (2026-12-22)
 
 - **The wrappers' CSDMS Standard Names** (docs/design/bmi-names-round.md in the northline repo, Dec 21, 2026). The
   pins move to the releases that took them: swatplus-bmi 0.25.0, epaswmm-bmi 0.6.0, hechms-bmi 0.5.0, hecras-bmi
