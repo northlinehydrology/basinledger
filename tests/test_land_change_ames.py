@@ -140,7 +140,7 @@ def test_item_31_is_refused_on_ames(ames, tmp_path):
     """hru0002 starts on mgt_08, with no auto operations, so SWAT+ gives it no decision table counters; cosy_lum's
     mgt_01 has one, which the other HRUs start with."""
     proj = _project(ames, tmp_path)
-    with pytest.raises(ValueError, match="item 31"):
+    with pytest.raises(ValueError, match="item 35"):
         LC.plan(proj, LC.Settings((_schedule(tmp_path, [("hru0002", JAN1, "cosy_lum")]),), None))
 
 

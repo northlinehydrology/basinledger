@@ -214,7 +214,7 @@ class Project:
     def counters_fit(self, hru: str, mgt: str) -> bool:
         """Whether the decision table counters SWAT+ gives ``hru`` once, from its first schedule
         (hru_dtbl_actions_init), hold schedule ``mgt``'s auto operations: lu_change doesn't remake them
-        (swatplus-bmi's design, item 31)."""
+        (swatplus-bmi's design, item 35)."""
         new = self.tables.get(mgt, [])
         old = self.tables.get(self.col(self.hru_lu[hru], "mgt"), [])
         return len(old) >= len(new) and all(self.acts.get(o, 0) >= self.acts.get(n, 0) for o, n in zip(old, new))
@@ -460,7 +460,7 @@ def plan(swat_dir: Path, s: Settings, other: dict | None = None,
                 problems.append(f"{r.source}: {h} starts on {p.col(p.hru_lu[h], 'mgt')}, whose auto operations "
                                 f"differ from {new}'s schedule {mgt}: stock SWAT+ sizes an HRU's decision table "
                                 "counters once, from its first schedule, and lu_change doesn't remake them "
-                                "(swatplus-bmi's design, item 31)")
+                                "(swatplus-bmi's design, item 35)")
             if mgt != "null" and (r.date.month, r.date.day) != (1, 1):
                 warnings.warn(f"{r.source}: {h} changes to {new}, whose schedule {mgt} restarts at its first "
                               "operation on or after the run's first day of the year: that year's earlier operations "

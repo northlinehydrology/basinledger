@@ -549,7 +549,7 @@ groups = "land/groups.csv"               # optional: land_use,group
 - **13, cost** (Ames_sub1, 1,092 changes in 1975 against none): 3.0 s against 3.1 s, no measurable time a change.
 - **15, schedules** (Ames_sub1): a change starts a schedule at its first year (mgt_08's four-year corn rotation
   plants on Apr 28, its first year's date, on the changed HRU and May 3 on the HRU in its second year); a change on
-  Jun 1 warns and grows no corn that year; item 30 and item 31 refused.
+  Jun 1 warns and grows no corn that year; item 30 and item 35 refused.
 
 **Still open:**
 

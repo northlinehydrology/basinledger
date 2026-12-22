@@ -18,6 +18,7 @@
   with it. A test holds every weather name sent to a waterledger-models user to that user's input names and units.
   No number changes: every reference run is byte-identical.
 - **[land_change] refuses a schedule an HRU's decision table counters don't hold** (item 31): stock SWAT+ sizes an
+- **[land_change] refuses a schedule an HRU's decision table counters don't hold** (item 35): stock SWAT+ sizes an
   HRU's counters for auto operations once, from its first schedule, so an HRU that started without auto operations
   can't change into a schedule with them. **soils.sol is read by position**, as SWAT+ reads it, so a project whose
   headers are in capitals (Ames_sub1) runs.
