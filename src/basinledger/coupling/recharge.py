@@ -300,8 +300,9 @@ class HmsRecharge(RechargeLink):
     """HEC-HMS's aquifer recharge into MODFLOW 6, one day at a time (``[hechms] recharge = "modflow6"``;
     docs/design/mf6-beside-hec.md).
 
-    Each subbasin's ``AQUIFER RECHARGE`` (hechms-bmi's ``aquifer_water__recharge_depth_last_update``, m over the
-    subbasin in the day: groundwater layer 2's percolation out of its bottom, which leaves HEC-HMS) is spread over the
+    Each subbasin's ``AQUIFER RECHARGE`` (hechms-bmi's
+    ``soil_water_sat-zone_top__last-update_time_integral_of_recharge_volume_flux``, m over the subbasin in the day:
+    groundwater layer 2's percolation out of its bottom, which leaves HEC-HMS) is spread over the
     cells its map gives it. The map is scaled to each subbasin's area in HEC-HMS (``AreaMap.conserving``), so what is
     sent is HEC-HMS's recharge, exactly, and nothing is booked ``by_the_map``. HEC-HMS's day runs before MODFLOW 6's,
     so the day's recharge is the same day's. ``[recharge.delay]`` works as with SWAT+; UZF isn't built here."""
