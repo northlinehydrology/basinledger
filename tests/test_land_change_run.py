@@ -254,7 +254,7 @@ def _year(project, name, schedule=None):
 
 
 @pytest.mark.slow
-def test_the_split_alone_changes_only_what_rides_on_the_time_of_concentration(swatplus, tmp_path):
+def test_the_split_alone_changes_only_what_rides_on_the_time_of_concentration(land, tmp_path):
     """Osu_1hru's 10 ha HRU against three of 3, 2 and 5 ha with the same land (the design's H1-H3): per area, the
     water each holds and passes on is the one HRU's to the last place, and what SWAT+ works out from an HRU's area
     (its time of concentration: the surface lag and MUSLE's peak, so sediment) differs. The difference is reported:
@@ -274,7 +274,7 @@ def test_the_split_alone_changes_only_what_rides_on_the_time_of_concentration(sw
 
 
 @pytest.mark.slow
-def test_the_signs_of_forest_to_urban(swatplus, tmp_path):
+def test_the_signs_of_forest_to_urban(land, tmp_path):
     """The design's test 7, its signs predicted before the run: the example's forest built on (grass from Feb 1,
     urbn_lum from Mar 15) sends more of its water off as surface runoff, less down as percolation and less sediment
     off over the rest of 2010 than the forest kept; all three hold. ET was predicted down too, and it goes up: SWAT+
