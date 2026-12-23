@@ -49,14 +49,14 @@ def settings(*files, groups=None):
 
 
 # ---------- the config and the schedule ----------
-def test_settings():
-    s = LC.settings("x", Path("/a"), {"schedule": "land/c.csv", "groups": "g.csv"})
-    assert s.schedule == (Path("/a/land/c.csv"),) and s.groups == Path("/a/g.csv")
-    assert LC.settings("x", Path("/a"), {"schedule": ["b.csv", "s.csv"]}).schedule == (Path("/a/b.csv"),
-                                                                                         Path("/a/s.csv"))
+def test_settings(tmp_path):
+    a = tmp_path.resolve()
+    s = LC.settings("x", a, {"schedule": "land/c.csv", "groups": "g.csv"})
+    assert s.schedule == (a / "land" / "c.csv",) and s.groups == a / "g.csv"
+    assert LC.settings("x", a, {"schedule": ["b.csv", "s.csv"]}).schedule == (a / "b.csv", a / "s.csv")
     for bad in ({}, {"schedule": 3}, {"schedule": "a.csv", "extra": 1}, {"schedule": "a.csv", "groups": 2}):
         with pytest.raises(ValueError):
-            LC.settings("x", Path("/a"), bad)
+            LC.settings("x", a, bad)
 
 
 def test_the_example_config_loads():
