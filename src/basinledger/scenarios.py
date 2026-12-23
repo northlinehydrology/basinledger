@@ -10,7 +10,8 @@ The config the warm-up uses must already hold every case's MODFLOW 6 wells and S
 restart carries on the same models: a case changes users, rules and rates, not the models' structure.
 
 A case that changes land (``sites``: a campus's ground handed from SWAT+ to a SWMM site, placement.py and
-campus_land.py) changes SWAT+'s routing in the run's copy, which a saved SWAT+ state would overwrite. Such a case
+campus_land.py; ``land_change``: schedule files added to ``[land_change]``, whose curve number clones add rows to
+landuse.lum) changes SWAT+'s tables in the run's copy, which a saved SWAT+ state would overwrite. Such a case
 runs from the run's first day instead of the warm-up's state, its land in place from that day (docs/design.md,
 "Placing campuses"): it costs the warm-up's days again.
 """
@@ -98,7 +99,7 @@ def run_case(cfg: C.ExampleConfig, state: Path, name: str, users: bool = True,
 
 SET_KEYS = {"name", "description", "example", "folder", "warm_up", "run", "compare", "scenario", "combination"}
 SCENARIO_KEYS = {"name", "description", "users", "wells", "ground", "places_of_use", "point_sources", "utilities",
-                 "scale", "remove", "rules", "transfers", "sites", "recharge_map"}
+                 "scale", "remove", "rules", "transfers", "sites", "recharge_map", "land_change"}
 UTILITY_KEYS = {"name", "sources", "shares", "losses", "leaks", "customers", "outfall", "outfalls", "outfall_shares",
                 "demand", "sewered", "infiltration", "component", "config", "forcing", "inputs", "variables",
                 "ground_to", "land_to", "customers_in_record"}
@@ -121,6 +122,7 @@ class Scenario:
     rules: list = field(default_factory=list)          # raw tables
     sites: list = field(default_factory=list)          # SiteConfig: land handed to a SWMM site (runs from day 0)
     recharge_map: Path | None = None                   # the HRU-to-cell map with the sites' land taken out
+    land_change: list = field(default_factory=list)    # schedule files added to [land_change] (runs from day 0)
     raw: dict = field(default_factory=dict)            # the table as written, for the fingerprint
 
 
@@ -230,6 +232,12 @@ def _scenario(path: Path, s: dict) -> Scenario:
         if not out.sites:
             _refuse(path, f"{where}: recharge_map goes with sites (the HRU map less the sites' land)")
         out.recharge_map = C._path(base, s["recharge_map"])
+    if "land_change" in s:
+        lc = s["land_change"]
+        files = [lc] if isinstance(lc, str) else lc
+        if not isinstance(files, list) or not files or not all(isinstance(x, str) for x in files):
+            _refuse(path, f"{where}: land_change is a schedule file (hru,date,land_use) or a list of them")
+        out.land_change = [C._path(base, x) for x in files]
     for r in s.get("rules", []):
         if r.get("kind") == "drawdown_limit":
             C._cell(path, f"{where} rule {r.get('name', r['kind'])!r}", r.get("cell"))
@@ -284,13 +292,13 @@ def load_set(path: str | Path) -> ScenarioSet:
         if len(set(x["scenarios"])) != len(x["scenarios"]):
             _refuse(path, f"combination {x['name']!r}: a scenario listed twice")
         combos[x["name"]] = list(x["scenarios"])
-    if any(sc.sites for sc in scenarios.values()):
+    if any(sc.sites or sc.land_change for sc in scenarios.values()):
         if "state" in wu:
-            _refuse(path, "a scenario with sites runs from the run's first day, so the warm-up must be the set's own "
-                          "(days), not a saved state")
+            _refuse(path, "a scenario with sites or land_change runs from the run's first day, so the warm-up must be "
+                          "the set's own (days), not a saved state")
         if not wu.get("users", True):
-            _refuse(path, "a scenario with sites runs from the run's first day with the example's users, so the "
-                          "warm-up must run them too ([warm_up] users = true)")
+            _refuse(path, "a scenario with sites or land_change runs from the run's first day with the example's "
+                          "users, so the warm-up must run them too ([warm_up] users = true)")
     ex_folder = C.load(example).run_folder
     return ScenarioSet(
         path=path, name=c["name"], description=c.get("description", ""), example=example,
@@ -393,6 +401,14 @@ def case_config(s: ScenarioSet, case: str) -> tuple[C.ExampleConfig, dict]:
         if sc.recharge_map is not None:
             claim("[recharge] map", sc)
             cfg.recharge_map = str(sc.recharge_map)
+        if sc.land_change:
+            if cfg.swat_project is None:
+                raise ValueError(f"{where}: scenario {sc.name!r} changes SWAT+'s land use, and the example has no "
+                                 "SWAT+")
+            from .coupling.landchange import Settings
+            old = cfg.land_change
+            cfg.land_change = Settings((*(old.schedule if old else ()), *sc.land_change),
+                                       old.groups if old else None)
         for x in sc.transfers:
             if any(y["name"] == x["name"] for y in cfg.transfers):
                 raise ValueError(f"{where}: scenario {sc.name!r} adds transfer {x['name']!r}, which is already there")
@@ -496,12 +512,13 @@ def case_fingerprint(s: ScenarioSet, case: str) -> str:
                     "files": [_file_digest(u.config) for m in members for u in m.users]
                     + [_file_digest(p) for m in members for x in m.sites
                        for p in (x.inp, x.recharge_map, x.footprint if x.footprint != "outside" else None)]
-                    + [_file_digest(m.recharge_map) for m in members]})
+                    + [_file_digest(m.recharge_map) for m in members]
+                    + [_file_digest(p) for m in members for p in m.land_change]})
 
 
 def from_first_day(s: ScenarioSet, case: str) -> bool:
     """Whether a case runs from the run's first day, not the warm-up's state: it changes land (module docstring)."""
-    return any(m.sites for m in s.members(case))
+    return any(m.sites or m.land_change for m in s.members(case))
 
 
 # ---------- the runner ----------

@@ -1,7 +1,9 @@
 # Dated land change: SWAT+'s HRUs changing land use on dates (design, Dec 14, 2026)
 
-Status: a design for Andrew's review. Nothing is built. Asked by Andrew on Dec 14, 2026, from the Rappahannock study's
-recalibration on WY2000-2011, whose base case has no land change: "it's a clear use case for our linkage."
+Status: decided by Andrew on Dec 22, 2026 (Decisions, at the end) and built (As built, at the end): swatplus-bmi's
+settable land use (swatplus-bmi PR 38) and Basin Ledger's `[land_change]` (`coupling/landchange.py`) and trajectory
+helper (`trajectories.py`). Asked by Andrew on Dec 14, 2026, from the Rappahannock study's recalibration on
+WY2000-2011, whose base case has no land change: "it's a clear use case for our linkage."
 
 ## Why
 
@@ -407,7 +409,7 @@ crop schedules) for scheduled land uses and item 30.
 - Wetlands made or drained.
 - Fractional area shifts (option B).
 
-## For Andrew to decide
+## For Andrew to decide (as it stood on Dec 14; decided Dec 22, below)
 
 1. **The mechanism.** D (recommended): swatplus-bmi sets an HRU's land use by running SWAT+'s own action, one call per
    change, faithful by the byte-identity test, and the README's "not land use" line changes. Or A2: stock tables on
@@ -422,3 +424,134 @@ crop schedules) for scheduled land uses and item 30.
    shows it matters.
 7. **When.** Stage 7 finishes on the current build. This goes in before the final calibration, with the new build and
    spin-up, as one structural change.
+
+## Decisions (Andrew, Dec 22, 2026)
+
+1. **The mechanism: D**, as recommended. swatplus-bmi sets an HRU's land use by running SWAT+'s own `lu_change`, one
+   call per change; the swatplus-bmi PR first, then Basin Ledger.
+2. **The curve number: through cntable, keeping a study's `cn2` grouping** (changed from the recommendation). Andrew:
+   losing per-group CN "is not a small trade." Cloned rows in the run's copy: for each calibration group, a clone of
+   the land use and its cntable row, and a dated change sends the HRU to the new land use's clone for its group, so
+   SWAT+ reads that group's calibrated row. The shipped project stays stock; outputs and the ledger map clones back to
+   the real names. Refused only what clones can't express, with the reason.
+3. **The other HRU parameters of a changing HRU:** its first land use's group [A], as recommended.
+4. **The Rappahannock schedule:** the study's, not Basin Ledger's (study-level).
+5. **The trajectory helper lives in Basin Ledger**, as recommended.
+6. **`tconc` after a change:** kept as [A]; the upstream question drafted, not sent.
+7. **When:** the study's (study-level).
+
+## As built (Dec 22, 2026)
+
+**swatplus-bmi** (PR 38, released in 0.26.0). `land_surface__land-use_index` on the HRU grid: the land use's landuse.lum
+row, read and set; `SwatPlusBmi.land_uses()` names the rows. A set runs `actions` on a one-row `lu_change` table at the
+pause, at once, so Basin Ledger reads the HRU before and after at the same pause. Setting the row the HRU has runs
+nothing. Refused there: a value that isn't a row, manure allocation, item 30. Tested: the identity against
+`scen_lu.dtl` on Osu_1hru, every output file byte for byte; one day early differs; the water kept; save, load, a set
+after a load, a branch; the bounds-checked build. The upstream question is `docs/upstream-issue-lu-change.md` there
+(`tconc`/`brt` and `urb_lu`). The third question (the residue in the soil layers reallocated without a value) wasn't
+confirmed on the bounds-checked build and isn't in the draft.
+
+**Basin Ledger** (`[land_change]`, `coupling/landchange.py`; the config reference is in config.py and the README):
+
+```toml
+[land_change]
+schedule = "land/changes.csv"            # hru,date,land_use; or a list: the base case's file, then a scenario's
+groups = "land/groups.csv"               # optional: land_use,group
+```
+
+- **The schedule.** Each row is set on its date's morning; SWAT+ computes the whole day on the new land use. Refused
+  at start-up, all listed at once: an HRU or land use the project doesn't have; a date on or before the run's first
+  day or after its last; two rows for one HRU on one date, in one file or across them; a row whose land use is the
+  HRU's already; a `site:` row (below); urban to non-urban; a new land use whose `ov_mann` isn't in ovn_table.lum; a
+  change that adds or drops tile drains or septic; item 30; a wetland or paddy HRU; an HRU that `[soil_cover]`,
+  `[irrigation]`, a site's footprint or a salt source by land use reads at start-up; a `cn2` row with a YEAR or DAY
+  window or a condition other than hsg, texture and landuse on a changing HRU; a warm start with this run's
+  parameters (`restart_parameters = "own"`) after a change; a restart whose curve number clones differ from the saved
+  run's. Warned: a change into a land use with a schedule on a date other than Jan 1.
+- **The curve number clones (decision 2).** The "group" a clone carries is worked out from calibration.cal itself:
+  for a changing HRU and the land use it changes to, the `cn2` rows that would apply had the HRU started on that land
+  use (its number against the row's objects, its soil's hydrologic group and texture, the land use's name against a
+  `landuse` condition), the project's own rows and the run's `cn2` parameters in file order. One clone per land use
+  and set of rows: `<land use>_c<n>` in landuse.lum, the same row with its `cn2` column pointing at `<cntable row>_c<n>`,
+  whose A-D curve numbers are the table's with those rows applied in 4-byte reals as `chg_par` makes them, clamped to
+  cal_parms.cal's cn2 range, and written so a 4-byte read gives them back exactly. Where no row applies, the change
+  goes to the real land use. Two choices here, each meant to keep a run with no change identical to the run without
+  `[land_change]`: an HRU starts on its own land use and takes SWAT+'s own `calibration.cal` rows at start-up (the
+  same CN2 by construction), and only its changes go to clones; and nothing else in calibration.cal is rewritten, so
+  the other parameters stay as start-up made them (decision 3). With this, a `cn2` target that splits HRUs sharing a
+  land use gives each its own clone, so nothing of that kind is refused. Clone names are held to 25 characters, what
+  SWAT+'s `lu_change` keeps. `land_change.json` in the run's folder lists the rows and the clones.
+- **The ledger**, every day: `land:area` paired with `land:area:<land use>` (the land uses any HRU has in the run,
+  clones counted as their real land use) and with `land:area:group:<group>`; `land:changed:m2` (SWAT+'s land uses
+  read, against yesterday's) paired with `land:scheduled:m2`; on a change day, `land_change:<hru>:water_before` and
+  `:water_after` (soil water by layer and snow, m3, read before and after the set) paired exactly, and
+  the mass SWAT+'s `plant_init` drops and makes booked in kg, each read before and after the set and summed over
+  the plants as SWAT+ holds them (swatplus-bmi's eight mass reads, PR 38): the old plants' whole mass, N and P, all
+  of which go (`land_change:<hru>:plants_kg`, `:plants_n_kg`, `:plants_p_kg`), the new plants' plant.ini start
+  (`:plants_started_kg` and its N and P), the surface residue before less after (`:residue_kg` and its N and P;
+  reset to the new community's `rsdin`, so negative where that is more than was there: forest to grass on Osu,
+  -9,856 kg), and the fresh residue in the soil layers before less after (`:soil_residue_kg` and its N and P; set to
+  0). SWAT+'s community sums (`ab_gr_com`) are made only in `pl_community`, later in the HRU's day, so they aren't
+  used. A land use with no plant community (`urbn_lum`) rebuilds nothing: the plants and the soil layers' residue go
+  from SWAT+'s reading, and the surface residue stays. A land use that moved with no row, or a set SWAT+ didn't
+  take, stops the run on the day. The lag stores aren't read at the set: swatplus-bmi offers them only as the day
+  before's printed values, which a set can't change.
+- **Restarts.** A plain restart carries the changed HRUs in SWAT+'s state; Basin Ledger checks SWAT+'s land uses at
+  the first pause against the schedule up to the day before and saves the clone list (`basin.json`'s
+  `land_change`). A scenario's rows after a shared warm-up's saved day are set after the load.
+- **The trajectory helper** (`trajectories.py`, pure numpy): `trajectories` (dated class maps, a rule for which
+  changes count, zones and a floor in cells) gives the trajectory map and each code's dated classes; `lookup` names a
+  QSWAT+ land use per code (`<first land use>_t<code>`); `schedule` and `write_schedule` give the `[land_change]` CSV
+  from each HRU's code.
+- **Tests.** `tests/test_land_change.py` (no model: the schedule, the clones against `chg_par`, every refusal, and
+  the day on a stand-in for swatplus-bmi, closing and breaking each pair); `tests/test_trajectories.py`;
+  `tests/test_land_change_run.py` on `examples/synthetic/land_change.toml` (Osu_1hru upland, forest to grass on Feb 1
+  and urban on Mar 15, 2010): every pair closing over 90 days, the area moving exactly on the dates, the water equal
+  before and after, a schedule with no rows byte for byte the run without `[land_change]`, the HRU's S_max after the
+  change equal to a project starting on grass with the same calibration.cal and not the table's own, a restart after
+  a change equal to the unbroken run, and a warm start with own parameters refused. These skip until a swatplus-bmi
+  with the land use input is installed.
+
+**Built after the first round (Dec 22, 2026):**
+
+- **Site rows.** `site:<name>` rows in a schedule: the site's footprint HRUs handed to it on its `from` (the Dec 5
+  handover), every footprint HRU with its row, on that date only; land use rows on a dated site's HRUs on or after its
+  `from` are refused.
+- **Placed users' phases.** A placed user's phase may carry a `land_use` for its stated `hrus`; placement writes those
+  rows into the scenario's `land_change` (refused with `impervious`, with a `site:` land use, or without SWAT+).
+- **The mass dropped, with N and P.** Read per plant through swatplus-bmi (PR 38's eight mass reads) and booked as
+  above.
+- **Item 31, found by the Ames tests.** An HRU that started on a schedule without auto operations has no decision
+  table counters (stock SWAT+ sizes them once, from the first schedule), and `lu_change` doesn't remake them: a change
+  into a schedule with autos read past them the next day (a segfault). Refused at start-up here and by swatplus-bmi's
+  set.
+- **Manure allocation stays refused.** `mallo_control` runs after the scenario tables and before the pause, so on a
+  change day it would judge manure demand on the old land use; it indexes the HRU's counters by the database id, and
+  reads `mallo%src(0)`. No reference project has `manure_allo.mnu` to test against.
+
+**Measured (the test plan's numbers, Dec 22, 2026):**
+
+- **1, the split alone** (Osu_1hru, 10 ha against 3, 2 and 5 ha, 2010): percolation, ET, lateral flow and soil
+  water identical every day; the surface lag differs through the time of concentration (1,062 mm a year through the
+  lag in the one HRU, 638-847 mm in the three), sediment by 3-5% (0.352 t/ha against 0.361-0.369). What a trajectory
+  build's extra HRUs cost before any change.
+- **7, signs** (Osu_1hru, forest to grass Feb 1 to urban Mar 15, against the forest kept, to Dec 31): surface runoff
+  668 to 785 mm, percolation 399 to 265 mm, sediment 0.352 to 0.300 t/ha, as predicted. ET was predicted down and
+  rises, 323 to 346 mm: SWAT+'s soil evaporation follows the cover and the soil's water, and an urban land use's
+  impervious share enters only its curve number, so the bare urban HRU evaporates at PET (346 of 347 mm). On
+  Ames_sub1, crops to urban on Jan 1 1976: runoff 5 to 314 mm, ET 943 to 315 mm, sediment 0.012 to 0.624 t/ha, and the
+  other eleven HRUs identical to the run without the change.
+- **9, `tconc` kept** (Ames_sub1 hru0004 built on Jan 1 1976, against urban from 1975): 1976 surface runoff 314
+  against 466 mm (-33%), sediment 0.62 against 3.32 t/ha (-81%); the HRU built from the start holds nothing in its
+  surface lag (its short time of concentration releases it the same day) and the built one 1.6 mm. Part of this is
+  1975's soil water under crops, part is `tconc`: decision 6's [A] is large for runoff peaks and sediment on a changed
+  HRU, which is the case for sending the upstream question and for a study to say so.
+- **13, cost** (Ames_sub1, 1,092 changes in 1975 against none): 3.0 s against 3.1 s, no measurable time a change.
+- **15, schedules** (Ames_sub1): a change starts a schedule at its first year (mgt_08's four-year corn rotation
+  plants on Apr 28, its first year's date, on the changed HRU and May 3 on the HRU in its second year); a change on
+  Jun 1 warns and grows no corn that year; item 30 and item 35 refused.
+
+**Still open:**
+
+- The A1 parts of item 13 (scaled to 39,100 HRUs); only D is built.
+- The `tconc` question upstream, drafted and not sent (decision 6).

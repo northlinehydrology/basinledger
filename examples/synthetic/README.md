@@ -89,6 +89,12 @@ Two more configs use the same SWAT+ project:
   3.25 ha out of the HRU that morning: `uv run python examples/synthetic/handover.py` writes it to
   `runs/swatplus-projects/`. From then the campus's TSS goes into SWAT+ as sediment, silt and clay, and its nitrate
   as nitrate (swatplus-bmi 0.22.0).
+- **`land_change.toml`:** dated land change (`[land_change]`; docs/design/dated-land-change.md). Osu_1hru's one HRU,
+  upland and forest at the start (`uv run python examples/synthetic/landchange.py` writes it to
+  `runs/swatplus-projects/`), becomes grass on Feb 1, 2010 and urban on Mar 15 (`land/changes.csv`), each set on its
+  morning through SWAT+'s own `lu_change`; the project's calibrated cn2 (+7.714%) carried by curve number clones;
+  area by land use and by group (`land/groups.csv`) in the ledger. Needs a swatplus-bmi with the land use input
+  (after 0.25.0).
 
 Run it:
 
