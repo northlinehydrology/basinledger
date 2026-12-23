@@ -599,7 +599,7 @@ class LandChange:
         self.sw, self.plan, self.start = sw, pl, start
         if not sw.has(LAND_USE):
             raise ValueError(f"[land_change] sets each HRU's land use through swatplus-bmi's {LAND_USE}, which the "
-                             "installed swatplus-bmi doesn't offer (swatplus-bmi with the land use input, after 0.25.0)")
+                             "installed swatplus-bmi doesn't offer (swatplus-bmi with the land use input, 0.26.0 or later)")
         missing = [v for v in (AREA, SOIL_WATER, LAYER_WATER, SNOW, *MASS.values()) if not sw.has(v)]
         if missing:
             raise ValueError(f"[land_change]: the installed swatplus-bmi offers no {missing}, which the ledger reads")

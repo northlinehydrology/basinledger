@@ -7,7 +7,7 @@ each set; the area moves by land use and group exactly on the dates; a schedule 
 [land_change] byte for byte; the calibrated curve number is carried into the new land use; a restart after a change is
 the unbroken run.
 
-They need a swatplus-bmi with ``land_surface__land-use_index`` (after 0.25.0) and its SWAT+ build; they skip without.
+They need a swatplus-bmi with ``land_surface__land-use_index`` (0.26.0) and its SWAT+ build; they skip without.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ SMX = "land_surface_water__runoff_curve_number_max_retention_depth"
 def land(swatplus, tmp_path_factory):
     from swatplus_bmi import SwatPlusBmi
     if not hasattr(SwatPlusBmi, "land_uses"):
-        pytest.skip("needs a swatplus-bmi with the land use input (land_surface__land-use_index, after 0.25.0)")
+        pytest.skip("needs a swatplus-bmi with the land use input (land_surface__land-use_index, 0.26.0)")
     return X.write(tmp_path_factory.mktemp("landchange") / "Osu_1hru_landchange")
 
 

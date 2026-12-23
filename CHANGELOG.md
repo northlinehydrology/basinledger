@@ -24,8 +24,8 @@
 - **Dated land change on SWAT+'s HRUs** (`[land_change]`, `coupling/landchange.py`; docs/design/dated-land-change.md,
   decided Dec 22, 2026). A schedule of `hru,date,land_use` rows (one file or several) sets each HRU's land use on the
   date's morning through swatplus-bmi's `land_surface__land-use_index`, which runs SWAT+'s own `lu_change`: the plants
-  are rebuilt, CN2 comes from cntable.lum, the water stays. Needs a swatplus-bmi with the land use input (after
-  0.25.0); without one, a run with `[land_change]` is refused at start-up. Without the section nothing changes.
+  are rebuilt, CN2 comes from cntable.lum, the water stays. Needs a swatplus-bmi with the land use input (0.26.0
+  and later); without one, a run with `[land_change]` is refused at start-up. Without the section nothing changes. The swatplus-bmi pin moves to 0.26.0.
   - A study's calibrated `cn2` is carried into each land use an HRU changes to: the `cn2` rows of calibration.cal
     that would apply to the HRU on that land use (by object, hydrologic group, texture and land use name) are made on
     a clone of the land use's cntable row in the run's copy, in 4-byte reals as SWAT+'s `chg_par` makes them and

@@ -442,7 +442,7 @@ crop schedules) for scheduled land uses and item 30.
 
 ## As built (Dec 22, 2026)
 
-**swatplus-bmi** (PR 38, after 0.25.0). `land_surface__land-use_index` on the HRU grid: the land use's landuse.lum
+**swatplus-bmi** (PR 38, released in 0.26.0). `land_surface__land-use_index` on the HRU grid: the land use's landuse.lum
 row, read and set; `SwatPlusBmi.land_uses()` names the rows. A set runs `actions` on a one-row `lu_change` table at the
 pause, at once, so Basin Ledger reads the HRU before and after at the same pause. Setting the row the HRU has runs
 nothing. Refused there: a value that isn't a row, manure allocation, item 30. Tested: the identity against
