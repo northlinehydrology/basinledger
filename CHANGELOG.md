@@ -1,22 +1,7 @@
 # Changelog
 
-## 0.57.0 (2026-12-22)
+## 0.58.0 (2026-12-23)
 
-- **The wrappers' CSDMS Standard Names** (docs/design/bmi-names-round.md in the northline repo, Dec 21, 2026). The
-  pins move to the releases that took them: swatplus-bmi 0.25.0, epaswmm-bmi 0.6.0, hechms-bmi 0.5.0, hecras-bmi
-  0.13.1, pypsa-bmi 0.3.0, aermod-bmi 0.3.0 and waterledger-models 3.37.0, and every name Basin Ledger reads or sets
-  is theirs. SWAT+'s species and point-source loads are spelled out as swatplus-bmi spells them
-  (`coupling.swatplus.word`, `point_load`); SWMM's totals since the mark are read through epaswmm-bmi's `windowed`
-  (`coupling.swmm.since`), and a pollutant's load is named by its units (`number` for `#/L`, `mass` otherwise;
-  `coupling.swmm.load_total`); HEC-HMS's aquifer recharge is its recharge total, and HEC-RAS's precipitation total is
-  rain alone, so the added-water route's rounding bound takes the cells' rain and the added water, as before;
-  pypsa-bmi's link ports at a CO2 bus are NaN and out of the losses, and the lines' losses skip them. Basin Ledger's
-  own weather for users takes the shared names: humidity
-  `atmosphere_bottom_air_water~vapor__relative_saturation`, precipitation
-  `atmosphere_water__precipitation_leq-volume_flux`, now in m s-1 as every wrapper gives it (waterledger-models
-  turns it into mm s-1 inside, once). A study's `[[users]] inputs` and scripts that name the old weather names move
-  with it. A test holds every weather name sent to a waterledger-models user to that user's input names and units.
-  No number changes: every reference run is byte-identical.
 - **[land_change] refuses a schedule an HRU's decision table counters don't hold** (item 35): stock SWAT+ sizes an
   HRU's counters for auto operations once, from its first schedule, so an HRU that started without auto operations
   can't change into a schedule with them. **soils.sol is read by position**, as SWAT+ reads it, so a project whose
@@ -60,6 +45,24 @@
 - **Trajectory maps and schedules from dated land maps** (`trajectories.py`): the trajectory map QSWAT+ makes HRUs
   from (counted changes only, a floor in cells per zone), the lookup naming each trajectory's land use, and the
   `[land_change]` schedule from each HRU's trajectory.
+
+## 0.57.0 (2026-12-22)
+
+- **The wrappers' CSDMS Standard Names** (docs/design/bmi-names-round.md in the northline repo, Dec 21, 2026). The
+  pins move to the releases that took them: swatplus-bmi 0.25.0, epaswmm-bmi 0.6.0, hechms-bmi 0.5.0, hecras-bmi
+  0.13.1, pypsa-bmi 0.3.0, aermod-bmi 0.3.0 and waterledger-models 3.37.0, and every name Basin Ledger reads or sets
+  is theirs. SWAT+'s species and point-source loads are spelled out as swatplus-bmi spells them
+  (`coupling.swatplus.word`, `point_load`); SWMM's totals since the mark are read through epaswmm-bmi's `windowed`
+  (`coupling.swmm.since`), and a pollutant's load is named by its units (`number` for `#/L`, `mass` otherwise;
+  `coupling.swmm.load_total`); HEC-HMS's aquifer recharge is its recharge total, and HEC-RAS's precipitation total is
+  rain alone, so the added-water route's rounding bound takes the cells' rain and the added water, as before;
+  pypsa-bmi's link ports at a CO2 bus are NaN and out of the losses, and the lines' losses skip them. Basin Ledger's
+  own weather for users takes the shared names: humidity
+  `atmosphere_bottom_air_water~vapor__relative_saturation`, precipitation
+  `atmosphere_water__precipitation_leq-volume_flux`, now in m s-1 as every wrapper gives it (waterledger-models
+  turns it into mm s-1 inside, once). A study's `[[users]] inputs` and scripts that name the old weather names move
+  with it. A test holds every weather name sent to a waterledger-models user to that user's input names and units.
+  No number changes: every reference run is byte-identical.
 
 ## 0.56.0 (2026-12-21)
 
