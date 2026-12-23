@@ -988,7 +988,7 @@ def scenario_set(placements: list[Placement], example: str | Path, name: str, *,
 
     def rel(p):
         p = Path(p).resolve()
-        return str(p) if base is None else os.path.relpath(p, base)
+        return (p if base is None else Path(os.path.relpath(p, base))).as_posix()   # POSIX in the file on every OS
 
     changing = [p.name for p in placements if p.record.impervious is not None]
     if changing and land is None:
