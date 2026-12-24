@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+- **HSPF alone** (`[hspf]`, `coupling/hspf.py`, the `hspf` extra: hspf-bmi 0.1.1; docs/design/hspf-slot.md). A study's
+  UCI runs through hspf-bmi in a copy of its folder, in the surface model's place. hspf-bmi's fluxes are means over
+  HSPF's last step, so the slot pauses HSPF at each of its steps (the ingroup's INDELT) and adds the day up; HSPF's
+  files are its unbroken run's, byte for byte (RESPEC's TEST10, a year hourly). HSPF reads its own met series.
+  - The ledger, every day: each PERLND's and IMPLND's column (stores change by SUPY less outflow, IGWI and ET), each
+    reach (volume changes by IVOL and PRSUPY less VOLEV and ROVOL), the links between them (what the reaches took in
+    is what the land's lines and the reaches above gave; reaches fed by one reach's several exits checked together)
+    and the whole of HSPF, each within a bound of HSPF's 4-byte rounding [A]: 2^-22 of the land's stores and water a
+    step, 2^-21 of a reach's. On TEST10 the worst day used 0.17 of its bound. What the MASS-LINK factors lose (HSPF
+    reads 0.0833333 as a 4-byte real) is booked: 4.5 m3 of the year's 1.08e7 m3.
+  - Each reach whose water goes to no other reach goes onto its `outfall:` or `offsite:` route (`outlets`, every one
+    named), IGWI onto `deep` (required where a PERLND's DEEPFR is above zero), and each outlet's and listed reach's
+    mean outflow to the series (`flow:hspf:<reach>`).
+  - A reach's outflow is HSPF's ROVOL where hspf-bmi reports it (its next release); with 0.1.x it is what the
+    reach's balance leaves, checked where it arrives. Reach 5's day's mean is within 4.8e-7 of what HSPF's own plot
+    file prints for it.
+  - Refused at start-up: a UCI starting off the run's first midnight or ending before its last, more than one
+    ingroup, water linked in NETWORK or EXT SOURCES, HYDR-IRRIG, a reach passing some exits on and letting others
+    leave, a MASS-LINK factor that isn't a unit conversion, a segment whose water reaches no reach, HSPF's IHM ET
+    option (VLE 2 or 3) on a step shorter than a day; beside `[hspf]`, the other surface models, `[modflow6]`,
+    `[forcing]`, `[sites]`, `[exchange]`, `[recharge]` and `[aermod]`; saves and restarts.
+  - Its links to MODFLOW 6 and users are proposed in the design note with nine decisions for Andrew, and requests to
+    hspf-bmi in docs/requests.md. Example: `examples/hspf/` (`build.py` stages TEST10 from hspf-bmi's build).
+
 ## 0.58.0 (2026-12-23)
 
 - **[land_change] refuses a schedule an HRU's decision table counters don't hold** (item 35): stock SWAT+ sizes an
