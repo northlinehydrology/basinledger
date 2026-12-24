@@ -295,3 +295,40 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
    `getNetPrecip`), so a model with snow is refused, as Basin Ledger refuses one for a file. Basin Ledger's
    `land:<site>:<group>` route takes a water system's `land_to` onto a group with no file with it (docs/design.md,
    Water put on a site's subcatchments, From a route), and needs epaswmm-bmi 0.5.0.*
+
+## hspf-bmi (asked Dec 24, 2026, by the HSPF slot: docs/design/hspf-slot.md)
+
+The slot runs HSPF alone with hspf-bmi 0.1.1 as released. These are for its links to MODFLOW 6 and users, numbered as
+in the design note.
+
+1. **A reach's outflow over the step, and each exit's.** `channel_exit_water_x-section__volume_flow_rate` as ROVOL over
+   the step, a mean like every other flux, so a reach's balance closes; and OVOL, each exit's outflow over the step.
+   With exits' own outflow, a reach whose exits go partly to reaches and partly out of the model can be booked (the
+   slot refuses one now), the reaches below a multi-exit reach are checked one by one rather than together, and a
+   demand exit's water is what a user received. Until then the slot takes each step's outflow as what the reach's
+   balance leaves, and checks it where it arrives. *Status: ROVOL done on hspf-bmi's branch `standards` (RO renamed
+   `channel_exit_water_x-section__step-end_volume_flow_rate`), for its next release; the slot reads it where that name
+   exists, tested against the branch. OVOL not yet.*
+2. **AGWI, the inflow to active groundwater (and GWI, the inflow to groundwater).** For MODFLOW 6's recharge from
+   HSPF's active groundwater rather than IGWI (decision 3, options b and c).
+3. **Fluxes summed over the update (or since a mark).** The slot pauses HSPF every INDELT to add up the day, since a
+   flux is a mean over HSPF's last step only: 8,784 pauses for an hourly year. Summed over the update, one pause a
+   day would do, faster, and a UCI with HSPF's IHM evapotranspiration option (VLE 2 or 3), which the slot refuses on
+   steps shorter than a day, would run.
+4. **Water into a reach and out of it.** An input added to a reach's IVOL each step (m3 s-1), and an input for a demand
+   exit's OUTDGT (HSPF's own withdrawal, limited by HSPF to what the reach holds). For MODFLOW 6's stream exchange
+   into HSPF's reaches and for users drawing from and returning to them. Until then the only way in is setting the
+   reach's volume, which puts the water in all at once at a step.
+5. **HSPF's met inputs reported, and settable.** PREC, PETINP (or EVAP) and ATEM as HSPF read them each step, so the
+   slot can check a study's WDM against the run's one forcing; settable, so the forcing could be given to HSPF
+   directly.
+6. **The snowpack's water (PACK) and its terms (snowfall, melt, sublimation).** The land's supply SUPY is rain and
+   melt together; with the snowpack the land's balance would start from precipitation, as the forcing gives it.
+7. **Save and load of HSPF's state** (`save_state` and `load_state`, as the other Northline wrappers have), so a run
+   with `[hspf]` can be saved and restarted to the byte. Until then the slot refuses both.
+8. **Irrigation.** RCHRES's irrigation withdrawals (RIRWDL) and the land's irrigation application, so a UCI with
+   HYDR-IRRIG can be booked. The slot refuses one now.
+9. **Lateral inflows reported** (SURLI, UZLI, IFWLI, LZLI, AGWLI), so a UCI putting water on segments from EXT SOURCES
+   or NETWORK can be booked. The slot refuses one now.
+10. **A depth-to-water input to HSPF's IHM evapotranspiration**, for the head back into HSPF's land (link 3, option c),
+    if a study needs it.
