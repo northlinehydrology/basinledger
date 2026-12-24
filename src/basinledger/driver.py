@@ -173,6 +173,7 @@ class Basin:
     hms = None  # [hechms]: HEC-HMS's slot (coupling/hechms.HmsSlot)
     ras = None  # [hecras]: HEC-RAS's slot (coupling/hecras.RasSlot)
     aermod = None  # [aermod]: AERMOD's slot (coupling/aermod.AermodSlot)
+    hspf = None  # [hspf]: HSPF's slot (coupling/hspf.HspfSlot)
     _pumps: dict | None = None  # a pumped well ([[wells]] pump) -> its lift's cells, surface and efficiency (_pump_setup)
     _plan_early = False  # the systems plan before the grid's window: a pumped well is one of their sources
     stream_temperature = None  # [outputs] temperature: the reach heat balance during the run (temperature.Stepper)
@@ -203,7 +204,7 @@ class Basin:
         if getattr(self, "grid", None) is not None:
             with contextlib.suppress(Exception):
                 self.grid.finalize()
-        for name in ("hms", "ras", "aermod"):
+        for name in ("hms", "ras", "aermod", "hspf"):
             if getattr(self, name, None) is not None:
                 with contextlib.suppress(Exception):
                     getattr(self, name).finalize()
@@ -833,6 +834,9 @@ class Basin:
         elif saved and saved.get("hec"):
             self._problem(ValueError(f"the saved state in {saved['_folder']} was run with HEC slots and this run has "
                                      "none: a restart carries the same slots"))
+        # HSPF in the surface model's place (docs/design/hspf-slot.md)
+        if cfg.hspf is not None:
+            self._part("[hspf]", lambda: self._start_hspf(cfg, saved, L))
         if self.recharge is not None and getattr(self, "mf6_steps", None):
             # what the senders sent today is received at the step's end or held till then
             L.pair("recharge:sent_to_groundwater", ["recharge:received", "recharge:held_change"])
@@ -971,6 +975,8 @@ class Basin:
         if self.aermod is not None:  # the day's highest hourly concentration at the fence, and the basin's deposition
             sp = self.aermod.sp
             self.series.update({f"conc:aermod:{sp}:fence": [], f"deposited:aermod:{sp}": []})
+        if self.hspf is not None:  # each outlet's and listed reach's mean outflow over the day, m3 s-1
+            self.series.update({f"flow:hspf:{r}": [] for r in self.hspf.series_reaches})
 
         if saved:
             L.load(saved["ledger"])
@@ -1793,6 +1799,24 @@ class Basin:
             lift = 0.0 if dry.any() else float(p["weights"] @ lifts)
             out[w] = (lift_energy(q, lift, p["efficiency"]) if q > 0 else 0.0, q, lift)
         return out
+
+    def _start_hspf(self, cfg, saved, L):
+        """HSPF's slot: its UCI read and checked, hspf-bmi started on a copy of its folder, its outlets onto their
+        routes (docs/design/hspf-slot.md)."""
+        if saved:
+            raise ValueError("a restart of a run with [hspf] isn't built: hspf-bmi can't save HSPF's state "
+                             "(docs/design/hspf-slot.md)")
+        from .coupling.hspf import HspfSlot
+        self.hspf = HspfSlot(cfg.hspf, self.start, self.days, self.folder, L)
+        for r in self.hspf.out_routes():
+            self.router.check(r)
+        self.hspf.declare(L)
+
+    def _hspf_day(self, L, rt, d: int):
+        """HSPF's steps through the day, added up and booked; its outlets' water onto their routes."""
+        self.hspf.day(L, rt, d)
+        for r in self.hspf.series_reaches:
+            self.series[f"flow:hspf:{r}"].append(self.hspf.day_flow[r])
 
     def _start_aermod(self, cfg, saved, L):
         """AERMOD's slot: its sources mapped to the grid's plant users, its weather checked against the run's forcing
@@ -4668,9 +4692,11 @@ class Basin:
             self.land_change.day(L, today)
 
         # 4. the surface model (SWAT+ live, or the next day of a NextGen run), where the run has one; or HEC-HMS and
-        # HEC-RAS in its place
+        # HEC-RAS, or HSPF, in its place
         if self.hms is not None or self.ras is not None:
             self._hec_day(L, rt, d)
+        if self.hspf is not None:
+            self._hspf_day(L, rt, d)
         if self.swat is not None:
             self._surface_day(L, rt, d)
             if getattr(self, "site_land", None):
@@ -6036,6 +6062,9 @@ class Basin:
             raise NotImplementedError("saving a run with [modflow6] steps = \"own\" isn't built")
         if self.aermod is not None:
             raise NotImplementedError("saving a run with [aermod] isn't built (docs/design/aermod-slot.md)")
+        if self.hspf is not None:
+            raise NotImplementedError("saving a run with [hspf] isn't built: hspf-bmi can't save HSPF's state "
+                                      "(docs/design/hspf-slot.md)")
         folder = Path(folder)
         if folder.exists():
             shutil.rmtree(folder)
@@ -6324,7 +6353,7 @@ class Basin:
         steps += [wu.finalize for wu in getattr(self, "system_components", {}).values()]
         if getattr(self, "grid", None) is not None:
             steps.append(self.grid.finalize)
-        steps += [m.finalize for m in (self.hms, self.ras, self.aermod) if m is not None]
+        steps += [m.finalize for m in (self.hms, self.ras, self.aermod, self.hspf) if m is not None]
         steps += [m.finalize for m in (self.mf6, self.swat) if m is not None]
         first = None
         for step in steps:
