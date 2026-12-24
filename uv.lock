@@ -113,6 +113,9 @@ hechms = [
 hecras = [
     { name = "hecras-bmi" },
 ]
+hspf = [
+    { name = "hspf-bmi" },
+]
 nextgen = [
     { name = "netcdf4" },
 ]
@@ -131,6 +134,7 @@ dev = [
     { name = "epaswmm-bmi" },
     { name = "hechms-bmi" },
     { name = "hecras-bmi" },
+    { name = "hspf-bmi" },
     { name = "netcdf4" },
     { name = "pyproj", version = "3.7.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "pyproj", version = "3.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -162,6 +166,7 @@ requires-dist = [
     { name = "flopy", specifier = ">=3.9" },
     { name = "hechms-bmi", marker = "extra == 'hechms'", specifier = ">=0.5" },
     { name = "hecras-bmi", marker = "extra == 'hecras'", specifier = ">=0.13.1" },
+    { name = "hspf-bmi", marker = "extra == 'hspf'", specifier = ">=0.1.1" },
     { name = "modflowapi", specifier = ">=0.2" },
     { name = "netcdf4", marker = "extra == 'nextgen'", specifier = ">=1.6,<1.7.5" },
     { name = "numpy", specifier = ">=1.26" },
@@ -175,7 +180,7 @@ requires-dist = [
     { name = "swatplus-bmi", specifier = ">=0.26.0" },
     { name = "waterledger-models", marker = "extra == 'users'", specifier = ">=3.37.0" },
 ]
-provides-extras = ["users", "nextgen", "gis", "swmm", "grid", "hechms", "hecras", "aermod", "checks"]
+provides-extras = ["users", "nextgen", "gis", "swmm", "grid", "hechms", "hecras", "aermod", "hspf", "checks"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -184,6 +189,7 @@ dev = [
     { name = "epaswmm-bmi", specifier = ">=0.6" },
     { name = "hechms-bmi", specifier = ">=0.5" },
     { name = "hecras-bmi", specifier = ">=0.13.1" },
+    { name = "hspf-bmi", specifier = ">=0.1.1" },
     { name = "netcdf4", specifier = ">=1.6,<1.7.5" },
     { name = "pyproj", specifier = ">=3.6" },
     { name = "pypsa-bmi", specifier = ">=0.3" },
@@ -1111,6 +1117,20 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/88/89/06777c439d4be926417a71648c805f37bf210896d78061dfd8da6acc12ca/highspy-1.16.1-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:47ddc06f664d6f14e15111de10b048398d30829a1309e839d6b5d4441c9a37fe", size = 4327915, upload-time = "2026-12-02T22:41:27.928Z" },
     { url = "https://files.pythonhosted.org/packages/ec/14/8d276686bebf1c697ef4f5d7af08a6003aec7c1da70e16e65c767a1b2721/highspy-1.16.1-cp315-cp315t-win_amd64.whl", hash = "sha256:c744a54bf3ecd58fc24cb2d1fa85eb8dc4dc0afbee8bf599071b3bc673c45e5d", size = 3397329, upload-time = "2026-12-02T22:41:29.57Z" },
     { url = "https://files.pythonhosted.org/packages/e5/2c/c157e22c7cd7569fe189749537b4a57ec3579179751f63438fcd20b3d3c9/highspy-1.16.1-cp315-cp315t-win_arm64.whl", hash = "sha256:5ec1ff7ab2672b0c936f25cbe74210b4cc66f016a4b2e56fe7b8a86953d4ca21", size = 5005555, upload-time = "2026-12-02T22:41:30.95Z" },
+]
+
+[[package]]
+name = "hspf-bmi"
+version = "0.1.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "bmipy" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ce/22/7fdb8795943a2fe028e71c6e1a17bdc2aa937a4b2ed00df51e740d6e7e8c/hspf_bmi-0.1.1.tar.gz", hash = "sha256:c6a8124e67296d49e7c84ae5605771392fb8551963a5504495f404c2429a220d", size = 79571, upload-time = "2026-12-24T14:59:58.894Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/40/84/cf3dab11dd59d071f59dc4203a34c57ebbec03a42a941c937b10e8437762/hspf_bmi-0.1.1-py3-none-any.whl", hash = "sha256:8543b359f0b65cb7a0329697148159176e766059256e881fdb69bdce31ffc356", size = 34581, upload-time = "2026-12-24T14:59:57.965Z" },
 ]
 
 [[package]]
