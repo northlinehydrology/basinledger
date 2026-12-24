@@ -318,7 +318,9 @@ in the design note.
 4. **Water into a reach and out of it.** An input added to a reach's IVOL each step (m3 s-1), and an input for a demand
    exit's OUTDGT (HSPF's own withdrawal, limited by HSPF to what the reach holds). For MODFLOW 6's stream exchange
    into HSPF's reaches and for users drawing from and returning to them. Until then the only way in is setting the
-   reach's volume, which puts the water in all at once at a step.
+   reach's volume, which puts the water in all at once at a step. *Status: inflows in progress on hspf-bmi's branch
+   `inflows` (Dec 24): a reach inflow the UCI declares as an EXT SOURCES entry into IVOL, set through the BMI each
+   step. The slot refuses EXT SOURCES into IVOL now; with the input it would book what was set as the reach's inflow.*
 5. **HSPF's met inputs reported, and settable.** PREC, PETINP (or EVAP) and ATEM as HSPF read them each step, so the
    slot can check a study's WDM against the run's one forcing; settable, so the forcing could be given to HSPF
    directly.
