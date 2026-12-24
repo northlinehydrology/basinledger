@@ -9,7 +9,8 @@ HSPF is EPA's long-standing land and reach model, kept by RESPEC (in BASINS, the
 watershed model and many state TMDLs). Many basins already have a calibrated HSPF model, and "plug into existing work"
 means Basin Ledger should take one as built, as it takes a published MODFLOW 6 model. hspf-bmi (0.1.0, Dec 24; 0.1.1
 on PyPI) runs Fortran HSPF 12.5 in a process of its own, paused through HSPF's own coupling hooks, and reproduces
-HSPF's unbroken run byte for byte at any whole multiple of the model's step.
+HSPF's unbroken run at any whole multiple of the model's step: its series byte for byte, its reports at most
+reordered, with one exception (below).
 
 ## HSPF's role
 
@@ -50,8 +51,8 @@ reach, a pervious segment with DEEPFR above zero and no `deep` route. Beside `[h
 hspf-bmi's fluxes are means over HSPF's last step (the ingroup's INDELT), not over the update. A daily update on an
 hourly model would see only the day's last hour. So the slot updates hspf-bmi once an INDELT (24 pauses a day on an
 hourly model) and adds each step's water up into the day. The run's day is exactly HSPF's steps in it. HSPF's
-outputs don't change with the pauses: hspf-bmi measured every window from a step to a day on RESPEC's standard tests,
-and the slot's TEST10 files are its unbroken run's to the byte (As built).
+outputs don't change with the pauses: hspf-bmi checked hourly and daily windows on RESPEC's standard tests (its
+docs/feasibility.md), and the slot's TEST10 files are its unbroken run's to the byte (As built).
 
 One exception: HSPF's IHM evapotranspiration option (a PERLND with VLE 2 or 3) keeps a saved local, `LZRAT`, outside
 HSPF's state, which windows shorter than a day change (hspf-bmi's docs/feasibility.md). The slot refuses such a UCI on
@@ -149,8 +150,8 @@ IFWS, LZS and AGWS, and IMPLND's RETS and SURS.
   (b) AGWS set from MODFLOW 6's head (depth to water times a specific yield [A]), so HSPF's baseflow and AGWET follow
   the aquifer; (c) the IHM way: HSPF's lower-zone ET from the depth to the water table. The Integrated Hydrologic Model
   (IHM) of Tampa Bay Water and the Southwest Florida Water Management District coupled HSPF to MODFLOW, and HSPF's
-  IHM evapotranspiration option (VLE 2 and 3) is named for it; it is the prior art to read before deciding. hspf-bmi exposes no depth to
-  water input for it (request 10).
+  IHM evapotranspiration option (VLE 2 and 3) is named for it; it is the prior art to read before deciding. hspf-bmi
+  exposes no depth-to-water input for it (request 10).
 - *Conserves:* (a) nothing crosses; (b) and (c) set or change HSPF's water outside HSPF's own fluxes, so each set is a
   booked source or sink that must pair with MODFLOW 6's own (a set AGWS rise must be water the aquifer gave up).
 - *Direction:* (b) and (c) raise ET where the water table is shallow, so streamflow and heads both fall there.
@@ -184,8 +185,10 @@ long reaches and HSPF's FTABLEs are rough.
 percolation to groundwater leaves HSPF (AGWS empty, AGWO and AGWET zero); (b) AGWI, AGWS kept as a pass-through and
 AGWO held near zero (HEC-HMS's layer 2 in `mf6-beside-hec.md`, decision 2); (c) GWI, both. *Recommended:* (a): IGWI is
 already reported and booked (`hspf:land:deep`), DEEPFR = 1 is a one-number change the study can see in its UCI, and
-nothing double counts baseflow. The cost: AGWET, HSPF's ET from groundwater, is gone, and must come from MODFLOW 6's
-EVT (decision 5). (b) needs AGWI from hspf-bmi (request 2) and a held baseflow.
+nothing double counts baseflow. The costs: AGWET, HSPF's ET from groundwater, is gone, and must come from MODFLOW 6's
+EVT (decision 5); and a UCI calibrated with HSPF's own baseflow is no longer calibrated once MODFLOW 6 carries it, so
+the coupled model is calibrated again (`calibrate-jointly-not-standalone`). (b) needs AGWI from hspf-bmi (request 2)
+and a held baseflow.
 
 **4. How MODFLOW 6's exchange enters HSPF's reaches.** *Options:* (a) a reach inflow and a reach withdrawal input in
 hspf-bmi (request 4), set each step from yesterday's exchange; (b) setting the reach's volume at the day's start, with
@@ -215,7 +218,7 @@ refused until then.
 
 ## Requests to hspf-bmi this would make
 
-In `docs/requests.md` (hspf-bmi), numbered as there:
+Listed in `docs/requests.md` under hspf-bmi, with the same numbers:
 
 1. ROVOL over the step under `channel_exit_water_x-section__volume_flow_rate` (done on branch `standards`, for the next
    release), and OVOL, each exit's outflow over the step, so a reach whose exits part between reaches and leaving the
@@ -252,7 +255,8 @@ exits, snow on, DEEPFR 0.10, hourly, 1976, English units), staged by `examples/h
 - **Against HSPF's own print.** PLTGEN 1 prints each day's mean of reaches 1 and 5's ROVOL in ft3 s-1 to 7 digits.
   Reach 5's day's mean is within 4.8e-7 of it (both versions). Reach 1, the pond, is within 2.5e-4 with 0.1.1 (worst
   0.1 m3 a day, its outflow taken from its volume) and 4.4e-7 with ROVOL.
-- **Speed.** The year runs in about 10 s on Andrew's Mac under load, nearly all of it the 8,784 pauses.
+- **Speed.** The year runs in about 10 s on Andrew's Mac under load; hspf-bmi's unbroken run of it takes 0.2 s, so
+  nearly all of it is the 8,784 pauses and the reads at each (request 3).
 
 Tests: `tests/test_hspf.py` (the config's and the UCI's refusals anywhere; the run with hspf-bmi's build, else
 skipped).
