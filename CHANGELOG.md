@@ -31,16 +31,18 @@
     three sewer plants' monthly series and a variable routing step). SWMM reports one external inflow. What it took
     of each inflow set is the water set less its change of rate times half the routing step that followed the set,
     the step SWMM ramps a set inflow over. The springs' `received` and each node route's `delivered` are booked
-    that way, and the .inp's own inflows are the rest, in the new `site:<name>:external_inflow:own`. The ledger
+    that way. The .inp's own inflows are the rest, in the new `site:<name>:external_inflow:own`. The ledger
     holds `external_inflow = external_inflow:own + springs:received + the routes' delivered` every day.
     `site:<name>:external_inflow` is still SWMM's total, so no other term changes.
     - With a fixed routing step the ramp is `ROUTING_STEP`, on any epaswmm-bmi.
     - With a variable step epaswmm-bmi times it (`node_water~incoming~external__ramp_duration` with `inflow_ramp`:
       after 0.6.0, on Linux and macOS, not with `[REPORT] AVERAGES YES`). A site with springs or `[INFLOWS]` and a
-      variable step is opened that way. Its routing steps are the ones SWMM takes alone, and nothing changes until
-      an inflow is set at one of its nodes. Where the step isn't timed the run is refused at start-up and says so.
-    - Springs beside node routes with a variable step run the same way, and so does a node route beside the .inp's
-      own `[INFLOWS]` (both refused before). Several node routes with a variable step and neither springs nor
+      variable step is opened that way. Its routing steps are the ones SWMM takes alone. Nothing changes until an
+      inflow is set at one of its nodes. From then on SWMM's runoff step ends at midnight each day where it could
+      cross it before, except beside water a route puts on the site's land, where SWMM is stepped the same to the
+      bit. Where the step isn't timed the run is refused at start-up and says so.
+    - Springs beside node routes with a variable step run the same way. So does a node route beside the .inp's
+      own `[INFLOWS]`. Both were refused before. Several node routes with a variable step and neither springs nor
       `[INFLOWS]` are still refused.
     - On the synthetic campus with two plants' monthly series, one at a spring's junction: `external_inflow:own` is
       the series' water to 1e-9 on every day the rates hold, under a fixed step, under Little River's options
