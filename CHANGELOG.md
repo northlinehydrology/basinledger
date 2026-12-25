@@ -15,6 +15,13 @@
   with their jobs and ports, what is outside the run, links with the port at each end, and the rules. A port's name is
   the name a route uses for it. The document names the config by its file name and other files from the config's
   folder or from `~`, so it reads the same on any computer. Nothing starts a model.
+- **What doesn't line up in a composition** (`gaps.py`). `basinledger links` now holds the config's names against the
+  models' own files and lists every one that isn't there, all at once and with no model started: HEC-RAS flow
+  boundaries and cross sections, HEC-HMS outlets, sources, diversions and gages, SWAT+ channels and reservoirs, a SWMM
+  site's outfalls, nodes and rain gages, MODFLOW 6 packages. Each comes with the nearest names the files do hold (by
+  river station on a HEC-RAS reach). It also lists places left without a link and withdrawals where the model can't
+  give water. The composition document carries them as `gaps`. A model whose files a builder makes at start-up is
+  listed as not checked.
 - **`config.load(path, engines=False)`** reads a config with `[hechms]` or `[hecras]` on a machine without HEC-HMS or
   HEC-RAS, to describe it. Running one still needs them, and `load(path)` still says so.
 - **An `hms:<diversion>` route sets hechms-bmi's own input for a specified diversion.** hechms-bmi 0.6.0 moves the

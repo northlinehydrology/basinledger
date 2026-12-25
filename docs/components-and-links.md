@@ -595,9 +595,16 @@ Water systems and users
 - A test holds that every route in every example's config is on a link, and that a water link's port is one its
   model's files hold, so a new kind of link can't be left out unseen.
 
-Next, in this order: ports read straight from model files with no config; a composition that
-is still incomplete described with its gaps, where `load` now stops at the first; routes that name no port answered
-with the nearest ports; rules for wellfields.
+**What doesn't line up** (`gaps.py`). The config's names are held against the ports read from the files, and each that
+isn't there is a gap: `{kind, part, text, port, setting, near}`, where `near` is the closest names the files hold.
+`links` prints them and the document carries them. Kinds: `missing` (a name the files don't have), `unlinked` (a place
+every run needs linked), `direction` (a withdrawal at a reach's upstream end, or from a SWMM node that isn't storage)
+and `unread` (files not read, so not checked). A run refuses the first three too, one at a time and only once its models
+start. Whether models agree on time, area or datum isn't checked here. Every example lines up, and
+`tests/test_gaps.py` breaks each kind of name on purpose.
+
+Next, in this order: ports read straight from model files with no config; a config that `load` still refuses (it stops
+at the first problem in the file itself) described with its gaps; rules for wellfields.
 
 ## Still open, for when it's built
 

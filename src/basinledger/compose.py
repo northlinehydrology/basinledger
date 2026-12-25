@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from . import gaps
 from .config import ExampleConfig, load, outlet_parts
 from .routes import kind
 
@@ -414,6 +415,8 @@ def _ports_site(site, used) -> list[dict]:
                   _items(names("SUBCATCHMENTS"))),
             _port("rain gages", "[[sites]] rain", _items(names("RAINGAGES"), {g: [v] for g, v in site.rain.items()}),
                   needs_link=True),
+            *([_port("dividers", f"swmm:{site.name}:<node>: water in", _items(names("DIVIDERS"), here))]
+              if s.get("DIVIDERS") else []),
             *([_port("watering groups", f"land:{site.name}:<group>: water onto the site's land ([[sites.watering]])",
                      _items([w.name for w in site.watering], used(f"land:{site.name}:")))] if site.watering else [])]
 
@@ -474,6 +477,7 @@ def describe(cfg: ExampleConfig | str | Path, ports: bool = True) -> dict:
          "status": cfg.calibration_status,
          "jobs": [{"job": j, "parts": [p["id"] for p in ps if j in p["jobs"]]} for j in JOBS],
          "parts": ps, "outside": outside, "links": ls, "rules": [dict(r) for r in cfg.link_rules],
+         **({"gaps": gaps.find(cfg, ps, ls)} if ports else {}),
          "controls": [{"name": r.get("name", r.get("kind")), "kind": r.get("kind"), "user": r.get("user")}
                       for r in cfg.rules]}
     for x in (*d["parts"], *d["rules"]):   # the same document on any computer: no path says whose it is
@@ -620,6 +624,16 @@ def text(d: dict) -> str:
         ws = [min(max(len(r[k]) for r in [head, *rows]), 44) + 2 for k in range(3)]
         for r in [head, *rows]:
             lines.append(("  " + "".join(f"{r[k]:<{ws[k]}}" for k in range(3)) + r[3]).rstrip())
+    wrong = [x for x in d.get("gaps", []) if x["kind"] != "unread"]
+    if wrong:
+        lines += ["", f"Doesn't line up ({len(wrong)})"]
+        for x in wrong:
+            lines.append(f"  {_name(d, x['part'])}: {x['text']}" + (f"  ({x['setting']})" if x.get("setting") else ""))
+            if x.get("near"):
+                lines.append(f"      nearest: {', '.join(repr(n) for n in x['near'])}")
+    unread = [x for x in d.get("gaps", []) if x["kind"] == "unread"]
+    if unread:
+        lines += ["", "Not checked", *(f"  {x['text']}" for x in unread)]
     for r in d["rules"]:
         lines += ["", f"Rule at {r['element']}: by {r['by']} from {Path(r['from']).name} (sha256 {r['sha256'][:12]})"
                   + (f"; {r['source']}" if r.get("source") else "")]
