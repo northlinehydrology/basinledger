@@ -1341,7 +1341,8 @@ def _checks(path: Path, ck: dict) -> dict:
 
 def load(path: str | Path, engines: bool = True) -> ExampleConfig:
     """An example's config, checked. ``engines = False`` reads one to describe it (compose.py), on a machine without
-    HEC-HMS or HEC-RAS: a slot whose program isn't given is None there, and can't be run."""
+    HEC-HMS or HEC-RAS: a slot whose program isn't given is None there, and can't be run. A SWMM site may have no outfalls
+    linked yet."""
     path = Path(path).resolve()
     with open(path, "rb") as f:
         c = tomllib.load(f)
@@ -1730,7 +1731,7 @@ def load(path: str | Path, engines: bool = True) -> ExampleConfig:
     kettles = _kettles(path, base, c)
     users = [_user(path, base, u) for u in c.get("users", [])]
     from .coupling.swmm import site_config
-    sites = [site_config(path, base, s, _path) for s in c.get("sites", [])]
+    sites = [site_config(path, base, s, _path, runs=engines) for s in c.get("sites", [])]
     if len({s.name for s in sites}) != len(sites):
         raise ValueError(f"{path}: [[sites]] names must differ")
     forcing = c.get("forcing", {})

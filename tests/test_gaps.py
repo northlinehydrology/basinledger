@@ -13,7 +13,7 @@ from test_linkrules import HMS
 
 from basinledger import compose, gaps
 from basinledger.__main__ import main
-from basinledger.config import swatplus_refdata
+from basinledger.config import load, swatplus_refdata
 
 EXAMPLES = [p for p in sorted((ROOT / "examples").glob("*/*.toml")) if "run" in tomllib.loads(p.read_text())]
 
@@ -157,6 +157,17 @@ def edited(tmp_path, name, *changes):
 def test_a_site(tmp_path, change, want):
     pytest.importorskip("epaswmm_bmi")
     assert [(g["kind"], g["port"]) for g in wrong(edited(tmp_path, "site_user.toml", change))] == want
+
+
+def test_a_site_with_nothing_linked_is_read_and_not_run(tmp_path):
+    """A site just named is described with its outfall open; loading it to run refuses it, as before."""
+    pytest.importorskip("epaswmm_bmi")
+    inp = ROOT / "examples/synthetic/site/campus.inp"
+    f = tmp_path / "basin.toml"
+    f.write_text(f'name = "n"\n[run]\nstart = 2010-01-01\ndays = 3\n[[sites]]\nname = "campus"\ninp = "{inp.as_posix()}"\n')
+    assert ("unlinked", "OUT1") in [(g["kind"], g["port"]) for g in compose.describe(f)["gaps"]]
+    with pytest.raises(ValueError, match="needs outfalls"):
+        load(f)
 
 
 def test_a_site_gives_water_from_storage_only():

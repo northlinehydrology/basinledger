@@ -24,7 +24,8 @@
   a junction). The composition document carries them as `gaps`. A model whose files a builder makes at start-up is
   listed as not checked.
 - **`config.load(path, engines=False)`** reads a config with `[hechms]` or `[hecras]` on a machine without HEC-HMS or
-  HEC-RAS, to describe it. Running one still needs them, and `load(path)` still says so.
+  HEC-RAS, to describe it, and a SWMM site with no outfalls linked yet. Running one still needs them, and `load(path)`
+  still says so.
 - **An `hms:<diversion>` route sets hechms-bmi's own input for a specified diversion.** hechms-bmi 0.6.0 moves the
   flow a specified diversion asks for from `boundary_water__volume_flow_rate` to
   `channel_water__diversion_demand_volume_flow_rate`, on a grid of its own, and the route sets that input. A source's

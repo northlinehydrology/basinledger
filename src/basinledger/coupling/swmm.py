@@ -218,18 +218,21 @@ LOADS_SINCE = {**{x: "0.18.0" for x in ("no3", "solp")}, **{x: "0.22.0" for x in
 RECALL_ONLY = ("temp",)
 
 
-def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
-    """A [[sites]] entry. ``resolve(base, p)`` turns a configured path into a full one (config._path)."""
+def site_config(path: Path, base: Path, s: dict, resolve, runs: bool = True) -> SiteConfig:
+    """A [[sites]] entry. ``resolve(base, p)`` turns a configured path into a full one (config._path). ``runs = False``
+    reads one to describe it: its outfalls may be unlinked still, and the composition says which (gaps.py)."""
     known = {"name", "inp", "outfalls", "flooding", "recharge_map", "area_rtol", "area_check", "footprint", "rain",
              "rain_atol", "species", "recharge_concentration", "temperature", "withdrawals", "loads", "from",
              "aquifer_leakance", "aquifer_beds", "aquifer_ground", "watering"}
     where = f"{path}: site {s.get('name')!r}"
+    if not runs:
+        s = {"outfalls": {}, **s}
     if set(s) - known:
         raise ValueError(f"{where}: unknown keys {sorted(set(s) - known)}")
     for k in ("name", "inp", "outfalls"):
         if k not in s:
             raise ValueError(f"{where}: needs {k}")
-    if not isinstance(s["outfalls"], dict) or not s["outfalls"]:
+    if not isinstance(s["outfalls"], dict) or (runs and not s["outfalls"]):
         raise ValueError(f"{where}: outfalls is a table of SWMM outfall = route")
     for o, route in list(s["outfalls"].items()) + ([("flooding", s["flooding"])] if "flooding" in s else []):
         if o != "flooding" and route == RECHARGE_ROUTE:
