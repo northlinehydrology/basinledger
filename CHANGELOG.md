@@ -19,8 +19,9 @@
   models' own files and lists every one that isn't there, all at once and with no model started: HEC-RAS flow
   boundaries and cross sections, HEC-HMS outlets, sources, diversions and gages, SWAT+ channels and reservoirs, a SWMM
   site's outfalls, nodes and rain gages, MODFLOW 6 packages. Each comes with the nearest names the files do hold (by
-  river station on a HEC-RAS reach). It also lists places left without a link and withdrawals where the model can't
-  give water. The composition document carries them as `gaps`. A model whose files a builder makes at start-up is
+  river station on a HEC-RAS reach). It also lists places left without a link, withdrawals where the model can't
+  give water, and HEC-RAS outlets that aren't where the river leaves the model (the geometry says which reaches end at
+  a junction). The composition document carries them as `gaps`. A model whose files a builder makes at start-up is
   listed as not checked.
 - **`config.load(path, engines=False)`** reads a config with `[hechms]` or `[hecras]` on a machine without HEC-HMS or
   HEC-RAS, to describe it. Running one still needs them, and `load(path)` still says so.

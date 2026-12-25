@@ -95,6 +95,21 @@ def test_hecras_outlets():
     assert g["kind"] == "unlinked" and g["setting"] == "[hecras] outlets"
 
 
+def test_hecras_outlets_are_the_open_ends():
+    """Where the geometry says how each reach ends: an open end needs an outlet, and only an open end is one."""
+    def ends(outlets):
+        part = {"id": "hecras", "kind": "model", "model": "hecras", "label": "HEC-RAS", "ports": [
+            {"what": "cross sections", "how": "", "needs_link": False, "items": [
+                {"id": "Fox/Upper/9"}, {"id": "Fox/Upper/5", "end": "junction Mill"}, {"id": "Fox/Lower/4"},
+                {"id": "Fox/Lower/1", "end": "open"}]}]}
+        cfg = SimpleNamespace(hecras={"boundaries": {}, "outlets": dict.fromkeys(outlets, "outfall:x")})
+        return [(g["kind"], g["port"]) for g in gaps.find(cfg, [part], [])]
+    assert ends(["Fox/Lower/1"]) == []
+    assert ends([]) == [("unlinked", "Fox/Lower/1")]
+    assert ends(["Fox/Lower/1", "Fox/Upper/5"]) == [("direction", "Fox/Upper/5")]
+    assert ends(["Fox/Lower/1", "Fox/Lower/4"]) == [("direction", "Fox/Lower/4")]
+
+
 # ---------- HEC-HMS: a small project's own files ----------
 def hms(tmp_path, change=lambda t: t):
     pytest.importorskip("hechms_bmi")

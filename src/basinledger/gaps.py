@@ -9,7 +9,7 @@ that gives it) and ``near`` (the places in the model's files that are closest to
     missing     a name the config gives isn't in the model's files
     unlinked    a place every run needs linked has no link
     direction   a link the model can't take at that place: a withdrawal at a reach's upstream end, a source asked to
-                give water
+                give water, an outlet where the river flows on to more of the model
     unread      a model's files couldn't be read, so its names aren't checked (nothing is wrong yet)
 
 What is checked: HEC-RAS's flow boundaries and cross sections, HEC-HMS's outlets, sources, diversions and gages, SWAT+'s
@@ -91,7 +91,18 @@ def _hecras(cfg: ExampleConfig, ls: list[dict], g: _Gaps) -> None:
                   setting)
     for x in cfg.hecras["outlets"]:
         g.missing(x, "cross sections", "[hecras] outlets", sections)
-    if sections and not cfg.hecras["outlets"]:
+    ends = {x["id"]: x["end"] for k in g.part["ports"] if k["what"] == "cross sections" for x in k["items"] if "end" in x}
+    if ends:   # the geometry says where each reach goes
+        away = [x for x, e in ends.items() if e == "open"]
+        for x in cfg.hecras["outlets"]:
+            if x in sections and x not in away:
+                g.add("direction", f"the river doesn't leave the model at {x!r}: "
+                      + (f"it flows on into {ends[x]}" if x in ends else "it flows on down its reach"), x,
+                      "[hecras] outlets", away[:3])
+        for x in away:
+            if x not in cfg.hecras["outlets"]:
+                g.add("unlinked", f"the river leaves the model at {x!r}, to nowhere", x, "[hecras] outlets")
+    elif sections and not cfg.hecras["outlets"]:
         g.add("unlinked", "no cross section is an outlet, so the river's water leaves to nowhere", None,
               "[hecras] outlets")
 

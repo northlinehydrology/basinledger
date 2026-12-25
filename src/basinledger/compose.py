@@ -326,6 +326,7 @@ def _ports_hecras(cfg: ExampleConfig, used) -> list[dict]:
     ids = [short.get(x.id, x.id) for x in found]
     with h5py.File(plan, "r") as h:
         xs = cross_sections(h, 1.0)
+        ends = _river_ends(h, xs.ids) if xs is not None else {}
         g = h.get("Geometry/2D Flow Areas")
         areas = [] if g is None or "Attributes" not in g else [
             n.decode().strip() if isinstance(n, bytes) else str(n) for n in g["Attributes"][()]["Name"]]
@@ -336,7 +337,8 @@ def _ports_hecras(cfg: ExampleConfig, used) -> list[dict]:
     if xs is not None:
         out = {x: [r] for x, r in cfg.hecras["outlets"].items()}
         ports.append(_port("cross sections", "[hecras] outlets: where water leaves; [exchange] links: the stage",
-                           _items(xs.ids, out, stations=[[float(s)] if _is_number(s) else None for s in xs.station])))
+                           _items(xs.ids, out, stations=[[float(s)] if _is_number(s) else None for s in xs.station],
+                                  end=[ends.get(x) for x in xs.ids])))
     if areas:
         ports.append(_port("2D flow areas", "[exchange] links, stage = \"mesh\"", _items(areas)))
     sets = [v["gain"][len("ras:"):] for v in ((cfg.exchange or {}).get("links") or {}).values()
@@ -345,6 +347,23 @@ def _ports_hecras(cfg: ExampleConfig, used) -> list[dict]:
         ports.append(_port("mesh cells", "ras:cells:<name>, the cells of [exchange] links' mesh map",
                            _items(sets, by_route)))
     return ports
+
+
+def _river_ends(h, ids: list[str]) -> dict[str, str]:
+    """Each reach's last cross section: ``open`` where the river leaves the model, else the junction it flows into
+    ("junction Sutter"), as the geometry's centerlines say. Empty for a geometry that doesn't."""
+    g = h.get("Geometry/River Centerlines/Attributes")
+    if g is None or "DS Type" not in g.dtype.names:
+        return {}
+
+    def said(v) -> str:
+        return v.decode(errors="replace").strip() if isinstance(v, bytes) else str(v).strip()
+    out = {}
+    for r in g[()]:
+        mine = [x for x in ids if x.startswith(f"{said(r['River Name'])}/{said(r['Reach Name'])}/")]
+        if mine:
+            out[mine[-1]] = "open" if said(r["DS Type"]) == "External" else f"{said(r['DS Type']).lower()} {said(r['DS Name'])}"
+    return out
 
 
 def _is_number(x) -> bool:
