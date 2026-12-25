@@ -7,6 +7,14 @@
   "ras:d2"], fixed = {"ras:top" = {part = 38.6, of = 52.5}}}`. The shares come from the CSV's column at load, after any
   the study fixes itself, and are then checked and used as written ones are. The run's summary keeps each rule, its
   file's sha256, the values read and the shares they gave (`link_rules`). Written shares work as before.
+- **A run's composition, from its config** (`compose.py`; docs/components-and-links.md, "A run's composition").
+  `basinledger links <config>` says which model does which job (runoff, urban drainage, channels, floodplain,
+  groundwater, power, air), then every link between the models, water systems and users. `basinledger offers <config>`
+  reads each model's own files and lists its ports: the named places a link may use, with what is linked at each and
+  what is still open. Either writes one document with `--json <file>` (`basinledger-composition`, version 1): parts
+  with their jobs and ports, what is outside the run, links with the port at each end, and the rules. A port's name is
+  the name a route uses for it. The document names the config by its file name and other files from the config's
+  folder or from `~`, so it reads the same on any computer. Nothing starts a model.
 - **`config.load(path, engines=False)`** reads a config with `[hechms]` or `[hecras]` on a machine without HEC-HMS or
   HEC-RAS, to describe it. Running one still needs them, and `load(path)` still says so.
 - **An `hms:<diversion>` route sets hechms-bmi's own input for a specified diversion.** hechms-bmi 0.6.0 moves the

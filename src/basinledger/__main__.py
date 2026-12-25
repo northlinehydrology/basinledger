@@ -71,6 +71,11 @@ def main(argv=None) -> int:
     k = sub.add_parser("check", help="every problem the start-up finds, without running a day")
     k.add_argument("config")
     k.add_argument("--baseline", action="store_true", help="without the example's water users")
+    for name, what in (("links", "a run's composition: which model does which job, and every link between them"),
+                       ("offers", "what each model in a run offers to link, and what is linked there")):
+        o = sub.add_parser(name, help=what + " (no model is started)")
+        o.add_argument("config")
+        o.add_argument("--json", default=None, help="write the whole composition here: parts, ports, links, rules")
     f = sub.add_parser("forward", help="the forward model for PEST++")
     for name in ("config", "parameters", "observations", "out"):
         f.add_argument(name)
@@ -172,6 +177,16 @@ def main(argv=None) -> int:
         from .block import extract, load_spec
         out = extract(load_spec(a.spec))
         print(f"block: {out}")
+        return 0
+
+    if a.cmd in ("links", "offers"):
+        from pathlib import Path
+
+        from . import compose
+        d = compose.describe(a.config, ports=a.cmd == "offers" or bool(a.json))
+        print(compose.text(d) if a.cmd == "links" else compose.offers_text(d))
+        if a.json:
+            Path(a.json).write_text(json.dumps(d, indent=1))
         return 0
 
     if a.cmd == "increments":

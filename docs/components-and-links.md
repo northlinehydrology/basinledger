@@ -530,7 +530,7 @@ withdrawal = "wellfield:milan"
 - Checked in `tests/test_wellfields.py` on `examples/synthetic/wellfield.toml`: three wells on the refined DISV
   grid, one of them running dry.
 
-## Links by rule (Dec 25, 2026)
+## Links by rule, and a run's composition (Dec 25, 2026)
 
 **Links by rule** (`linkrules.py`). An outlet spread over several boundaries has a reason for each share. Written as
 numbers, the reason stays in a study's script and the numbers have to be made again whenever a model changes. A rule
@@ -551,6 +551,53 @@ keeps it in the config:
   file's sha256, the values and the shares (`link_rules`).
 - Built for `[hechms] outlets`. Wellfields take the same kind of shares and are the next place for it.
 - Checked in `tests/test_linkrules.py`, and on a study's 24 scripted shares, which the rule gives bit for bit.
+
+**A run's composition** (`compose.py`). A coupled run is a set of jobs, each done by one model: runoff, urban
+drainage, channels, floodplain, groundwater, power, air. `basinledger links <config>` says which model does which job
+here, then what passes between them:
+
+```
+synthetic-town
+SWAT+ for the runoff and channels, MODFLOW 6 for the groundwater, with 1 water system and 1 water user
+
+  runoff          SWAT+       Osu_1hru
+  channels        SWAT+       Osu_1hru
+  groundwater     MODFLOW 6   built by model:build_small
+  water systems   1
+  water users     1
+
+Between the models
+  SWAT+ -> MODFLOW 6
+      recharge, by aquifer
+  SWAT+ <-> MODFLOW 6
+      stream-aquifer exchange: next day
+
+Water systems and users
+         takes from     returns to
+  town   MODFLOW 6 pw2  outfall town
+  plant  MODFLOW 6 pw1  outfall offsite
+```
+
+- A model's **ports** are the named places in its own files that a link may use: a HEC-HMS outlet, source or
+  diversion, a HEC-RAS flow boundary, a SWAT+ channel or aquifer, a MODFLOW 6 package, a SWMM outfall or junction. A
+  port's name is the name a route uses for it (`ras:d1` is the port `d1` of HEC-RAS), so a config, an error and a
+  drawing call a place the same thing. `basinledger offers <config>` lists each model's ports with what is linked at
+  each, and marks the ones a run still leaves open: a HEC-HMS outlet with no route, a HEC-RAS boundary on its plan's
+  own flow.
+- A **link** has the part and port at each end, what it carries (water, stage, weather, power, emissions, demand), its
+  share and rule, its timing, and the setting in the config that makes it. The config's own forms stay as they are;
+  this is the one shape they are all read into.
+- `--json <file>` writes the whole as one document (`"format": "basinledger-composition"`, `"version": 1`): `jobs`,
+  `parts`, `outside`, `links`, `rules`. It names the config by its file name and other files from the config's folder
+  or from `~`. A picture of the run, a methods table or a tool that edits links reads this document.
+- Nothing starts a model, and HEC-HMS and HEC-RAS needn't be installed (`config.load(path, engines=False)`). A model a
+  study's builder makes at start-up has no files to read until it's built; it says so (`unread`) and the rest go on.
+- A test holds that every route in every example's config is on a link, and that a water link's port is one its
+  model's files hold, so a new kind of link can't be left out unseen.
+
+Next, in this order: ports read straight from model files with no config; a composition that
+is still incomplete described with its gaps, where `load` now stops at the first; routes that name no port answered
+with the nearest ports; rules for wellfields.
 
 ## Still open, for when it's built
 

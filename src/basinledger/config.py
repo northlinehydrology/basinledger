@@ -1340,8 +1340,8 @@ def _checks(path: Path, ck: dict) -> dict:
 
 
 def load(path: str | Path, engines: bool = True) -> ExampleConfig:
-    """An example's config, checked. ``engines = False`` reads one to describe it, on a machine without HEC-HMS or
-    HEC-RAS: a slot whose program isn't given is None there, and can't be run."""
+    """An example's config, checked. ``engines = False`` reads one to describe it (compose.py), on a machine without
+    HEC-HMS or HEC-RAS: a slot whose program isn't given is None there, and can't be run."""
     path = Path(path).resolve()
     with open(path, "rb") as f:
         c = tomllib.load(f)
