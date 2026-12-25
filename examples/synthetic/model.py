@@ -19,13 +19,22 @@ RIVER_STAGE = 88.0
 WELL = (0, 20, 28)
 
 
+EAST_COLS = 4  # the columns of ``gwf_east``, the second model east of the grid (``build``'s ``east``)
+
+
 def build(workspace: str | Path, days: int, start: dt.date, recharge: bool = True, monthly: bool = False,
-          transport: dict | None = None) -> Path:
+          transport: dict | None = None, drains: dict | None = None, east: dict | None = None,
+          riv: bool = False, ghb: bool = False) -> Path:
     """``recharge=False``: no recharge package of the model's own (site_groundwater.toml, whose site recharges
     through a package Basin Ledger adds). ``monthly=True``: one stress period of one step per calendar month, the
     last cut at the run's end (monthly.toml, MODFLOW 6 at its own steps). ``transport``: species ->
     ``add_transport`` settings, a transport model per species with recharge and the river as its sources (a site's
-    mass into the aquifer, tests/test_site_mass.py)."""
+    mass into the aquifer, tests/test_site_mass.py). ``drains``: package name -> entries ``[layer, row, col,
+    elevation (m), conductance (m2 d-1)]``, a drain (DRN) package of that name, or with ``riv`` a river (RIV) or
+    with ``ghb`` a general head (GHB) package on the same entries (a site's springs and what they refuse,
+    site_springs.toml, tests/test_site_springs.py). ``east``: a second groundwater model, ``gwf_east``, 41 x 4 cells
+    of the same aquifer east of the grid, joined to its east column by a GWF-GWF exchange and solved with it; its
+    value is that model's own ``drains`` (several groundwater models under a site's springs)."""
     ws = Path(workspace)
     sim = flopy.mf6.MFSimulation(sim_name="synthetic", sim_ws=ws, exe_name="mf6")
     periods = [(float(days), days, 1.0)]
@@ -38,8 +47,8 @@ def build(workspace: str | Path, days: int, start: dt.date, recharge: bool = Tru
             d = nxt
     flopy.mf6.ModflowTdis(sim, time_units="days", start_date_time=start.isoformat(),
                           nper=len(periods), perioddata=periods)
-    flopy.mf6.ModflowIms(sim, complexity="simple", outer_dvclose=1e-8, inner_dvclose=1e-10,
-                         rcloserecord=[1e-8, "strict"])
+    ims = flopy.mf6.ModflowIms(sim, complexity="simple", outer_dvclose=1e-8, inner_dvclose=1e-10,
+                               rcloserecord=[1e-8, "strict"])
     gwf = flopy.mf6.ModflowGwf(sim, modelname="gwf", save_flows=True)
     flopy.mf6.ModflowGwfdis(gwf, length_units="meters", nlay=1, nrow=NROW, ncol=NCOL, delr=CELL, delc=CELL,
                             top=100.0, botm=0.0)
@@ -52,14 +61,44 @@ def build(workspace: str | Path, days: int, start: dt.date, recharge: bool = Tru
     # conductance: K (1 m/d) x width (5 m) x length (50 m) / bed thickness (1 m)
     flopy.mf6.ModflowGwfriv(gwf, stress_period_data={0: [((0, r, 0), RIVER_STAGE, 250.0, RIVER_STAGE - 3.0)
                                                          for r in range(NROW)]}, pname="riv")
+    _drains(gwf, drains, riv, ghb)
     flopy.mf6.ModflowGwfoc(gwf, budget_filerecord="gwf.cbc", head_filerecord="gwf.hds",
                            saverecord=[("HEAD", "ALL"), ("BUDGET", "ALL")], printrecord=[("BUDGET", "ALL")])
     if transport:
         from basinledger.coupling.transport import add_transport
         for species, settings in transport.items():
             add_transport(sim, gwf, species, sources=[("rch", species), ("riv", species)], **settings)
+    if east is not None:
+        other = flopy.mf6.ModflowGwf(sim, modelname="gwf_east", save_flows=True)
+        flopy.mf6.ModflowGwfdis(other, length_units="meters", nlay=1, nrow=NROW, ncol=EAST_COLS, delr=CELL, delc=CELL,
+                                top=100.0, botm=0.0, xorigin=NCOL * CELL)
+        flopy.mf6.ModflowGwfnpf(other, icelltype=0, k=5.0)
+        flopy.mf6.ModflowGwfsto(other, iconvert=1, sy=0.15, ss=1e-5, transient={0: True})
+        flopy.mf6.ModflowGwfic(other, strt=RIVER_STAGE + 0.5)
+        _drains(other, east, False, False)
+        flopy.mf6.ModflowGwfoc(other, budget_filerecord="gwf_east.cbc", saverecord=[("BUDGET", "ALL")])
+        # each row's east cell of gwf to the west cell of gwf_east: half a cell each way, the cell's face 50 m x 100 m
+        flopy.mf6.ModflowGwfgwf(sim, exgtype="GWF6-GWF6", exgmnamea="gwf", exgmnameb="gwf_east", nexg=NROW,
+                                exchangedata=[((0, r, NCOL - 1), (0, r, 0), 1, CELL / 2, CELL / 2, CELL * 100.0)
+                                              for r in range(NROW)], filename="gwf_gwf_east.gwfgwf")
+        sim.register_solution_package(ims, ["gwf", "gwf_east"])
     sim.write_simulation(silent=True)
     return ws
+
+
+def _drains(gwf, drains: dict | None, riv: bool, ghb: bool):
+    """``build``'s ``drains``: each name's entries as a drain package of a file of its own, or as a river (its stage
+    the elevation, its bottom 1 m below) or a general head (its head the elevation)."""
+    for name, entries in (drains or {}).items():
+        cells = [((int(k), int(r), int(c)), float(z), float(cond)) for k, r, c, z, cond in entries]
+        file = f"{gwf.name}.{name}"
+        if riv:
+            flopy.mf6.ModflowGwfriv(gwf, stress_period_data={0: [(x, z, cond, z - 1.0) for x, z, cond in cells]},
+                                    pname=name, filename=file + ".riv")
+        elif ghb:
+            flopy.mf6.ModflowGwfghb(gwf, stress_period_data={0: cells}, pname=name, filename=file + ".ghb")
+        else:
+            flopy.mf6.ModflowGwfdrn(gwf, stress_period_data={0: cells}, pname=name, filename=file + ".drn")
 
 
 SMALL_CELL = 1000.0 ** 0.5  # m: 10 x 10 cells of 1,000 m2 make 10 ha, the area of Osu_1hru's aquifer
