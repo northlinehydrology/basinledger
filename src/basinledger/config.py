@@ -455,7 +455,10 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   user's reference_et), spread evenly over the day's hours
     outlets = {"Outlet" = "ras:upper"}  # every element with nothing downstream, to a route, or to routes by share
                                         #   ({"J1" = {"ras:d1" = 0.4, "ras:d2" = 0.6}}, summing to 1: its water each
-                                        #   day split among them, the last route taking what the others leave)
+                                        #   day split among them, the last route taking what the others leave), or
+                                        #   by a rule (linkrules.py): {"J1" = {by = "area_km2", from = "laterals.csv",
+                                        #   over = ["ras:d1", "ras:d2"], fixed = {"ras:top" = {part = 38.6,
+                                        #   of = 52.5}}}}, the shares from a CSV's column (route, area_km2)
     recharge = "modflow6"               # its aquifer recharge: onto MODFLOW 6's cells by [recharge] map (subbasins
                                         #   -> cells, scaled to HEC-HMS's areas; docs/design/mf6-beside-hec.md), or
                                         #   to an outfall: or offsite: route
@@ -531,6 +534,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import linkrules
 from .temperature import stated_temperature
 
 
@@ -1196,6 +1200,7 @@ class ExampleConfig:
     hechms: dict | None = None  # [hechms]: HEC-HMS through hechms-bmi (coupling/hechms.py)
     hecras: dict | None = None  # [hecras]: HEC-RAS through hecras-bmi (coupling/hecras.py)
     aermod: dict | None = None  # [aermod]: AERMOD through aermod-bmi (coupling/aermod.py)
+    link_rules: list = field(default_factory=list)  # links given by rule: each rule, its file and its shares (linkrules.py)
     # [checks]: SWAT+'s channels' own books (channels.py): "stop" (default), "warn" or "off", and their tolerance
     channel_water: str = "stop"
     channel_water_rtol: float = 2.0 ** -13   # channels.RTOL: 2,048 float32 roundoffs [A]
@@ -1818,8 +1823,9 @@ def load(path: str | Path, engines: bool = True) -> ExampleConfig:
         sites=sites,
         forcing={k: _path(base, v) for k, v in forcing.items()},
         grid=_grid(path, base, c, users),
-        hechms=_hechms(path, base, c, engines),
+        hechms=(hms := _hechms(path, base, c, engines)),
         hecras=_hecras(path, base, c, engines),
+        link_rules=hms.pop("link_rules") if hms else [],
         aermod=_aermod(path, base, c),
     )
     for p in pump_problems(cfg):
@@ -1917,6 +1923,12 @@ def _hechms(path: Path, base: Path, c: dict, engines: bool = True) -> dict | Non
     outlets = h.get("outlets", {})
     if not isinstance(outlets, dict):
         raise ValueError(f"{where} outlets maps each element with nothing downstream to a route")
+    rules = []
+    for e, r in outlets.items():
+        if linkrules.is_rule(r):   # its shares from a named column, now ordinary ones (linkrules.py)
+            shares, record = linkrules.resolve(r, base, f"{path}: [hechms] outlets {e!r}")
+            rules.append({"link": f"[hechms] outlets {e!r}", "from_model": "hechms", "element": e, **record})
+            outlets = {**outlets, e: shares}
     outlets = {e: _hechms_outlet(path, e, r) for e, r in outlets.items()}
     if any(r.startswith("hms:") for v in outlets.values() for r, _ in outlet_parts(v)):
         raise ValueError(f"{where} outlets: an outlet into HEC-HMS again would be routed twice; not built")
@@ -1953,7 +1965,8 @@ def _hechms(path: Path, base: Path, c: dict, engines: bool = True) -> dict | Non
     return {"project": _path(base, h["project"]), "run": h["run"], "hms": _path(base, hms) if hms else None,
             "runner": h.get("runner", "auto"), "heap": h.get("heap", "2g"), "rain": gages["rain"],
             "temperature": gages["temperature"], "et": et, "outlets": outlets,
-            "recharge": recharge, "subdaily": list(subdaily), "layer2_tolerance": float(tol)}
+            "recharge": recharge, "subdaily": list(subdaily), "layer2_tolerance": float(tol),
+            "link_rules": rules}
 
 
 LAYER2_TOLERANCE = 0.01   # [hechms] layer2_tolerance [A]: layer 2's baseflow over the run, at most this share of HEC-HMS's

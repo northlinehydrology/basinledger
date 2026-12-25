@@ -530,6 +530,28 @@ withdrawal = "wellfield:milan"
 - Checked in `tests/test_wellfields.py` on `examples/synthetic/wellfield.toml`: three wells on the refined DISV
   grid, one of them running dry.
 
+## Links by rule (Dec 25, 2026)
+
+**Links by rule** (`linkrules.py`). An outlet spread over several boundaries has a reason for each share. Written as
+numbers, the reason stays in a study's script and the numbers have to be made again whenever a model changes. A rule
+keeps it in the config:
+
+```toml
+[hechms.outlets]
+"J-AUS" = {by = "drainage_area_km2", from = "maps/laterals.csv", over = ["ras:d1", "ras:d2", "ras:d3"]}
+"J-HW" = {by = "drainage_area_km2", from = "maps/laterals.csv", over = ["ras:d1", "ras:d2", "ras:d3"],
+          fixed = {"ras:top" = {part = 38.6, of = 52.5}}, source = "drainage areas from the RAS model's terrain"}
+```
+
+- `from` is a CSV with a `route` column and the one `by` names: any number that splits water, an area or a length.
+  Each route in `over` takes its number over their sum. The units don't matter, since only the proportions are used.
+- `fixed` holds the shares that are the study's own judgment, as a share or as a part of a whole; the rule splits the
+  rest. The file has to come from the study: neither HEC-HMS nor HEC-RAS holds the land draining to a lateral.
+- The shares are worked out once, at load, and are ordinary shares from there. The run's summary keeps the rule, its
+  file's sha256, the values and the shares (`link_rules`).
+- Built for `[hechms] outlets`. Wellfields take the same kind of shares and are the next place for it.
+- Checked in `tests/test_linkrules.py`, and on a study's 24 scripted shares, which the rule gives bit for bit.
+
 ## Still open, for when it's built
 
 1. A surface model whose start differs from `[run] start`: refused (proposed), or offset with a warning as MODFLOW 6

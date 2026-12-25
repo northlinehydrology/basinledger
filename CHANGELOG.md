@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Links given by rule** (`linkrules.py`; docs/components-and-links.md, "Links by rule"). A `[hechms] outlets` entry
+  may name its rule in place of its shares: `{by = "drainage_area_km2", from = "laterals.csv", over = ["ras:d1",
+  "ras:d2"], fixed = {"ras:top" = {part = 38.6, of = 52.5}}}`. The shares come from the CSV's column at load, after any
+  the study fixes itself, and are then checked and used as written ones are. The run's summary keeps each rule, its
+  file's sha256, the values read and the shares they gave (`link_rules`). Written shares work as before.
 - **`config.load(path, engines=False)`** reads a config with `[hechms]` or `[hecras]` on a machine without HEC-HMS or
   HEC-RAS, to describe it. Running one still needs them, and `load(path)` still says so.
 - **An `hms:<diversion>` route sets hechms-bmi's own input for a specified diversion.** hechms-bmi 0.6.0 moves the
