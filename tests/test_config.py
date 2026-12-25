@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from basinledger import config as C
-from conftest import SYNTHETIC
+from conftest import ROOT, SYNTHETIC
 
 
 def test_synthetic_example_is_a_screening_run():
@@ -39,3 +39,14 @@ def test_an_unknown_status_is_refused(tmp_path):
     cfg = with_record(tmp_path, 'status = "good enough"\n')
     with pytest.raises(ValueError, match="status must be one of"):
         cfg.calibration_status
+
+
+def test_hec_is_needed_to_run_not_to_read(monkeypatch):
+    """A config with HEC-HMS and HEC-RAS loads without them when asked to (to describe it); a run still needs them."""
+    for k in ("HECHMS_HOME", "HECRAS_ENGINE"):
+        monkeypatch.delenv(k, raising=False)
+    path = ROOT / "examples/hec/hms_ras.toml"
+    with pytest.raises(ValueError, match="no HEC-HMS"):
+        C.load(path)
+    cfg = C.load(path, engines=False)
+    assert cfg.hechms["hms"] is None and cfg.hecras["engine"] is None
