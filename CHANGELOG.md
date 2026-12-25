@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **HSPF alone** (`[hspf]`, `coupling/hspf.py`, the `hspf` extra: hspf-bmi 0.1.1; docs/design/hspf-slot.md). A study's
+- **HSPF alone** (`[hspf]`, `coupling/hspf.py`, the `hspf` extra: hspf-bmi 0.4.0; docs/design/hspf-slot.md). A study's
   UCI runs through hspf-bmi in a copy of its folder, in the surface model's place. hspf-bmi's fluxes are means over
   HSPF's last step, so the slot pauses HSPF at each of its steps (the ingroup's INDELT) and adds the day up; HSPF's
   files are its unbroken run's, byte for byte (RESPEC's TEST10, a year hourly). HSPF reads its own met series.
@@ -15,9 +15,8 @@
   - Each reach whose water goes to no other reach goes onto its `outfall:` or `offsite:` route (`outlets`, every one
     named), IGWI onto `deep` (required where a PERLND's DEEPFR is above zero), and each outlet's and listed reach's
     mean outflow to the series (`flow:hspf:<reach>`).
-  - A reach's outflow is HSPF's ROVOL where hspf-bmi reports it (its next release); with 0.1.x it is what the
-    reach's balance leaves, checked where it arrives. Reach 5's day's mean is within 4.8e-7 of what HSPF's own plot
-    file prints for it.
+  - A reach's outflow is HSPF's ROVOL over each step, so each term of a reach's balance is HSPF's own. Reach 5's
+    day's mean is within 4.5e-7 of what HSPF's own plot file prints for it, and reach 1's within 4.4e-7.
   - Refused at start-up: a UCI starting off the run's first midnight or ending before its last, more than one
     ingroup, water linked in NETWORK or EXT SOURCES, HYDR-IRRIG, a reach passing some exits on and letting others
     leave, a MASS-LINK factor that isn't a unit conversion, a segment whose water reaches no reach, HSPF's IHM ET
