@@ -1334,7 +1334,9 @@ def _checks(path: Path, ck: dict) -> dict:
     return out
 
 
-def load(path: str | Path) -> ExampleConfig:
+def load(path: str | Path, engines: bool = True) -> ExampleConfig:
+    """An example's config, checked. ``engines = False`` reads one to describe it, on a machine without HEC-HMS or
+    HEC-RAS: a slot whose program isn't given is None there, and can't be run."""
     path = Path(path).resolve()
     with open(path, "rb") as f:
         c = tomllib.load(f)
@@ -1816,8 +1818,8 @@ def load(path: str | Path) -> ExampleConfig:
         sites=sites,
         forcing={k: _path(base, v) for k, v in forcing.items()},
         grid=_grid(path, base, c, users),
-        hechms=_hechms(path, base, c),
-        hecras=_hecras(path, base, c),
+        hechms=_hechms(path, base, c, engines),
+        hecras=_hecras(path, base, c, engines),
         aermod=_aermod(path, base, c),
     )
     for p in pump_problems(cfg):
@@ -1885,7 +1887,7 @@ def _hec_route(path: Path, where: str, route) -> str:
     return route
 
 
-def _hechms(path: Path, base: Path, c: dict) -> dict | None:
+def _hechms(path: Path, base: Path, c: dict, engines: bool = True) -> dict | None:
     """``[hechms]``: HEC-HMS through hechms-bmi (coupling/hechms.py; docs/design/hec-slots.md)."""
     if "hechms" not in c:
         return None
@@ -1899,7 +1901,7 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
         if not isinstance(h.get(k), str) or not h[k]:
             raise ValueError(f"{where} needs {k}")
     hms = h.get("hms") or os.environ.get("HECHMS_HOME")
-    if not hms:
+    if not hms and engines:
         raise ValueError(f"{where}: no HEC-HMS: give hms (its install) or set HECHMS_HOME")
     gages = {}
     for k, what in (("rain", "precipitation"), ("temperature", "air temperature")):
@@ -1948,7 +1950,7 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
                                  "HEC-RAS boundary (ras:<name>) only (docs/design/hec-slots.md, decision 1.4)")
     if subdaily and "hecras" not in c:
         raise ValueError(f"{where} subdaily: HEC-HMS's hydrograph goes to HEC-RAS; this run has no [hecras]")
-    return {"project": _path(base, h["project"]), "run": h["run"], "hms": _path(base, hms),
+    return {"project": _path(base, h["project"]), "run": h["run"], "hms": _path(base, hms) if hms else None,
             "runner": h.get("runner", "auto"), "heap": h.get("heap", "2g"), "rain": gages["rain"],
             "temperature": gages["temperature"], "et": et, "outlets": outlets,
             "recharge": recharge, "subdaily": list(subdaily), "layer2_tolerance": float(tol)}
@@ -2145,7 +2147,7 @@ def _hechms_et(where: str, base: Path, m) -> dict[str, dict]:
     return out
 
 
-def _hecras(path: Path, base: Path, c: dict) -> dict | None:
+def _hecras(path: Path, base: Path, c: dict, engines: bool = True) -> dict | None:
     """``[hecras]``: HEC-RAS through hecras-bmi (coupling/hecras.py; docs/design/hec-slots.md)."""
     if "hecras" not in c:
         return None
@@ -2157,7 +2159,7 @@ def _hecras(path: Path, base: Path, c: dict) -> dict | None:
     if not isinstance(r.get("plan"), str):
         raise ValueError(f"{where} needs plan (the preprocessed <project>.p##.tmp.hdf)")
     engine = r.get("engine") or os.environ.get("HECRAS_ENGINE")
-    if not engine:
+    if not engine and engines:
         raise ValueError(f"{where}: no HEC-RAS engine: give engine (HEC's Linux engine folder) or set HECRAS_ENGINE")
     bnd = r.get("boundaries", {})
     if not isinstance(bnd, dict) or not all(isinstance(v, str) for v in bnd.values()):
@@ -2190,7 +2192,7 @@ def _hecras(path: Path, base: Path, c: dict) -> dict | None:
             raise ValueError(f"{where} limits {n!r}: {k} is a number{' in [0, 1]' if k == 'max_share' else ' >= 0'}; "
                              f"got {x!r}")
         lim[n] = {k: float(x)}
-    return {"plan": _path(base, r["plan"]), "engine": _path(base, engine), "runner": r.get("runner", "auto"),
+    return {"plan": _path(base, r["plan"]), "engine": _path(base, engine) if engine else None, "runner": r.get("runner", "auto"),
             "threads": int(r.get("threads", 1)), "boundaries": dict(bnd), "outlets": outlets, "limits": lim,
             "temperature": _hecras_temperature(path, base, c, r.get("temperature"))}
 
