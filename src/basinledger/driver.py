@@ -82,7 +82,7 @@ from .coupling import uzf as UZ
 from .coupling import uzt as UT
 from .coupling.modflow6 import Models, Modflow6, remaining_simulation
 from .coupling.recharge import RechargeLink
-from .coupling.swmm import RECHARGE_ROUTE, WATERING_SAVED, watering_volumes
+from .coupling.swmm import NODE_INFLOW_FLOOR, RECHARGE_ROUTE, WATERING_SAVED, watering_volumes
 from .coupling.timesteps import daily_steps, start_date
 from .ledger import FLOAT32, Ledger, LinkNotClosed
 from .mapping import AreaMap
@@ -2296,7 +2296,9 @@ class Basin:
         live = [site for site in self.sites if self.day >= site.offset]
         for site in live:
             link = site.springs   # yesterday's flow out of its mapped drain cells, into its nodes over today
-            rt.apply_swmm(site, None if link is None else dict(zip(link.index.tolist(), (link.due / DAY).tolist())))
+            if link is not None:   # a node's water under SWMM's least inflow would enter nothing: it waits
+                link.put = np.where(link.due / DAY > NODE_INFLOW_FLOOR, link.due, 0.0)
+            rt.apply_swmm(site, None if link is None else dict(zip(link.index.tolist(), (link.put / DAY).tolist())))
             if site.route_groups:   # what the routes brought its watering groups yesterday, over each group's hours
                 day = self.day - site.offset
                 water = {}
@@ -2563,6 +2565,7 @@ class Basin:
                     L.enter(k + f"sent:{v.model.lower()}", float(q.sum()))
                 total += float(q.sum())
             L.enter(k + "sent", total)
+            new += link.due - link.put   # what waited at a node today (under SWMM's least inflow) is still due
             L.enter(k + "in_transit_change", float(new.sum()) - float(link.due.sum()))
             link.due = new
 
@@ -2602,8 +2605,8 @@ class Basin:
         if link is None:
             rt.read_swmm(site, d.terms["external_inflow"], d.withdrawn)
         else:   # its springs: what was set on its nodes (yesterday's flow out of the cells), and what SWMM took in
-            due = float(link.due.sum())
-            rate = float((link.due / DAY).sum())
+            due = float(link.put.sum())
+            rate = float((link.put / DAY).sum())
             change = rate - link.rate
             got = rt.read_swmm(site, d.terms["external_inflow"], d.withdrawn, springs=(due, change))
             ks = f"site:{site.name}:springs:"

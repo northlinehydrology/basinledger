@@ -10,6 +10,7 @@ under the lawn's aquifer into J2, one beside the campus into J3) and one far fro
   on any day a pair differs.
 - Over the run what left the cells is what SWMM took in plus what is on its way at the end.
 - A restart reproduces the unbroken run to the byte.
+- A node's water under SWMM's least inflow waits until it adds up to more.
 - Everything the link can't do is refused at start-up, or on the first day where the package's entries are needed.
 """
 
@@ -31,7 +32,7 @@ if sys.platform == "win32":
     pytest.skip("epaswmm-bmi offers SWMM's aquifer hooks on Linux and macOS only", allow_module_level=True)
 
 from basinledger import config as C  # noqa: E402
-from basinledger.coupling.swmm import SpringsConfig, read_springs  # noqa: E402
+from basinledger.coupling.swmm import NODE_INFLOW_FLOOR, SpringsConfig, read_springs  # noqa: E402
 from basinledger.ledger import LinkNotClosed  # noqa: E402
 from conftest import ROOT, RUNS  # noqa: E402
 
@@ -300,6 +301,45 @@ def test_springs_and_routes_need_a_fixed_step(libmf6, tmp_path):
     assert np.array_equal(t[S + "received"], t[K + "external_inflow"])
     assert np.all(np.abs(t[S + "carried"]) <= np.abs(np.diff(t[S + "due"] / DAY, prepend=0.0)) * STEP / 2 + 1e-8)
     assert abs(b.springs_report()["campus"]["residual_m3"]) < 1e-6
+
+
+def test_a_nodes_water_under_swmms_least_inflow_waits(libmf6, tmp_path):
+    """SWMM takes a node's external inflow under 1e-5 cfs as none. A spring that small (a cell of little
+    conductance into J1) is held back until it adds up to more, then set in a day; the ledger closes every day and
+    over the run, and SWMM's external inflow is still what the springs set."""
+    drains = CAP + [[0, 13, 34, 88.3, 0.04]]
+    sp = springs_map(tmp_path, ["J2,0,11,34", "J2,0,11,35", "J3,0,13,33", "J1,0,13,34"])
+    b = run(load(drains=drains, springs=sp), "site-springs-trickle", 20)
+    t, cells = b.ledger.table(), drained(b.mf6.ws)
+    trickle = cells[(13, 34)]
+    assert np.all(trickle > 0) and np.all(trickle / DAY < NODE_INFLOW_FLOOR)
+    others = sum(cells[c] for v in MAPPED.values() for c in v)
+    waiting, put = 0.0, []
+    for q in trickle:                                       # what the rule says, from MODFLOW 6's own budget file
+        waiting += q
+        put.append(waiting if waiting / DAY > NODE_INFLOW_FLOOR else 0.0)
+        waiting -= put[-1]
+    assert 2 <= sum(x > 0 for x in put) < len(put) - 2      # it waited some days and entered on others
+    np.testing.assert_allclose(t[S + "sent"], others + trickle, rtol=1e-12, atol=1e-9)
+    np.testing.assert_allclose(t[S + "due"][1:], others[:-1] + np.array(put[:-1]), rtol=1e-12, atol=1e-9)
+    assert np.array_equal(t[S + "received"], t[K + "external_inflow"])
+    assert np.all(t[S + "carried_excess"] < 1e-8)
+    link = b.sites[0].springs
+    assert link.nodes[-1] == "J1" and link.due[-1] == pytest.approx(waiting, rel=1e-9)
+    r = b.springs_report()["campus"]
+    assert abs(r["residual_m3"]) < 1e-6 and r["awaiting_m3"] == pytest.approx(others[-1] + waiting)
+    # a restart carries the water that waits: saved on a day the trickle is waiting, the same ledger to the byte
+    day = next(d for d in range(3, 15) if put[d] == 0.0)
+    w = basin(load(drains=drains, springs=sp), "site-springs-trickle-warm", 20)
+    try:
+        w.run(day + 1)
+        w.save(RUNS / "site-springs-trickle-state")
+    finally:
+        w.finalize()
+    tb = run(load(drains=drains, springs=sp), "site-springs-trickle-restarted", 20,
+             restart=RUNS / "site-springs-trickle-state").ledger.table()
+    for key in t:
+        assert np.array_equal(t[key], tb[key], equal_nan=True), key
 
 
 # ---------- refused ----------

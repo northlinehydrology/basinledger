@@ -134,7 +134,8 @@ with ``model`` where several are coupled). Each day's flow out of each mapped ce
 node's inflow the next day, and a route's water into the same node is added to it. A mapped cell may stay in the
 model under the site's aquifers, where every other drain cell is refused. The driver reads the cells and books the
 link (``site:<name>:springs:...``). Here the water is one more inflow rate set before the day (``set_inflows``), so a
-restart replays it with the site's other inputs.
+restart replays it with the site's other inputs. SWMM takes a node's external inflow under 1e-5 cfs as none
+(``NODE_INFLOW_FLOOR``), so a node's springs' water under that waits with the driver until it adds up to more.
 
 What isn't built yet (docs/design.md, "A nested site"): sites under a NextGen replay, and a modelled runoff
 temperature.
@@ -546,6 +547,11 @@ def read_footprint(path: Path) -> dict[str, float]:
     return out
 
 
+# SWMM takes a node's whole external inflow under 1e-5 cfs as none (routing.c, addExternalInflows: FLOW_TOL); a rate
+# set at or under this (m3 s-1, with room for the units' rounding) would enter nothing
+NODE_INFLOW_FLOOR = 1.000001e-5 * 0.3048 ** 3
+
+
 @dataclass
 class Springs:
     """A site's springs in a run, the driver's (docs/design.md, A site's springs): its map's cells, the nodes they
@@ -554,8 +560,11 @@ class Springs:
     slot: np.ndarray         # per map row: its SWMM node, an index into ``nodes``
     nodes: list[str]         # the SWMM nodes the map names, in its order
     index: np.ndarray        # each of those nodes' inflow index in SWMM
-    due: np.ndarray          # per node: m3 out of MODFLOW 6's cells on the day just solved, into the node the next
+    # per node: m3 out of MODFLOW 6's cells on the day just solved, into the node the next, and what a node has
+    # waiting since earlier days (under SWMM's least inflow, NODE_INFLOW_FLOOR)
+    due: np.ndarray
     rate: float = 0.0        # the rate set on its nodes together on the site's last day, m3 s-1 (the ramp's change)
+    put: np.ndarray | None = None   # per node: m3 of ``due`` set on the node today (the rest waits)
     # once the drain package's entries are read: per coupled model with the package, (its view, the mapped cells'
     # entries in the package, each entry's index into ``nodes``, each entry's node in the one sequence)
     parts: list | None = None
