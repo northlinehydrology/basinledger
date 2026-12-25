@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- **A site's springs** (`[[sites]] springs = {package = "cap", map = "maps/springs.csv"}`; docs/design.md, A site's
+  springs; asked Dec 25, 2026, for the Little River study). Cells of a MODFLOW 6 drain (DRN) package that a SWMM site
+  maps to its own nodes stay in the model under the site's aquifers. Each day's flow out of each mapped cell, as
+  MODFLOW 6 simulated it, is its node's inflow the next day. A route's water into the same node is added to it. The
+  one-day lag is the drains-to-channels link's. Without the setting nothing changes: every example's ledger and
+  series are identical to the byte.
+  - The map's rows are `object` (the SWMM node the cell's water enters), then the cell as the other maps write it
+    (`layer,row,col`; `layer,icell2d`; or MODFLOW 6's `node`), and `model` with several groundwater models coupled.
+    The package may be in one coupled model or several. Its unmapped cells stay the model's.
+  - A site without aquifers of its own can have springs too.
+  - The ledger, per site, every day: `site:<name>:springs:sent` (out of MODFLOW 6's cells) paired with `due` (set on
+    the nodes today, yesterday's `sent`) and `in_transit_change`; `due` paired with `received` (what SWMM took in) and
+    `carried` (what SWMM's ramp left on its way, half a routing step of the change of rate); `carried_excess` held to
+    zero; with several models `sent` paired with each model's `sent:<model>`. At the run's end what left the cells is
+    held to what SWMM took in plus what is on its way (`check_springs`), and `summary.json` has `in_transit_springs`
+    and `springs`. The mapped entries leave `groundwater:boundary:<package>`.
+  - A restart carries the water on its way (`basin.json`, the site's `springs`). Its ledger is the unbroken run's
+    to the byte.
+  - Refused: a package that isn't a DRN or that no coupled model has; a node the .inp doesn't have; a cell on two
+    rows or in two sites' springs; a mapped cell with no entry in the package (on the first day, and listed by
+    `basinledger check`); a spring cell where the site's aquifers take MODFLOW 6's water up (in a column of
+    `aquifer_beds`, or anywhere under its aquifers without `aquifer_beds`); a mapped entry another link has
+    (`[exchange] drains`, the soil link's package); a site with `from`; an .inp with `[INFLOWS]` of its own; springs
+    beside node routes with a variable routing step; `[modflow6] steps = "own"`; a restart from a state saved
+    without the springs. RIV and GHB cells and unmapped DRN cells under a site's aquifers are refused as before.
+  - Not built: the cells' mass. Springs with `[transport]` are refused, because epaswmm-bmi sets a node's inflow as
+    water only. Stream temperature runs with springs: the site's outfalls keep the temperature the site states.
+  - `examples/synthetic/site_springs.toml`; `model.py`'s `build` takes `drains` (a DRN package's entries) and `east`
+    (a second groundwater model beside the grid).
 - **An `hms:<diversion>` route sets hechms-bmi's own input for a specified diversion.** hechms-bmi 0.6.0 moves the
   flow a specified diversion asks for from `boundary_water__volume_flow_rate` to
   `channel_water__diversion_demand_volume_flow_rate`, on a grid of its own, and the route sets that input. A source's
