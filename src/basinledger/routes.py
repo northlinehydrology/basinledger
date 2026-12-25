@@ -41,7 +41,8 @@ A SWMM node takes the day's request as a rate (m3 s-1) set before the site's day
 over its next routing step, so a day's volume is the request less half a step times the change (epaswmm-bmi). What
 is still on its way at midnight is booked (``route:<r>:carried``, requested = delivered + carried) and held to that
 bound, |q - q yesterday| x ROUTING_STEP / 2 (``carried_excess`` stays zero); over a run that ends at a rate of zero
-it sums to zero.
+it sums to zero. A site's springs (docs/design.md, A site's springs) are one more source of its nodes' inflow, set
+with the routes' and told apart from them the same way.
 
 A withdrawal from a storage unit is asked as a rate the same way, and SWMM takes it while the unit is above its
 minimum depth (epaswmm-bmi, a routing step at a time). What it took is delivered, the rest a shortfall
@@ -584,11 +585,29 @@ class Router:
                 raise ValueError(f"site {name}: routes {routes} into several nodes need a fixed routing step "
                                  "(VARIABLE_STEP 0): each route's water still on its way is its change of rate times "
                                  "half the step, and SWMM reports external inflow for the whole system only")
+        for name, site in self.sites.items():   # its springs: one more source of its nodes' inflow
+            if getattr(site.cfg, "springs", None) is None:
+                continue
+            routes = [r for r in by_site.get(name, []) if r not in self.swmm_out]
+            if site.cfg.start is not None:
+                raise ValueError(f"site {name}: its land is handed over {site.cfg.start} (from), and its springs put "
+                                 "MODFLOW 6's water into its nodes: before then it doesn't run; not built")
+            if site.own_inflows:
+                raise ValueError(f"site {name}: its .inp has external inflows of its own ([INFLOWS]) and its springs "
+                                 "put water into its nodes: SWMM reports external inflow for the whole system only, "
+                                 "so they can't be told apart; not built")
+            if routes and site.variable_step:
+                raise ValueError(f"site {name}: its springs and routes {routes} put water into its nodes, which needs "
+                                 "a fixed routing step (VARIABLE_STEP 0): each one's water still on its way is its "
+                                 "change of rate times half the step, and SWMM reports external inflow for the whole "
+                                 "system only")
 
-    def apply_swmm(self, site):
+    def apply_swmm(self, site, springs: dict[int, float] | None = None):
         """Before the site's day: each node route's request as its node's inflow rate for the day, and each
-        withdrawal's as its storage unit's withdrawal rate (both kept by the site for a restart's replay)."""
-        rates, out = {}, {}
+        withdrawal's as its storage unit's withdrawal rate (both kept by the site for a restart's replay).
+        ``springs``: the rate its springs put into each node today (m3 s-1, by the node's inflow index), added to
+        the routes'."""
+        rates, out = dict(springs or {}), {}
         for r in self._swmm_routes(site):
             if r in self.swmm_out:
                 node = kind(r)[1].split(":")[1]
@@ -600,10 +619,13 @@ class Router:
         site.set_inflows(rates)
         site.set_withdrawals(out)
 
-    def read_swmm(self, site, external: float, withdrawn: dict[str, float] | None = None):
+    def read_swmm(self, site, external: float, withdrawn: dict[str, float] | None = None,
+                  springs: tuple[float, float] | None = None) -> float:
         """After the site's day: what each node route delivered. One route: SWMM's external inflow (its system's,
         all of which is the routes'). Several (a fixed step): each one's request less half the step times its change
-        of rate; their sum is held to SWMM's external inflow."""
+        of rate; their sum is held to SWMM's external inflow. ``springs``: the water the site's springs set on its
+        nodes today (m3) and their rate's change since yesterday (m3 s-1, all its nodes together), one more source
+        told apart the same way; returns what SWMM took of it (0 without)."""
         L = self.ledger
         withdrawn = withdrawn or {}
         for r in [r for r in self._swmm_routes(site) if r in self.swmm_out]:
@@ -617,13 +639,15 @@ class Router:
                     max(got - want - abs(change) * site.routing_step / 2.0 * (1 + 1e-9) - 1e-9, 0.0))
             self.swmm_rate[r] = want / DAY
         routes = [r for r in self._swmm_routes(site) if r not in self.swmm_out]
-        if not routes:
-            return
-        total = 0.0
+        sources = len(routes) + (springs is not None)
+        total = sprung = 0.0
+        if springs is not None:   # alone, all of SWMM's external inflow; beside routes, its water less its ramp's
+            sprung = external if sources == 1 else springs[0] - springs[1] * site.routing_step / 2.0
+            total += sprung
         for r in routes:
             want = self.req.get(r, 0.0)
             change = want / DAY - self.swmm_rate[r]
-            if len(routes) == 1:
+            if sources == 1:
                 got = external
             else:
                 got = want - change * site.routing_step / 2.0
@@ -635,9 +659,10 @@ class Router:
             L.enter(f"route:{r}:carried_excess",
                     max(abs(carried) - abs(change) * site.routing_step / 2.0 * (1 + 1e-9), 0.0))
             self.swmm_rate[r] = want / DAY
-        if len(routes) > 1 and abs(total - external) > 1e-6 + 1e-9 * abs(external):
-            raise AssertionError(f"site {site.name}: the node routes delivered {total!r} m3 and SWMM's external "
-                                 f"inflow is {external!r} m3")
+        if sources > 1 and abs(total - external) > 1e-6 + 1e-9 * abs(external):
+            raise AssertionError(f"site {site.name}: the node routes{' and springs' if springs is not None else ''} "
+                                 f"delivered {total!r} m3 and SWMM's external inflow is {external!r} m3")
+        return sprung
 
     def _swmm_routes(self, site) -> list[str]:
         return sorted(r for r in self.used if r.startswith(f"swmm:{site.name}:"))

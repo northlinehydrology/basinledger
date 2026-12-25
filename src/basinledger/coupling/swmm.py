@@ -22,6 +22,7 @@ The config, one ``[[sites]]`` table per site::
     flooding = "swat:point_source:campus"            # where flooded water goes (unless SWMM ponds it)
     recharge_map = "maps/campus_recharge.csv"        # subcatchments and storage units -> cells, with area_m2
     # aquifer_leakance = 1e-7                        # s-1 [A]: keep SWMM's aquifers beside MODFLOW 6 (below)
+    # springs = {package = "cap", map = "site/springs.csv"}   # a MODFLOW 6 drain package's cells into its nodes (below)
     footprint = "maps/campus_footprint.csv"          # the site's land in SWAT+: HRU, area_m2 (or "outside")
     rain = {RG1 = "forcing:campus"}                  # each rain gage's rain: a [forcing] place, or "swatplus"
     # rain_atol = 0.01                               # mm a day: a place's rain against SWAT+'s on the land
@@ -127,6 +128,14 @@ exchanges leakance x (its water table - that head) both ways, and what it booked
 (negative where water came up). Without ``aquifer_leakance`` they are refused beside MODFLOW 6 (one owner per process).
 An outfall whose route is ``"recharge"`` sends its water onto its mapped cells too (a creek bed's losses).
 
+**Its springs** (``springs``; docs/design.md, A site's springs). Cells of a MODFLOW 6 drain (DRN) package that the
+site maps to its own nodes (``object, layer, row, col``: the SWMM node, then the cell in the form of the other maps,
+with ``model`` where several are coupled). Each day's flow out of each mapped cell, as MODFLOW 6 simulated it, is its
+node's inflow the next day, and a route's water into the same node is added to it. A mapped cell may stay in the
+model under the site's aquifers, where every other drain cell is refused. The driver reads the cells and books the
+link (``site:<name>:springs:...``). Here the water is one more inflow rate set before the day (``set_inflows``), so a
+restart replays it with the site's other inputs.
+
 What isn't built yet (docs/design.md, "A nested site"): sites under a NextGen replay, and a modelled runoff
 temperature.
 """
@@ -141,7 +150,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..mapping import AreaMap
+from ..mapping import AreaMap, cell_node
 from ..units import DAY
 
 DISCHARGE_ROUTES = ("swat:point_source:", "outfall:", "offsite:")
@@ -186,6 +195,16 @@ class SiteConfig:
     # water put on named subcatchments (docs/design.md, Water put on a site's subcatchments): its groups, each with
     # its subcatchments and its file
     watering: list[WateringConfig] = field(default_factory=list)
+    # its springs (docs/design.md, A site's springs): a MODFLOW 6 drain package's cells whose flow enters its nodes
+    springs: SpringsConfig | None = None
+
+
+@dataclass
+class SpringsConfig:
+    """``springs``: the drain (DRN) package whose cells the site takes, by its name in every coupled model that has
+    it, and the map of its cells onto the site's nodes (``read_springs``)."""
+    package: str
+    map: Path
 
 
 @dataclass
@@ -222,7 +241,7 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     """A [[sites]] entry. ``resolve(base, p)`` turns a configured path into a full one (config._path)."""
     known = {"name", "inp", "outfalls", "flooding", "recharge_map", "area_rtol", "area_check", "footprint", "rain",
              "rain_atol", "species", "recharge_concentration", "temperature", "withdrawals", "loads", "from",
-             "aquifer_leakance", "aquifer_beds", "aquifer_ground", "watering"}
+             "aquifer_leakance", "aquifer_beds", "aquifer_ground", "watering", "springs"}
     where = f"{path}: site {s.get('name')!r}"
     if set(s) - known:
         raise ValueError(f"{where}: unknown keys {sorted(set(s) - known)}")
@@ -289,6 +308,14 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     if beds is not None and (leak is None or not isinstance(beds, str)):
         raise ValueError(f"{where}: aquifer_beds is a CSV of the cells whose columns are the creek beds, where "
                          "MODFLOW 6's water can come up into the site's SWMM aquifers; it needs aquifer_leakance")
+    springs = s.get("springs")
+    if springs is not None:
+        if not isinstance(springs, dict) or set(springs) != {"package", "map"} or not all(
+                isinstance(v, str) and v for v in springs.values()):
+            raise ValueError(f"{where}: springs = {{package = \"<a MODFLOW 6 drain package>\", map = \"<a CSV: object "
+                             "(the SWMM node), then the cell>\"}: the package's cells whose flow enters the site's "
+                             f"nodes; got {springs!r}")
+        springs = SpringsConfig(springs["package"], resolve(base, springs["map"]))
     watering = s.get("watering", [])
     if not isinstance(watering, list) or not all(isinstance(w, dict) for w in watering):
         raise ValueError(f"{where}: watering is a list of groups ([[sites.watering]]), each a table with name, "
@@ -304,7 +331,7 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
                       dict(species), {k: float(v) for k, v in conc.items()}, temperature,
                       {k: float(v) for k, v in wd.items()}, _loads(where, s.get("loads", {})), start,
                       None if leak is None else float(leak), resolve(base, beds) if beds else None,
-                      resolve(base, ground) if ground else None, watering)
+                      resolve(base, ground) if ground else None, watering, springs)
 
 
 def _watering(where: str, base: Path, resolve, w: dict) -> WateringConfig:
@@ -517,6 +544,52 @@ def read_footprint(path: Path) -> dict[str, float]:
             raise ValueError(f"{path}: {r['hru']}: area_m2 must be above 0; got {a}")
         out[r["hru"].strip()] = out.get(r["hru"].strip(), 0.0) + a
     return out
+
+
+@dataclass
+class Springs:
+    """A site's springs in a run, the driver's (docs/design.md, A site's springs): its map's cells, the nodes they
+    feed, and the water on its way."""
+    cells: np.ndarray        # per map row: the cell's MODFLOW 6 node, in the coupled models' one sequence
+    slot: np.ndarray         # per map row: its SWMM node, an index into ``nodes``
+    nodes: list[str]         # the SWMM nodes the map names, in its order
+    index: np.ndarray        # each of those nodes' inflow index in SWMM
+    due: np.ndarray          # per node: m3 out of MODFLOW 6's cells on the day just solved, into the node the next
+    rate: float = 0.0        # the rate set on its nodes together on the site's last day, m3 s-1 (the ramp's change)
+    # once the drain package's entries are read: per coupled model with the package, (its view, the mapped cells'
+    # entries in the package, each entry's index into ``nodes``, each entry's node in the one sequence)
+    parts: list | None = None
+
+
+def read_springs(path: Path, node_of, nodes: list[str], inflow_index: dict[str, int], site: str) -> Springs:
+    """A site's springs map: each row a cell of the drain package and the SWMM node its water enters. Columns
+    ``object`` (the SWMM node) and the cell in the form of every map (``mapping.cell_node``: ``layer, row, col`` on
+    a DIS grid, ``layer, icell2d`` on a DISV grid, or ``node``, MODFLOW 6's reduced node; ``model`` with several
+    models coupled, a row without one the first's). ``node_of``: ``Modflow6.node``, the cell's node in the coupled
+    models' one sequence. Refused: a node the site's .inp doesn't have, and a cell on two rows (a cell's water
+    enters one node)."""
+    import csv
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    if not rows or "object" not in rows[0]:
+        raise ValueError(f"site {site}: springs map {path} has columns object (the SWMM node a cell's water enters) "
+                         "and the cell: layer, row, col (or layer, icell2d, or node), with model where several "
+                         "groundwater models are coupled; it gives " + (f"{sorted(rows[0])}" if rows else "no rows"))
+    out, seen = [], {}
+    for n, r in enumerate(rows, start=2):
+        name = (r["object"] or "").strip()
+        if name not in nodes:
+            raise ValueError(f"site {site}: springs map {path}, line {n}: {name!r} isn't a node of its .inp "
+                             f"({len(nodes)} nodes: {', '.join(nodes[:8])}{', ...' if len(nodes) > 8 else ''})")
+        cell = cell_node(r, node_of, f"site {site}: springs map {path}, line {n}")
+        if cell in seen:
+            raise ValueError(f"site {site}: springs map {path}, line {n}: the cell is on line {seen[cell]} too; a "
+                             "cell's water enters one node")
+        seen[cell] = n
+        out.append((int(cell), name))
+    used = list(dict.fromkeys(name for _, name in out))
+    return Springs(np.array([c for c, _ in out], dtype=int), np.array([used.index(name) for _, name in out], dtype=int),
+                   used, np.array([inflow_index[name] for name in used], dtype=int), np.zeros(len(used)))
 
 
 @dataclass
