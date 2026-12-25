@@ -368,7 +368,7 @@ The extras:
   (`aermod-bmi build --aermet`, gfortran).
 - **`hechms`, `hecras`:** hechms-bmi (0.6 or later) and hecras-bmi (0.13.1 or later), for the HEC slots, with HEC's
   own programs (HEC-HMS; HEC-RAS's Linux engine, and its water quality engine on Windows or in a Parallels VM).
-- **`hspf`:** hspf-bmi (0.1.1 or later), for HSPF in the run (`[hspf]`), with its HSPF build (`hspf-bmi build`,
+- **`hspf`:** hspf-bmi (0.4 or later), for HSPF in the run (`[hspf]`), with its HSPF build (`hspf-bmi build`,
   gfortran).
 
 Elsewhere (macOS 14 or older, an Intel Mac, Linux on ARM or with an older glibc), pip installs the packages without

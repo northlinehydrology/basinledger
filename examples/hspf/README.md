@@ -17,6 +17,7 @@ Set up, once:
 `build.py` copies RESPEC's standard test inputs from the build's source and runs TEST01 to TEST03 with stock HSPF,
 since TEST10 reads what they write to the shared WDM file (hspf-bmi's own tests do the same). With an hspf-bmi
 checkout's build instead of `hspf-bmi build`'s, set `HSPFBMI_HOME` to it (or `~/repos/hspf-bmi/build` is found).
+hspf-bmi 0.3.0 and later refuse a build made by an earlier version, so build HSPF again after upgrading.
 
 Run:
 
