@@ -125,6 +125,7 @@ def _uci(*, mfact="0.0833333", vle="0", deepfr="0.0", schematic=(), masslinks=()
     return f"""RUN
 
 GLOBAL
+  TEST10 cut down
   START       {start}  END    {end}
   RUN INTERP OUTPT LEVELS    1    0
 END GLOBAL
