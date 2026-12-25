@@ -7,10 +7,10 @@ another model is proposed here and not built: the decisions below are Andrew's. 
 
 HSPF is EPA's long-standing land and reach model, kept by RESPEC (in BASINS, the Chesapeake Bay Program's Phase 5
 watershed model and many state TMDLs). Many basins already have a calibrated HSPF model, and "plug into existing work"
-means Basin Ledger should take one as built, as it takes a published MODFLOW 6 model. hspf-bmi (0.1.0, Dec 24; 0.1.1
-on PyPI) runs Fortran HSPF 12.5 in a process of its own, paused through HSPF's own coupling hooks, and reproduces
-HSPF's unbroken run at any whole multiple of the model's step: its series byte for byte, its reports at most
-reordered, with one exception (below).
+means Basin Ledger should take one as built, as it takes a published MODFLOW 6 model. hspf-bmi (0.1.0, Dec 24; the
+slot needs 0.4.0, Dec 25) runs Fortran HSPF 12.5 in a process of its own, paused through HSPF's own coupling hooks,
+and reproduces HSPF's unbroken run at any whole multiple of the model's step: its series byte for byte, its reports
+at most reordered, with one exception (below).
 
 ## HSPF's role
 
@@ -97,15 +97,12 @@ balance's bound sums, over the day's steps, 2^-22 of the land's stores and water
 water [A] (hspf-bmi measured a reach's step to 7e-8 of its terms). Measured worst shares of those bounds on TEST10 are
 in As built.
 
-**The reach outflow and hspf-bmi's versions.** In hspf-bmi 0.1.0 and 0.1.1,
-`channel_exit_water_x-section__volume_flow_rate` is HSPF's RO, the outflow rate at the step's end, which doesn't
-close a reach's balance. hspf-bmi's next release (branch `standards`) makes it ROVOL over the step, a mean like every
-other flux, and names RO `channel_exit_water_x-section__step-end_volume_flow_rate`. The slot reads ROVOL where the
-step-end name exists. With 0.1.x it takes each step's outflow as what the reach's balance leaves (inflow and rain less
-evaporation and the change in volume), so the reach's own pair is that definition and the check falls on the links:
-what passed from a reach is what the reaches below it took in. The outlet's outflow is then unchecked by a reach below
-(As built: within 0.13 m3 a day of the outflow HSPF prints). The slot doesn't need the release; both paths are
-tested.
+**The reach outflow.** In hspf-bmi 0.1.x, `channel_exit_water_x-section__volume_flow_rate` was HSPF's RO, the
+outflow rate at the step's end, which doesn't close a reach's balance, and the slot took each step's outflow as what
+the reach's balance left. hspf-bmi 0.2.0 made it ROVOL over the step, a mean like every other flux, and named RO
+`channel_exit_water_x-section__step-end_volume_flow_rate`. The slot needs hspf-bmi 0.4.0 (Dec 25), so a reach's
+outflow is always ROVOL: each reach's balance is a check on HSPF's own terms, and the links check what passed from a
+reach against what the reaches below it took in.
 
 ## The links to MODFLOW 6, proposed
 
@@ -119,7 +116,7 @@ split by DEEPFR into IGWI (inactive groundwater, which leaves HSPF) and AGWI (ac
 whose outflow AGWO is HSPF's baseflow and whose ET is AGWET).
 
 - *Variables:* IGWI per PERLND (`groundwater_layer~inactive_water~incoming__volume_flux`, m s-1, reported by
-  hspf-bmi 0.1) to MODFLOW 6's RCH (or UZF) on each segment's cells by area share, as HEC-HMS's recharge goes through
+  hspf-bmi) to MODFLOW 6's RCH (or UZF) on each segment's cells by area share, as HEC-HMS's recharge goes through
   `[recharge] map` (`mf6-beside-hec.md`).
 - *Conserves:* IGWI times each segment's area is `hspf:land:deep`, already booked; the map, scaled to the segments'
   areas, puts that volume on the cells (`recharge:sent`); RCH takes it in (`recharge:received`). Paired every day.
@@ -135,8 +132,9 @@ whose outflow AGWO is HSPF's baseflow and whose ET is AGWET).
   Into HSPF: a gain as the reach's inflow, a loss as its withdrawal.
 - *Conserves:* as the HEC links do (`mf6-beside-hec.md`): today's exchange is due on the reach tomorrow; what the
   reach can't give (a loss above its volume) is owed and carried; over the run MODFLOW 6's exchange = what HSPF took or
-  gave + what is in transit, held by the run's last-day check (`check_link`). hspf-bmi has no input that puts water
-  into a reach or takes it out (request 4). Until then the only way is setting the reach's volume
+  gave + what is in transit, held by the run's last-day check (`check_link`). hspf-bmi sets a reach inflow since
+  0.2.0 and a demand exit's OUTDGT since 0.4.0 (request 4), each where the UCI declares it: an EXT SOURCES entry from a
+  WDM file into the reach's IVOL, an exit with its ODGTFG. Without them the only way is setting the reach's volume
   (`channel_water__volume`, settable): booked exactly, but the water appears all at once at the step it is set.
 - *Direction:* a gaining reach's low flows rise and the heads under it fall toward the stage; a losing reach's flow
   falls and the heads under it rise. With link 1 at DEEPFR = 1, link 2 is where all of the basin's baseflow comes from.
@@ -160,8 +158,10 @@ IFWS, LZS and AGWS, and IMPLND's RETS and SURS.
 
 - *Variables:* a withdrawal as an HSPF demand exit (an exit with ODGTFG and its OUTDGT series, HSPF's own way to
   withdraw from a reach, limited by HSPF to what the reach holds) whose demand Basin Ledger sets daily; a return as a
-  reach inflow. Neither is an hspf-bmi input yet (request 4).
-- *Conserves:* the demand exit's outflow (OVOL of that exit, request 1) is what the user received; the shortfall is
+  reach inflow. Both are hspf-bmi inputs (request 4: inflows since 0.2.0, demands since 0.4.0), each where the UCI
+  declares it.
+- *Conserves:* the demand exit's outflow (OVOL of that exit, `channel_water__diversion_volume_flow_rate` since
+  hspf-bmi 0.4.0) is what the user received; the shortfall is
   HSPF's limit. A return set as inflow is what the reach took.
 - *Direction:* a withdrawal lowers flow below the intake and, through link 2, raises the loss to the aquifer there; a
   return raises flow below it.
@@ -177,7 +177,7 @@ outside Basin Ledger, and the check holds the rule.
 **2. HSPF's reaches route, or SFR does.** *Recommended:* HSPF's RCHRES keeps routing, with MODFLOW 6's RIV under the
 reaches (link 2). The calibrated FTABLEs, ponds and reservoirs (TEST10's pond with two exits) stay as the study built
 them, and one owner per water body holds. *Alternative:* HSPF as the land only, RCHRES off, its segments' outflow into
-SFR's reaches as runoff. Possible with hspf-bmi 0.1 today (PERO and SURO are reported), but it replaces HSPF's routing
+SFR's reaches as runoff. Possible with hspf-bmi as it is (PERO and SURO are reported), but it replaces HSPF's routing
 with SFR's and drops the reservoirs. The alternative is worth it only where the study's question is the exchange along
 long reaches and HSPF's FTABLEs are rough.
 
@@ -193,42 +193,46 @@ and a held baseflow.
 **4. How MODFLOW 6's exchange enters HSPF's reaches.** *Options:* (a) a reach inflow and a reach withdrawal input in
 hspf-bmi (request 4), set each step from yesterday's exchange; (b) setting the reach's volume at the day's start, with
 the change booked. *Recommended:* (a). (b) conserves but puts a day of water in at once, which HSPF's FTABLE then
-releases as a pulse, and on a losing reach it can't take more than the volume. Build link 2 after request 4.
+releases as a pulse, and on a losing reach it can't take more than the volume. hspf-bmi 0.4.0 has both inputs
+(request 4), each where the UCI declares it.
 
 **5. Groundwater ET and the head back into HSPF.** *Recommended:* link 3 (a) first: no head into HSPF, MODFLOW 6's EVT
 takes groundwater ET under riparian cells. Then judge from the study's low flows and heads whether (c) is needed.
 Setting HSPF's stores from MODFLOW 6's head (b) has no physical mapping to defend.
 
 **6. The daily step.** *Options:* (a) pause HSPF every INDELT and add the day up, as built (24 pauses a day; TEST10's
-year in about 10 s); (b) hspf-bmi reports fluxes summed over the update, and the slot pauses once a day (request 3).
+year in about 2.5 s); (b) hspf-bmi reports fluxes summed over the update, and the slot pauses once a day (request 3).
 *Recommended:* (b) when released, for speed and to take IHM models; (a) until then.
 
 **7. Users on HSPF's reaches.** *Recommended:* withdrawals through an HSPF demand exit (HSPF limits it to what the
-reach holds, as HEC-RAS's withdrawal limit does for RAS), returns through a reach inflow; both need request 4 and the
-exit's own outflow (request 1). The study's own UCI point sources and irrigation (EXT SOURCES into IVOL, HYDR-IRRIG)
-become Basin Ledger users or replayed reported users, so every existing user is one of Basin Ledger's and none is
-counted twice.
+reach holds, as HEC-RAS's withdrawal limit does for RAS), returns through a reach inflow. hspf-bmi 0.4.0 has both
+inputs (request 4) and what a demand exit took (request 1); each needs the UCI to declare it (an exit with its ODGTFG,
+an EXT SOURCES entry into the reach's IVOL). The study's own UCI point sources and irrigation (EXT SOURCES into IVOL,
+HYDR-IRRIG) become Basin Ledger users or replayed reported users, so every existing user is one of Basin Ledger's and
+none is counted twice.
 
 **8. HSPF beside SWAT+ or HEC-HMS.** *Recommended:* not yet. When a study needs it, an HSPF outlet goes onto the other
 model's route (and back), one owner per water body.
 
-**9. Saving and restarting.** hspf-bmi can't save HSPF's state. *Options:* (a) a save and load in hspf-bmi (request 7);
-(b) a restart replays HSPF from START to the saved day with the values Basin Ledger set, recorded. *Recommended:* (a);
-refused until then.
+**9. Saving and restarting.** hspf-bmi 0.3.0 saves and loads HSPF's state, and a loaded run writes the saved run's
+files byte for byte (request 7). *Options:* (a) the slot saves and loads through it; (b) a restart replays HSPF from
+START to the saved day with the values Basin Ledger set, recorded. *Recommended:* (a); the slot refuses a save until
+it is built.
 
 ## Requests to hspf-bmi this would make
 
 Listed in `docs/requests.md` under hspf-bmi, with the same numbers:
 
-1. ROVOL over the step under `channel_exit_water_x-section__volume_flow_rate` (done on branch `standards`, for the next
-   release), and OVOL, each exit's outflow over the step, so a reach whose exits part between reaches and leaving the
-   model is booked, and a demand exit's water is the user's.
+1. ROVOL over the step under `channel_exit_water_x-section__volume_flow_rate` (done in 0.2.0), and OVOL, each exit's
+   outflow over the step, so a reach whose exits part between reaches and leaving the model is booked, and a demand
+   exit's water is the user's (a demand exit's OVOL done in 0.4.0, as what the demand took; other exits' not yet).
 2. AGWI, the inflow to active groundwater (and GWI), for decision 3's options (b) and (c).
 3. Fluxes summed over the update (or since a mark), so one pause a day adds up HSPF's steps.
-4. A reach inflow input (water added to IVOL each step) and a demand exit input (OUTDGT), for links 2 and 4.
+4. A reach inflow input (water added to IVOL each step) and a demand exit input (OUTDGT), for links 2 and 4 (inflows
+   done in 0.2.0, demands in 0.4.0).
 5. HSPF's met inputs (PREC, PETINP, ATEM) reported, and settable, for decision 1.
 6. The snowpack's water (PACK) and its terms, so the land's supply splits rain from melt.
-7. Save and load of HSPF's state.
+7. Save and load of HSPF's state (done in 0.3.0).
 8. Irrigation: RCHRES's withdrawals (RIRWDL) and the land's application, for UCIs with HYDR-IRRIG.
 9. Lateral inflows (SURLI, UZLI, IFWLI, LZLI, AGWLI) reported, for UCIs that put water on segments from EXT SOURCES or
    NETWORK.
@@ -238,25 +242,27 @@ Listed in `docs/requests.md` under hspf-bmi, with the same numbers:
 
 On RESPEC's TEST10 (one pervious segment of 6,000 acres and one impervious of 3,000, five reaches with a pond of two
 exits, snow on, DEEPFR 0.10, hourly, 1976, English units), staged by `examples/hspf/build.py`, run as `hspf_alone.toml`
-(366 days, 8,784 pauses), with hspf-bmi 0.1.1, and again with hspf-bmi's branch `standards` (ROVOL read):
+(366 days, 8,784 pauses), first with hspf-bmi 0.1.1 and again with hspf-bmi 0.4.0 (Dec 25), the version the slot
+needs. The figures are 0.4.0's, with 0.1.1's where they differ:
 
 - **HSPF's files.** Every file HSPF wrote in the run's copy (`test10.out`, `.ech`, `.d66`, `.p94`, `.p95`) is the one
   hspf-bmi's own unbroken run of the same UCI writes (initialized and finalized, no pause), byte for byte.
 - **The land's columns** close each day within 0.17 of their bound (worst day 2.5 m3, on 2.5e7 m3 of supply in the
   year).
-- **The reaches.** With 0.1.1 the reach pair is its definition (residual 2e-10 m3). With ROVOL read, each reach closes
-  within 0.05 of its bound (worst day 0.11 m3).
-- **The links** close within 0.09 of their bound with 0.1.1 (worst day 0.17 m3) and 0.04 with ROVOL (0.08 m3; 4.4e-6
-  of the day's inflow at worst).
+- **The reaches** close each day within 0.05 of their bound (worst day 0.11 m3). With 0.1.1, whose outflow was what
+  the balance left, the reach pair was its definition (residual 2e-10 m3).
+- **The links** close within 0.04 of their bound (worst day 0.08 m3; 4.4e-6 of the day's inflow at worst); 0.09 with
+  0.1.1 (worst day 0.17 m3).
 - **The whole of HSPF** closes within 0.14 of its bound (worst day 2.6 m3).
 - **The year's water:** 2.48e7 m3 of supply on the land, 1.49e7 m3 of ET, 4.11e5 m3 to inactive groundwater, 1.08e7 m3
   out of reach 5, 7.9e4 m3 of rain on the reaches and 4.9e4 m3 evaporated from them; the MASS-LINK factors lost 4.5
   m3, 4.2e-7 of the land's outflow.
 - **Against HSPF's own print.** PLTGEN 1 prints each day's mean of reaches 1 and 5's ROVOL in ft3 s-1 to 7 digits.
-  Reach 5's day's mean is within 4.8e-7 of it (both versions). Reach 1, the pond, is within 2.5e-4 with 0.1.1 (worst
-  0.1 m3 a day, its outflow taken from its volume) and 4.4e-7 with ROVOL.
-- **Speed.** The year runs in about 10 s on Andrew's Mac under load; hspf-bmi's unbroken run of it takes 0.2 s, so
-  nearly all of it is the 8,784 pauses and the reads at each (request 3).
+  Reach 5's day's mean is within 4.5e-7 of it (4.8e-7 with 0.1.1), and reach 1's, the pond, within 4.4e-7 (2.5e-4
+  with 0.1.1, worst 0.1 m3 a day, its outflow then taken from its volume).
+- **Speed.** The year runs in about 2.5 s on Andrew's Mac, against about 10 s with 0.1.1 under load: since hspf-bmi
+  0.3.0 a read has HSPF write only the words it uses. hspf-bmi's unbroken run of it takes 0.2 s, so most of the
+  slot's time is still the 8,784 pauses (request 3).
 
 Tests: `tests/test_hspf.py` (the config's and the UCI's refusals anywhere; the run with hspf-bmi's build, else
 skipped).
