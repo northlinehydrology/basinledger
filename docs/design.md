@@ -1115,7 +1115,8 @@ Without `aquifer_leakance`, a site's SWMM aquifers beside MODFLOW 6 are refused 
    whenever SWMM's zone was empty, and beds dried there too (day 1910).
 4. **Rivers and drains.** A site's aquifers drain their ground to the site's own nodes, so MODFLOW 6 can't drain the
    same ground too. RIV, DRN and GHB cells under a site's aquifers are refused once the packages' entries are read
-   (on the first day). The study takes them out of its model where the creeks are SWMM's.
+   (on the first day). The study takes them out of its model where the creeks are SWMM's. A drain cell the site maps
+   to one of its own nodes is its spring and stays (A site's springs, below).
 
 ### The site's balance
 
@@ -1159,6 +1160,151 @@ values are not built yet.
 - rivers under the aquifers refused;
 - a restart to the byte;
 - an outfall onto the recharge.
+
+## A site's springs (asked Dec 25, 2026, for the Little River study; built Dec 25)
+
+### Why
+
+Little River's Edwards model has a drain package at land surface, `cap` (conductance 1e5 ft2 d-1). Under the SWMM
+site it passes 0.194 m3 s-1. About six cells near Round Rock carry most of it: the Edwards' springs. The site keeps
+its own aquifers, so every drain cell under them was refused (A site's own aquifers, item 4). The study would have
+had to take the springs out of its model. The exchange through the aquifers' bottoms can't carry them: its leakance
+(5e-10 s-1) is about 1,300 times less conductive than the drains. The springs' water belongs in the site's creeks at
+the nodes where it comes out.
+
+### The setting
+
+```toml
+[[sites]]
+name = "ih35"
+springs = {package = "cap", map = "maps/ih35_springs.csv"}
+```
+
+`package` is a drain (DRN) package's name, in every coupled model that has it. The map has a row per cell:
+
+```
+object,layer,row,col
+J12,1,208,341
+J12,1,208,342
+J31,1,215,350
+```
+
+`object` is the SWMM node the cell's water enters. Any node of the site's .inp can take it. The cell is written as in
+the other maps (`mapping.cell_node`): `layer,row,col`, or `layer,icell2d` on a vertex grid, or MODFLOW 6's own `node`.
+All count from 0. With several models coupled a `model` column names each row's model. A row without one is the first
+model's. The node's column is `object` because `node` in every map is MODFLOW 6's. The drains' map of `[exchange]`
+names its channels in `object` the same way.
+
+The package's other cells stay the model's and are booked as `groundwater:boundary:<package>`. The package must be a
+DRN: a drain only gives water up, so a node's inflow is never negative.
+
+A site without aquifers of its own can have springs too. Nothing under such a site is refused. The link is the same,
+and it gives a SWMM creek its base flow from MODFLOW 6's drain cells.
+
+### Each day
+
+1. **MODFLOW 6 solves the day** with the drain package as the model has it. Basin Ledger sets nothing in it.
+2. **The cells' flow is read** after the solve: the package's simulated rates (SIMVALS) at the mapped cells' entries,
+   as `[exchange] drains` reads its cells. Each cell's water is summed onto its node.
+3. **The next day it enters the nodes.** Before the site's day each node's water is set as a constant inflow over the
+   day through the site's one inflow call (`set_inflows`). A route's water into the same node is added to it. The site
+   runs before MODFLOW 6 in a day, so the lag is one day. The drains to SWAT+'s channels have the same lag.
+
+SWMM ramps a change of inflow over its next routing step, so half a routing step of each day's change of rate is on
+its way at midnight (routes.py). The springs alone are SWMM's whole external inflow. Beside node routes each source's
+part is its water less its own ramp. That needs a fixed routing step. The parts' sum is held to SWMM's external
+inflow.
+
+### The ledger
+
+Per site, m3 a day:
+
+| account | what |
+| --- | --- |
+| `site:<name>:springs:sent` | out of MODFLOW 6's mapped cells today |
+| `site:<name>:springs:sent:<model>` | each model's part, with several models coupled |
+| `site:<name>:springs:due` | set on the nodes today: yesterday's `sent` |
+| `site:<name>:springs:received` | what SWMM took in at the nodes today |
+| `site:<name>:springs:carried` | what SWMM's ramp left on its way at midnight |
+| `site:<name>:springs:carried_excess` | `carried` beyond half a routing step of the change of rate; zero |
+| `site:<name>:springs:in_transit_change` | the change in the water waiting for the next day |
+
+Held every day: `sent = due + in_transit_change`; `due = received + carried`; `carried_excess = 0`; with several
+models `sent` is the sum of the models' parts. `received` is inside the site's `external_inflow`, so the site's own
+balance has it. On MODFLOW 6's side the mapped entries leave `groundwater:boundary:<package>`. The package's row in the
+takeover table reads "site <name>'s springs, into its SWMM nodes".
+
+At the run's end the last day's flow has not reached the nodes. `check_springs` holds, per site, what left the cells
+to what SWMM took in plus what is on its way (the last day's flow and the ramps' `carried`). It raises `LinkNotClosed`
+otherwise, as `check_link` does for the stream exchange. `summary.json` has `in_transit_springs` (m3 per site) and
+`springs` (each site's `springs_report`).
+
+### Springs and the site's aquifers
+
+A cell's head gives water up one way. Where a site's aquifers take MODFLOW 6's water up through their bottoms, a
+spring on the same cell would give the same head's water up twice, so it is refused at start-up:
+
+- with `aquifer_beds`, a spring cell in a bed's column: take the column out of the beds or the cell out of the springs;
+- without `aquifer_beds`, any spring cell under the site's aquifers, since every column under them can give water up:
+  give the site `aquifer_beds`.
+
+Off the beds the exchange still runs down only. A spring cell there takes the zone's deep percolation as recharge and
+gives water to its node through the drain. Each is booked on its own link.
+
+### Restarts
+
+A save keeps each node's water on its way and the rate the ramp starts from (`basin.json`, the site's `springs`). The
+site's saved inputs already hold every day's inflows. A restart sets the saved water on the nodes on its first day.
+Its ledger is the unbroken run's to the byte. A state saved without springs can't start a run with them. A state
+saved with them can't start a run without.
+
+### Refused
+
+At start-up, unless noted:
+
+- `springs` that isn't `{package, map}`, two non-empty strings;
+- a run without `[modflow6]`, or with `[modflow6] steps = "own"`;
+- a package no coupled model has, or one that isn't a DRN;
+- a map without an `object` column, a node the .inp doesn't have, a cell on two rows, a `model` that isn't coupled;
+- a cell in two sites' springs;
+- a mapped cell with no entry in the package (on the first day, when its entries are read; `basinledger check`
+  lists it);
+- a spring cell where the site's aquifers take water up (above);
+- any other DRN cell, and every RIV and GHB cell, under the site's aquifers (on the first day, as before);
+- a mapped entry another link sets or reads (`[exchange] drains`, `[groundwater_to_soil]`'s package);
+- a site with `from` (a dated handover): before then it doesn't run;
+- an .inp with `[INFLOWS]` of its own: SWMM reports external inflow for the whole system only;
+- springs beside node routes with a variable routing step;
+- `[transport]`: see Not built;
+- the package's entries changing after the first day (that day).
+
+### Not built
+
+- **Mass.** With `[transport]` the cells' water leaves MODFLOW 6 with its mass. epaswmm-bmi sets a node's inflow as
+  water only, so the mass would have nowhere to go. Springs with `[transport]` are refused. Salt with a site is
+  refused already.
+- **Stream temperature** needs nothing. SWMM carries no heat. The site's outfalls keep the `temperature` the site
+  states [A] for all their water, the springs' included.
+- **MODFLOW 6 at its own steps** (`steps = "own"`): a step's flow would be several days' inflow.
+- **A dated handover** (`from`).
+- **A package whose entries change** between stress periods.
+
+### Tests (`tests/test_site_springs.py`, 27)
+
+On `examples/synthetic/site_springs.toml`: the campus with an aquifer under its lawn and a drain package of four
+cells. Three are its springs.
+
+- the setting and the map, read and refused;
+- what MODFLOW 6's budget file says left each mapped cell is what the link sent, and the fourth cell stays the model's;
+- the water at the nodes a day later, each cell's at its own node;
+- what was set is what SWMM took in plus half a routing step of the change of rate;
+- the run's end, with the water on its way, and `summary.json`;
+- a restart to the byte, and a saved state with or without springs refused the other way;
+- a site without aquifers; springs beside a user's return to a node; a variable routing step;
+- each refusal;
+- with SWAT+ as well (`site.toml`): the springs' water through the campus's outfall into SWAT+'s channel, and with
+  stream temperature on;
+- two groundwater models: the package in the second alone, and in both.
 
 ## Water put on a site's subcatchments (asked Dec 14, 2026, for the Little River study; built Dec 14)
 
