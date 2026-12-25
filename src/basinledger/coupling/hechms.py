@@ -93,7 +93,9 @@ from ..forcing import daily_reference_et
 from ..units import DAY
 
 # hechms-bmi's names (0.5.0): a depth over the update is the last-update_time_integral_of its rate
-FLOW_IN = "boundary_water__volume_flow_rate"                    # m3 s-1 per flow gage
+FLOW_IN = "boundary_water__volume_flow_rate"                    # m3 s-1 per flow gage a source reads
+# m3 s-1 per flow gage a specified diversion reads (hechms-bmi 0.6.0; before it, FLOW_IN held these gages too)
+DEMAND = "channel_water__diversion_demand_volume_flow_rate"
 VOLUME = "element_water~outgoing__last-update_time_integral_of_volume_flow_rate"   # m3 per element, over the update
 RATE = "element_water~outgoing__volume_flow_rate"               # m3 s-1 per element, at the update's end
 PRECIP = "atmosphere_water__last-update_time_integral_of_precipitation_leq-volume_flux"   # m per subbasin
@@ -421,7 +423,8 @@ class HmsSlot:
         self.index = {n: i for i, n in enumerate(self.names)}
         self.subbasins = b.object_ids(b.get_var_grid(PRECIP)) if PRECIP in b.get_output_var_names() else []
         self.area = np.array([self.elements[s].area for s in self.subbasins])
-        self.gages = b.object_ids(b.get_var_grid(FLOW_IN)) if FLOW_IN in b.get_input_var_names() else []
+        # the flow gages, by the input that sets them
+        self.gages = {v: b.object_ids(b.get_var_grid(v)) for v in (FLOW_IN, DEMAND) if v in b.get_input_var_names()}
         self.routes: dict[str, Element] = {}   # route -> its source or diversion
         # the stores before the first day aren't reported (hechms-bmi: NaN until the first update), so the first
         # day's change and remainder are NaN, and every day's after
@@ -453,6 +456,21 @@ class HmsSlot:
         self.routes[route] = e
         return e
 
+    def _input(self, e: Element) -> str:
+        """The input that sets an element's gage: a specified diversion's own (hechms-bmi 0.6.0) or, with an older
+        hechms-bmi, the sources' (one name held both)."""
+        return DEMAND if e.kind == "Diversion" and DEMAND in self.gages else FLOW_IN
+
+    def _set_routes(self, rt) -> None:
+        """Each route's request on its gage, as a rate constant over the day; every other gage as it stands."""
+        b = self.bmi
+        rates = {v: np.array(b.get_value_ptr(v), float) for v in self.gages}
+        for route, e in self.routes.items():
+            v = self._input(e)
+            rates[v][self.gages[v].index(e.gage)] = rt.req.get(route, 0.0) / DAY
+        for v, x in rates.items():
+            b.set_value(v, x)
+
     # ---------- the day ----------
     def _store_volume(self) -> float:
         b, out = self.bmi, 0.0
@@ -474,11 +492,7 @@ class HmsSlot:
     def day(self, L, rt, d: int) -> dict[str, float]:
         """Set the day's routes, run HEC-HMS's day, book it; returns each outlet's volume (m3) for its route."""
         b = self.bmi
-        rates = np.array(b.get_value_ptr(FLOW_IN), float) if self.gages else np.zeros(0)
-        for route, e in self.routes.items():
-            rates[self.gages.index(e.gage)] = rt.req.get(route, 0.0) / DAY
-        if self.gages:
-            b.set_value(FLOW_IN, rates)
+        self._set_routes(rt)
         b.update()
         vol = np.asarray(b.get_value_ptr(VOLUME), float)
 
