@@ -4,9 +4,9 @@
 
 - **An `hms:<diversion>` route sets hechms-bmi's own input for a specified diversion.** hechms-bmi 0.6.0 moves the
   flow a specified diversion asks for from `boundary_water__volume_flow_rate` to
-  `channel_water__diversion_demand_volume_flow_rate`, on a grid of its own. The route sets whichever input the
-  installed hechms-bmi has, so 0.5.0 and 0.6.0 both run. A source's route still sets
-  `boundary_water__volume_flow_rate`. The ledger is unchanged: a diversion's take is still its inflow less its outflow.
+  `channel_water__diversion_demand_volume_flow_rate`, on a grid of its own, and the route sets that input. A source's
+  route still sets `boundary_water__volume_flow_rate`. The ledger is unchanged: a diversion's take is still its inflow
+  less its outflow. The hechms-bmi pin moves to 0.6.0.
 
 ## 0.58.0 (2026-12-23)
 
