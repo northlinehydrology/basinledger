@@ -24,9 +24,29 @@
     rows or in two sites' springs; a mapped cell with no entry in the package (on the first day, and listed by
     `basinledger check`); a spring cell where the site's aquifers take MODFLOW 6's water up (in a column of
     `aquifer_beds`, or anywhere under its aquifers without `aquifer_beds`); a mapped entry another link has
-    (`[exchange] drains`, the soil link's package); a site with `from`; an .inp with `[INFLOWS]` of its own; springs
-    beside node routes with a variable routing step; `[modflow6] steps = "own"`; a restart from a state saved
-    without the springs. RIV and GHB cells and unmapped DRN cells under a site's aquifers are refused as before.
+    (`[exchange] drains`, the soil link's package); a site with `from`; `[modflow6] steps = "own"`; a restart from
+    a state saved without the springs. RIV and GHB cells and unmapped DRN cells under a site's aquifers are refused
+    as before.
+  - Beside the .inp's own `[INFLOWS]` and node routes (asked Dec 25, 2026, for Little River's site, whose .inp has
+    three sewer plants' monthly series and a variable routing step). SWMM reports one external inflow. What it took
+    of each inflow set is the water set less its change of rate times half the routing step that followed the set,
+    the step SWMM ramps a set inflow over. The springs' `received` and each node route's `delivered` are booked
+    that way, and the .inp's own inflows are the rest, in the new `site:<name>:external_inflow:own`. The ledger
+    holds `external_inflow = external_inflow:own + springs:received + the routes' delivered` every day.
+    `site:<name>:external_inflow` is still SWMM's total, so no other term changes.
+    - With a fixed routing step the ramp is `ROUTING_STEP`, on any epaswmm-bmi.
+    - With a variable step epaswmm-bmi times it (`node_water~incoming~external__ramp_duration` with `inflow_ramp`:
+      after 0.6.0, on Linux and macOS, not with `[REPORT] AVERAGES YES`). A site with springs or `[INFLOWS]` and a
+      variable step is opened that way. Its routing steps are the ones SWMM takes alone, and nothing changes until
+      an inflow is set at one of its nodes. Where the step isn't timed the run is refused at start-up and says so.
+    - Springs beside node routes with a variable step run the same way, and so does a node route beside the .inp's
+      own `[INFLOWS]` (both refused before). Several node routes with a variable step and neither springs nor
+      `[INFLOWS]` are still refused.
+    - On the synthetic campus with two plants' monthly series, one at a spring's junction: `external_inflow:own` is
+      the series' water to 1e-9 on every day the rates hold, under a fixed step, under Little River's options
+      (`ROUTING_STEP 15`, `LENGTHENING_STEP 15`, `VARIABLE_STEP 0.75`) and under a Courant factor of 0.1.
+  - A node's springs' water under SWMM's least inflow (1e-5 cfs, 0.024 m3 a day: SWMM takes less as none) waits and
+    is set on the day it has added up to more. Before, such a trickle stopped the run on `carried_excess`.
   - Not built: the cells' mass. Springs with `[transport]` are refused, because epaswmm-bmi sets a node's inflow as
     water only. Stream temperature runs with springs: the site's outfalls keep the temperature the site states.
   - `examples/synthetic/site_springs.toml`; `model.py`'s `build` takes `drains` (a DRN package's entries) and `east`
