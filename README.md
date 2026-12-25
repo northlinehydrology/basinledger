@@ -362,7 +362,7 @@ The extras:
 - **`grid`:** pypsa-bmi (0.1.2 or later), for the grid slot (`[grid]`): a PyPSA network dispatched a day at a time.
 - **`aermod`:** aermod-bmi (0.2 or later), for AERMOD in the run (`[aermod]`), with its AERMOD and AERMET builds
   (`aermod-bmi build --aermet`, gfortran).
-- **`hechms`, `hecras`:** hechms-bmi (0.4 or later) and hecras-bmi (0.10 or later), for the HEC slots, with HEC's
+- **`hechms`, `hecras`:** hechms-bmi (0.6 or later) and hecras-bmi (0.13.1 or later), for the HEC slots, with HEC's
   own programs (HEC-HMS; HEC-RAS's Linux engine, and its water quality engine on Windows or in a Parallels VM).
 
 Elsewhere (macOS 14 or older, an Intel Mac, Linux on ARM or with an older glibc), pip installs the packages without

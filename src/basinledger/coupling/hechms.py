@@ -92,10 +92,9 @@ from ..config import outlet_parts
 from ..forcing import daily_reference_et
 from ..units import DAY
 
-# hechms-bmi's names (0.5.0): a depth over the update is the last-update_time_integral_of its rate
+# hechms-bmi's names (0.6.0): a depth over the update is the last-update_time_integral_of its rate
 FLOW_IN = "boundary_water__volume_flow_rate"                    # m3 s-1 per flow gage a source reads
-# m3 s-1 per flow gage a specified diversion reads (hechms-bmi 0.6.0; before it, FLOW_IN held these gages too)
-DEMAND = "channel_water__diversion_demand_volume_flow_rate"
+DEMAND = "channel_water__diversion_demand_volume_flow_rate"     # m3 s-1 per flow gage a specified diversion reads
 VOLUME = "element_water~outgoing__last-update_time_integral_of_volume_flow_rate"   # m3 per element, over the update
 RATE = "element_water~outgoing__volume_flow_rate"               # m3 s-1 per element, at the update's end
 PRECIP = "atmosphere_water__last-update_time_integral_of_precipitation_leq-volume_flux"   # m per subbasin
@@ -457,9 +456,8 @@ class HmsSlot:
         return e
 
     def _input(self, e: Element) -> str:
-        """The input that sets an element's gage: a specified diversion's own (hechms-bmi 0.6.0) or, with an older
-        hechms-bmi, the sources' (one name held both)."""
-        return DEMAND if e.kind == "Diversion" and DEMAND in self.gages else FLOW_IN
+        """The input that sets an element's gage: a specified diversion's own, a source's the sources'."""
+        return DEMAND if e.kind == "Diversion" else FLOW_IN
 
     def _set_routes(self, rt) -> None:
         """Each route's request on its gage, as a rate constant over the day; every other gage as it stands."""

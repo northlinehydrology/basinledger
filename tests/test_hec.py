@@ -1060,8 +1060,8 @@ def _routed_slot(gages, values):
 
 
 def test_hms_routes_set_their_own_inputs():
-    """A source's route sets the sources' input; a specified diversion's sets its own (hechms-bmi 0.6.0), or the
-    sources' with an older hechms-bmi, where one name held both. Gages no route names keep what stands on them."""
+    """A source's route sets the sources' input and a specified diversion's its own; gages no route names keep what
+    stands on them."""
     from basinledger.coupling.hechms import DEMAND, FLOW_IN
     from basinledger.units import DAY
     rt = type("Rt", (), {})()
@@ -1070,9 +1070,6 @@ def test_hms_routes_set_their_own_inputs():
                      {FLOW_IN: [9.0, 7.0], DEMAND: [3.0, 9.0]})
     s._set_routes(rt)
     assert s.bmi.set[FLOW_IN].tolist() == [0.5, 7.0] and s.bmi.set[DEMAND].tolist() == [3.0, 2.0]
-    s = _routed_slot({FLOW_IN: ["G-dv", "G-own", "G-src"]}, {FLOW_IN: [9.0, 7.0, 9.0]})
-    s._set_routes(rt)
-    assert list(s.bmi.set) == [FLOW_IN] and s.bmi.set[FLOW_IN].tolist() == [2.0, 7.0, 0.5]
 
 
 def _run(path: Path, name: str):
