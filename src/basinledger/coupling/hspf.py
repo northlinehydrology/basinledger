@@ -43,12 +43,10 @@ factor more than ``FACTOR_RTOL`` from a unit conversion is refused, since the re
 
 **The reaches.** Each reach's volume changes by its inflow and the rain on it, less its evaporation and its outflow,
 each day within its rounding (``EPS_REACH`` of its volume and its water each step [A]). Its outflow is HSPF's ROVOL over
-each step, read where hspf-bmi reports it (``channel_exit_water_x-section__volume_flow_rate`` from the release that
-names HSPF's end-of-step rate ``...__step-end_volume_flow_rate``). hspf-bmi 0.1 reports the end-of-step rate under
-that name, not the volume; with it the outflow is what the reach's balance leaves (its inflow and rain less its
-evaporation and change in volume), and the reach's own balance is that definition. Either way the links close each
-day: what the reaches downstream took in (their IVOL) is what the reaches upstream passed and the land's lines gave,
-within the rounding of both (``hspf:links:excess`` held to zero), so an outflow passed on is checked where it arrives.
+each step (``channel_exit_water_x-section__volume_flow_rate``), so each term of the reach's balance is HSPF's own. The
+links close each day too: what the reaches downstream took in (their IVOL) is what the reaches upstream passed and the
+land's lines gave, within the rounding of both (``hspf:links:excess`` held to zero), so an outflow passed on is checked
+where it arrives.
 
 **Outlets.** Each reach whose water goes to no other reach hands its day's outflow to its route (``outfall:`` or
 ``offsite:``); every one must be named, and nothing else. Its day's mean outflow, and each reach in ``reaches``, go to
@@ -74,7 +72,7 @@ import numpy as np
 
 from ..units import DAY
 
-# hspf-bmi's names (0.1; docs/standard-names.md there). Stores in m (land) and m3 (reaches); fluxes in m s-1 and
+# hspf-bmi's names (0.4; docs/standard-names.md there). Stores in m (land) and m3 (reaches); fluxes in m s-1 and
 # m3 s-1, each a mean over HSPF's last step
 PERLND_STORES = ("land_vegetation_canopy_water__depth", "land~pervious_surface_water__depth",
                  "soil_layer~upper_water__depth", "soil_interflow_water__depth", "soil_layer~lower_water__depth",
@@ -94,8 +92,7 @@ VOLUME = "channel_water__volume"
 INFLOW = "channel_entrance_water_x-section__volume_flow_rate"           # IVOL
 RAIN = "channel_water__precipitation_volume_flow_rate"                  # PRSUPY
 EVAP = "channel_water__evaporation_volume_flow_rate"                    # VOLEV
-OUTFLOW = "channel_exit_water_x-section__volume_flow_rate"              # ROVOL beside STEP_END; RO in 0.1
-STEP_END = "channel_exit_water_x-section__step-end_volume_flow_rate"    # RO, the rate at the step's end
+OUTFLOW = "channel_exit_water_x-section__volume_flow_rate"              # ROVOL
 
 ACRE, HECTARE = 4046.8564224, 1.0e4                  # m2
 # a factor's unit conversion: SI volume per (m of depth times m2 of area) per unit of MFACT. English: inches times
@@ -371,7 +368,7 @@ def _other_water(lines: list[str]) -> list[str]:
 
 def groups(uci: Uci, reaches: list[int]) -> list[set[int]]:
     """The reaches checked together where they take water: a reach whose exits go to several reaches puts them in one
-    group, since what each exit passed isn't reported (hspf-bmi 0.1 reports a reach's outflow, not each exit's)."""
+    group, since what each exit passed isn't reported (hspf-bmi reports a reach's outflow, not each exit's)."""
     parent = {r: r for r in reaches}
 
     def find(r):
@@ -447,7 +444,6 @@ class HspfSlot:
             raise ValueError(f"[hspf] hspf-bmi steps {b.get_time_step():g} s; the slot adds up HSPF's {self.dt:g} s "
                              "steps")
         names = set(b.get_output_var_names())
-        self.read_outflow = STEP_END in names   # ROVOL reported (the release after 0.1.1); else derived
         self.perlnd = [int(n) for n in b.object_ids(0)] if P_SUPPLY in names else []
         self.implnd = [int(n) for n in b.object_ids(1)] if I_SUPPLY in names else []
         self.reaches = [int(n) for n in b.object_ids(2)] if VOLUME in names else []
@@ -537,7 +533,6 @@ class HspfSlot:
         i_sup, i_out, i_et, i_bnd = z(ni), z(ni), z(ni), z(ni)
         r_in, r_rain, r_ev, r_out, r_bnd = z(nr), z(nr), z(nr), z(nr), z(nr)
         p0, i0, v0 = self._p_store, self._i_store, self._vol
-        v_prev = v0
         t = self.dt
         for _ in range(self.steps):
             self.bmi.update()
@@ -561,14 +556,12 @@ class HspfSlot:
                                      + np.abs(e))
             if nr:
                 q, pr, ev = (self._get(n) * t for n in (INFLOW, RAIN, EVAP))
-                # ROVOL where hspf-bmi reports it; else what the reach's balance leaves this step
-                ro = self._get(OUTFLOW) * t if self.read_outflow else q + pr - ev - (v - v_prev)
+                ro = self._get(OUTFLOW) * t
                 r_in += q
                 r_rain += pr
                 r_ev += ev
                 r_out += ro
                 r_bnd += EPS_REACH * (np.abs(v) + np.abs(q) + np.abs(pr) + np.abs(ev) + np.abs(ro))
-                v_prev = v
         p1, i1, v1 = self._stores()
         self._p_store, self._i_store, self._vol = p1, i1, v1
         self._book(L, rt, dict(p0=p0, p1=p1, p_sup=p_sup, p_out=p_out, p_deep=p_deep, p_et=p_et, p_bnd=p_bnd,

@@ -340,7 +340,7 @@ def test_every_balance_closes_within_its_bound(test10):
                             + t["hspf:land:store_change"] + t["hspf:reaches:volume_change"] + t["hspf:links:lost"]
                             + t["hspf:outlet:5"])
     # each within its bound, as measured on TEST10 (docs/design/hspf-slot.md, As built): the land 0.17 of its bound,
-    # the links 0.09 (0.04 with ROVOL read), the whole 0.14
+    # the links 0.04, the whole 0.14
     assert np.max(np.abs(land) / t["hspf:land:rounding"]) < 0.5
     assert np.max(np.abs(reaches) / t["hspf:reaches:rounding"]) < 0.5
     assert np.max(np.abs(links) / t["hspf:links:rounding"]) < 0.5
@@ -363,7 +363,7 @@ def test_the_outlet_is_what_hspf_prints(test10):
     for j, r in enumerate((1, 5)):
         ours = np.array(test10.series[f"flow:hspf:{r}"])
         assert ours.shape == printed[:, j].shape == (366,)
-        # the print's 7 digits, and each day's reach rounding (the outflow is derived from the volume in hspf-bmi 0.1)
+        # the print's 7 digits, and each day's reach rounding
         tol = 5e-7 * np.abs(printed[:, j]) + t["hspf:reaches:rounding"] / 86400
         assert np.all(np.abs(ours - printed[:, j]) <= tol), np.max(np.abs(ours - printed[:, j]) / tol)
     assert np.allclose(np.array(test10.series["flow:hspf:5"]) * 86400, t["hspf:outlet:5"], rtol=1e-15)
