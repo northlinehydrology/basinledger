@@ -25,6 +25,11 @@
     `[forcing]`, `[sites]`, `[exchange]`, `[recharge]` and `[aermod]`; saves and restarts.
   - Its links to MODFLOW 6 and users are proposed in the design note with nine decisions for Andrew, and requests to
     hspf-bmi in docs/requests.md. Example: `examples/hspf/` (`build.py` stages TEST10 from hspf-bmi's build).
+- **An `hms:<diversion>` route sets hechms-bmi's own input for a specified diversion.** hechms-bmi 0.6.0 moves the
+  flow a specified diversion asks for from `boundary_water__volume_flow_rate` to
+  `channel_water__diversion_demand_volume_flow_rate`, on a grid of its own, and the route sets that input. A source's
+  route still sets `boundary_water__volume_flow_rate`. The ledger is unchanged: a diversion's take is still its inflow
+  less its outflow. The hechms-bmi pin moves to 0.6.0.
 
 ## 0.58.0 (2026-12-23)
 

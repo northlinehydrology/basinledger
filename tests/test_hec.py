@@ -1037,6 +1037,41 @@ def _need_ras():
         pytest.skip(f"HEC's samples aren't staged in {STAGED}: uv run python examples/hec/build.py")
 
 
+class _GageBmi:
+    """A wrapper's flow gage inputs: what stands on each, and what was set."""
+    def __init__(self, inputs):
+        self.values = {v: np.array(x, float) for v, x in inputs.items()}
+        self.set = {}
+
+    def get_value_ptr(self, name):
+        return self.values[name]
+
+    def set_value(self, name, src):
+        self.set[name] = np.array(src, float)
+
+
+def _routed_slot(gages, values):
+    from basinledger.coupling.hechms import Element, HmsSlot
+    s = HmsSlot.__new__(HmsSlot)
+    s.bmi, s.gages = _GageBmi(values), gages
+    s.routes = {"hms:Src": Element("Source", "Src", None, gage="G-src"),
+                "hms:Dv": Element("Diversion", "Dv", None, gage="G-dv")}
+    return s
+
+
+def test_hms_routes_set_their_own_inputs():
+    """A source's route sets the sources' input and a specified diversion's its own; gages no route names keep what
+    stands on them."""
+    from basinledger.coupling.hechms import DEMAND, FLOW_IN
+    from basinledger.units import DAY
+    rt = type("Rt", (), {})()
+    rt.req = {"hms:Src": 0.5 * DAY, "hms:Dv": 2.0 * DAY}
+    s = _routed_slot({FLOW_IN: ["G-src", "G-own"], DEMAND: ["G-other", "G-dv"]},
+                     {FLOW_IN: [9.0, 7.0], DEMAND: [3.0, 9.0]})
+    s._set_routes(rt)
+    assert s.bmi.set[FLOW_IN].tolist() == [0.5, 7.0] and s.bmi.set[DEMAND].tolist() == [3.0, 2.0]
+
+
 def _run(path: Path, name: str):
     from basinledger.driver import Basin
     os.environ.setdefault("HECHMS_HOME", str(HMS_HOME))
