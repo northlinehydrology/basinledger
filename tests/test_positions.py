@@ -83,8 +83,13 @@ def test_hec_ras_boundaries_stand_on_their_reach(tmp_path):
     assert m["points"] == {"R/X/100": [0.0, 0.0], "R/X/0": [100.0, 0.0], "top": [0.0, 0.0], "gain": [50.0, 0.0]}
 
 
-def test_swatplus_places(tmp_path):
-    (tmp_path / "hru.con").write_text("t\nid name gis_id area lat lon elev\n1 hru0001 1 3.0 35.6 127.3 100\n")
-    assert positions.swatplus(tmp_path)["points"] == {"hru0001": [127.3, 35.6]}
-    (tmp_path / "hru.con").write_text("t\nid name gis_id area lat lon elev\n1 hru0001 1 3.0 0 0 100\n")
+CON = "t\nid name gis_id area lat lon elev obj wst cst ovfl rule out_tot obj_typ obj_id hyd_typ frac\n"
+
+
+def test_swatplus_channels_and_what_they_drain_to(tmp_path):
+    (tmp_path / "chandeg.con").write_text(CON + "1 cha1 1 3.0 35.6 127.3 100 1 w 0 0 0 1 sdc 2 tot 1.0\n"
+                                          "2 cha2 2 3.0 35.5 127.4 90 2 w 0 0 0 1 out 1 tot 1.0\n")
+    m = positions.swatplus(tmp_path)
+    assert m["points"] == {"cha1": [127.3, 35.6], "cha2": [127.4, 35.5]} and m["flows"] == [["cha1", "cha2"]]
+    (tmp_path / "chandeg.con").write_text(CON + "1 cha1 1 3.0 0 0 100 1 w 0 0 0 0\n")
     assert positions.swatplus(tmp_path) is None

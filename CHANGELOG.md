@@ -24,7 +24,7 @@
   a junction). The composition document carries them as `gaps`. A model whose files a builder makes at start-up is
   listed as not checked.
 - **Where a composition's places are** (`positions.py`). In the composition document, HEC-RAS, HEC-HMS and SWAT+ parts
-  carry a `map`: the river's course by reach, and a point for each boundary, cross section, element, channel and HRU,
+  carry a `map`: the river's course by reach, and a point for each boundary, cross section, element, channel and reservoir,
   in the coordinates their files hold. `crs` is given only where a file says longitude and latitude. HEC-RAS
   geometries and HEC-HMS canvases name no system, and none is guessed.
 - **`config.load(path, engines=False)`** reads a config with `[hechms]` or `[hecras]` on a machine without HEC-HMS or
