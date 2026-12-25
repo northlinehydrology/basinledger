@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import gaps
+from . import gaps, positions
 from .config import ExampleConfig, load, outlet_parts
 from .routes import kind
 
@@ -483,6 +483,7 @@ def describe(cfg: ExampleConfig | str | Path, ports: bool = True) -> dict:
     ps, ls = parts(cfg), links(cfg)
     if ports:
         _with_ports(cfg, ps, ls)
+        positions.add(cfg, ps)
     known = {p["id"] for p in ps}
     outside = []
     for i in dict.fromkeys(e for ln in ls for e in (ln["from"], ln["to"])):
