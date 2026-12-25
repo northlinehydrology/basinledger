@@ -84,8 +84,13 @@ model must say one or the other.
 
 **Water into its nodes.** A route ``swmm:<site>:<node>`` (a user's return, a utility's outfall) sets the node's
 external inflow to the day's request over the day; what SWMM took is booked, and what its ramp left on the way at
-midnight (routes.py). The .inp's own external inflows ([INFLOWS]) can't be told apart from the routes' and are refused
-beside them; routes into several nodes need a fixed routing step.
+midnight (routes.py). SWMM reports external inflow for the whole system only. One route alone is all of it. Where
+there is more (several routes, the site's springs, the .inp's own [INFLOWS]), what SWMM took of each is its water
+less its change of rate times half the routing step that followed the set, the step SWMM ramps a set inflow over
+(``RAMP``), and the .inp's own inflows are the rest of SWMM's total (``site:<name>:external_inflow:own``). A fixed
+routing step is that step. A variable one is timed by epaswmm-bmi (``inflow_ramp``, after 0.6.0, on Linux and macOS),
+asked for a site with springs or [INFLOWS] of its own; without it those are refused with a variable step, as routes
+into several nodes are.
 
 **Water on its subcatchments** (``[[sites.watering]]``; docs/design.md, Water put on a site's subcatchments). Each
 group's dated volumes (a file: water from outside the basin) go on its subcatchments as a depth, each watered
@@ -144,6 +149,7 @@ temperature.
 from __future__ import annotations
 
 import datetime as dt
+import warnings
 import hashlib
 import json
 from dataclasses import dataclass, field
@@ -547,6 +553,9 @@ def read_footprint(path: Path) -> dict[str, float]:
     return out
 
 
+# the routing step that followed a node's last set inflow, s: SWMM brings a set inflow in over it (epaswmm-bmi after
+# 0.6.0; always with a fixed step, with inflow_ramp with a variable one)
+RAMP = "node_water~incoming~external__ramp_duration"
 # SWMM takes a node's whole external inflow under 1e-5 cfs as none (routing.c, addExternalInflows: FLOW_TOL); a rate
 # set at or under this (m3 s-1, with room for the units' rounding) would enter nothing
 NODE_INFLOW_FLOOR = 1.000001e-5 * 0.3048 ** 3
@@ -619,6 +628,9 @@ class SiteDay:
     aquifer_table: np.ndarray | None = None
     # how far SWMM's precipitation may be off by its own rounding, m3 (``precipitation_rounding``)
     precipitation_rounding: float = 0.0
+    # the routing step that followed the day's set inflows, s (``RAMP``); None where epaswmm-bmi doesn't give it or
+    # no node's inflow was set
+    inflow_ramp: float | None = None
 
 
 # the site's balance, all m3 for the day: what comes in, and where it goes
@@ -831,10 +843,17 @@ class SwmmSite(SiteMaps):
         # JSON strings are TOML basic strings in plain ASCII: any path (an apostrophe, a backslash, a letter outside
         # ASCII) reads back as written, whatever the platform's default encoding
         added = f"added_water = {json.dumps(self._added)}\n" if self._added else ""
+        # a variable routing step, and more than one thing may put water in its nodes (its springs, routes, the
+        # .inp's own inflows): epaswmm-bmi times the step after each set, which changes nothing until one is set
+        if self.variable_step and (cfg.springs is not None or self.own_inflows):
+            added += "inflow_ramp = true\n"
         toml.write_text(f"inp = {json.dumps(str(inp))}\nrun_dir = {json.dumps(str(run_dir.resolve()))}\n"
                         "last_update = false\n" + added, encoding="ascii")
         self.bmi = SwmmBmi(last_update=False)
-        self.bmi.initialize(str(toml))
+        with warnings.catch_warnings():   # where it can't time the step it says so; the router refuses what needs it
+            warnings.filterwarnings("ignore", message="inflow_ramp:")
+            self.bmi.initialize(str(toml))
+        self.inflow_ramp = RAMP in self.bmi.get_output_var_names()
         try:
             self._check(start, days)
         except BaseException:
@@ -1238,7 +1257,21 @@ class SwmmSite(SiteMaps):
             t["precipitation"] -= sum(v for g, v in wset.items() if g not in self.route_groups)
         table = (np.asarray(self._value(WATER_TABLE), float)
                  if self.aquifers else None)
-        return SiteDay(out, loads, t, recharge, rain_set, withdrawn, self._depths(), wset, wswmm, table, rounding)
+        return SiteDay(out, loads, t, recharge, rain_set, withdrawn, self._depths(), wset, wswmm, table, rounding,
+                       self._inflow_ramp())
+
+    def _inflow_ramp(self) -> float | None:
+        """The routing step that followed the day's set inflows, s, where epaswmm-bmi gives it (``RAMP``): SWMM took
+        each inflow set as its rate over the day less its change of rate times half of this."""
+        nodes = sorted(self.inflows_set[-1]) if self.inflows_set else []
+        if not self.inflow_ramp or not nodes:
+            return None
+        ramp = self._value(RAMP)[nodes]
+        if not np.all(np.isfinite(ramp)) or ramp.min() != ramp.max() or not 0.0 < ramp[0] <= self.routing_step:
+            raise AssertionError(f"site {self.name}: the routing step after the day's inflows were set reads "
+                                 f"{sorted(set(ramp.tolist()))} s at its nodes; one step, at most its ROUTING_STEP "
+                                 f"({self.routing_step} s), is expected")
+        return float(ramp[0])
 
     def _aquifer_day(self, t: dict[str, float], infil: np.ndarray) -> np.ndarray:
         """The day's aquifer terms into ``t`` (AQUIFER_TERMS), and the recharge per subcatchment: the deep percolation
@@ -1275,7 +1308,8 @@ class SwmmSite(SiteMaps):
                 "subcatchments": self.subcatchments, "storages": self.storages, "gages": self.gages,
                 "nodes": self.nodes, "inflow_index": self.inflow_index, "area": self._area(),
                 "_sub_gage": self._sub_gage, "routing_step": self.routing_step, "variable_step": self.variable_step,
-                "own_inflows": self.own_inflows, "ponding": self.ponding, "units_exact": self.units_exact,
+                "own_inflows": self.own_inflows, "inflow_ramp": self.inflow_ramp, "ponding": self.ponding,
+                "units_exact": self.units_exact,
                 "depth0": self.depth0, "rain_gages": sorted(self.rain), "storage0": self.storage0,
                 "aquifers": self.aquifers, "has_aquifer": self.has_aquifer, "route_groups": self.route_groups,
                 "aquifer_bottom": self.aquifer_bottom, "aquifer_node_invert": self.aquifer_node_invert,

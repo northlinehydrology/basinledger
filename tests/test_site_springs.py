@@ -10,6 +10,9 @@ under the lawn's aquifer into J2, one beside the campus into J3) and one far fro
   on any day a pair differs.
 - Over the run what left the cells is what SWMM took in plus what is on its way at the end.
 - A restart reproduces the unbroken run to the byte.
+- Beside the .inp's own [INFLOWS] (sewer plants' monthly series, one at a spring's junction) and a user's return,
+  what SWMM took of each is told by the routing step that followed the set, with a fixed step and with a variable one
+  timed by epaswmm-bmi; the .inp's own inflows are the rest of SWMM's external inflow, which is the series' water.
 - A node's water under SWMM's least inflow waits until it adds up to more.
 - Everything the link can't do is refused at start-up, or on the first day where the package's entries are needed.
 """
@@ -46,6 +49,68 @@ NCOL = 41
 MAPPED = {"J2": [(11, 34), (11, 35)], "J3": [(13, 33)]}     # maps/campus_springs.csv
 OWN = (20, 10)                    # the cell left to the model
 CAP = [[0, 11, 34, 88.2, 50.0], [0, 11, 35, 88.2, 50.0], [0, 13, 33, 88.3, 30.0], [0, 20, 10, 88.2, 20.0]]
+
+
+def _timed() -> bool:
+    """Whether this epaswmm-bmi times the routing step after a set inflow with a variable step (after 0.6.0, where
+    SWMM's clock can be reached)."""
+    if not hasattr(eb, "INFLOW_RAMP"):
+        return False
+    from epaswmm_bmi import added
+    return not added.steps_library()[1]
+
+
+TIMED = _timed()
+# the routing options the campus is run with: its own fixed step; the Little River site's (Kenney Fort: dynamic wave,
+# ROUTING_STEP 15, LENGTHENING_STEP 15, VARIABLE_STEP 0.75); and a Courant factor that makes the step vary all day
+STEPS = {"fixed": None, "kenney-fort": ("0.75", "LENGTHENING_STEP     15\n"), "tight": ("0.1", "")}
+needs_timing = pytest.mark.skipif(not TIMED, reason="this epaswmm-bmi doesn't time a variable routing step's ramp")
+STEP_CASES = [pytest.param("fixed"), pytest.param("kenney-fort", marks=needs_timing),
+              pytest.param("tight", marks=needs_timing)]
+# sewer plants in the .inp's own [INFLOWS], as the Little River site has them: a monthly step series each (two points
+# a month, so the rate holds for the month and ramps over its last minute), m3 s-1 in the .inp's CMS. One at J2,
+# which is a spring's node too, and one at J1, which is not
+PLANTS = {"J2": {12: 0.004, 1: 0.006, 2: 0.005, 3: 0.0045}, "J1": {12: 0.003, 1: 0.002, 2: 0.0025, 3: 0.003}}
+CMS = 0.3048 ** 3 / 0.02832       # SWMM's own m3 s-1 per CMS (it takes a cubic metre as 0.02832 ft3)
+JAN, FEB = slice(1, 30), slice(32, None)   # the days the plants' rates hold all day: Jan 2-30, and Feb 2 on
+
+
+def campus(tmp_path, step="fixed", plants=True, averages=False):
+    """The campus's .inp with the routing options of ``step``, and the plants' [INFLOWS]."""
+    text = C.load(SPRINGS).sites[0].inp.read_text()
+
+    def swap(old, new):
+        nonlocal text
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    if STEPS[step] is not None:
+        courant, more = STEPS[step]
+        swap("VARIABLE_STEP        0\n", f"VARIABLE_STEP        {courant}\n{more}")
+        # a seeping storage unit and a variable step are refused beside MODFLOW 6
+        swap("ST1 95.0 2.0 0.2 TABULAR SC1 0 1.0 101.6 1.27 0.3\n", "ST1 95.0 2.0 0.2 TABULAR SC1 0 1.0\n")
+    if plants:
+        last = {12: 31, 1: 31, 2: 28, 3: 31}
+        rows = [f"PL{node} {m:02d}/{d:02d}/{2009 if m == 12 else 2010} {hm} {q}"
+                for node, by_month in PLANTS.items() for m, q in by_month.items()
+                for d, hm in ((1, "00:00"), (last[m], "23:59"))]
+        swap("[TIMESERIES]\n", "[INFLOWS]\n" + "".join(f"{n} FLOW PL{n} FLOW 1.0 1.0\n" for n in PLANTS)
+             + "\n[TIMESERIES]\n" + "\n".join(rows) + "\n")
+    if averages:
+        swap("[REPORT]\n", "[REPORT]\nAVERAGES YES\n")
+    path = tmp_path / f"campus_{step}.inp"
+    path.write_text(text)
+    return path
+
+
+def plants_water(days: int) -> np.ndarray:
+    """The plants' water on each day their rates hold all day, m3 as SWMM takes it (NaN on the other days)."""
+    out = np.full(days, np.nan)
+    for d in range(days):
+        date = dt.date(2010, 1, 1) + dt.timedelta(days=d)
+        nxt = date + dt.timedelta(days=1)
+        if d > 0 and date.day > 1 and nxt.month == date.month:
+            out[d] = sum(by_month[date.month] for by_month in PLANTS.values()) * CMS * DAY
+    return out
 
 
 def load(example=SPRINGS, drains=CAP, **site):
@@ -281,26 +346,139 @@ def test_springs_beside_a_users_return_to_a_node(libmf6):
     assert abs(b.springs_report()["campus"]["residual_m3"]) < 1e-6
 
 
-def test_springs_and_routes_need_a_fixed_step(libmf6, tmp_path):
-    """With a variable routing step (allowed beside MODFLOW 6 where no storage unit seeps), SWMM's one external
-    inflow can't be split between the springs and a route."""
-    cfg = load(drains=None)
-    user = C.load(EX / "site_user.toml").users[0]
-    cfg.users = [dataclasses.replace(user, phases=None)]
-    text = cfg.sites[0].inp.read_text()
-    for old, new in (("VARIABLE_STEP        0\n", "VARIABLE_STEP        0.75\n"),
-                     ("ST1 95.0 2.0 0.2 TABULAR SC1 0 1.0 101.6 1.27 0.3\n", "ST1 95.0 2.0 0.2 TABULAR SC1 0 1.0\n")):
-        assert old in text, old
-        text = text.replace(old, new)
-    (tmp_path / "campus.inp").write_text(text)
-    cfg.sites = [dataclasses.replace(s, inp=tmp_path / "campus.inp") for s in cfg.sites]
-    refused(cfg, "site-springs-variable", "its springs and routes .* needs a fixed routing step")
-    cfg.users = []   # the springs alone are SWMM's whole external inflow, whatever its steps
-    b = run(cfg, "site-springs-variable-alone", 6)
+def test_springs_alone_with_a_variable_step(libmf6, tmp_path):
+    """With a variable routing step (allowed beside MODFLOW 6 where no storage unit seeps) the springs alone are
+    SWMM's whole external inflow, whatever its steps."""
+    b = run(load(drains=None, inp=campus(tmp_path, "kenney-fort", plants=False)), "site-springs-variable-alone", 6)
     t = b.ledger.table()
     assert np.array_equal(t[S + "received"], t[K + "external_inflow"])
     assert np.all(np.abs(t[S + "carried"]) <= np.abs(np.diff(t[S + "due"] / DAY, prepend=0.0)) * STEP / 2 + 1e-8)
     assert abs(b.springs_report()["campus"]["residual_m3"]) < 1e-6
+
+
+# ---------- beside the .inp's own inflows, and a route ----------
+@pytest.fixture(scope="module", params=STEP_CASES)
+def plants(request, libmf6, tmp_path_factory):
+    """The campus with the plants' [INFLOWS], 35 days (through the month's end), under each routing option."""
+    step = request.param
+    b = run(load(drains=None, inp=campus(tmp_path_factory.mktemp("plants"), step)), f"site-springs-plants-{step}", 35)
+    return {"step": step, "basin": b, "t": b.ledger.table(), "cells": drained(b.mf6.ws)}
+
+
+def test_the_inps_own_inflows_are_the_plants_water(plants):
+    """SWMM's one external inflow, less what it took of the springs by their ramp, is the .inp's own inflows: on
+    every day the plants' rates hold, their series' water, which nothing here computed from the springs. The month's
+    change is in its last day and the next one's first step."""
+    t = plants["t"]
+    own, want = t[K + "external_inflow:own"], plants_water(35)
+    assert np.isfinite(want[JAN]).all() and np.isfinite(want[FEB]).all() and np.isnan(want[[0, 30, 31]]).all()
+    for days in (JAN, FEB):
+        np.testing.assert_allclose(own[days], want[days], rtol=1e-9, atol=1e-6)
+    jan, feb = want[5], want[33]
+    assert jan - 1.0 < own[0] < jan                         # the first step ramps in from nothing
+    assert min(jan, feb) - 1e-6 <= own[30] <= max(jan, feb) + 1e-6 and own[30] != pytest.approx(jan, abs=1e-3)
+    assert min(jan, feb) - 1e-6 <= own[31] <= max(jan, feb) + 1e-6
+    np.testing.assert_allclose(t[K + "external_inflow"], own + t[S + "received"], rtol=1e-9, atol=1e-6)
+
+
+def test_the_springs_close_beside_the_plants(plants):
+    """The springs' link is as it is alone: what left the cells, set the next day, taken in less the ramp's part."""
+    b, t, cells = plants["basin"], plants["t"], plants["cells"]
+    mapped = sum(cells[c] for v in MAPPED.values() for c in v)
+    np.testing.assert_allclose(t[S + "sent"], mapped, rtol=1e-12, atol=1e-9)
+    assert np.all(mapped > 10.0)
+    assert np.array_equal(t[S + "due"][1:], t[S + "sent"][:-1])
+    np.testing.assert_allclose(t[S + "due"], t[S + "received"] + t[S + "carried"], rtol=1e-12, atol=1e-9)
+    assert np.all(t[S + "carried_excess"] < 1e-8)      # the ledger holds it to zero: rounding at the bound itself
+    change = np.diff(t[S + "due"] / DAY, prepend=0.0)
+    if plants["step"] == "fixed":                           # the ramp is the routing step
+        np.testing.assert_allclose(t[S + "carried"], change * STEP / 2.0, rtol=1e-9, atol=1e-12)
+    else:                                                   # the step SWMM took, at most the routing step
+        ramp = 2.0 * t[S + "carried"][1:] / change[1:]
+        assert np.all(ramp > 0.0) and np.all(ramp <= STEP * (1 + 1e-6))   # carried is a small difference
+        if plants["step"] == "tight":
+            assert ramp.max() < STEP - 1.0, "the step never varied, so the test shows nothing"
+    r = b.springs_report()["campus"]
+    assert abs(r["residual_m3"]) < 1e-6 and r["sent_m3"] == pytest.approx(r["received_m3"] + r["in_transit_m3"])
+    b.check_springs()
+
+
+def test_a_restart_beside_the_plants(plants, libmf6):
+    """Saved on day 31, the day after the plants' rates change, and restarted: the unbroken run's ledger to the
+    byte, the timed steps and the .inp's own inflows included."""
+    step, cfg = plants["step"], plants["basin"].cfg
+    w = basin(cfg, f"site-springs-plants-warm-{step}", 35)
+    try:
+        w.run(31)
+        w.save(RUNS / f"site-springs-plants-state-{step}")
+    finally:
+        w.finalize()
+    b = run(cfg, f"site-springs-plants-restarted-{step}", 35, restart=RUNS / f"site-springs-plants-state-{step}")
+    ta, tb = plants["t"], b.ledger.table()
+    assert set(ta) == set(tb) and K + "external_inflow:own" in ta
+    for key in ta:
+        assert np.array_equal(ta[key], tb[key], equal_nan=True), key
+
+
+def test_the_sites_other_terms_are_the_plants_run(plants, libmf6, tmp_path):
+    """With a fixed step the site without its springs books the same plants' water, and its balance closes either
+    way: the .inp's own inflows stay in SWMM's external inflow, where they were."""
+    if plants["step"] != "fixed":
+        pytest.skip("one comparison, with the fixed step")
+    from basinledger.coupling.swmm import AQUIFER_OUTFLOWS
+    t = plants["t"]
+    np.testing.assert_allclose(t[K + "in"], sum(t[K + x] for x in AQUIFER_OUTFLOWS), rtol=1e-9, atol=1e-6)
+    dry = run(load(springs=None, aquifer_beds=None, drains=[[0, 20, 10, 88.2, 20.0]],
+                   inp=campus(tmp_path, "fixed")), "site-springs-plants-alone", 35).ledger.table()
+    assert K + "external_inflow:own" not in dry             # nothing is set at its nodes: all of it is the .inp's
+    np.testing.assert_allclose(dry[K + "external_inflow"], t[K + "external_inflow:own"], rtol=1e-9, atol=1e-6)
+
+
+@pytest.mark.parametrize("step", STEP_CASES)
+def test_springs_plants_and_a_users_return(libmf6, tmp_path, step):
+    """A user returning its water to J3 as well, beside the springs and the plants: each one's water is told apart
+    by its own change of rate, and the plants' is the rest."""
+    cfg = load(drains=None, inp=campus(tmp_path, step))
+    user = C.load(EX / "site_user.toml").users[0]
+    cfg.users = [dataclasses.replace(user, phases=None)]
+    b = run(cfg, f"site-springs-plants-user-{step}", 12)
+    t = b.ledger.table()
+    R = "route:swmm:campus:J3:"
+    assert np.all(t[R + "delivered"] > 0) and np.all(t[S + "received"][1:] > 0)
+    want = plants_water(12)
+    np.testing.assert_allclose(t[K + "external_inflow:own"][1:], want[1:], rtol=1e-9, atol=1e-6)
+    np.testing.assert_allclose(t[K + "external_inflow"], t[K + "external_inflow:own"] + t[S + "received"]
+                               + t[R + "delivered"], rtol=1e-9, atol=1e-6)
+    np.testing.assert_allclose(t[R + "requested"], t[R + "delivered"] + t[R + "carried"], rtol=1e-12, atol=1e-9)
+    assert np.all(t[S + "carried_excess"] < 1e-8) and np.all(t[R + "carried_excess"] < 1e-8)
+    assert abs(b.springs_report()["campus"]["residual_m3"]) < 1e-6
+
+
+def test_springs_and_a_users_return_with_a_variable_step(libmf6, tmp_path):
+    """No [INFLOWS] in the .inp: the springs' and the route's parts by the timed ramp are SWMM's external inflow,
+    its own measurement. Without the timing the two can't be told apart, and the run is refused."""
+    cfg = load(drains=None, inp=campus(tmp_path, "tight", plants=False))
+    user = C.load(EX / "site_user.toml").users[0]
+    cfg.users = [dataclasses.replace(user, phases=None)]
+    if not TIMED:
+        return refused(cfg, "site-springs-variable", "routes .* and its springs put water into its nodes, and its "
+                       "routing step varies .* this epaswmm-bmi doesn't give that step")
+    b = run(cfg, "site-springs-variable", 10)
+    t = b.ledger.table()
+    R = "route:swmm:campus:J3:"
+    np.testing.assert_allclose(t[S + "received"] + t[R + "delivered"], t[K + "external_inflow"], rtol=1e-9,
+                               atol=1e-6)
+    off = t[S + "due"] - np.diff(t[S + "due"] / DAY, prepend=0.0) * STEP / 2.0 + t[R + "requested"] \
+        - np.diff(t[R + "requested"] / DAY, prepend=0.0) * STEP / 2.0 - t[K + "external_inflow"]
+    assert np.abs(off).max() > 1e-4, "the routing step in the ramp's place would have passed: the test shows nothing"
+
+
+def test_a_variable_step_that_isnt_timed_is_refused(libmf6, tmp_path):
+    """Where epaswmm-bmi doesn't time the step (here: the .inp reports averages; an epaswmm-bmi up to 0.6.0 never
+    does), the springs beside the .inp's own inflows are refused with a variable step, and say what to do."""
+    refused(load(drains=None, inp=campus(tmp_path, "kenney-fort", averages=True)), "site-springs-untimed",
+            r"its springs put water into its nodes beside its .inp's own external inflows \(.INFLOWS.\), and its "
+            r"routing step varies .*Install one that does, or use a fixed routing step \(VARIABLE_STEP 0\)")
 
 
 def test_a_nodes_water_under_swmms_least_inflow_waits(libmf6, tmp_path):
@@ -423,17 +601,13 @@ def test_a_cell_in_two_sites_springs(libmf6, tmp_path):
             r"site east: springs: 1 of its cells are in site campus's springs map too \(node 567\)")
 
 
-def test_a_dated_handover_and_the_inps_own_inflows(libmf6, tmp_path):
+def test_a_dated_handover(libmf6, tmp_path):
     text = load().sites[0].inp.read_text()
-    assert "START_DATE           01/01/2010" in text and "[TIMESERIES]\n" in text
+    assert "START_DATE           01/01/2010" in text
     (tmp_path / "later.inp").write_text(text.replace("START_DATE           01/01/2010",
                                                      "START_DATE           01/05/2010"))
     refused(load(inp=tmp_path / "later.inp", start=dt.date(2010, 1, 5)), "site-springs-from",
             "its land is handed over 2010-01-05 .from., and its springs put MODFLOW 6's water into its nodes")
-    (tmp_path / "campus.inp").write_text(text.replace("[TIMESERIES]\n", "[INFLOWS]\nJ1 FLOW TS2\n\n[TIMESERIES]\n"
-                                                      "TS2 01/01/2010 00:00 0.001\nTS2 03/02/2010 00:00 0.001\n"))
-    refused(load(inp=tmp_path / "campus.inp"), "site-springs-own-inflows",
-            r"its .inp has external inflows of its own \(.INFLOWS.\) and its springs put water into its nodes")
 
 
 # ---------- with a surface model: SWAT+, MODFLOW 6 and the site (examples/synthetic/site.toml) ----------

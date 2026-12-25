@@ -2603,12 +2603,13 @@ class Basin:
         """Book a site's day: outfalls and flooding on their routes, the rest in the ledger."""
         link = site.springs
         if link is None:
-            rt.read_swmm(site, d.terms["external_inflow"], d.withdrawn)
+            rt.read_swmm(site, d.terms["external_inflow"], d.withdrawn, ramp=d.inflow_ramp)
         else:   # its springs: what was set on its nodes (yesterday's flow out of the cells), and what SWMM took in
             due = float(link.put.sum())
             rate = float((link.put / DAY).sum())
             change = rate - link.rate
-            got = rt.read_swmm(site, d.terms["external_inflow"], d.withdrawn, springs=(due, change))
+            got = rt.read_swmm(site, d.terms["external_inflow"], d.withdrawn, springs=(due, change),
+                               ramp=d.inflow_ramp)
             ks = f"site:{site.name}:springs:"
             L.enter(ks + "due", due)
             L.enter(ks + "received", got)
