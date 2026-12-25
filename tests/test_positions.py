@@ -91,5 +91,11 @@ def test_swatplus_channels_and_what_they_drain_to(tmp_path):
                                           "2 cha2 2 3.0 35.5 127.4 90 2 w 0 0 0 1 out 1 tot 1.0\n")
     m = positions.swatplus(tmp_path)
     assert m["points"] == {"cha1": [127.3, 35.6], "cha2": [127.4, 35.5]} and m["flows"] == [["cha1", "cha2"]]
+    (tmp_path / "recall.con").write_text(CON.upper() + "1 plant 1 0 35.4 127.2 0 1 w 0 0 0 1 sdc 1 tot 1.0\n"
+                                         "2 unplaced 2 0 0 0 0 2 w 0 0 0 1 sdc 1 tot 1.0\n")
+    m = positions.swatplus(tmp_path)
+    assert m["points"]["plant"] == [127.2, 35.4] and "unplaced" not in m["points"]
+    assert m["flows"] == [["plant", "cha1"], ["cha1", "cha2"]]
+    (tmp_path / "recall.con").unlink()
     (tmp_path / "chandeg.con").write_text(CON + "1 cha1 1 3.0 0 0 100 1 w 0 0 0 0\n")
     assert positions.swatplus(tmp_path) is None

@@ -7,8 +7,8 @@ usual: a HEC-RAS geometry and a HEC-HMS basin's canvas hold numbers and no more.
 both ways, [x, y, longitude, latitude], which tell the system. Nothing is guessed here; whoever draws the map says what
 system they took, and why.
 
-Read: HEC-RAS's river centerlines, cross sections and 1D flow boundaries; HEC-HMS's elements; SWAT+'s channels
-and reservoirs. A model with none of these in its files has no ``map``.
+Read: HEC-RAS's river centerlines, cross sections and 1D flow boundaries; HEC-HMS's elements; SWAT+'s channels,
+reservoirs and point sources. A model with none of these in its files has no ``map``.
 """
 
 from __future__ import annotations
@@ -122,10 +122,10 @@ def _float(x) -> float | None:
 
 
 def swatplus(project: Path) -> dict | None:
-    """Channels and reservoirs, and what each drains to."""
+    """Channels, reservoirs and point sources, and what each drains to. One written with no place (zeros) is left out."""
     points: dict[str, list[float]] = {}
     names, down = {}, []
-    for file, kind in (("reservoir.con", "res"), ("chandeg.con", "sdc")):
+    for file, kind in (("reservoir.con", "res"), ("recall.con", "recall"), ("chandeg.con", "sdc")):
         if not (project / file).exists():
             continue
         rows = [ln.split() for ln in (project / file).read_text().splitlines()[1:] if ln.strip()]
@@ -133,13 +133,14 @@ def swatplus(project: Path) -> dict | None:
         if not {"name", "lat", "lon"} <= set(head):
             continue
         n, la, lo = (head.index(k) for k in ("name", "lat", "lon"))
-        points |= {r[n]: _xy((r[lo], r[la])) for r in rows[1:] if len(r) > max(n, la, lo)}
+        points |= {r[n]: _xy((r[lo], r[la])) for r in rows[1:]
+                   if len(r) > max(n, la, lo) and (float(r[la]) or float(r[lo]))}
         for r in _con(project / file):
             names[(kind, r["id"])] = r["name"]
             down += [(r["name"], (o[0], o[1])) for o in r["out"]]
-    if not points or not any(any(p) for p in points.values()):      # a project written with no places has zeros
+    if not points:
         return None
-    flows = [[a, names[b]] for a, b in dict.fromkeys(down) if b in names]
+    flows = [[a, names[b]] for a, b in dict.fromkeys(down) if a in points and names.get(b) in points]
     return {"crs": LONLAT, "units": "deg", "points": points, "lines": [], "flows": flows}
 
 
