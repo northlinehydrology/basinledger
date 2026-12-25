@@ -468,7 +468,11 @@ is where its hours are added up; and every component of a run agrees on both.
   - one route into a site: what it delivered is SWMM's external inflow, to the byte;
   - several: each delivered its request less half a step times its change of rate, with a fixed routing step
     (`VARIABLE_STEP 0`; refused otherwise), and their sum is held to SWMM's external inflow every day;
-  - the .inp's own external inflows (`[INFLOWS]`) beside routes are refused: they couldn't be told apart.
+  - the .inp's own external inflows (`[INFLOWS]`) beside routes were refused: they couldn't be told apart. Since
+    Dec 25, 2026 each route's part is its request less its ramp's, as with several routes, and the .inp's own are
+    the rest of SWMM's external inflow (`site:<name>:external_inflow:own`). With a variable step that takes the
+    step SWMM ramped over, which epaswmm-bmi times after 0.6.0 (docs/design.md, A site's springs, Beside the .inp's
+    own inflows). Several routes with a variable step and no `[INFLOWS]` or springs are still refused.
 - `carried` is held to |Δq| × ROUTING_STEP / 2 every day (`carried_excess` stays zero; a variable step's first step
   is no longer than ROUTING_STEP). With a fixed step it is exactly that, and sums to zero over a run that ends at a
   rate of zero; with a variable step it sums to what SWMM took over the run (−0.009 m3 of 2,654 on the example).
