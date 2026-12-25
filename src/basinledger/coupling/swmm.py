@@ -22,6 +22,7 @@ The config, one ``[[sites]]`` table per site::
     flooding = "swat:point_source:campus"            # where flooded water goes (unless SWMM ponds it)
     recharge_map = "maps/campus_recharge.csv"        # subcatchments and storage units -> cells, with area_m2
     # aquifer_leakance = 1e-7                        # s-1 [A]: keep SWMM's aquifers beside MODFLOW 6 (below)
+    # springs = {package = "cap", map = "site/springs.csv"}   # a MODFLOW 6 drain package's cells into its nodes (below)
     footprint = "maps/campus_footprint.csv"          # the site's land in SWAT+: HRU, area_m2 (or "outside")
     rain = {RG1 = "forcing:campus"}                  # each rain gage's rain: a [forcing] place, or "swatplus"
     # rain_atol = 0.01                               # mm a day: a place's rain against SWAT+'s on the land
@@ -83,8 +84,13 @@ model must say one or the other.
 
 **Water into its nodes.** A route ``swmm:<site>:<node>`` (a user's return, a utility's outfall) sets the node's
 external inflow to the day's request over the day; what SWMM took is booked, and what its ramp left on the way at
-midnight (routes.py). The .inp's own external inflows ([INFLOWS]) can't be told apart from the routes' and are refused
-beside them; routes into several nodes need a fixed routing step.
+midnight (routes.py). SWMM reports external inflow for the whole system only. One route alone is all of it. Where
+there is more (several routes, the site's springs, the .inp's own [INFLOWS]), what SWMM took of each is its water
+less its change of rate times half the routing step that followed the set, the step SWMM ramps a set inflow over
+(``RAMP``), and the .inp's own inflows are the rest of SWMM's total (``site:<name>:external_inflow:own``). A fixed
+routing step is that step. A variable one is timed by epaswmm-bmi (``inflow_ramp``, after 0.6.0, on Linux and macOS),
+asked for a site with springs or [INFLOWS] of its own; without it those are refused with a variable step, as routes
+into several nodes are.
 
 **Water on its subcatchments** (``[[sites.watering]]``; docs/design.md, Water put on a site's subcatchments). Each
 group's dated volumes (a file: water from outside the basin) go on its subcatchments as a depth, each watered
@@ -127,6 +133,15 @@ exchanges leakance x (its water table - that head) both ways, and what it booked
 (negative where water came up). Without ``aquifer_leakance`` they are refused beside MODFLOW 6 (one owner per process).
 An outfall whose route is ``"recharge"`` sends its water onto its mapped cells too (a creek bed's losses).
 
+**Its springs** (``springs``; docs/design.md, A site's springs). Cells of a MODFLOW 6 drain (DRN) package that the
+site maps to its own nodes (``object, layer, row, col``: the SWMM node, then the cell in the form of the other maps,
+with ``model`` where several are coupled). Each day's flow out of each mapped cell, as MODFLOW 6 simulated it, is its
+node's inflow the next day, and a route's water into the same node is added to it. A mapped cell may stay in the
+model under the site's aquifers, where every other drain cell is refused. The driver reads the cells and books the
+link (``site:<name>:springs:...``). Here the water is one more inflow rate set before the day (``set_inflows``), so a
+restart replays it with the site's other inputs. SWMM takes a node's external inflow under 1e-5 cfs as none
+(``NODE_INFLOW_FLOOR``), so a node's springs' water under that waits with the driver until it adds up to more.
+
 What isn't built yet (docs/design.md, "A nested site"): sites under a NextGen replay, and a modelled runoff
 temperature.
 """
@@ -134,6 +149,7 @@ temperature.
 from __future__ import annotations
 
 import datetime as dt
+import warnings
 import hashlib
 import json
 from dataclasses import dataclass, field
@@ -141,7 +157,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..mapping import AreaMap
+from ..mapping import AreaMap, cell_node
 from ..units import DAY
 
 DISCHARGE_ROUTES = ("swat:point_source:", "outfall:", "offsite:")
@@ -186,6 +202,16 @@ class SiteConfig:
     # water put on named subcatchments (docs/design.md, Water put on a site's subcatchments): its groups, each with
     # its subcatchments and its file
     watering: list[WateringConfig] = field(default_factory=list)
+    # its springs (docs/design.md, A site's springs): a MODFLOW 6 drain package's cells whose flow enters its nodes
+    springs: SpringsConfig | None = None
+
+
+@dataclass
+class SpringsConfig:
+    """``springs``: the drain (DRN) package whose cells the site takes, by its name in every coupled model that has
+    it, and the map of its cells onto the site's nodes (``read_springs``)."""
+    package: str
+    map: Path
 
 
 @dataclass
@@ -222,7 +248,7 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     """A [[sites]] entry. ``resolve(base, p)`` turns a configured path into a full one (config._path)."""
     known = {"name", "inp", "outfalls", "flooding", "recharge_map", "area_rtol", "area_check", "footprint", "rain",
              "rain_atol", "species", "recharge_concentration", "temperature", "withdrawals", "loads", "from",
-             "aquifer_leakance", "aquifer_beds", "aquifer_ground", "watering"}
+             "aquifer_leakance", "aquifer_beds", "aquifer_ground", "watering", "springs"}
     where = f"{path}: site {s.get('name')!r}"
     if set(s) - known:
         raise ValueError(f"{where}: unknown keys {sorted(set(s) - known)}")
@@ -289,6 +315,14 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
     if beds is not None and (leak is None or not isinstance(beds, str)):
         raise ValueError(f"{where}: aquifer_beds is a CSV of the cells whose columns are the creek beds, where "
                          "MODFLOW 6's water can come up into the site's SWMM aquifers; it needs aquifer_leakance")
+    springs = s.get("springs")
+    if springs is not None:
+        if not isinstance(springs, dict) or set(springs) != {"package", "map"} or not all(
+                isinstance(v, str) and v for v in springs.values()):
+            raise ValueError(f"{where}: springs = {{package = \"<a MODFLOW 6 drain package>\", map = \"<a CSV: object "
+                             "(the SWMM node), then the cell>\"}: the package's cells whose flow enters the site's "
+                             f"nodes; got {springs!r}")
+        springs = SpringsConfig(springs["package"], resolve(base, springs["map"]))
     watering = s.get("watering", [])
     if not isinstance(watering, list) or not all(isinstance(w, dict) for w in watering):
         raise ValueError(f"{where}: watering is a list of groups ([[sites.watering]]), each a table with name, "
@@ -304,7 +338,7 @@ def site_config(path: Path, base: Path, s: dict, resolve) -> SiteConfig:
                       dict(species), {k: float(v) for k, v in conc.items()}, temperature,
                       {k: float(v) for k, v in wd.items()}, _loads(where, s.get("loads", {})), start,
                       None if leak is None else float(leak), resolve(base, beds) if beds else None,
-                      resolve(base, ground) if ground else None, watering)
+                      resolve(base, ground) if ground else None, watering, springs)
 
 
 def _watering(where: str, base: Path, resolve, w: dict) -> WateringConfig:
@@ -519,6 +553,63 @@ def read_footprint(path: Path) -> dict[str, float]:
     return out
 
 
+# the routing step that followed a node's last set inflow, s: SWMM brings a set inflow in over it (epaswmm-bmi after
+# 0.6.0; always with a fixed step, with inflow_ramp with a variable one)
+RAMP = "node_water~incoming~external__ramp_duration"
+# SWMM takes a node's whole external inflow under 1e-5 cfs as none (routing.c, addExternalInflows: FLOW_TOL); a rate
+# set at or under this (m3 s-1, with room for the units' rounding) would enter nothing
+NODE_INFLOW_FLOOR = 1.000001e-5 * 0.3048 ** 3
+
+
+@dataclass
+class Springs:
+    """A site's springs in a run, the driver's (docs/design.md, A site's springs): its map's cells, the nodes they
+    feed, and the water on its way."""
+    cells: np.ndarray        # per map row: the cell's MODFLOW 6 node, in the coupled models' one sequence
+    slot: np.ndarray         # per map row: its SWMM node, an index into ``nodes``
+    nodes: list[str]         # the SWMM nodes the map names, in its order
+    index: np.ndarray        # each of those nodes' inflow index in SWMM
+    # per node: m3 out of MODFLOW 6's cells on the day just solved, into the node the next, and what a node has
+    # waiting since earlier days (under SWMM's least inflow, NODE_INFLOW_FLOOR)
+    due: np.ndarray
+    rate: float = 0.0        # the rate set on its nodes together on the site's last day, m3 s-1 (the ramp's change)
+    put: np.ndarray | None = None   # per node: m3 of ``due`` set on the node today (the rest waits)
+    # once the drain package's entries are read: per coupled model with the package, (its view, the mapped cells'
+    # entries in the package, each entry's index into ``nodes``, each entry's node in the one sequence)
+    parts: list | None = None
+
+
+def read_springs(path: Path, node_of, nodes: list[str], inflow_index: dict[str, int], site: str) -> Springs:
+    """A site's springs map: each row a cell of the drain package and the SWMM node its water enters. Columns
+    ``object`` (the SWMM node) and the cell in the form of every map (``mapping.cell_node``: ``layer, row, col`` on
+    a DIS grid, ``layer, icell2d`` on a DISV grid, or ``node``, MODFLOW 6's reduced node; ``model`` with several
+    models coupled, a row without one the first's). ``node_of``: ``Modflow6.node``, the cell's node in the coupled
+    models' one sequence. Refused: a node the site's .inp doesn't have, and a cell on two rows (a cell's water
+    enters one node)."""
+    import csv
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    if not rows or "object" not in rows[0]:
+        raise ValueError(f"site {site}: springs map {path} has columns object (the SWMM node a cell's water enters) "
+                         "and the cell: layer, row, col (or layer, icell2d, or node), with model where several "
+                         "groundwater models are coupled; it gives " + (f"{sorted(rows[0])}" if rows else "no rows"))
+    out, seen = [], {}
+    for n, r in enumerate(rows, start=2):
+        name = (r["object"] or "").strip()
+        if name not in nodes:
+            raise ValueError(f"site {site}: springs map {path}, line {n}: {name!r} isn't a node of its .inp "
+                             f"({len(nodes)} nodes: {', '.join(nodes[:8])}{', ...' if len(nodes) > 8 else ''})")
+        cell = cell_node(r, node_of, f"site {site}: springs map {path}, line {n}")
+        if cell in seen:
+            raise ValueError(f"site {site}: springs map {path}, line {n}: the cell is on line {seen[cell]} too; a "
+                             "cell's water enters one node")
+        seen[cell] = n
+        out.append((int(cell), name))
+    used = list(dict.fromkeys(name for _, name in out))
+    return Springs(np.array([c for c, _ in out], dtype=int), np.array([used.index(name) for _, name in out], dtype=int),
+                   used, np.array([inflow_index[name] for name in used], dtype=int), np.zeros(len(used)))
+
+
 @dataclass
 class SiteDay:
     """One day of a site, m3 (and kg), as SWMM booked it."""
@@ -537,6 +628,9 @@ class SiteDay:
     aquifer_table: np.ndarray | None = None
     # how far SWMM's precipitation may be off by its own rounding, m3 (``precipitation_rounding``)
     precipitation_rounding: float = 0.0
+    # the routing step that followed the day's set inflows, s (``RAMP``); None where epaswmm-bmi doesn't give it or
+    # no node's inflow was set
+    inflow_ramp: float | None = None
 
 
 # the site's balance, all m3 for the day: what comes in, and where it goes
@@ -749,10 +843,17 @@ class SwmmSite(SiteMaps):
         # JSON strings are TOML basic strings in plain ASCII: any path (an apostrophe, a backslash, a letter outside
         # ASCII) reads back as written, whatever the platform's default encoding
         added = f"added_water = {json.dumps(self._added)}\n" if self._added else ""
+        # a variable routing step, and more than one thing may put water in its nodes (its springs, routes, the
+        # .inp's own inflows): epaswmm-bmi times the step after each set, which changes nothing until one is set
+        if self.variable_step and (cfg.springs is not None or self.own_inflows):
+            added += "inflow_ramp = true\n"
         toml.write_text(f"inp = {json.dumps(str(inp))}\nrun_dir = {json.dumps(str(run_dir.resolve()))}\n"
                         "last_update = false\n" + added, encoding="ascii")
         self.bmi = SwmmBmi(last_update=False)
-        self.bmi.initialize(str(toml))
+        with warnings.catch_warnings():   # where it can't time the step it says so; the router refuses what needs it
+            warnings.filterwarnings("ignore", message="inflow_ramp:")
+            self.bmi.initialize(str(toml))
+        self.inflow_ramp = RAMP in self.bmi.get_output_var_names()
         try:
             self._check(start, days)
         except BaseException:
@@ -1156,7 +1257,21 @@ class SwmmSite(SiteMaps):
             t["precipitation"] -= sum(v for g, v in wset.items() if g not in self.route_groups)
         table = (np.asarray(self._value(WATER_TABLE), float)
                  if self.aquifers else None)
-        return SiteDay(out, loads, t, recharge, rain_set, withdrawn, self._depths(), wset, wswmm, table, rounding)
+        return SiteDay(out, loads, t, recharge, rain_set, withdrawn, self._depths(), wset, wswmm, table, rounding,
+                       self._inflow_ramp())
+
+    def _inflow_ramp(self) -> float | None:
+        """The routing step that followed the day's set inflows, s, where epaswmm-bmi gives it (``RAMP``): SWMM took
+        each inflow set as its rate over the day less its change of rate times half of this."""
+        nodes = sorted(self.inflows_set[-1]) if self.inflows_set else []
+        if not self.inflow_ramp or not nodes:
+            return None
+        ramp = self._value(RAMP)[nodes]
+        if not np.all(np.isfinite(ramp)) or ramp.min() != ramp.max() or not 0.0 < ramp[0] <= self.routing_step:
+            raise AssertionError(f"site {self.name}: the routing step after the day's inflows were set reads "
+                                 f"{sorted(set(ramp.tolist()))} s at its nodes; one step, at most its ROUTING_STEP "
+                                 f"({self.routing_step} s), is expected")
+        return float(ramp[0])
 
     def _aquifer_day(self, t: dict[str, float], infil: np.ndarray) -> np.ndarray:
         """The day's aquifer terms into ``t`` (AQUIFER_TERMS), and the recharge per subcatchment: the deep percolation
@@ -1193,7 +1308,8 @@ class SwmmSite(SiteMaps):
                 "subcatchments": self.subcatchments, "storages": self.storages, "gages": self.gages,
                 "nodes": self.nodes, "inflow_index": self.inflow_index, "area": self._area(),
                 "_sub_gage": self._sub_gage, "routing_step": self.routing_step, "variable_step": self.variable_step,
-                "own_inflows": self.own_inflows, "ponding": self.ponding, "units_exact": self.units_exact,
+                "own_inflows": self.own_inflows, "inflow_ramp": self.inflow_ramp, "ponding": self.ponding,
+                "units_exact": self.units_exact,
                 "depth0": self.depth0, "rain_gages": sorted(self.rain), "storage0": self.storage0,
                 "aquifers": self.aquifers, "has_aquifer": self.has_aquifer, "route_groups": self.route_groups,
                 "aquifer_bottom": self.aquifer_bottom, "aquifer_node_invert": self.aquifer_node_invert,

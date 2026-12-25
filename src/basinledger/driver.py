@@ -82,7 +82,7 @@ from .coupling import uzf as UZ
 from .coupling import uzt as UT
 from .coupling.modflow6 import Models, Modflow6, remaining_simulation
 from .coupling.recharge import RechargeLink
-from .coupling.swmm import RECHARGE_ROUTE, WATERING_SAVED, watering_volumes
+from .coupling.swmm import NODE_INFLOW_FLOOR, RECHARGE_ROUTE, WATERING_SAVED, watering_volumes
 from .coupling.timesteps import daily_steps, start_date
 from .ledger import FLOAT32, Ledger, LinkNotClosed
 from .mapping import AreaMap
@@ -1966,6 +1966,11 @@ class Basin:
             site.replay(saved)
             for r, q in saved["swmm_rate"].items():
                 self.router.swmm_rate[r] = q
+            if (saved.get("springs") is None) != (s.springs is None):
+                raise ValueError(f"site {s.name}: the saved state was run "
+                                 f"{'without' if s.springs is not None else 'with'} its springs and this run is "
+                                 f"{'with' if s.springs is not None else 'without'} them: a restart carries on the "
+                                 "warm-up's sites, with the springs' water on its way")
         for route in (set(s.outfalls.values()) - {RECHARGE_ROUTE}) | ({s.flooding} if s.flooding else set()):
             self.router.check(route)
         k = f"site:{s.name}:"
@@ -2015,6 +2020,9 @@ class Basin:
             raise ValueError(f"site {s.name}: MODFLOW 6 is coupled, so the site's infiltration goes to it: give the "
                              "site a recharge_map")
         site.declared = (AQUIFER_INFLOWS, AQUIFER_OUTFLOWS) if site.aquifers else (INFLOWS, OUTFLOWS)
+        site.springs = None
+        if s.springs is not None:   # a drain package's cells into its nodes (docs/design.md, A site's springs)
+            self._springs_setup(site, L, saved)
         if s.watering:
             # water put on its subcatchments: each group's from its file (water from outside the basin) as set on
             # SWMM's areas, and all of it what SWMM put on the watered subcatchments beyond their rain; an inflow of
@@ -2027,7 +2035,7 @@ class Basin:
             # SWMM's side is its precipitation on the watered subcatchments less their rain: a day's change in running
             # totals since the run's start, so it rounds as the rain check's does (0 where the site sets no rain)
             L.pair(k + "watering", k + "watering:swmm", bound=k + "precipitation:rounding")
-        if site.aquifers:
+        if site.aquifers or site.springs is not None:
             self._site_rivers_checked = False
         site.rain_bound = None
         if rain:
@@ -2287,7 +2295,10 @@ class Basin:
         site handed its land on a date runs from that day (its own day counted from it)."""
         live = [site for site in self.sites if self.day >= site.offset]
         for site in live:
-            rt.apply_swmm(site)
+            link = site.springs   # yesterday's flow out of its mapped drain cells, into its nodes over today
+            if link is not None:   # a node's water under SWMM's least inflow would enter nothing: it waits
+                link.put = np.where(link.due / DAY > NODE_INFLOW_FLOOR, link.due, 0.0)
+            rt.apply_swmm(site, None if link is None else dict(zip(link.index.tolist(), (link.put / DAY).tolist())))
             if site.route_groups:   # what the routes brought its watering groups yesterday, over each group's hours
                 day = self.day - site.offset
                 water = {}
@@ -2364,13 +2375,18 @@ class Basin:
     def _check_site_rivers(self):
         """A site keeping its own aquifers drains to its own nodes through them, so MODFLOW 6 can't also drain the
         same ground to a river, drain or general head: those packages' cells under its aquifers are refused, in every
-        coupled model (once, when the packages' entries have been read). And each site's recharge cells have their
-        entries in the recharge package then (``_check_site_recharge``)."""
+        coupled model (once, when the packages' entries have been read). A drain cell the site maps to one of its
+        own nodes is its spring, and stays (docs/design.md, A site's springs): each site's springs find their
+        entries in the drain package here. And each site's recharge cells have their entries in the recharge package
+        then (``_check_site_recharge``)."""
         self._check_site_recharge()
         if getattr(self, "_site_rivers_checked", True):
             return
         self._site_rivers_checked = True
         mf6 = self.mf6
+        for site in self.sites:
+            if getattr(site, "springs", None) is not None:
+                self._springs_entries(site)
         drains = []   # (model's view, its first node in the one sequence, package)
         for v, off in zip(getattr(mf6, "views", [mf6]), getattr(mf6, "offset", [0])):
             names = sorted({n.split("/")[1] for n in v.api.get_input_var_names()
@@ -2381,16 +2397,24 @@ class Basin:
                 continue
             n = len(site.subcatchments)
             under = set(site.map.node[np.isin(site.map.obj, np.flatnonzero(site.has_aquifer[:n]))].tolist())
+            link = getattr(site, "springs", None)
             for v, off, p in drains:
                 own = v.package_nodes(p)
-                hit = sorted(under & set((own[own >= 0] + off).tolist()))
+                there = set((own[own >= 0] + off).tolist())
+                kind_ = v._ptype(v.model, p)
+                if link is not None and kind_ == "drn" and p == site.cfg.springs.package.upper():
+                    there -= set(link.cells.tolist())   # its springs: each mapped cell's water into its own node
+                hit = sorted(under & there)
                 if hit:
                     where = f" of model {v.model.lower()}" if hasattr(mf6, "views") else ""
-                    raise ValueError(f"site {site.name}: MODFLOW 6's {v._ptype(v.model, p).upper()} package "
+                    spring = (" (a drain cell may stay where the site's springs map it to one of its nodes)"
+                              if kind_ == "drn" else "")
+                    raise ValueError(f"site {site.name}: MODFLOW 6's {kind_.upper()} package "
                                      f"{p.lower()}{where} has {len(hit)} cells under its SWMM aquifers (nodes "
                                      f"{[h - off + 1 for h in hit[:10]]}{' ...' if len(hit) > 10 else ''}): the "
                                      "site's aquifers drain that ground to its own nodes, so MODFLOW 6 can't drain it "
-                                     "too. Take those entries out of the model where the site's creeks are SWMM's")
+                                     "too. Take those entries out of the model where the site's creeks are SWMM's"
+                                     + spring)
 
     def _check_site_recharge(self):
         """Each site's recharge cells against the recharge package's entries once its period is read (a list package
@@ -2408,9 +2432,191 @@ class Basin:
                                  f"{self.cfg.recharge_package} package once its period is read (nodes "
                                  f"{[o + 1 for o in off[:10]]}{' ...' if len(off) > 10 else ''})")
 
+    # ---------- a site's springs (docs/design.md, A site's springs) ----------
+    def _cell_label(self, node: int) -> str:
+        """A cell of the coupled models' one sequence as MODFLOW 6 lists it: its node, from 1, in its model."""
+        if isinstance(self.mf6, Models):
+            v, local = self.mf6.model_of(int(node))
+            return f"{v.model.lower()} node {local + 1}"
+        return f"node {int(node) + 1}"
+
+    def _cells_label(self, nodes) -> str:
+        nodes = sorted(int(n) for n in nodes)
+        return ", ".join(self._cell_label(n) for n in nodes[:10]) + (" ..." if len(nodes) > 10 else "")
+
+    def _springs_setup(self, site, L, saved):
+        """A site's springs at start-up: its map read onto MODFLOW 6's cells and the site's own nodes, what can be
+        refused before the drain package's entries are read (the rest on the first day, ``_springs_entries``), the
+        link's pairs, and a restart's water on its way."""
+        from .coupling.swmm import read_springs
+        s, sp = site.cfg, site.cfg.springs
+        where = f"site {s.name}: springs"
+        if self.mf6 is None:
+            raise ValueError(f"{where} are a MODFLOW 6 drain package's cells, and the run has no [modflow6]")
+        if getattr(self, "mf6_steps", None):
+            raise ValueError(f"{where} with [modflow6] steps = \"own\" isn't built: each day's flow out of the cells "
+                             "is the nodes' inflow the next day, and MODFLOW 6 would give a whole step's")
+        have = [v for v in self._views() if v.has_package(sp.package)]
+        if not have:
+            raise ValueError(f"{where}: no coupled groundwater model has a package {sp.package!r}")
+        other = [f"{v.model.lower()}'s is {v._ptype(v.model, sp.package.upper()).upper() or 'not a boundary package'}"
+                 for v in have if v._ptype(v.model, sp.package.upper()) != "drn"]
+        if other:
+            raise ValueError(f"{where}: {sp.package!r} must be a drain (DRN) package, whose cells only give water up "
+                             f"({'; '.join(other)})")
+        link = read_springs(sp.map, self.mf6.node, site.nodes, site.inflow_index, s.name)
+        for o in self.sites:   # a cell's water enters one node, of one site
+            both = set(link.cells.tolist()) & set(o.springs.cells.tolist()) if o is not site and \
+                getattr(o, "springs", None) is not None else set()
+            if both:
+                raise ValueError(f"{where}: {len(both)} of its cells are in site {o.name}'s springs map too "
+                                 f"({self._cells_label(both)}); a cell's water enters one node, of one site")
+        if site.aquifers and site.map is not None:
+            # two ways up from one cell: where its SWMM aquifers can take MODFLOW 6's water up (every column under
+            # them, or with aquifer_beds the beds' columns), a spring would give the same head's water up again
+            _, col = self.mf6.columns()
+            n = len(site.subcatchments)
+            under = site.map.node[np.isin(site.map.obj, np.flatnonzero(site.has_aquifer[:n]))]
+            up = np.zeros(int(col.max()) + 1, bool)
+            up[col[under]] = True if site.bed is None else site.bed[under]
+            hit = link.cells[up[col[link.cells]]]
+            if hit.size and site.bed is None:
+                raise ValueError(f"{where}: {hit.size} of its cells are under its SWMM aquifers "
+                                 f"({self._cells_label(hit)}), which take MODFLOW 6's water up in every column under "
+                                 "them: the cell's head would give water up twice, through the aquifer's bottom and "
+                                 "through the drain. Give the site aquifer_beds (the columns where water comes up "
+                                 "into its aquifers) without those cells' columns, so the exchange there runs down "
+                                 "only and the spring is the way up")
+            if hit.size:
+                raise ValueError(f"{where}: {hit.size} of its cells are in the columns of its aquifer_beds "
+                                 f"({self._cells_label(hit)}), where MODFLOW 6's water comes up into its SWMM "
+                                 "aquifers: the cell's head would give water up twice, through the aquifer's bottom "
+                                 "and through the drain. Take those columns out of aquifer_beds (the exchange there "
+                                 "then runs down only, and the spring is the way up), or the cells out of the "
+                                 "springs map")
+        kept = (saved or {}).get("springs")
+        if kept is not None:   # a restart: the last saved day's flow, into the nodes on the restart's first day
+            if set(kept["due"]) != set(link.nodes):
+                raise ValueError(f"{where}: the saved state's springs feed nodes {sorted(kept['due'])}, and this "
+                                 f"run's {sorted(link.nodes)}: a restart carries on the warm-up's site")
+            link.due = np.array([float(kept["due"][n]) for n in link.nodes])
+            link.rate = float(kept["rate"])
+        site.springs = link
+        k = f"site:{s.name}:springs:"
+        # what left MODFLOW 6's cells today is at the nodes tomorrow: today's flow against what was set today
+        # (yesterday's) and the change in what is on its way; and what was set against what SWMM took in and what its
+        # ramp left on the way at midnight (routes.py), held to the ramp's bound
+        L.pair(k + "sent", [k + "due", k + "in_transit_change"])
+        L.pair(k + "due", [k + "received", k + "carried"])
+        L.zero(k + "carried_excess")
+        if isinstance(self.mf6, Models):   # each coupled model's part, where it has the package
+            L.pair(k + "sent", [k + f"sent:{v.model.lower()}" for v in have])
+
+    def _springs_entries(self, site):
+        """Once the drain package's entries are read (MODFLOW 6's first day): each mapped cell's entries in its
+        model's package, every one of them the spring's. A mapped cell with no entry is refused."""
+        sp, link = site.cfg.springs, site.springs
+        order = np.argsort(link.cells)
+        cells = link.cells[order]
+        found = np.zeros(len(cells), bool)
+        parts = []
+        for v, off in zip(self._views(), getattr(self.mf6, "offset", [0])):
+            if not v.has_package(sp.package):
+                continue
+            nodes = v.package_nodes(sp.package)
+            nodes = np.where(nodes >= 0, nodes + int(off), -1)
+            entries = np.flatnonzero(np.isin(nodes, cells))
+            rows = np.searchsorted(cells, nodes[entries])
+            found[rows] = True
+            parts.append((v, entries, link.slot[order][rows], nodes[entries]))
+        if not found.all():
+            missing = cells[~found]
+            raise ValueError(f"site {site.name}: springs: {missing.size} mapped cells have no entry in MODFLOW 6's "
+                             f"{sp.package} package once its period is read ({self._cells_label(missing)}); a "
+                             "spring is one of the package's drain cells")
+        link.parts = parts
+
+    def _springs_day(self, L):
+        """After MODFLOW 6's day: each site's springs' flow out of its mapped drain cells as MODFLOW 6 simulated it
+        (SIMVALS, the way [exchange] drains reads its cells'), summed by the node it enters, held for the site's
+        next day."""
+        several = isinstance(self.mf6, Models)
+        for site in self.sites:
+            link = getattr(site, "springs", None)
+            if link is None:
+                continue
+            pkg, k = site.cfg.springs.package, f"site:{site.name}:springs:"
+            new = np.zeros(len(link.nodes))
+            total = 0.0
+            for v, entries, slot, nodes in link.parts:
+                q = np.zeros(0)
+                if entries.size:
+                    now = v.package_nodes(pkg)
+                    off = int(self.mf6.offset[self.mf6.views.index(v)]) if several else 0
+                    if len(now) <= entries.max() or not np.array_equal(now[entries] + off, nodes):
+                        raise ValueError(f"site {site.name}: springs: MODFLOW 6's {pkg} package has other entries "
+                                         f"today than on the first day; its entries must stay as they are")
+                    q = -v.simvals(pkg)[entries]   # m3 for the day, out of the aquifer
+                    if (q < 0).any():
+                        raise AssertionError(f"site {site.name}: springs: MODFLOW 6's {pkg} package put water into "
+                                             f"the aquifer ({float(q.min())!r} m3); a drain only takes it out")
+                    new += np.bincount(slot, weights=q, minlength=len(new))
+                if several:
+                    L.enter(k + f"sent:{v.model.lower()}", float(q.sum()))
+                total += float(q.sum())
+            L.enter(k + "sent", total)
+            new += link.due - link.put   # what waited at a node today (under SWMM's least inflow) is still due
+            L.enter(k + "in_transit_change", float(new.sum()) - float(link.due.sum()))
+            link.due = new
+
+    def springs_report(self) -> dict[str, dict[str, float]]:
+        """Each site's springs over the run so far, m3: what left MODFLOW 6's mapped drain cells (``sent_m3``), what
+        SWMM took in at the site's nodes (``received_m3``), and what is on its way: the last day's flow, at the nodes
+        the next day (``awaiting_m3``), and what SWMM's ramps left at midnight (``carried_m3``, half a routing step
+        of the last rate). ``residual_m3``: sent less received and on its way, zero to rounding when the link
+        conserves."""
+        out = {}
+        linked = [site for site in getattr(self, "sites", []) if getattr(site, "springs", None) is not None]
+        t = self.ledger.totals() if linked else {}   # a replay has no sites (replay.py)
+        for site in linked:
+            link = site.springs
+            k = f"site:{site.name}:springs:"
+            sent, received, carried = (t.get(k + x, 0.0) for x in ("sent", "received", "carried"))
+            awaiting = float(link.due.sum())
+            out[site.name] = {"sent_m3": sent, "received_m3": received, "awaiting_m3": awaiting,
+                              "carried_m3": carried, "in_transit_m3": awaiting + carried,
+                              "residual_m3": sent - received - awaiting - carried}
+        return out
+
+    def check_springs(self):
+        """Each site's springs conserve water over the run: what left MODFLOW 6's cells is what SWMM took in at the
+        nodes plus what is on its way at the end (the lag's day and the ramp's half step), as the stream exchange's
+        link is checked (``check_link``). Raises ``LinkNotClosed`` otherwise."""
+        bad = [f"site {name}: MODFLOW 6's cells gave {r['sent_m3']:.6g} m3, SWMM took in {r['received_m3']:.6g} and "
+               f"{r['in_transit_m3']:.6g} is on its way: {r['residual_m3']:.6g} m3 no model accounts for"
+               for name, r in self.springs_report().items()
+               if abs(r["residual_m3"]) > 1e-6 + 1e-9 * abs(r["sent_m3"])]
+        if bad:
+            raise LinkNotClosed("the sites' springs don't close over the run: " + "; ".join(bad))
+
     def _site_day(self, site, d, L, rt):
         """Book a site's day: outfalls and flooding on their routes, the rest in the ledger."""
-        rt.read_swmm(site, d.terms["external_inflow"], d.withdrawn)
+        link = site.springs
+        if link is None:
+            rt.read_swmm(site, d.terms["external_inflow"], d.withdrawn, ramp=d.inflow_ramp)
+        else:   # its springs: what was set on its nodes (yesterday's flow out of the cells), and what SWMM took in
+            due = float(link.put.sum())
+            rate = float((link.put / DAY).sum())
+            change = rate - link.rate
+            got = rt.read_swmm(site, d.terms["external_inflow"], d.withdrawn, springs=(due, change),
+                               ramp=d.inflow_ramp)
+            ks = f"site:{site.name}:springs:"
+            L.enter(ks + "due", due)
+            L.enter(ks + "received", got)
+            L.enter(ks + "carried", due - got)
+            L.enter(ks + "carried_excess",
+                    max(abs(due - got) - abs(change) * site.routing_step / 2.0 * (1 + 1e-9), 0.0))
+            link.rate = rate
         self._site_state[site.name] = site.state(d)
         for st in site.storages:  # each storage unit's depth at the day's end, for the outputs
             self.series.setdefault(f"site:{site.name}:depth:{st}", []).append(
@@ -3041,6 +3247,11 @@ class Basin:
                            "SWMM has no water temperature, so state the outfalls' (temperature, C) [A]")
             if not self.transport:
                 continue
+            if s.springs is not None:
+                # the cells' water leaves MODFLOW 6 with its mass, and SWMM's node can take none: epaswmm-bmi sets a
+                # node's inflow as water only (docs/design.md, A site's springs, Not built)
+                bad.append(f"{where}: springs with [transport] isn't built: the cells' water would leave MODFLOW 6 "
+                           "with its mass, and SWMM's node takes the water alone")
             if self.salt:
                 bad.append(f"{where}: [salt.{next(iter(self.salt))}] with a [[sites]] SWMM model isn't built")
             if site.map is not None:
@@ -5439,6 +5650,7 @@ class Basin:
         rt.read_wells()
         if self.cfg.rivers:
             self._rivers_out()
+        self._springs_day(L)   # the sites' springs: today's flow out of their drain cells, at their nodes tomorrow
         if self.hec_links is not None:
             self._enter_exchange(L)
         elif self.cfg.exchange:
@@ -5654,6 +5866,18 @@ class Basin:
             wells, named = self._users_entries(mf, p, n, self.router.wells)
             ground, gnamed = self._users_entries(mf, p, n, self.router.grounds)
             take(wells | ground, "users' wells: " + ", ".join(named + [f"{g} (to the ground)" for g in gnamed]))
+            for site in getattr(self, "sites", []):   # a site's springs: its mapped drain cells into its SWMM nodes
+                link = getattr(site, "springs", None)
+                for v, entries, _, _ in (link.parts or []) if link is not None else []:
+                    if v is not mf or p != site.cfg.springs.package.upper() or not entries.size:
+                        continue
+                    sel = np.zeros(n, bool)
+                    sel[entries] = True
+                    if (m & sel).any():
+                        raise ValueError(f"site {site.name}: springs: {int((m & sel).sum())} of its cells' entries "
+                                         f"in {p.lower()} are another link's too ({', '.join(links)}); a drain "
+                                         "cell's water goes one way")
+                    take(sel, f"site {site.name}'s springs, into its SWMM nodes")
             out[p] = (m, links)
         return out
 
@@ -5958,6 +6182,7 @@ class Basin:
             self.step()
         if n > 0 and self.day >= self.days:
             self.check_link()
+            self.check_springs()
             self.check_transfers()
             bad = self.hms.check_run(self.ledger) if self.hms is not None else None
             if bad:
@@ -6072,6 +6297,9 @@ class Basin:
             prefix = f"swmm:{site.name}:"
             meta["swmm_rate"] = {r: q for r, q in self.router.swmm_rate.items() if r.startswith(prefix)}
             meta["state"] = self._site_state[site.name]
+            if site.springs is not None:   # its springs' water on its way, and the rate the ramp starts from
+                meta["springs"] = {"due": dict(zip(site.springs.nodes, site.springs.due.tolist())),
+                                   "rate": site.springs.rate}
             sites[site.name] = meta
             from .coupling.swmm import AQUIFER_HEADS
             np.savez(folder / f"site_{site.name}.npz",
@@ -6198,6 +6426,9 @@ class Basin:
                         "to_water_table_kg": tot(k + "to_water_table"), "storage_change_kg": tot(k + "storage_change"),
                         "rejected_kg": tot(k + "rejected"), "residual_kg": tot(k + "residual"),
                         "in_storage_start_kg": end - tot(k + "storage_change"), "in_storage_end_kg": end}
+        if (springs := self.springs_report()):   # each site's springs: the lag's day and the ramp's half step
+            summary["in_transit_springs"] = {name: r["in_transit_m3"] for name, r in springs.items()}
+            summary["springs"] = springs
         if getattr(self, "gw_soil", None) is not None:
             summary["in_transit_gw_soil"] = self.gw_soil.due_volume()
             if self.gw_soil.rule == "water_table":  # the water-table link's own totals (docs/design.md)
@@ -6374,6 +6605,8 @@ class Basin:
                             b._part("[exchange]", b._build_exchange)
                         if cfg.rivers:
                             b._part("[rivers]", b._build_rivers)
+                        if b.sites:   # rivers and drains under the sites' aquifers, and their springs' cells
+                            b._part("[[sites]]", b._check_site_rivers)
                         for name, (pkg, node) in b.router.wells.items():
                             if not isinstance(node, tuple):  # a multi-aquifer well is checked by its number
                                 b._part(f"well {name}", lambda pkg=pkg, node=node: b.mf6.entry(pkg, node))

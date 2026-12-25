@@ -185,6 +185,9 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   MODFLOW 6's water table under each subcatchment's aquifer, their exchange cell by cell (each cell's head against
   SWMM's water table, placed by `aquifer_beds` and `aquifer_ground`) as the site's recharge, and an outfall onto
   MODFLOW 6's recharge;
+- a SWMM site's springs (`[[sites]] springs`): cells of a MODFLOW 6 drain package mapped to the site's own nodes,
+  each day's flow out of each cell entering its node the next day, the only drain cells allowed under a site's own
+  aquifers;
 - a nested SWMM site (`[[sites]]`, `basinledger[swmm]`): each outfall's water on a route into its channel the same day
   (its loads booked beside it), flooded water on a route, infiltration and pond seepage into MODFLOW 6's recharge on
   the cells under them, and SWMM's own balance booked term by term, its error as its own account. Every outfall must
