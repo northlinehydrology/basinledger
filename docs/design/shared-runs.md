@@ -64,11 +64,11 @@ study's own rules) stays in the file until the receiver asks for it with `--with
 missing or differ in version.
 
 **One command changes the weather, for every model or none.** `weather run.toml` lists each place weather comes in, its
-days and its means over the run. `weather run.toml --use <folder> --out <new.toml>` writes a second config on the new
-series: hourly for `[forcing]` places (HEC-HMS, HEC-RAS, SWMM, users), daily for SWAT+, whose gages take the nearest
-station where the columns are stations. It refuses if any model would stay on the old weather, if a series doesn't
-cover the run or if it lacks a variable the old one had, and it prints the means before and after. The new config has
-no calibration record, because a calibration is to the weather it was made on.
+days and its means over the run. `weather run.toml --use <folder>` says what they would be on other weather, and with
+`--out <new.toml>` writes a second config on it. The new series are hourly for `[forcing]` places (HEC-HMS, HEC-RAS,
+SWMM, users) and daily for SWAT+, whose gages take the nearest station where the columns are stations. It refuses if
+any model would stay on the old weather, if a series doesn't cover the run or if it lacks a variable the old one had.
+The new config has no calibration record, because a calibration is to the weather it was made on.
 
 ## Checked
 

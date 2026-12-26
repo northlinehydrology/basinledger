@@ -91,7 +91,8 @@ def main(argv=None) -> int:
     we = sub.add_parser("weather", help="where a run's weather comes from, or the run moved to other weather")
     we.add_argument("config")
     we.add_argument("--use", default=None, help="a folder of new weather, for every model in the run")
-    we.add_argument("--out", default=None, help="with --use: the new config, beside the old one")
+    we.add_argument("--out", default=None,
+                    help="with --use: the new config, beside the old one (default: say what the weather would be)")
     for q in (e, op, ve, we):
         q.add_argument("--json", default=None, help="also write the answer here, or {\"error\": ...} when refused")
     f = sub.add_parser("forward", help="the forward model for PEST++")
@@ -351,17 +352,15 @@ def _shared(a) -> int:
                 keep({"sources": rows, "lines": R.lines(rows)})
                 print("\n".join(R.lines(rows) or ["no weather"]))
                 return 0
-            if a.out is None:
-                raise S.ShareError("--use needs --out, the new config's name")
             r = R.use(a.config, a.use, a.out)
             keep(r | {"was": R.lines(r["before"]), "now": R.lines(r["after"])})
-            for head, rows in (("before", r["before"]), ("now", r["after"])):
+            for head, rows in (("before", r["before"]), ("now" if a.out else "would be", r["after"])):
                 print(head + "\n  " + "\n  ".join(R.lines(rows)))
             if r["change_kept"]:
                 print("the run's [weather] change is kept, on the new weather")
             if r["calibration_dropped"]:
                 print("not calibrated: its calibration was to the old weather")
-            print(f"{r['config']}")
+            print(r["config"] or "nothing written: give --out, the new config's name, to make this run")
             return 0
         v = S.verify(a.folder)
         keep(v)

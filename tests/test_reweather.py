@@ -48,6 +48,15 @@ def test_every_place_moves(run, tmp_path):
     assert set(old.forcing) == set(now.forcing) and all(f.is_relative_to(run.parent) for f in now.forcing.values())
 
 
+def test_new_weather_can_be_seen_before_it_is_used(run, tmp_path):
+    new = wetter(C.load(run), tmp_path / "wet")
+    files = sorted(p.name for p in run.parent.rglob("*"))
+    seen = R.use(run, new)
+    assert seen["config"] is None and sorted(p.name for p in run.parent.rglob("*")) == files
+    made = R.use(run, new, run.with_name("wet.toml"))
+    assert R.lines(seen["after"]) == R.lines(made["after"]) != R.lines(made["before"])
+
+
 def test_missing_weather_changes_nothing(run, tmp_path):
     before = sorted(p.name for p in run.parent.rglob("*"))
     (tmp_path / "none").mkdir()
@@ -74,7 +83,7 @@ def test_a_calibration_does_not_follow_the_run_to_new_weather(run, tmp_path):
 def test_swatplus_gages_take_their_nearest_station(tmp_path):
     project = tmp_path / "swat"
     project.mkdir()
-    (project / "file.cio").write_text("title\nclimate weather-sta.cli weather-wgn.cli null pcp.cli" + 5 * " null" + "\n")
+    (project / "file.cio").write_text("title\nclimate weather-sta.cli weather-wgn.cli null pcp.cli" + 5 * " null")
     (project / "pcp.cli").write_text("t\nfilename\na.pcp\nb.pcp\n")
     for g, lon in (("a.pcp", -85.0), ("b.pcp", -84.0)):
         (project / g).write_text(f"t\nnbyr tstep lat lon elev\n1 0 42.0 {lon} 200.0\n2010 1 1.0\n")

@@ -1,7 +1,8 @@
 """A run's weather, listed, and a run moved to other weather in one step (docs/design/shared-runs.md).
 
     basinledger weather run.toml                                  # every place weather comes in, and what it holds
-    basinledger weather run.toml --use era5/ --out run_era5.toml  # the same run on the weather in a folder
+    basinledger weather run.toml --use era5/                      # what it would be on the weather in a folder
+    basinledger weather run.toml --use era5/ --out run_era5.toml  # that run, made
 
 Each model in a coupled run takes weather its own way: SWAT+ from daily gage files, HEC-HMS, HEC-RAS, SWMM and the water
 users from an hourly ``[forcing]`` place. A run where some have the new weather and the rest the old is wrong with no
@@ -22,8 +23,10 @@ it was made on.
 from __future__ import annotations
 
 import csv
+import dataclasses
 import datetime as dt
 import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -109,14 +112,15 @@ def _daily(folder: Path, kind: str, project: Path, stations: dict | None) -> W.S
                        [float(a[3]) for a in at], [float(a[2]) for a in at])
 
 
-def use(path: str | Path, folder: str | Path, out: str | Path) -> dict:
+def use(path: str | Path, folder: str | Path, out: str | Path | None = None) -> dict:
     """The run at ``path`` on the weather in ``folder``, as a new config ``out`` in the same folder, its series
-    copied to ``weather/<out's name>/`` beside it. Refuses unless every model gets the new weather for all of the run's days."""
+    copied to ``weather/<out's name>/`` beside it. Refuses unless every model gets the new weather for all of the
+    run's days. Without ``out`` nothing is written: the answer is what the weather would be, or the same refusal."""
     import tomlkit
-    path, folder, out = Path(path).resolve(), Path(folder), Path(out).resolve()
-    if out.parent != path.parent or out == path:
+    path, folder, out = Path(path).resolve(), Path(folder), Path(out).resolve() if out else None
+    if out and (out.parent != path.parent or out == path):
         raise ShareError(f"the new config goes beside the old one, under another name: {path.parent}/<name>.toml")
-    if out.exists():
+    if out and out.exists():
         raise ShareError(f"{out} is there already")
     cfg, before = C.load(path, engines=False), sources(path)
     start, days = _period(cfg)
@@ -156,11 +160,23 @@ def use(path: str | Path, folder: str | Path, out: str | Path) -> dict:
         raise ShareError("this run can't move to that weather yet, and none of it was changed:\n- "
                          + "\n- ".join(problems))
 
+    doc = tomlkit.parse(path.read_text(encoding="utf-8"))
+    record = "calibration" in doc and doc["calibration"].pop("record", None) is not None
+    said = {"before": before, "calibration_dropped": record, "change_kept": bool((cfg.weather or {}).get("change"))}
+    if out is None:
+        with tempfile.TemporaryDirectory(prefix="basinledger-weather-") as tmp:
+            for kind, s in series.items():
+                W.write_csv(Path(tmp) / f"{kind}.csv", s)
+            now = {k: Path(tmp) / f"{k}.csv" for k in series}
+            then = dataclasses.replace(cfg, weather={**(cfg.weather or {}), **now})
+            after = [s | (_hourly(new[s["name"]], start, days) if s["kind"] == "forcing" else _swat(then, start, days))
+                     for s in before]
+        return said | {"config": None, "weather": None, "after": after}
+
     place = path.parent / "weather" / out.stem
     if place.exists():
         raise ShareError(f"{place} is there already")
     place.mkdir(parents=True)
-    doc = tomlkit.parse(path.read_text(encoding="utf-8"))
     for p, f in new.items():
         shutil.copyfile(f, place / f.name)
         doc["forcing"][p] = f"weather/{out.stem}/{f.name}"
@@ -169,10 +185,8 @@ def use(path: str | Path, folder: str | Path, out: str | Path) -> dict:
         if "weather" not in doc:
             doc.add("weather", tomlkit.table())
         doc["weather"][kind] = f"weather/{out.stem}/{kind}.csv"
-    record = "calibration" in doc and doc["calibration"].pop("record", None) is not None
     out.write_text(tomlkit.dumps(doc), encoding="utf-8")
-    return {"config": str(out), "weather": str(place), "before": before, "after": sources(out),
-            "calibration_dropped": record, "change_kept": bool((cfg.weather or {}).get("change"))}
+    return said | {"config": str(out), "weather": str(place), "after": sources(out)}
 
 
 def lines(rows: list[dict]) -> list[str]:
@@ -184,7 +198,7 @@ def lines(rows: list[dict]) -> list[str]:
             continue
         p, t = r["precipitation_mm_a_year"], r["temperature_c"]
         means = ", ".join(([] if p is None else [f"{p:.0f} mm a year"]) + ([] if t is None else [f"{t:.1f} C"]))
-        n = f"{r['gages']} gages, " if r.get("gages") else ""
+        n = f"{r['gages']} gage{'' if r['gages'] == 1 else 's'}, " if r.get("gages") else ""
         out.append(f"{r['name']}: {r['step']}, {n}{r['from']} to {r['to']}"
                    + (f"; over the run {means}" if means else "") + ("" if r["covers"] else "; doesn't cover the run"))
     return out

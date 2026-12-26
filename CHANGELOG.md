@@ -10,8 +10,9 @@
   and runs nothing; the run's own Python stays in the file without `--with-code`. `basinledger verify` runs the first
   days here and compares them with the sender's. Programs aren't included; their versions are named.
 - **A run moved to other weather** (`reweather.py`). `basinledger weather <config>` lists every place weather comes
-  into a run, with its days and means. With `--use <folder> --out <new.toml>` it writes a second config on the weather
-  in a folder, for every model or for none. The new config has no calibration record.
+  into a run, with its days and means. `--use <folder>` says what they would be on the weather in a folder, and with
+  `--out <new.toml>` it writes a second config on that weather, for every model or for none. The new config has no
+  calibration record.
 - `tomlkit` is a new dependency: it rewrites a config with its comments kept.
 - **HSPF alone** (`[hspf]`, `coupling/hspf.py`, the `hspf` extra: hspf-bmi 0.4.0; docs/design/hspf-slot.md). A study's
   UCI runs through hspf-bmi in a copy of its folder, in the surface model's place. hspf-bmi's fluxes are means over
