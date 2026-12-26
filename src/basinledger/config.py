@@ -1236,7 +1236,12 @@ class ExampleConfig:
         return record_status(self.calibration_record, self.models)
 
 
+PATHS_READ: list[str] | None = None   # while share.plan loads a config: the strings it reads as paths
+
+
 def _path(base: Path, p: str) -> Path:
+    if PATHS_READ is not None:
+        PATHS_READ.append(p)
     if "{swatplus_refdata}" in p:
         p = p.replace("{swatplus_refdata}", str(swatplus_refdata()))
     p = p.replace("{nextgen_michigan}", str(nextgen_michigan()))

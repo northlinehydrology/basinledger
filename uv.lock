@@ -86,6 +86,7 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "swatplus-bmi" },
+    { name = "tomlkit" },
 ]
 
 [package.optional-dependencies]
@@ -178,6 +179,7 @@ requires-dist = [
     { name = "shapely", marker = "extra == 'checks'", specifier = ">=2" },
     { name = "shapely", marker = "extra == 'gis'", specifier = ">=2" },
     { name = "swatplus-bmi", specifier = ">=0.26.0" },
+    { name = "tomlkit", specifier = ">=0.13" },
     { name = "waterledger-models", marker = "extra == 'users'", specifier = ">=3.37.0" },
 ]
 provides-extras = ["users", "nextgen", "gis", "swmm", "grid", "hechms", "hecras", "aermod", "hspf", "checks"]

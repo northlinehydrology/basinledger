@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **A run as one file** (`share.py`; docs/design/shared-runs.md). `basinledger export <config>` puts everything a run
+  reads into one `.bl` file (a zip): the config with its comments and with paths inside the folder, each
+  model's files in their own format, maps, weather, water users and a manifest with every file's SHA-256. A MODFLOW 6
+  model a study's code builds goes in as built, for the run's whole period. The first days of the original and of the
+  copy are run, and the file is written only if they are the same to the bit. `basinledger open` unpacks and checks one
+  and runs nothing; the run's own Python stays in the file without `--with-code`. `basinledger verify` runs the first
+  days here and compares them with the sender's. Programs aren't included; their versions are named.
+- **A run moved to other weather** (`reweather.py`). `basinledger weather <config>` lists every place weather comes
+  into a run, with its days and means. `--use <folder>` says what they would be on the weather in a folder, and with
+  `--out <new.toml>` it writes a second config on that weather, for every model or for none. The new config has no
+  calibration record.
+- `tomlkit` is a new dependency: it rewrites a config with its comments kept.
 - Fixed: Basin Ledger deleted folders it hadn't made (`folders.py`). A run removed whatever was in its folder
   (`[run] folder` and the run's name), `save` whatever was in the folder it was given, and a run restarted under the
   same name from a state saved in its own folder removed that state before reading it. A folder is now replaced only if

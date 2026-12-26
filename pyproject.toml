@@ -13,6 +13,7 @@ dependencies = [
     "flopy>=3.9",
     "modflowapi>=0.2",
     "swatplus-bmi>=0.26.0",
+    "tomlkit>=0.13",
 ]
 keywords = ["hydrology", "groundwater", "SWAT+", "MODFLOW 6", "NextGen", "BMI", "model coupling", "water use"]
 classifiers = [
