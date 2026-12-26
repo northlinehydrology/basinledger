@@ -60,7 +60,7 @@ from .ledger import FLOAT32
 from .units import DAY
 
 KINDS = ("well", "wellfield", "swat:place_of_use", "swat:point_source", "ground", "land", "swmm", "hms", "ras",
-         "outfall", "offsite")
+         "hspf", "outfall", "offsite")
 LAND_SOIL = "land_irrigation_water__infiltration_volume_flow_rate"  # m3 s-1 per HRU, set for the next day, read back
 LAND_RUNOFF = "land_irrigation_water__runoff_volume_flow_rate"     # m3 s-1 per HRU, the same
 LAND_MASS = "land_irrigation_water_{x}__mass_flow_rate"  # kg s-1 per HRU into the top layer, {x} spelled out (swatplus.word)
@@ -130,11 +130,13 @@ class Router:
         self.swmm_rate: dict[str, float] = defaultdict(float)
         self.swmm_out: set[str] = set()   # node routes users draw from (withdrawals), not put water into
         self.ras_out: set[str] = set()    # HEC-RAS laterals users draw from, the same
-        # the HEC slots the run has ("hms", "ras"; set by the driver from the config before any route is checked), and
-        # each slot once started (coupling/hechms.py, coupling/hecras.py), which checks a route's element
+        # the slots with routes of their own the run has ("hms", "ras", "hspf"; set by the driver from the config
+        # before any route is checked), and each slot once started (coupling/hechms.py, coupling/hecras.py,
+        # coupling/hspf.py), which checks a route's element
         self.hec: set[str] = set()
         self.hms = None
         self.ras = None
+        self.hspf = None
 
     def check(self, route: str, via: str | None = None):
         field = self.fields.get(route)
@@ -185,13 +187,13 @@ class Router:
                 raise ValueError(f"route {route!r}: a SWMM node is swmm:<site>:<node>")
             if self.sites is not None:
                 self._swmm_node(route)
-        if k in ("hms", "ras"):
+        if k in ("hms", "ras", "hspf"):
             if k not in self.hec:
-                raise ValueError(f"route {route!r} needs a [{'hechms' if k == 'hms' else 'hecras'}] model; this run "
-                                 "has none")
+                section = {"hms": "hechms", "ras": "hecras", "hspf": "hspf"}[k]
+                raise ValueError(f"route {route!r} needs a [{section}] model; this run has none")
             if not name:
                 raise ValueError(f"route {route!r}: names no element")
-            slot = self.hms if k == "hms" else self.ras
+            slot = {"hms": self.hms, "ras": self.ras, "hspf": self.hspf}[k]
             if slot is not None:
                 slot.check_route(route)
         known = {"well": self.wells, "swat:place_of_use": self.places, "swat:point_source": self.points,
@@ -220,7 +222,8 @@ class Router:
             elif k == "swmm":  # what SWMM took today, and what its ramp left on the way at midnight
                 self.ledger.pair(r + "requested", [r + "delivered", r + "carried"])
                 self.ledger.zero(r + "carried_excess")
-            elif k == "hms":  # a source delivers all of it (its shortfall held to zero); a diversion what it can
+            elif k in ("hms", "hspf"):  # a source or a reach inflow delivers all of it (its shortfall held to zero);
+                # a diversion or a demand exit what it can
                 self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"])
             elif k == "ras" and route in self.ras_out:  # what it gave: held to its limit, and RAS's rounding
                 self.ledger.pair(r + "requested", [r + "delivered", r + "shortfall"])
