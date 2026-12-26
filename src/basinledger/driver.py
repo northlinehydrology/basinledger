@@ -6174,6 +6174,7 @@ class Basin:
             "in_transit": self.due,
             **({"exchange_link": r} if (r := self.link_report()) is not None else {}),
             **({"modflow6_closure_rtol": self.cfg.mf6_closure_rtol} if self.cfg.mf6_closure_rtol != 1e-6 else {}),
+            **({"link_rules": self.cfg.link_rules} if self.cfg.link_rules else {}),
         }
         if self.cfg.routing_fix is not None:
             summary["routing_fix"] = self.cfg.routing_fix

@@ -455,7 +455,10 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   user's reference_et), spread evenly over the day's hours
     outlets = {"Outlet" = "ras:upper"}  # every element with nothing downstream, to a route, or to routes by share
                                         #   ({"J1" = {"ras:d1" = 0.4, "ras:d2" = 0.6}}, summing to 1: its water each
-                                        #   day split among them, the last route taking what the others leave)
+                                        #   day split among them, the last route taking what the others leave), or
+                                        #   by a rule (linkrules.py): {"J1" = {by = "area_km2", from = "laterals.csv",
+                                        #   over = ["ras:d1", "ras:d2"], fixed = {"ras:top" = {part = 38.6,
+                                        #   of = 52.5}}}}, the shares from a CSV's column (route, area_km2)
     recharge = "modflow6"               # its aquifer recharge: onto MODFLOW 6's cells by [recharge] map (subbasins
                                         #   -> cells, scaled to HEC-HMS's areas; docs/design/mf6-beside-hec.md), or
                                         #   to an outfall: or offsite: route
@@ -531,6 +534,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import linkrules
 from .temperature import stated_temperature
 
 
@@ -1197,6 +1201,7 @@ class ExampleConfig:
     hecras: dict | None = None  # [hecras]: HEC-RAS through hecras-bmi (coupling/hecras.py)
     aermod: dict | None = None  # [aermod]: AERMOD through aermod-bmi (coupling/aermod.py)
     hspf: dict | None = None  # [hspf]: HSPF through hspf-bmi (coupling/hspf.py)
+    link_rules: list = field(default_factory=list)  # links given by rule: each rule, its file and its shares (linkrules.py)
     # [checks]: SWAT+'s channels' own books (channels.py): "stop" (default), "warn" or "off", and their tolerance
     channel_water: str = "stop"
     channel_water_rtol: float = 2.0 ** -13   # channels.RTOL: 2,048 float32 roundoffs [A]
@@ -1336,7 +1341,9 @@ def _checks(path: Path, ck: dict) -> dict:
     return out
 
 
-def load(path: str | Path) -> ExampleConfig:
+def load(path: str | Path, engines: bool = True) -> ExampleConfig:
+    """An example's config, checked. ``engines = False`` reads one to describe it (compose.py), on a machine without
+    HEC-HMS or HEC-RAS: a slot whose program isn't given is None there, and can't be run."""
     path = Path(path).resolve()
     with open(path, "rb") as f:
         c = tomllib.load(f)
@@ -1823,8 +1830,9 @@ def load(path: str | Path) -> ExampleConfig:
         sites=sites,
         forcing={k: _path(base, v) for k, v in forcing.items()},
         grid=_grid(path, base, c, users),
-        hechms=_hechms(path, base, c),
-        hecras=_hecras(path, base, c),
+        hechms=(hms := _hechms(path, base, c, engines)),
+        hecras=_hecras(path, base, c, engines),
+        link_rules=hms.pop("link_rules") if hms else [],
         aermod=_aermod(path, base, c),
         hspf=_hspf(path, base, c),
     )
@@ -1948,7 +1956,7 @@ def _hec_route(path: Path, where: str, route) -> str:
     return route
 
 
-def _hechms(path: Path, base: Path, c: dict) -> dict | None:
+def _hechms(path: Path, base: Path, c: dict, engines: bool = True) -> dict | None:
     """``[hechms]``: HEC-HMS through hechms-bmi (coupling/hechms.py; docs/design/hec-slots.md)."""
     if "hechms" not in c:
         return None
@@ -1962,7 +1970,7 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
         if not isinstance(h.get(k), str) or not h[k]:
             raise ValueError(f"{where} needs {k}")
     hms = h.get("hms") or os.environ.get("HECHMS_HOME")
-    if not hms:
+    if not hms and engines:
         raise ValueError(f"{where}: no HEC-HMS: give hms (its install) or set HECHMS_HOME")
     gages = {}
     for k, what in (("rain", "precipitation"), ("temperature", "air temperature")):
@@ -1978,6 +1986,12 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
     outlets = h.get("outlets", {})
     if not isinstance(outlets, dict):
         raise ValueError(f"{where} outlets maps each element with nothing downstream to a route")
+    rules = []
+    for e, r in outlets.items():
+        if linkrules.is_rule(r):   # its shares from a named column, now ordinary ones (linkrules.py)
+            shares, record = linkrules.resolve(r, base, f"{path}: [hechms] outlets {e!r}")
+            rules.append({"link": f"[hechms] outlets {e!r}", "from_model": "hechms", "element": e, **record})
+            outlets = {**outlets, e: shares}
     outlets = {e: _hechms_outlet(path, e, r) for e, r in outlets.items()}
     if any(r.startswith("hms:") for v in outlets.values() for r, _ in outlet_parts(v)):
         raise ValueError(f"{where} outlets: an outlet into HEC-HMS again would be routed twice; not built")
@@ -2011,10 +2025,11 @@ def _hechms(path: Path, base: Path, c: dict) -> dict | None:
                                  "HEC-RAS boundary (ras:<name>) only (docs/design/hec-slots.md, decision 1.4)")
     if subdaily and "hecras" not in c:
         raise ValueError(f"{where} subdaily: HEC-HMS's hydrograph goes to HEC-RAS; this run has no [hecras]")
-    return {"project": _path(base, h["project"]), "run": h["run"], "hms": _path(base, hms),
+    return {"project": _path(base, h["project"]), "run": h["run"], "hms": _path(base, hms) if hms else None,
             "runner": h.get("runner", "auto"), "heap": h.get("heap", "2g"), "rain": gages["rain"],
             "temperature": gages["temperature"], "et": et, "outlets": outlets,
-            "recharge": recharge, "subdaily": list(subdaily), "layer2_tolerance": float(tol)}
+            "recharge": recharge, "subdaily": list(subdaily), "layer2_tolerance": float(tol),
+            "link_rules": rules}
 
 
 LAYER2_TOLERANCE = 0.01   # [hechms] layer2_tolerance [A]: layer 2's baseflow over the run, at most this share of HEC-HMS's
@@ -2208,7 +2223,7 @@ def _hechms_et(where: str, base: Path, m) -> dict[str, dict]:
     return out
 
 
-def _hecras(path: Path, base: Path, c: dict) -> dict | None:
+def _hecras(path: Path, base: Path, c: dict, engines: bool = True) -> dict | None:
     """``[hecras]``: HEC-RAS through hecras-bmi (coupling/hecras.py; docs/design/hec-slots.md)."""
     if "hecras" not in c:
         return None
@@ -2220,7 +2235,7 @@ def _hecras(path: Path, base: Path, c: dict) -> dict | None:
     if not isinstance(r.get("plan"), str):
         raise ValueError(f"{where} needs plan (the preprocessed <project>.p##.tmp.hdf)")
     engine = r.get("engine") or os.environ.get("HECRAS_ENGINE")
-    if not engine:
+    if not engine and engines:
         raise ValueError(f"{where}: no HEC-RAS engine: give engine (HEC's Linux engine folder) or set HECRAS_ENGINE")
     bnd = r.get("boundaries", {})
     if not isinstance(bnd, dict) or not all(isinstance(v, str) for v in bnd.values()):
@@ -2253,7 +2268,7 @@ def _hecras(path: Path, base: Path, c: dict) -> dict | None:
             raise ValueError(f"{where} limits {n!r}: {k} is a number{' in [0, 1]' if k == 'max_share' else ' >= 0'}; "
                              f"got {x!r}")
         lim[n] = {k: float(x)}
-    return {"plan": _path(base, r["plan"]), "engine": _path(base, engine), "runner": r.get("runner", "auto"),
+    return {"plan": _path(base, r["plan"]), "engine": _path(base, engine) if engine else None, "runner": r.get("runner", "auto"),
             "threads": int(r.get("threads", 1)), "boundaries": dict(bnd), "outlets": outlets, "limits": lim,
             "temperature": _hecras_temperature(path, base, c, r.get("temperature"))}
 
