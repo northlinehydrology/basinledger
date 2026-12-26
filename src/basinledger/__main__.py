@@ -370,6 +370,9 @@ def _shared(a) -> int:
         if v["largest"]["column"]:
             print(f"largest difference: {v['largest']['share']:.2g} of the column's largest value "
                   f"({v['largest']['column']})")
+        if v["changed"]:
+            print(f"changed here since it was opened: {', '.join(v['changed'][:5])}"
+                  + (f" and {len(v['changed']) - 5} more" if len(v["changed"]) > 5 else ""))
         return 1 if v["result"] == "differs" else 0
     except S.ShareError as x:
         keep({"error": str(x)})

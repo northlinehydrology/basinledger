@@ -46,7 +46,11 @@ def test_nothing_in_it_names_the_machine_it_came_from(shared):
 def test_opened_elsewhere_it_gives_the_numbers_it_came_with(shared, tmp_path):
     m = S.open_(shared["archive"], tmp_path / "theirs", with_code=True)
     assert m["code_left"] == [] and m["missing"] == [] and m["differs"] == {}
-    assert S.verify(tmp_path / "theirs")["result"] == "identical"
+    v = S.verify(tmp_path / "theirs")
+    assert v["result"] == "identical" and v["changed"] == []
+    config = tmp_path / "theirs" / "run.toml"
+    config.write_text(config.read_text() + "\n# mine now\n")
+    assert S.verify(tmp_path / "theirs")["changed"] == ["run.toml"]
 
 
 def test_code_stays_in_the_file_until_asked_for(shared, tmp_path):

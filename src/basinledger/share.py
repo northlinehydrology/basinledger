@@ -516,7 +516,7 @@ def open_(archive: str | Path, into: str | Path | None = None, with_code: bool =
 def verify(folder: str | Path, days: int | None = None, tolerance: float = TOLERANCE) -> dict:
     """The shared run's first days, run here and compared with the ones it came with. ``result``: ``identical`` to the
     bit; ``close``, every column within ``tolerance`` of its largest value (another platform's arithmetic); or
-    ``differs``."""
+    ``differs``. ``changed`` names files edited since the run was opened, which can be why."""
     from .reproduce import compare_outputs
     folder = Path(folder)
     m = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
@@ -525,12 +525,14 @@ def verify(folder: str | Path, days: int | None = None, tolerance: float = TOLER
     if away := [c for c in m["code"] if not (folder / c).is_file()]:
         raise ShareError(f"the run needs Python code that was left in its file: {', '.join(away)}. Read it, then "
                          "open the file again with --with-code")
+    changed = [f["path"] for f in m["files"] if not (folder / f["path"]).is_file()
+               or sha256(folder / f["path"]) != f["sha256"]]
     with tempfile.TemporaryDirectory(prefix="basinledger-verify-") as tmp:
         out = _run(folder / CONFIG, m["proof"]["days"], Path(tmp))
         res = compare_outputs(folder / EXPECTED, out)
         worst = {"share": 0.0, "column": None} if res["bit_identical"] else _worst(folder / EXPECTED, out)
     result = "identical" if res["bit_identical"] else "close" if worst["share"] <= tolerance else "differs"
-    return {"name": m["name"], "days": m["proof"]["days"], "result": result, "largest": worst,
+    return {"name": m["name"], "days": m["proof"]["days"], "result": result, "largest": worst, "changed": changed,
             "tolerance": tolerance, "made_on": m["platform"], "here": f"{platform.system()} {platform.machine()}"}
 
 
