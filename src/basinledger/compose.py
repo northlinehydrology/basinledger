@@ -41,7 +41,7 @@ DOES = {"swatplus": ("runoff", "channels"), "nextgen": ("runoff", "channels"), "
         "aermod": ("air",), "hspf": ("runoff", "channels")}
 # the route kinds on each model
 ON = {"well": "modflow6", "wellfield": "modflow6", "ground": "modflow6", "swat:place_of_use": "swatplus",
-      "swat:point_source": "swatplus", "hms": "hechms", "ras": "hecras"}
+      "swat:point_source": "swatplus", "hms": "hechms", "ras": "hecras", "hspf": "hspf"}
 
 
 def part_of(route: str, cfg: ExampleConfig) -> str | None:
@@ -225,6 +225,8 @@ def _hspf_links(cfg: ExampleConfig, L: _Links) -> None:
     for reach, route in h["outlets"].items():
         L.to("hspf", route, f"outflow of reach {reach}", "[hspf] outlets", port=str(reach))
     L.to("hspf", h["deep"], "inflow to inactive groundwater", "[hspf] deep")
+    if h.get("recharge") == "modflow6":
+        L.add("hspf", "modflow6", "recharge (inflow to inactive groundwater)", "[hspf] recharge")
 
 
 def links(cfg: ExampleConfig) -> list[dict]:

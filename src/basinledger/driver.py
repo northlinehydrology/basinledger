@@ -691,7 +691,8 @@ class Basin:
         self.router = Router(self.sw, self.mf6, wells, L, grounds, lands, points=getattr(self, "_bl_points", None))
         self.router.groups = groups
         self.router.fields = {r: f"wellfield:{name}" for name, shares in cfg.wellfields.items() for r in shares}
-        self.router.hec = {k for k, c in (("hms", cfg.hechms), ("ras", cfg.hecras)) if c is not None}
+        self.router.hec = {k for k, c in (("hms", cfg.hechms), ("ras", cfg.hecras), ("hspf", cfg.hspf))
+                           if c is not None}
         # the sites' watering groups, for the routes onto them (land:<site>:<group>; True: the group has a file)
         self.router.site_groups = {s.name: {w.name: w.file is not None for w in s.watering} for s in cfg.sites}
         if getattr(self, "mf6_steps", None):
@@ -1480,7 +1481,7 @@ class Basin:
     def _scaled_by_delivery(u) -> bool:
         """A user whose day is scaled by the share of its withdrawal delivered (``_user_share``): on an intake, a
         water system or a site's storage unit, or returning to the land."""
-        return (kind(u.withdrawal)[0] in ("swat:place_of_use", "utility", "swmm", "hms", "ras")
+        return (kind(u.withdrawal)[0] in ("swat:place_of_use", "utility", "swmm", "hms", "ras", "hspf")
                 or kind(u.returns)[0] == "land"
                 or Basin._land_part(u))
 
@@ -1597,15 +1598,17 @@ class Basin:
                                  "a link is one stretch of one reach")
             self._ras_gain_above[lk.name] = HX.ras_gain_above(g, self.ras.sections[self.ras.above[lk.loss]])
 
-    def _hec_available(self, side: dict) -> dict[str, float]:
+    def _hec_available(self, side: dict, L) -> dict[str, float]:
         """Each link's water for today's limit, m3 (coupling/hec_exchange.py): an HEC-HMS link's diversion's inflow
         today, a HEC-RAS link's loss lateral's cap for tomorrow less today's gain where it enters above the cap's
-        section; less what the link owes."""
+        section, an HSPF link's reach's inflow today less its own gain; less what the link owes."""
         out = {}
         for name, lk in self.hec_links.items():
             applied, owed = side[name]
             if lk.model == "hms":
                 have = self.hms.inflow(lk.loss[4:])
+            elif lk.model == "hspf":   # its reach's inflow today, less the link's own gain into it [A]
+                have = self.hspf.inflow(int(lk.gain[5:])) - L.today(f"route:{lk.gain}:delivered")
             elif lk.loss is None:   # a 2D link with no loss route: no water for a loss, so it is held to gaining
                 have = 0.0
             elif lk.stage == "mesh":   # its line's cap for tomorrow, less today's gain onto its cells [A]
@@ -1807,14 +1810,58 @@ class Basin:
             raise ValueError("a restart of a run with [hspf] isn't built: hspf-bmi can't save HSPF's state "
                              "(docs/design/hspf-slot.md)")
         from .coupling.hspf import HspfSlot
-        self.hspf = HspfSlot(cfg.hspf, self.start, self.days, self.folder, L)
+        rt = self.router
+        routes = sorted(r for r in rt.used if kind(r)[0] == "hspf")   # users', the exchange's links' (checked first)
+        self.hspf = rt.hspf = HspfSlot(cfg.hspf, self.start, self.days, self.folder, L, routes=routes)
+        if self.hec_links is not None:
+            self._check_hspf_links()
+        if cfg.hspf.get("recharge") == "modflow6":
+            self._hspf_recharge(cfg, saved, L)
         for r in self.hspf.out_routes():
             self.router.check(r)
         self.hspf.declare(L)
 
+    def _check_hspf_links(self):
+        """The exchange's links on HSPF's reaches (docs/design/hspf-slot.md, link 2): a link's gain a reach inflow and
+        its loss a demand exit of the same reach, so the reach's inflow less the link's own gain is its water for the
+        limit."""
+        from .coupling.hspf import parse_route
+        if self.mf6 is None:
+            raise ValueError("[exchange] links: the run has no [modflow6]")
+        for lk in self.hec_links.values():
+            if lk.model != "hspf":
+                continue
+            g, w = parse_route(lk.gain), parse_route(lk.loss)
+            if len(g) != 1 or len(w) != 2 or g[0] != w[0]:
+                raise ValueError(f"[exchange] link {lk.name!r}: its gain is a reach's inflow (hspf:<reach>) and its "
+                                 f"loss a demand exit of the same reach (hspf:<reach>:<exit>); got {lk.gain!r} and "
+                                 f"{lk.loss!r}")
+
+    def _hspf_recharge(self, cfg, saved, L):
+        """HSPF's IGWI onto MODFLOW 6's cells (coupling/recharge.py's ``HspfRecharge``; docs/design/hspf-slot.md,
+        link 1): the map checked against the pervious segments' areas, then scaled to them so it places and never
+        adds; the delay's store if set."""
+        if self.mf6 is None:
+            raise ValueError("[hspf] recharge = \"modflow6\" needs a [modflow6] model")
+        h = self.hspf
+        names = [str(n) for n in h.perlnd]
+        self.map = self._area_map(cfg.recharge_map, names)
+        self.map.check(self.mf6.cell_area, h.p_area, cfg.area_rtol)
+        self.map = self.map.conserving(h.p_area)
+        delay = self._recharge_delay(cfg, saved) if cfg.recharge_delay is not None else None
+        self.recharge = RC.HspfRecharge(h, self.mf6, self.map, cfg.recharge_package, delay=delay)
+        self._recharge_senders = ["recharge:sent"]
+        if delay is not None:  # through the store first: what left HSPF = what the store let go + its change
+            L.pair("recharge:sent", ["recharge:delay:released", "recharge:delay:store_change"])
+            self._recharge_senders = ["recharge:delay:released"]
+        L.pair("recharge:sent", ["recharge:made", "recharge:by_the_map"])
+        L.pair("hspf:land:deep", "recharge:made", rtol=1e-12)   # HSPF's IGWI is what was sent
+
     def _hspf_day(self, L, rt, d: int):
         """HSPF's steps through the day, added up and booked; its outlets' water onto their routes."""
         self.hspf.day(L, rt, d)
+        if self._held:  # users drawing from a demand exit: their day at the share it gave
+            self._held_returns(L, rt, ("hspf",))
         for r in self.hspf.series_reaches:
             self.series[f"flow:hspf:{r}"].append(self.hspf.day_flow[r])
 
@@ -5375,7 +5422,7 @@ class Basin:
             self._hec_stages()   # HEC-RAS's water surface today, where a link takes it
             if on:   # each link's water for today's limit, less what it owes (coupling/hec_exchange.py)
                 side = {c: HX.side(L, self.due[c], self.hec_links[c]) for c in self.due}
-                limit = self.exchange.limit(self._hec_available(side))
+                limit = self.exchange.limit(self._hec_available(side, L))
         elif self.exchange is not None and (sfr or on or self.stage_today):
             # what each channel has without today's exchange, which won't be there tomorrow when this one is taken:
             # SFR's inflow, or RIV's limit (a losing reach takes no more than its channel carries, exchange.limit)
