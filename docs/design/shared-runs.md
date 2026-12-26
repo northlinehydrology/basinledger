@@ -51,7 +51,14 @@ copy, from different folders, and writes the file only if the ledgers and series
 can miss a file. The proof can't, except where the copy still reads the original by a full path; `review` looks for
 those, and a test on another machine is the real check. The same days travel in `expected/`, and `verify` runs them on
 the receiver's machine: identical, close (each column within 1e-4 of its largest value [A], another platform's
-arithmetic) or different, with the column that differs most.
+arithmetic) or different, with the column that differs most. A difference of 1e-12 or less in the column's own unit is
+rounding whatever its share [A], and 1e-9 or less in a balance's closure share [A]: those columns are zero but for
+rounding, so a share of their largest value says nothing. A concentration's difference is never set aside this way.
+
+**It is checked across machines.** On every pull request, Linux, macOS and Windows each make the same 11 runs and open
+all three sets (`tools/share_check.py`, `.github/workflows/shared.yml`), held to 1e-6, tighter than `verify`'s own
+tolerance. Files made on Linux and Windows and run on a Mac agreed within 6.5e-8 over 30 days (Dec 26, 2026). These are
+small models. A large one with an iterating solver can be further apart, which is why `verify` allows more.
 
 **A built model travels built.** With `[modflow6] builder`, the file holds the model the builder made for the run's
 whole period. The receiver needs neither the code nor its data. The manifest keeps the builder's name and hash.
@@ -77,20 +84,19 @@ The new config has no calibration record, because a calibration is to the weathe
   tried: HEC-RAS's water temperature, HSPF, NextGen and the land change example.
 - The SWAT+, MODFLOW 6 and SWMM example opened in another folder matches with the operating system refusing every read
   of the original's folders.
-- Not yet: another machine, or another operating system.
+- Not yet across machines: HEC-HMS, HEC-RAS, and models of a study's size.
 
 ## Not built, in the order they seem to matter
 
-1. **Another machine.** CI exporting on macOS and verifying on Linux and Windows, which also sets the tolerance.
-2. **Longer weather.** `--use` keeps the run's days. Moving a run to other years needs its start and end changed, and
+1. **Longer weather.** `--use` keeps the run's days. Moving a run to other years needs its start and end changed, and
    for SWAT+ gage files beyond the ones it has.
-3. **Weather inside a model's files.** A MODFLOW 6 EVT package made from reference ET, HSPF's WDM series and AERMOD's
+2. **Weather inside a model's files.** A MODFLOW 6 EVT package made from reference ET, HSPF's WDM series and AERMOD's
    surface file hold weather of their own. HSPF and AERMOD are refused; EVT isn't noticed.
-4. **Weather that can't be passed on.** Some sources don't allow redistribution. The file would hold the source, the
+3. **Weather that can't be passed on.** Some sources don't allow redistribution. The file would hold the source, the
    request and the hash in place of the series, and `open` would fetch it.
-5. **Several runs in one file**: a base and its scenarios over the same models, once each.
-6. **A saved state**, so a receiver starts after the warm-up.
-7. **Large models.** Leaving a model's old outputs behind, and a file by reference to a data repository's copy.
+4. **Several runs in one file**: a base and its scenarios over the same models, once each.
+5. **A saved state**, so a receiver starts after the warm-up.
+6. **Large models.** Leaving a model's old outputs behind, and a file by reference to a data repository's copy.
 
 ## Decisions for Andrew
 
