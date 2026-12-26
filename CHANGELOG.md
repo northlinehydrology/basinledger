@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **MODFLOW 6 beside HSPF** (docs/design/hspf-slot.md, links 1 and 2; `examples/hspf/hspf_mf6.toml`). `[hspf]
+  recharge = "modflow6"` puts each pervious segment's IGWI onto MODFLOW 6's cells by `[recharge] map`, scaled to the
+  segments' areas, the same day; every segment's DEEPFR must be 1, so HSPF has no baseflow beside MODFLOW 6's
+  (choice 3). `[exchange] links` take `hspf:` routes: a gain goes into a reach through its EXT SOURCES inflow entry
+  (`hspf:<reach>`) and a loss out through a demand exit (`hspf:<reach>:<exit>`) the next day, each set through
+  hspf-bmi as a rate over the day. A demand exit gives at most what the reach holds, and the rest is owed as on
+  HEC-HMS's links; the link's water for the limit is its reach's inflow less its own gain [A]. A reach passes on its
+  outflow less its demand exits' water, and the links' daily pair includes what the routes put in. Every inflow entry
+  and demand exit a UCI has must be a route's. `basinledger links` shows HSPF's recharge and exchange. On TEST10GW
+  over a synthetic aquifer, a year gaining: 4.08e6 m3 of IGWI onto the aquifer and 2.06e6 m3 of baseflow back into
+  reach 5, every pair closing each day.
 - **HSPF alone** (`[hspf]`, `coupling/hspf.py`, the `hspf` extra: hspf-bmi 0.4.0; docs/design/hspf-slot.md). A study's
   UCI runs through hspf-bmi in a copy of its folder, in the surface model's place. hspf-bmi's fluxes are means over
   HSPF's last step, so the slot pauses HSPF at each of its steps (the ingroup's INDELT) and adds the day up; HSPF's
