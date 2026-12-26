@@ -1209,28 +1209,40 @@ class SwmmSite(SiteMaps):
         self.bmi.finalize()
 
 
-def _absolute_files(raw: str, section: str | None, base: Path, saves: Path | None = None) -> str:
-    """A line's file names made absolute (the copy is in the run's folder): after FILE in [RAINGAGES],
-    [TIMESERIES] and [TEMPERATURE], and the last word in [FILES], from ``base`` (the .inp's folder); a file SWMM
-    saves ([FILES] SAVE) from ``saves`` if given, so runs of one .inp side by side don't write one file. (In
+def file_word(raw: str, section: str | None) -> tuple[list[str], int, str] | None:
+    """The file a line of an .inp names: its words, which one is the file, and the comment after them; None where it
+    names none. After FILE in [RAINGAGES], [TIMESERIES] and [TEMPERATURE], and the last word in [FILES]. (In
     [EVAPORATION], FILE takes the [TEMPERATURE] file's evaporation and is followed by pan coefficients.)"""
     import shlex
     body, sep, comment = raw.partition(";")
     try:   # not POSIX rules: a backslash is a Windows path's separator, not an escape; SWMM's own quotes stripped
         words = [w[1:-1] if len(w) >= 2 and w[0] == w[-1] == '"' else w for w in shlex.split(body, posix=False)]
     except ValueError:
-        return raw
+        return None
     at = None
     if section in ("RAINGAGES", "TIMESERIES", "TEMPERATURE") and "FILE" in [w.upper() for w in words]:
         at = [w.upper() for w in words].index("FILE") + 1
     elif section == "FILES" and len(words) >= 3:
         at = len(words) - 1
-    if at is None or at >= len(words) or Path(words[at]).is_absolute():
+    return None if at is None or at >= len(words) else (words, at, sep + comment if sep else "")
+
+
+def file_line(words: list[str], tail: str) -> str:
+    """``file_word``'s words as a line again."""
+    return " ".join(f'"{w}"' if " " in w else w for w in words) + tail
+
+
+def _absolute_files(raw: str, section: str | None, base: Path, saves: Path | None = None) -> str:
+    """A line's file name made absolute (the copy is in the run's folder), from ``base`` (the .inp's folder); a file
+    SWMM saves ([FILES] SAVE) from ``saves`` if given, so runs of one .inp side by side don't write one file."""
+    named = file_word(raw, section)
+    if named is None or Path(named[0][named[1]]).is_absolute():
         return raw
+    words, at, tail = named
     if section == "FILES" and saves is not None and words[0].upper() == "SAVE":
         base = saves
     words[at] = str((base / words[at]).resolve())
-    return " ".join(f'"{w}"' if " " in w else w for w in words) + (sep + comment if sep else "")
+    return file_line(words, tail)
 
 
 def _variable_step(options: dict[str, str]) -> bool:
