@@ -196,3 +196,22 @@ def test_the_builder_is_not_needed_to_run_it(tmp_path):
     with zipfile.ZipFile(m["archive"]) as z:
         assert not [n for n in z.namelist() if n.endswith(".py")]
     assert m["code"] == [] and os.path.getsize(m["archive"]) > 0
+
+
+def test_the_commands_answer_in_json_too(shared, tmp_path):
+    """What an app reads: each command's answer, or its refusal in words."""
+    from basinledger.__main__ import main
+
+    def call(*args):
+        code = main([*map(str, args), "--json", str(tmp_path / "a.json")])
+        return code, json.loads((tmp_path / "a.json").read_text())
+    code, m = call("open", shared["archive"], tmp_path / "theirs")
+    assert code == 0 and m["code_left"] == ["site_rules.py"] and m["folder"] == str(tmp_path / "theirs")
+    code, m = call("open", shared["archive"], tmp_path / "theirs")
+    assert code == 1 and "isn't empty" in m["error"]
+    code, m = call("verify", tmp_path / "theirs")
+    assert code == 1 and "--with-code" in m["error"]
+    code, m = call("weather", tmp_path / "theirs" / "run.toml")
+    assert code == 0 and m["lines"] and m["sources"][0]["covers"]
+    code, m = call("export", SYN / "site_user.toml", "--list")
+    assert code == 0 and m["problems"] == [] and len(m["files"]) > 2

@@ -92,6 +92,8 @@ def main(argv=None) -> int:
     we.add_argument("config")
     we.add_argument("--use", default=None, help="a folder of new weather, for every model in the run")
     we.add_argument("--out", default=None, help="with --use: the new config, beside the old one")
+    for q in (e, op, ve, we):
+        q.add_argument("--json", default=None, help="also write the answer here, or {\"error\": ...} when refused")
     f = sub.add_parser("forward", help="the forward model for PEST++")
     for name in ("config", "parameters", "observations", "out"):
         f.add_argument(name)
@@ -296,10 +298,18 @@ def main(argv=None) -> int:
 
 def _shared(a) -> int:
     """``basinledger export``, ``open``, ``verify`` (share.py) and ``weather`` (reweather.py)."""
+    from pathlib import Path
+
     from . import share as S
+
+    def keep(answer: dict) -> None:
+        if a.json:
+            Path(a.json).write_text(json.dumps(answer, indent=1, default=str), encoding="utf-8")
     try:
         if a.cmd == "export" and a.list:
             p = S.plan(a.config)
+            keep({"files": {dst: str(src) for src, dst in [*p.folders, *p.files.items()]},
+                  "built": p.cfg.mf6_builder, "problems": p.problems})
             for src, dst in [*p.folders, *p.files.items()]:
                 print(f"{dst:44} from {src}")
             if p.cfg.mf6_builder:
@@ -309,6 +319,7 @@ def _shared(a) -> int:
             return 1 if p.problems else 0
         if a.cmd == "export":
             m = S.export(a.config, a.out, a.proof_days)
+            keep(m)
             print(f"{m['archive']} ({m['bytes'] / 1e6:.1f} MB, {len(m['files'])} files)")
             print(f"proof: {m['proof']['days']} days, {m['proof']['result']}" if m["proof"] else
                   "no proof: the copy hasn't been run")
@@ -321,6 +332,7 @@ def _shared(a) -> int:
             return 0
         if a.cmd == "open":
             m = S.open_(a.archive, a.into, a.with_code)
+            keep(m)
             print(f"{m['name']}: {m['checked']} files unpacked into {m['folder']}, all as they were sent")
             for p in m["missing"]:
                 print(f"missing here: {p} {m['programs'][p] or ''}".rstrip())
@@ -335,11 +347,14 @@ def _shared(a) -> int:
         if a.cmd == "weather":
             from . import reweather as R
             if a.use is None:
-                print("\n".join(R.lines(R.sources(a.config)) or ["no weather"]))
+                rows = R.sources(a.config)
+                keep({"sources": rows, "lines": R.lines(rows)})
+                print("\n".join(R.lines(rows) or ["no weather"]))
                 return 0
             if a.out is None:
                 raise S.ShareError("--use needs --out, the new config's name")
             r = R.use(a.config, a.use, a.out)
+            keep(r | {"was": R.lines(r["before"]), "now": R.lines(r["after"])})
             for head, rows in (("before", r["before"]), ("now", r["after"])):
                 print(head + "\n  " + "\n  ".join(R.lines(rows)))
             if r["change_kept"]:
@@ -349,6 +364,7 @@ def _shared(a) -> int:
             print(f"{r['config']}")
             return 0
         v = S.verify(a.folder)
+        keep(v)
         says = {"identical": "the same to the bit", "close": f"the same within {v['tolerance']:g} of each column's "
                 "largest value", "differs": "different"}[v["result"]]
         print(f"{v['name']}: {v['days']} days run here ({v['here']}; made on {v['made_on']}), {says}")
@@ -357,6 +373,7 @@ def _shared(a) -> int:
                   f"({v['largest']['column']})")
         return 1 if v["result"] == "differs" else 0
     except S.ShareError as x:
+        keep({"error": str(x)})
         print(f"{x}", file=sys.stderr)
         return 1
 
