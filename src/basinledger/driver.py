@@ -838,6 +838,9 @@ class Basin:
         # HSPF in the surface model's place (docs/design/hspf-slot.md)
         if cfg.hspf is not None:
             self._part("[hspf]", lambda: self._start_hspf(cfg, saved, L))
+        elif saved and saved.get("hspf"):
+            self._problem(ValueError(f"the saved state in {saved['_folder']} was run with [hspf] and this run has "
+                                     "none: a restart carries the same slots"))
         if self.recharge is not None and getattr(self, "mf6_steps", None):
             # what the senders sent today is received at the step's end or held till then
             L.pair("recharge:sent_to_groundwater", ["recharge:received", "recharge:held_change"])
@@ -1805,10 +1808,10 @@ class Basin:
 
     def _start_hspf(self, cfg, saved, L):
         """HSPF's slot: its UCI read and checked, hspf-bmi started on a copy of its folder, its outlets onto their
-        routes (docs/design/hspf-slot.md)."""
-        if saved:
-            raise ValueError("a restart of a run with [hspf] isn't built: hspf-bmi can't save HSPF's state "
-                             "(docs/design/hspf-slot.md)")
+        routes (docs/design/hspf-slot.md). A restart loads hspf-bmi's saved run (choice 9)."""
+        if saved and not saved.get("hspf"):
+            raise ValueError(f"the saved state in {saved['_folder']} was run without [hspf] and this run has it: a "
+                             "restart carries the same slots")
         from .coupling.hspf import HspfSlot
         rt = self.router
         routes = sorted(r for r in rt.used if kind(r)[0] == "hspf")   # users', the exchange's links' (checked first)
@@ -1820,6 +1823,8 @@ class Basin:
         for r in self.hspf.out_routes():
             self.router.check(r)
         self.hspf.declare(L)
+        if saved:   # hspf-bmi's saved run, and the slot's values at the saved midnight
+            self.hspf.restore(saved["_folder"])
 
     def _check_hspf_links(self):
         """The exchange's links on HSPF's reaches (docs/design/hspf-slot.md, link 2): a link's gain a reach inflow and
@@ -6109,9 +6114,6 @@ class Basin:
             raise NotImplementedError("saving a run with [modflow6] steps = \"own\" isn't built")
         if self.aermod is not None:
             raise NotImplementedError("saving a run with [aermod] isn't built (docs/design/aermod-slot.md)")
-        if self.hspf is not None:
-            raise NotImplementedError("saving a run with [hspf] isn't built: hspf-bmi can't save HSPF's state "
-                                      "(docs/design/hspf-slot.md)")
         folder = Path(folder)
         if folder.exists():
             shutil.rmtree(folder)
@@ -6124,6 +6126,8 @@ class Basin:
             self.ras.save_state(folder)
         if self.hms is not None:   # hechms-bmi's saved run and the slot's values
             self.hms.save_state(folder)
+        if self.hspf is not None:   # hspf-bmi's saved run and the slot's values (docs/design/hspf-slot.md, choice 9)
+            self.hspf.save_state(folder)
         if self.mf6 is not None:
             np.save(folder / "heads.npy", self.mf6.head())
             state = self.mf6.package_state()  # lakes' stages, multi-aquifer wells' heads (Modflow6.PACKAGE_STATE)
@@ -6157,6 +6161,7 @@ class Basin:
             "day": self.day, "ledger": self.ledger.state(), "series": self.series,
             **({"hec": {"hecras": self.ras is not None, "hechms": self.hms is not None}}
                if self.ras is not None or self.hms is not None else {}),
+            **({"hspf": True} if self.hspf is not None else {}),
             "rule_memory": self.rule_memory,
             "exchange_due": self.due,
             **({"exchange_timing": "same_day", "probe_due": getattr(self, "_probe_due", None)}
