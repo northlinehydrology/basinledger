@@ -10,7 +10,13 @@ the slot runs, HSPF's message file and the source with its tests.
 The tests share one WDM file, and each reads what the ones before it wrote, so TEST10 runs on the files TEST01 to
 TEST03 leave: this runs them with stock HSPF, as hspf-bmi's own tests do. The UCIs name their data files in lower case
 and the files are in upper case (written on Windows, which ignores case), so the data files are copied under the
-UCIs' names. Nothing in the models is changed.
+UCIs' names. Nothing in TEST10 is changed.
+
+For MODFLOW 6 beside HSPF (hspf_mf6.toml), it also writes TEST10GW.UCI, TEST10 made ready for the links in
+docs/design/hspf-slot.md as a study would make its own UCI ready: DEEPFR 1 and no starting active groundwater, so all
+of the pervious segment's inflow to groundwater goes to MODFLOW 6 and HSPF has no baseflow of its own (choice 3); a
+second exit on reach 5 whose demand is OUTDGT(2), for MODFLOW 6's losses (ODGTFG 2, as hspf-bmi's DEMAND10); and an
+EXT SOURCES entry into reach 5's IVOL with a factor of 0, for its gains (hspf-bmi sets it through the entry).
 """
 
 from __future__ import annotations
@@ -60,9 +66,42 @@ def stage(dest: Path, build: Path) -> Path:
     return dest
 
 
+GAINS = "WDM    140 CLND     ENGL           0.0SAME RCHRES   5     INFLOW IVOL\n"
+
+
+def _set(line: str, end: int, value: str) -> str:
+    """``line`` with the field of ten columns ending at ``end`` set to ``value``, right-aligned."""
+    return line[:end - 10].ljust(end - 10) + value.rjust(10) + line[end:]
+
+
+def coupled(dest: Path) -> Path:
+    """TEST10GW.UCI beside TEST10.UCI in ``dest``: TEST10 ready for MODFLOW 6 (the module's docstring)."""
+    lines = (dest / "TEST10.UCI").read_text().replace("test10.", "test10gw.").split("\n")
+
+    def row(after: str, start: str) -> int:
+        i = lines.index(next(ln for ln in lines if ln.strip() == after))
+        return next(j for j in range(i, len(lines)) if lines[j].startswith(start))
+
+    j = row("PWAT-PARM3", "    1  ")
+    lines[j] = _set(lines[j], 60, "1.0")         # DEEPFR
+    j = row("PWAT-STATE1", "    1  ")
+    lines[j] = _set(lines[j], 70, "0.0")         # AGWS
+    j = next(i for i, ln in enumerate(lines) if ln.startswith("    5     LOWER KITTLE CREEK"))
+    assert lines[j][34] == "1"                    # NEXITS
+    lines[j] = lines[j][:34] + "2" + lines[j][35:]
+    j = next(i for i, ln in enumerate(lines) if ln.startswith("    2    5      1  1  1    4"))
+    own = list(("    5     " + lines[j][10:]).ljust(78))
+    own[50] = "2"                                 # ODGTFG of exit 2, column 51
+    lines[j:j + 1] = ["    2    4" + lines[j][10:], "".join(own).rstrip()]
+    text = "\n".join(lines).replace("END EXT SOURCES", GAINS + "END EXT SOURCES", 1)
+    (dest / "TEST10GW.UCI").write_text(text)
+    return dest / "TEST10GW.UCI"
+
+
 def main() -> int:
     dest = stage(cache_dir() / "hspf" / "standard", build_dir())
-    print(f"staged {dest} (TEST10.UCI runs on it)")
+    coupled(dest)
+    print(f"staged {dest} (TEST10.UCI and TEST10GW.UCI run on it)")
     return 0
 
 
