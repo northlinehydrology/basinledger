@@ -2,8 +2,9 @@
 docs/design/hspf-slot.md). The numbers mean nothing: they give the links an aquifer to work on.
 
 Ten by ten cells covering PERLND 1's 6,000 acres exactly, two layers (an upper one that can go dry, a confined lower
-one), a creek across the middle row in the upper layer under reach 5, its stage fixed in the input [A] (HSPF's reach
-depth isn't the stage in this round), and a recharge array on every cell (HSPF's IGWI, set by Basin Ledger each day).
+one), a creek across the middle row in the upper layer under reach 5, its stage fixed in the input [A] (or set each day
+from HSPF's reach depth, with the link's stage = "hspf"), and a recharge array on every cell (HSPF's IGWI, set by
+Basin Ledger each day).
 Nothing else leaves: the aquifer drains to the creek alone, so the creek gains while the water table stands above it
 and loses where it falls below."""
 

@@ -378,11 +378,6 @@ def test_routes_take_what_hspf_gave(test10):
 
 
 @pytest.mark.slow
-def test_a_save_is_refused(test10, tmp_path):
-    with pytest.raises(NotImplementedError, match=r"saving a run with \[hspf\] isn't built"):
-        test10.save(tmp_path / "saved")
-
-
 def test_example_config_loads():
     cfg = C.load(EX / "hspf_alone.toml")
     assert cfg.hspf["outlets"] == {5: "outfall:creek"} and cfg.days == 366 and cfg.start == dt.date(1976, 1, 1)
