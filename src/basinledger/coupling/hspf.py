@@ -3,7 +3,8 @@
 HSPF holds the land and the reaches: the PERLND and IMPLND segments of its UCI and the RCHRES reaches they drain to.
 hspf-bmi runs HSPF once, start to end, in a process of its own, paused at the end of each update; HSPF reads its UCI
 and WDM files and writes its reports and plot files as it always does, in a copy of the UCI's folder in the run's
-folder. Nothing in the UCI is changed and nothing is set: this is HSPF alone, booked.
+folder. Nothing in the UCI is changed. Alone, nothing is set; beside MODFLOW 6, the routes below set the reach
+inflows and demand exits the UCI declares, and its IGWI goes onto MODFLOW 6's cells.
 
 The config::
 
@@ -13,6 +14,8 @@ The config::
                                           #   hspf-bmi build's)
     outlets = {5 = "outfall:creek"}       # every reach whose water goes to no other reach, to a route
     deep = "offsite:deep"                 # its inflow to inactive groundwater (IGWI), which leaves HSPF, to a route
+    # recharge = "modflow6"               # or IGWI onto MODFLOW 6's cells by [recharge] map (coupling/recharge.py's
+                                          #   HspfRecharge); every pervious segment's DEEPFR must be 1 (choice 3)
     reaches = [1]                         # other reaches whose day's mean outflow goes to the run's series
 
 **The clock.** The UCI's START must be the run's first midnight, and its END at or past the run's last. After the
@@ -25,8 +28,9 @@ on a step shorter than a day: hspf-bmi measured that option's saved local giving
 a day (its docs/feasibility.md).
 
 **The forcing** is the UCI's own: HSPF reads its met series from its WDM files, as the study built them. HSPF is the
-only model reading weather in a run with ``[hspf]``, so a ``[forcing]`` section beside it is refused (one forcing per
-study; how the run's forcing would go into HSPF is decision 1 in the design note).
+only model reading weather in a run with ``[hspf]`` (MODFLOW 6 beside it reads none), so a ``[forcing]`` section
+beside it is refused (one forcing per study; how the run's forcing would go into HSPF is choice 1 in the design
+note).
 
 **The land.** Each PERLND and IMPLND segment's area is what the UCI's SCHEMATIC block gives it: the sum of its lines'
 area factors, in acres (English) or hectares (metric, by the segments' and reaches' time series units). Each day each
@@ -52,10 +56,18 @@ where it arrives.
 ``offsite:``); every one must be named, and nothing else. Its day's mean outflow, and each reach in ``reaches``, go to
 the run's series (``flow:hspf:<reach>``, m3 s-1).
 
-**Refused** (not built, each a decision or a request in the design note): water linked in the NETWORK or EXT SOURCES
-blocks (a reach's IVOL, a segment's lateral inflows), irrigation withdrawals from reaches (HYDR-IRRIG), a reach whose
-exits go partly to reaches and partly out of the model, a segment with water whose water reaches no reach, saves and
-restarts (HSPF's state lives in its own process; hspf-bmi can't save it).
+**Routes** (MODFLOW 6's exchange links, users): ``hspf:<reach>`` is a reach's inflow, the one EXT SOURCES entry from
+a WDM file into its IVOL, set through hspf-bmi as a rate over the day; it gives all of what was asked, and the links'
+pair checks that HSPF added it to the reach's IVOL. ``hspf:<reach>:<exit>`` is a demand exit's, its OUTDGT set the
+same way; it delivers what HSPF's OVOL for the exit was, at most what the reach could give. A reach passes on its
+outflow less its demand exits' water, which leaves HSPF (``hspf:routes:out``). Every inflow entry and demand exit
+the UCI has must be a route's, so nothing goes in or out unbooked.
+
+**Refused** (not built, each a choice or a request in the design note): water linked in the NETWORK or EXT SOURCES
+blocks but a routed reach inflow (a segment's lateral inflows among them), irrigation withdrawals from reaches
+(HYDR-IRRIG), a reach whose exits go partly to reaches and partly out of the model but through routed demand exits, a
+segment with water whose water reaches no reach, saves and restarts (the slot doesn't use hspf-bmi's save and load
+yet: choice 9).
 """
 
 from __future__ import annotations
