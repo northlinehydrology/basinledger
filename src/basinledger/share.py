@@ -52,7 +52,11 @@ FORMAT, VERSION = "basinledger-run", 1
 SUFFIX = ".bl"                   # not .basin: HEC-HMS's basin files have that name
 MANIFEST, CONFIG, README, EXPECTED = "basinledger.json", "run.toml", "README.md", "expected"
 PROOF_DAYS = 10
-TOLERANCE = 1e-4                 # [A] on another platform: the largest difference, over a column's largest value
+TOLERANCE = 1e-4                 # [A] on another platform: the largest difference, over a column's largest value. The
+#                                  examples agree within 1e-7 across Linux, macOS and Windows (shared.yml); larger models
+#                                  with an iterating solver can be further apart
+ROUNDING = 1e-12                 # [A] a difference this small, in the column's own unit, is rounding whatever its share
+ROUNDING_CLOSURE = 1e-9          # [A] and in a balance's closure share, which is only rounding when the balance closes
 CODE = (".py", ".pyc", ".pyo", ".pyd", ".so")   # what Python would load; open leaves it in the file unless told
 SKIP = (".git", "__pycache__", ".DS_Store", ".venv")
 SECRETS = (".env", ".env.*", "*.pem", "*.key", "*.p12", "credentials*", "*secret*", ".netrc", ".pgpass")
@@ -517,9 +521,9 @@ def open_(archive: str | Path, into: str | Path | None = None, with_code: bool =
 
 def verify(folder: str | Path, days: int | None = None, tolerance: float = TOLERANCE) -> dict:
     """The shared run's first days, run here and compared with the ones it came with. ``result``: ``identical`` to the
-    bit; ``close``, every column within ``tolerance`` of its largest value (another platform's arithmetic); or
-    ``differs``. ``differ`` is every column that isn't the same, the largest
-    difference first, and ``changed`` the files edited since the run was opened, which can be why."""
+    bit; ``close``, every column within ``tolerance`` of its largest value or no further apart than rounding (another
+    platform's arithmetic); or ``differs``. ``largest`` is the largest difference beyond rounding, ``differ`` every column
+    that isn't the same (``gaps``), and ``changed`` the files edited since the run was opened, which can be why."""
     from .reproduce import compare_outputs
     folder = Path(folder)
     m = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
@@ -534,16 +538,18 @@ def verify(folder: str | Path, days: int | None = None, tolerance: float = TOLER
         out = _run(folder / CONFIG, m["proof"]["days"], Path(tmp))
         res = compare_outputs(folder / EXPECTED, out)
         differ = [] if res["bit_identical"] else gaps(folder / EXPECTED, out)
-    worst = differ[0] if differ else {"share": 0.0, "size": None, "column": None}
+    worst = next((g for g in differ if not g["rounding"]), {"share": 0.0, "size": None, "column": None})
     result = "identical" if res["bit_identical"] else "close" if worst["share"] <= tolerance else "differs"
     return {"name": m["name"], "days": m["proof"]["days"], "result": result, "largest": worst, "differ": differ,
-            "changed": changed,
-            "tolerance": tolerance, "made_on": m["platform"], "here": f"{platform.system()} {platform.machine()}"}
+            "changed": changed, "tolerance": tolerance, "made_on": m["platform"], "here": f"{platform.system()} {platform.machine()}"}
 
 
 def gaps(a: Path, b: Path) -> list[dict]:
-    """Every column that differs between two runs' ledgers and series, the largest first: ``share``, its largest
-    difference over the column's largest value ``size`` (a column in one only: 1)."""
+    """Every column that differs between two runs' ledgers and series: ``share``, its largest difference over the
+    column's largest value ``size`` (a column in one only: 1), and ``rounding``, whether that difference is no more than
+    arithmetic leaves (``ROUNDING``, ``ROUNDING_CLOSURE``). A column that is zero but for rounding, such as a balance's
+    closure, has a large share of nothing. A concentration's difference is never taken as rounding, since a trace
+    constituent's own values can be that small. Those beyond rounding come first, then the largest share."""
     out = []
     for name in ("series.csv", "ledger.csv"):
         tables = []
@@ -554,12 +560,15 @@ def gaps(a: Path, b: Path) -> list[dict]:
         for h in sorted(set(tables[0]) | set(tables[1])):
             x, y = tables[0].get(h), tables[1].get(h)
             if x is None or y is None or len(x) != len(y) or (h == "date" and x != y):
-                out.append({"share": 1.0, "size": None, "column": f"{name}: {h}"})
+                out.append({"share": 1.0, "size": None, "column": f"{name}: {h}", "rounding": False})
             if x is None or y is None or len(x) != len(y) or h == "date" or x == y:
                 continue
             u, v = [float(i or "nan") for i in x], [float(i or "nan") for i in y]
             size = max((abs(i) for i in u if i == i), default=0.0)
-            gap = max((1.0 if (i == i) != (j == j) else abs(i - j) / (size or 1.0)
-                       for i, j in zip(u, v, strict=True) if i == i or j == j), default=0.0)
-            out.append({"share": gap, "size": size, "column": f"{name}: {h}"})
-    return sorted(out, key=lambda g: -g["share"])
+            pairs = [(i, j) for i, j in zip(u, v, strict=True) if i == i or j == j]
+            whole = all(i == i and j == j for i, j in pairs)      # no day with a value in one only
+            gap = max((abs(i - j) for i, j in pairs), default=0.0) if whole else None
+            floor = (0.0 if "concentration" in h else ROUNDING_CLOSURE if h.endswith("closure_share") else ROUNDING)
+            out.append({"share": gap / (size or 1.0) if whole else 1.0, "size": size, "column": f"{name}: {h}",
+                        "rounding": whole and gap <= floor})
+    return sorted(out, key=lambda g: (g["rounding"], -g["share"]))

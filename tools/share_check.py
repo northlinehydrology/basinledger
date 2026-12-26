@@ -19,6 +19,7 @@ SYN = Path(__file__).resolve().parents[1] / "examples" / "synthetic"
 RUNS = ["surface", "basin", "two_way", "groundwater", "site_user", "site", "transport", "salt", "campuses", "monthly",
         "grid"]
 DAYS = 30
+LIMIT = 1e-6     # tighter than verify's own tolerance: small models, which agreed within 6.5e-8 (Dec 26, 2026)
 
 
 def make(folder: Path) -> int:
@@ -38,16 +39,16 @@ def check(folder: Path) -> int:
         with tempfile.TemporaryDirectory() as tmp:
             try:
                 share.open_(f, Path(tmp) / "run", with_code=True)      # the examples' own code, from this repository
-                v = share.verify(Path(tmp) / "run")
+                v = share.verify(Path(tmp) / "run", tolerance=LIMIT)
             except Exception as e:  # noqa: BLE001  # every file is tried, and the failure is a row of the table
                 rows.append((f.stem, f.parent.name, f"failed: {type(e).__name__}: {str(e)[:200]}", "", ""))
                 bad += 1
                 continue
         bad += v["result"] == "differs"
         g = v["largest"]
-        rows.append((f.stem, v["made_on"], v["result"], f"{g['share']:.1e}" if v["differ"] else "",
-                     f"{g['column']} (largest {g['size']:.3g}); {len(v['differ'])} columns" if v["differ"] and g["size"]
-                     is not None else g["column"] or ""))
+        only = sum(d["rounding"] for d in v["differ"])
+        rows.append((f.stem, v["made_on"], v["result"], f"{g['share']:.1e}" if g["column"] else "",
+                     "; ".join(filter(None, [g["column"], f"{only} columns by rounding only" if only else ""]))))
         for d in v["differ"][:8] if v["result"] == "differs" else []:
             print(f"  {f.stem} from {v['made_on']}: {d['column']}: {d['share']:.2e} of {d['size']}", flush=True)
     lines = [f"### Shared runs, compared on {share.platform.system()} {share.platform.machine()}", "",
