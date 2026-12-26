@@ -616,6 +616,9 @@ start. Whether models agree on time, area or datum isn't checked here. Every exa
 Next, in this order: ports read straight from model files with no config; a config that `load` still refuses (it stops
 at the first problem in the file itself) described with its gaps; rules for wellfields.
 
+**A run as one file.** `basinledger export` makes a composition with its models, maps and weather into one file someone
+else can open, check and move to other weather: [design/shared-runs.md](design/shared-runs.md).
+
 ## Still open, for when it's built
 
 1. A surface model whose start differs from `[run] start`: refused (proposed), or offset with a warning as MODFLOW 6

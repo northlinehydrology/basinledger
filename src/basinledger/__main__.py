@@ -76,6 +76,18 @@ def main(argv=None) -> int:
         o = sub.add_parser(name, help=what + " (no model is started)")
         o.add_argument("config")
         o.add_argument("--json", default=None, help="write the whole composition here: parts, ports, links, rules")
+    e = sub.add_parser("export", help="a run as one file someone else can open and run")
+    e.add_argument("config")
+    e.add_argument("--out", default=None, help="the file (default: beside the config, ending .basinledger)")
+    e.add_argument("--proof-days", type=int, default=10,
+                   help="days the copy is run and compared with the original before it is written (0: none)")
+    e.add_argument("--list", action="store_true", help="what the file would hold; writes and runs nothing")
+    op = sub.add_parser("open", help="a shared run unpacked and checked; runs nothing")
+    op.add_argument("archive")
+    op.add_argument("into", nargs="?", default=None, help="a new folder (default: the file's name, here)")
+    op.add_argument("--with-code", action="store_true", help="also unpack the run's own Python code, once you trust it")
+    ve = sub.add_parser("verify", help="a shared run's first days, run here against the ones it came with")
+    ve.add_argument("folder")
     f = sub.add_parser("forward", help="the forward model for PEST++")
     for name in ("config", "parameters", "observations", "out"):
         f.add_argument(name)
@@ -189,6 +201,9 @@ def main(argv=None) -> int:
             Path(a.json).write_text(json.dumps(d, indent=1))
         return 0
 
+    if a.cmd in ("export", "open", "verify"):
+        return _shared(a)
+
     if a.cmd == "increments":
         from .budget import gage_increments, write_channel_areas
         gages = {}
@@ -273,6 +288,57 @@ def main(argv=None) -> int:
     if summary["status_note"]:
         print("note: " + summary["status_note"])
     return 0
+
+
+def _shared(a) -> int:
+    """``basinledger export``, ``open`` and ``verify`` (share.py)."""
+    from . import share as S
+    try:
+        if a.cmd == "export" and a.list:
+            p = S.plan(a.config)
+            for src, dst in [*p.folders, *p.files.items()]:
+                print(f"{dst:44} from {src}")
+            if p.cfg.mf6_builder:
+                print(f"{'models/modflow6':44} built by {p.cfg.mf6_builder}")
+            for x in p.problems:
+                print(f"problem: {x}")
+            return 1 if p.problems else 0
+        if a.cmd == "export":
+            m = S.export(a.config, a.out, a.proof_days)
+            print(f"{m['archive']} ({m['bytes'] / 1e6:.1f} MB, {len(m['files'])} files)")
+            print(f"proof: {m['proof']['days']} days, {m['proof']['result']}" if m["proof"] else
+                  "no proof: the copy hasn't been run")
+            if m["code"]:
+                print(f"holds Python code that runs with it: {', '.join(m['code'])}")
+            if m["review"]:
+                print("read these before you send it:")
+                for x in m["review"]:
+                    print(f"  {x}")
+            return 0
+        if a.cmd == "open":
+            m = S.open_(a.archive, a.into, a.with_code)
+            print(f"{m['name']}: {m['checked']} files unpacked into {m['folder']}, all as they were sent")
+            for p in m["missing"]:
+                print(f"missing here: {p} {m['programs'][p] or ''}".rstrip())
+            for p, v in m["differs"].items():
+                print(f"{p} is {v['here']} here; the run was made with {v['made_with']}")
+            if m["code_left"]:
+                print(f"left in the file: Python code the run needs ({', '.join(m['code_left'])}). Read it, then open "
+                      "again with --with-code")
+            print(f"next: basinledger {'verify' if m['proof'] else 'check'} "
+                  f"{m['folder']}{'' if m['proof'] else '/' + S.CONFIG}")
+            return 1 if m["missing"] else 0
+        v = S.verify(a.folder)
+        says = {"identical": "the same to the bit", "close": f"the same within {v['tolerance']:g} of each column's "
+                "largest value", "differs": "different"}[v["result"]]
+        print(f"{v['name']}: {v['days']} days run here ({v['here']}; made on {v['made_on']}), {says}")
+        if v["largest"]["column"]:
+            print(f"largest difference: {v['largest']['share']:.2g} of the column's largest value "
+                  f"({v['largest']['column']})")
+        return 1 if v["result"] == "differs" else 0
+    except S.ShareError as x:
+        print(f"{x}", file=sys.stderr)
+        return 1
 
 
 def _place(a) -> int:

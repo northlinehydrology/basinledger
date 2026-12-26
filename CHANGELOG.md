@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A run as one file** (`share.py`; docs/design/shared-runs.md). `basinledger export <config>` puts everything a run
+  reads into one `.basinledger` file (a zip): the config with its comments and with paths inside the folder, each
+  model's files in their own format, maps, weather, water users and a manifest with every file's SHA-256. A MODFLOW 6
+  model a study's code builds goes in as built, for the run's whole period. The first days of the original and of the
+  copy are run, and the file is written only if they are the same to the bit. `basinledger open` unpacks and checks one
+  and runs nothing; the run's own Python stays in the file without `--with-code`. `basinledger verify` runs the first
+  days here and compares them with the sender's. Programs aren't included; their versions are named.
+- `tomlkit` is a new dependency: it rewrites a config with its comments kept.
 - **HSPF alone** (`[hspf]`, `coupling/hspf.py`, the `hspf` extra: hspf-bmi 0.4.0; docs/design/hspf-slot.md). A study's
   UCI runs through hspf-bmi in a copy of its folder, in the surface model's place. hspf-bmi's fluxes are means over
   HSPF's last step, so the slot pauses HSPF at each of its steps (the ingroup's INDELT) and adds the day up; HSPF's
