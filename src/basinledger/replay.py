@@ -47,6 +47,7 @@ import numpy as np
 
 from . import config as C
 from .chain import UtilityChain, ordered, plan_order
+from .folders import RUN, STATE, fresh, run_reads
 from .ledger import FLOAT32
 
 FORMAT = 1
@@ -817,10 +818,7 @@ class ReplayBasin(Basin):
                              cfg.calibration_pilot_points)
             if prepare:
                 prepare(model, folder)
-        self.folder = cfg.run_folder / run
-        if self.folder.exists():
-            shutil.rmtree(self.folder)
-        self.folder.mkdir(parents=True)
+        self.folder = fresh(cfg.run_folder / run, RUN, run_reads(cfg, saved_state=restart, record=rec.folder))
         saved = json.loads((Path(restart) / "basin.json").read_text()) if restart else None
         self.start, self.day = rec.start, (saved["day"] if saved else 0)
         self.days = days or rec.meta["days_total"]
@@ -1309,10 +1307,7 @@ class ReplayBasin(Basin):
     def save(self, folder: str | Path):
         """The replay's state after the last day run: the concentrations, the salt, the ledger and the series, for a
         replay's ``restart`` (not a full run's: there is no SWAT+ or flow state in it)."""
-        folder = Path(folder)
-        if folder.exists():
-            shutil.rmtree(folder)
-        folder.mkdir(parents=True)
+        folder = fresh(folder, STATE)
         for sp, t in self.transport.items():
             np.save(folder / f"concentration_{sp}.npy", t.concentration())
         for sp, s in self.salt.items():

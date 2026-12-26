@@ -53,6 +53,7 @@ SUFFIX = ".bl"                   # not .basin: HEC-HMS's basin files have that n
 MANIFEST, CONFIG, README, EXPECTED = "basinledger.json", "run.toml", "README.md", "expected"
 PROOF_DAYS = 10
 TOLERANCE = 1e-4                 # [A] on another platform: the largest difference, over a column's largest value
+CODE = (".py", ".pyc", ".pyo", ".pyd", ".so")   # what Python would load; open leaves it in the file unless told
 SKIP = (".git", "__pycache__", ".DS_Store", ".venv")
 SECRETS = (".env", ".env.*", "*.pem", "*.key", "*.p12", "credentials*", "*secret*", ".netrc", ".pgpass")
 # settings that give a program's place on one machine, not part of the run
@@ -363,13 +364,14 @@ def _proof_days(cfg: C.ExampleConfig, workspace: Path, n: int, scratch: Path) ->
 
 
 def _listed(folder: Path) -> list[Path]:
-    return sorted(f for f in folder.rglob("*") if f.is_file() and f.name != MANIFEST)
+    """Every file of a shared run but its manifest, and what running it leaves (Python's compiled copies)."""
+    return sorted(f for f in folder.rglob("*") if f.is_file() and f.name != MANIFEST and "__pycache__" not in f.parts)
 
 
 def _role(rel: str) -> str:
     top = rel.split("/")[0]
     return {"models": "model", "weather": "weather", "users": "user", "data": "data", EXPECTED: "expected"}.get(
-        top, "config" if rel == CONFIG else "code" if rel.endswith(".py") else "about")
+        top, "config" if rel == CONFIG else "code" if rel.endswith(CODE) else "about")
 
 
 def review(folder: Path) -> list[str]:
@@ -486,7 +488,7 @@ def open_(archive: str | Path, into: str | Path | None = None, with_code: bool =
         raw = tomllib.loads(z.read(CONFIG).decode("utf-8"))
         if named := [f"[{s}] {k}" for s, keys in PROGRAMS.items() for k in keys if k in raw.get(s, {})]:
             raise ShareError(f"{archive} names programs to run ({', '.join(named)}); a shared run never does")
-        code = [n for n in names if n.endswith(".py")]
+        code = [n for n in names if n.lower().endswith(CODE)]
         kept = [] if with_code else code
         into.parent.mkdir(parents=True, exist_ok=True)
         part = Path(tempfile.mkdtemp(prefix=f".{into.name}-", dir=into.parent))   # moved into place once checked

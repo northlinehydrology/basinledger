@@ -55,6 +55,7 @@ from swatplus_bmi.exchange import ExchangeError
 from . import config as C
 from . import rules as R
 from .chain import UtilityChain, ordered, plan_order
+from .folders import RUN, STATE, fresh, run_reads
 from .forcing import REFERENCE_ET
 from .coupling import existing as EX
 from .coupling import irrigation as IR
@@ -261,10 +262,7 @@ class Basin:
             if user_prepare:
                 user_prepare(model, folder)
 
-        self.folder = cfg.run_folder / run
-        if self.folder.exists():
-            shutil.rmtree(self.folder)
-        self.folder.mkdir(parents=True)
+        self.folder = fresh(cfg.run_folder / run, RUN, run_reads(cfg, saved_state=restart))
         saved = json.loads((Path(restart) / "basin.json").read_text()) if restart else None
         if saved is not None and (Path(restart) / "gw_soil_pieces.npz").exists():  # drains = "piece"'s totals
             with np.load(Path(restart) / "gw_soil_pieces.npz") as z:
@@ -6065,10 +6063,7 @@ class Basin:
         if self.hspf is not None:
             raise NotImplementedError("saving a run with [hspf] isn't built: hspf-bmi can't save HSPF's state "
                                       "(docs/design/hspf-slot.md)")
-        folder = Path(folder)
-        if folder.exists():
-            shutil.rmtree(folder)
-        folder.mkdir(parents=True)
+        folder = fresh(folder, STATE)
         if self.swat is not None:
             self.swat.save_state(str(folder / "surface"))
         if getattr(self, "same_day", None) is not None and self.same_day.started:  # the probe, and what it gets next

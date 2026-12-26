@@ -14,6 +14,15 @@
   `--out <new.toml>` it writes a second config on that weather, for every model or for none. The new config has no
   calibration record.
 - `tomlkit` is a new dependency: it rewrites a config with its comments kept.
+- Fixed: Basin Ledger deleted folders it hadn't made (`folders.py`). A run removed whatever was in its folder
+  (`[run] folder` and the run's name), `save` whatever was in the folder it was given, and a run restarted under the
+  same name from a state saved in its own folder removed that state before reading it. A folder is now replaced only if
+  Basin Ledger made it as that kind of folder: it carries `.basinledger-run`, `.basinledger-state` or
+  `.basinledger-mf6`, and run folders and states of earlier releases are known by their contents. Any other folder with
+  something in it is refused, and so is one that holds a file the run reads (the config, the SWAT+ project, MODFLOW 6's
+  workspace, the saved state, a replay's record), with nothing touched. The same holds for `run_alone`'s folder and
+  `remaining_simulation`'s copy; one kept from an earlier release has to be removed by hand once.
+- Fixed: `capture_map` given a `scratch` folder removed all of it at the end. It removes only the runs it made there.
 - **HSPF alone** (`[hspf]`, `coupling/hspf.py`, the `hspf` extra: hspf-bmi 0.4.0; docs/design/hspf-slot.md). A study's
   UCI runs through hspf-bmi in a copy of its folder, in the surface model's place. hspf-bmi's fluxes are means over
   HSPF's last step, so the slot pauses HSPF at each of its steps (the ingroup's INDELT) and adds the day up; HSPF's
