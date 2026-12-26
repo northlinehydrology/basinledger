@@ -345,7 +345,7 @@ Open problems:
 
 ## Install
 
-Needs Python 3.11 or later. Mac, Linux and Windows are tested on every push.
+Needs Python 3.11 or later. Mac, Linux and Windows are tested on every pull request.
 
 ```bash
 pip install "basinledger[users,nextgen]"      # or: uv add "basinledger[users,nextgen]"
@@ -400,13 +400,13 @@ uv run --group examples marimo edit examples/synthetic/notebook.py
 
 Continuous testing:
 
-- **On every push:** CI runs the whole suite on Ubuntu, macOS and Windows (`.github/workflows/test.yml`). The
+- **On every pull request, and every push to main:** CI runs the whole suite on Ubuntu, macOS and Windows (`.github/workflows/test.yml`). The
   reference runs compare to the byte only on the builds they were recorded with, so in CI they skip, but each
   reference's recorded package versions are held to uv.lock's there (`test_references_on_the_locked_packages`).
 - **Before a release:** every reference compared on the machine it was recorded on, where a skip fails:
   `BASINLEDGER_REFERENCES=strict SWATPLUS_EXCHANGE=<the SWAT+ build> uv run pytest tests/test_golden.py`
   (tests/golden.py says which build).
-- **Every night** (`nightly.yml`): every push check again on uv.lock's packages; the suite on Ubuntu, macOS and
+- **Every night** (`nightly.yml`): every one of those checks again on uv.lock's packages; the suite on Ubuntu, macOS and
   Windows against the newest releases of swatplus-bmi, waterledger-models, flopy and MODFLOW 6; and a canary on the
   unreleased main of swatplus-bmi, epaswmm-bmi, pypsa-bmi and waterledger-models, which doesn't fail the run.
 
