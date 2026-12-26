@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from . import gaps, positions
 from .config import ExampleConfig, load, outlet_parts
 from .routes import kind
 
@@ -337,6 +338,7 @@ def _ports_hecras(cfg: ExampleConfig, used) -> list[dict]:
     ids = [short.get(x.id, x.id) for x in found]
     with h5py.File(plan, "r") as h:
         xs = cross_sections(h, 1.0)
+        ends = _river_ends(h, xs.ids) if xs is not None else {}
         g = h.get("Geometry/2D Flow Areas")
         areas = [] if g is None or "Attributes" not in g else [
             n.decode().strip() if isinstance(n, bytes) else str(n) for n in g["Attributes"][()]["Name"]]
@@ -347,7 +349,8 @@ def _ports_hecras(cfg: ExampleConfig, used) -> list[dict]:
     if xs is not None:
         out = {x: [r] for x, r in cfg.hecras["outlets"].items()}
         ports.append(_port("cross sections", "[hecras] outlets: where water leaves; [exchange] links: the stage",
-                           _items(xs.ids, out, stations=[[float(s)] if _is_number(s) else None for s in xs.station])))
+                           _items(xs.ids, out, stations=[[float(s)] if _is_number(s) else None for s in xs.station],
+                                  end=[ends.get(x) for x in xs.ids])))
     if areas:
         ports.append(_port("2D flow areas", "[exchange] links, stage = \"mesh\"", _items(areas)))
     sets = [v["gain"][len("ras:"):] for v in ((cfg.exchange or {}).get("links") or {}).values()
@@ -356,6 +359,23 @@ def _ports_hecras(cfg: ExampleConfig, used) -> list[dict]:
         ports.append(_port("mesh cells", "ras:cells:<name>, the cells of [exchange] links' mesh map",
                            _items(sets, by_route)))
     return ports
+
+
+def _river_ends(h, ids: list[str]) -> dict[str, str]:
+    """Each reach's last cross section: ``open`` where the river leaves the model, else the junction it flows into
+    ("junction Sutter"), as the geometry's centerlines say. Empty for a geometry that doesn't."""
+    g = h.get("Geometry/River Centerlines/Attributes")
+    if g is None or "DS Type" not in g.dtype.names:
+        return {}
+
+    def said(v) -> str:
+        return v.decode(errors="replace").strip() if isinstance(v, bytes) else str(v).strip()
+    out = {}
+    for r in g[()]:
+        mine = [x for x in ids if x.startswith(f"{said(r['River Name'])}/{said(r['Reach Name'])}/")]
+        if mine:
+            out[mine[-1]] = "open" if said(r["DS Type"]) == "External" else f"{said(r['DS Type']).lower()} {said(r['DS Name'])}"
+    return out
 
 
 def _is_number(x) -> bool:
@@ -426,6 +446,8 @@ def _ports_site(site, used) -> list[dict]:
                   _items(names("SUBCATCHMENTS"))),
             _port("rain gages", "[[sites]] rain", _items(names("RAINGAGES"), {g: [v] for g, v in site.rain.items()}),
                   needs_link=True),
+            *([_port("dividers", f"swmm:{site.name}:<node>: water in", _items(names("DIVIDERS"), here))]
+              if s.get("DIVIDERS") else []),
             *([_port("watering groups", f"land:{site.name}:<group>: water onto the site's land ([[sites.watering]])",
                      _items([w.name for w in site.watering], used(f"land:{site.name}:")))] if site.watering else [])]
 
@@ -473,6 +495,7 @@ def describe(cfg: ExampleConfig | str | Path, ports: bool = True) -> dict:
     ps, ls = parts(cfg), links(cfg)
     if ports:
         _with_ports(cfg, ps, ls)
+        positions.add(cfg, ps)
     known = {p["id"] for p in ps}
     outside = []
     for i in dict.fromkeys(e for ln in ls for e in (ln["from"], ln["to"])):
@@ -486,6 +509,7 @@ def describe(cfg: ExampleConfig | str | Path, ports: bool = True) -> dict:
          "status": cfg.calibration_status,
          "jobs": [{"job": j, "parts": [p["id"] for p in ps if j in p["jobs"]]} for j in JOBS],
          "parts": ps, "outside": outside, "links": ls, "rules": [dict(r) for r in cfg.link_rules],
+         **({"gaps": gaps.find(cfg, ps, ls)} if ports else {}),
          "controls": [{"name": r.get("name", r.get("kind")), "kind": r.get("kind"), "user": r.get("user")}
                       for r in cfg.rules]}
     for x in (*d["parts"], *d["rules"]):   # the same document on any computer: no path says whose it is
@@ -632,6 +656,16 @@ def text(d: dict) -> str:
         ws = [min(max(len(r[k]) for r in [head, *rows]), 44) + 2 for k in range(3)]
         for r in [head, *rows]:
             lines.append(("  " + "".join(f"{r[k]:<{ws[k]}}" for k in range(3)) + r[3]).rstrip())
+    wrong = [x for x in d.get("gaps", []) if x["kind"] != "unread"]
+    if wrong:
+        lines += ["", f"Doesn't line up ({len(wrong)})"]
+        for x in wrong:
+            lines.append(f"  {_name(d, x['part'])}: {x['text']}" + (f"  ({x['setting']})" if x.get("setting") else ""))
+            if x.get("near"):
+                lines.append(f"      nearest: {', '.join(repr(n) for n in x['near'])}")
+    unread = [x for x in d.get("gaps", []) if x["kind"] == "unread"]
+    if unread:
+        lines += ["", "Not checked", *(f"  {x['text']}" for x in unread)]
     for r in d["rules"]:
         lines += ["", f"Rule at {r['element']}: by {r['by']} from {Path(r['from']).name} (sha256 {r['sha256'][:12]})"
                   + (f"; {r['source']}" if r.get("source") else "")]

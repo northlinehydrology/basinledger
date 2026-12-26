@@ -183,7 +183,7 @@ def main(argv=None) -> int:
         from pathlib import Path
 
         from . import compose
-        d = compose.describe(a.config, ports=a.cmd == "offers" or bool(a.json))
+        d = compose.describe(a.config)
         print(compose.text(d) if a.cmd == "links" else compose.offers_text(d))
         if a.json:
             Path(a.json).write_text(json.dumps(d, indent=1))

@@ -38,8 +38,21 @@
   with their jobs and ports, what is outside the run, links with the port at each end, and the rules. A port's name is
   the name a route uses for it. The document names the config by its file name and other files from the config's
   folder or from `~`, so it reads the same on any computer. Nothing starts a model.
+- **What doesn't line up in a composition** (`gaps.py`). `basinledger links` now holds the config's names against the
+  models' own files and lists every one that isn't there, all at once and with no model started: HEC-RAS flow
+  boundaries and cross sections, HEC-HMS outlets, sources, diversions and gages, SWAT+ channels and reservoirs, a SWMM
+  site's outfalls, nodes and rain gages, MODFLOW 6 packages. Each comes with the nearest names the files do hold (by
+  river station on a HEC-RAS reach). It also lists places left without a link, withdrawals where the model can't
+  give water, and HEC-RAS outlets that aren't where the river leaves the model (the geometry says which reaches end at
+  a junction). The composition document carries them as `gaps`. A model whose files a builder makes at start-up is
+  listed as not checked.
+- **Where a composition's places are** (`positions.py`). In the composition document, HEC-RAS, HEC-HMS and SWAT+ parts
+  carry a `map` in the coordinates their files hold: HEC-RAS's river by reach with its boundaries and cross sections,
+  HEC-HMS's elements, SWAT+'s channels, reservoirs and point sources, and what drains to what. `crs` is given only
+  where a file says longitude and latitude. HEC-RAS geometries and HEC-HMS canvases name no system, and none is guessed.
 - **`config.load(path, engines=False)`** reads a config with `[hechms]` or `[hecras]` on a machine without HEC-HMS or
-  HEC-RAS, to describe it. Running one still needs them, and `load(path)` still says so.
+  HEC-RAS, to describe it, and a SWMM site with no outfalls linked yet. Running one still needs them, and `load(path)`
+  still says so.
 - **An `hms:<diversion>` route sets hechms-bmi's own input for a specified diversion.** hechms-bmi 0.6.0 moves the
   flow a specified diversion asks for from `boundary_water__volume_flow_rate` to
   `channel_water__diversion_demand_volume_flow_rate`, on a grid of its own, and the route sets that input. A source's
