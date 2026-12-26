@@ -3,7 +3,7 @@
 ## Unreleased
 
 - **A run as one file** (`share.py`; docs/design/shared-runs.md). `basinledger export <config>` puts everything a run
-  reads into one `.basinledger` file (a zip): the config with its comments and with paths inside the folder, each
+  reads into one `.bl` file (a zip): the config with its comments and with paths inside the folder, each
   model's files in their own format, maps, weather, water users and a manifest with every file's SHA-256. A MODFLOW 6
   model a study's code builds goes in as built, for the run's whole period. The first days of the original and of the
   copy are run, and the file is written only if they are the same to the bit. `basinledger open` unpacks and checks one

@@ -1,7 +1,7 @@
 """A run as one file another person can open and run (docs/design/shared-runs.md).
 
-    basinledger export basin.toml                 # basin.basinledger, after its copy has run and matched
-    basinledger open basin.basinledger            # unpacked into a folder, every file checked
+    basinledger export basin.toml                 # basin.bl, after its copy has run and matched
+    basinledger open basin.bl                     # unpacked into a folder, every file checked
     basinledger verify basin                      # its first days run here, against the ones it came with
 
 A shared run is a folder, and the file is that folder zipped. Everything the run reads is inside it, by relative path:
@@ -49,7 +49,7 @@ from pathlib import Path, PurePosixPath
 from . import config as C
 
 FORMAT, VERSION = "basinledger-run", 1
-SUFFIX = ".basinledger"          # not .basin: HEC-HMS's basin files have that name
+SUFFIX = ".bl"                   # not .basin: HEC-HMS's basin files have that name
 MANIFEST, CONFIG, README, EXPECTED = "basinledger.json", "run.toml", "README.md", "expected"
 PROOF_DAYS = 10
 TOLERANCE = 1e-4                 # [A] on another platform: the largest difference, over a column's largest value

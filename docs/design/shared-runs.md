@@ -32,7 +32,7 @@ from USGS, done by the tool each time. A search of a few hours, not a systematic
 ## The design
 
 **A shared run is a folder; the file is that folder zipped.** A folder works with git, a shared drive or a data
-repository, and can be read with no tool at all. The file ends in `.basinledger` (`.basin` is HEC-HMS's).
+repository, and can be read with no tool at all. The file ends in `.bl` (`.basin` is HEC-HMS's).
 
 ```
 run.toml            the config: comments kept, every path inside the folder
@@ -94,7 +94,7 @@ no calibration record, because a calibration is to the weather it was made on.
 
 ## Decisions for Andrew
 
-1. The name `.basinledger`, and `export` / `open` / `verify` / `weather` for the commands.
+1. The names `export` / `open` / `verify` / `weather` for the commands. (The ending, `.bl`, was settled Dec 26, 2026.)
 2. Whether a file can be shared with no proof. Built: yes, with `--proof-days 0`, and it says so everywhere.
 3. Whether the config's comments travel. Built: yes. They hold the [A] marks and the reasons, and sometimes notes meant
    for one reader; `export` points out only machine paths, so the sender reads the rest.

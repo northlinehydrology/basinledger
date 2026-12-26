@@ -18,7 +18,7 @@ SYN = Path(__file__).resolve().parents[1] / "examples" / "synthetic"
 def shared(tmp_path_factory):
     """The SWMM site with a water user and the study's own rule, exported with its proof."""
     pytest.importorskip("epaswmm_bmi")
-    out = tmp_path_factory.mktemp("share") / "site.basinledger"
+    out = tmp_path_factory.mktemp("share") / "site.bl"
     return S.export(SYN / "site_user.toml", out, proof_days=3)
 
 
@@ -92,20 +92,20 @@ def test_a_model_folder_named_by_one_word_travels(tmp_path):
 def test_a_changed_file_is_refused_and_nothing_is_unpacked(shared, tmp_path):
     with zipfile.ZipFile(shared["archive"]) as z:
         text = z.read("run.toml")
-    bad = rewritten(shared["archive"], tmp_path / "bad.basinledger", {"run.toml": text + b"\n# changed\n"})
+    bad = rewritten(shared["archive"], tmp_path / "bad.bl", {"run.toml": text + b"\n# changed\n"})
     with pytest.raises(S.ShareError, match="changed after it was made"):
         S.open_(bad, tmp_path / "theirs")
-    assert [p.name for p in tmp_path.iterdir()] == ["bad.basinledger"]
+    assert [p.name for p in tmp_path.iterdir()] == ["bad.bl"]
 
 
 def test_a_file_that_would_land_outside_is_refused(shared, tmp_path):
-    bad = rewritten(shared["archive"], tmp_path / "bad.basinledger", {}, {"../outside.txt": b"x"})
+    bad = rewritten(shared["archive"], tmp_path / "bad.bl", {}, {"../outside.txt": b"x"})
     with pytest.raises(S.ShareError, match="outside its folder"):
         S.open_(bad, tmp_path / "theirs")
 
 
 def test_a_file_the_manifest_does_not_list_is_refused(shared, tmp_path):
-    bad = rewritten(shared["archive"], tmp_path / "bad.basinledger", {}, {"extra.txt": b"x"})
+    bad = rewritten(shared["archive"], tmp_path / "bad.bl", {}, {"extra.txt": b"x"})
     with pytest.raises(S.ShareError, match="doesn't list"):
         S.open_(bad, tmp_path / "theirs")
 
@@ -115,7 +115,7 @@ def test_a_program_named_in_a_shared_run_is_refused(shared, tmp_path):
     with zipfile.ZipFile(shared["archive"]) as z:
         text, m = z.read("run.toml") + b'\n[aermod]\nexecutable = "models/run-me"\n', json.loads(z.read(S.MANIFEST))
     next(f for f in m["files"] if f["path"] == "run.toml")["sha256"] = hashlib.sha256(text).hexdigest()
-    bad = rewritten(shared["archive"], tmp_path / "bad.basinledger",
+    bad = rewritten(shared["archive"], tmp_path / "bad.bl",
                     {"run.toml": text, S.MANIFEST: json.dumps(m).encode()})
     with pytest.raises(S.ShareError, match="names programs to run"):
         S.open_(bad, tmp_path / "theirs")
@@ -133,7 +133,7 @@ def test_different_program_versions_are_said(shared, tmp_path):
     with zipfile.ZipFile(shared["archive"]) as z:
         m = json.loads(z.read(S.MANIFEST))
     m["programs"] |= {"epaswmm-bmi": "0.0.1", "no-such-model": "1.0"}
-    other = rewritten(shared["archive"], tmp_path / "other.basinledger", {S.MANIFEST: json.dumps(m).encode()})
+    other = rewritten(shared["archive"], tmp_path / "other.bl", {S.MANIFEST: json.dumps(m).encode()})
     got = S.open_(other, tmp_path / "theirs")
     assert got["missing"] == ["no-such-model"] and got["differs"]["epaswmm-bmi"]["made_with"] == "0.0.1"
 
@@ -149,8 +149,8 @@ def test_a_file_left_behind_stops_the_export(tmp_path, monkeypatch):
         return P
     monkeypatch.setattr(S, "plan", forgetful)
     with pytest.raises((S.ShareError, OSError)):
-        S.export(SYN / "site_user.toml", tmp_path / "x.basinledger", proof_days=2)
-    assert not (tmp_path / "x.basinledger").exists()
+        S.export(SYN / "site_user.toml", tmp_path / "x.bl", proof_days=2)
+    assert not (tmp_path / "x.bl").exists()
 
 
 def test_a_site_takes_the_files_its_inp_names(tmp_path):
@@ -183,7 +183,7 @@ def test_passwords_and_keys_are_refused(tmp_path):
 @pytest.mark.parametrize("name", ["site", "transport", "campuses", "salt", "monthly", "grid"])
 def test_coupled_runs_travel(name, tmp_path):
     """SWAT+, MODFLOW 6 (built by the study's code), SWMM, users and the grid, each to the bit."""
-    m = S.export(SYN / f"{name}.toml", tmp_path / "a.basinledger", proof_days=3)
+    m = S.export(SYN / f"{name}.toml", tmp_path / "a.bl", proof_days=3)
     assert m["proof"] and m["built"]["modflow6"]["builder"]
     S.open_(m["archive"], tmp_path / "theirs")
     assert "builder" not in (tmp_path / "theirs" / "run.toml").read_text()
@@ -192,7 +192,7 @@ def test_coupled_runs_travel(name, tmp_path):
 
 @pytest.mark.slow
 def test_the_builder_is_not_needed_to_run_it(tmp_path):
-    m = S.export(SYN / "site.toml", tmp_path / "a.basinledger", proof_days=2)
+    m = S.export(SYN / "site.toml", tmp_path / "a.bl", proof_days=2)
     with zipfile.ZipFile(m["archive"]) as z:
         assert not [n for n in z.namelist() if n.endswith(".py")]
     assert m["code"] == [] and os.path.getsize(m["archive"]) > 0

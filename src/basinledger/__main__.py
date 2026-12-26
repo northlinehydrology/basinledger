@@ -78,7 +78,7 @@ def main(argv=None) -> int:
         o.add_argument("--json", default=None, help="write the whole composition here: parts, ports, links, rules")
     e = sub.add_parser("export", help="a run as one file someone else can open and run")
     e.add_argument("config")
-    e.add_argument("--out", default=None, help="the file (default: beside the config, ending .basinledger)")
+    e.add_argument("--out", default=None, help="the file (default: beside the config, ending .bl)")
     e.add_argument("--proof-days", type=int, default=10,
                    help="days the copy is run and compared with the original before it is written (0: none)")
     e.add_argument("--list", action="store_true", help="what the file would hold; writes and runs nothing")
