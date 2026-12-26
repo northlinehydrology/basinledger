@@ -26,6 +26,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .folders import MF6, fresh
+
 STREAMS = ("riv", "drn", "sfr", "ghb")
 OTHERS = ("chd", "evt", "lak", "maw", "uzf")  # specified fluxes (RCH, WEL) don't answer a well
 
@@ -147,13 +149,14 @@ def capture_map(workspace: str | Path, cells: list[tuple[int, ...]], rate: float
     from concurrent.futures import ProcessPoolExecutor
     workspace = Path(workspace).resolve()
     _, nam0 = _packages(workspace, model)
+    ours = scratch is None      # a scratch folder given is kept, and only the runs in it are removed
     scratch = Path(scratch or tempfile.mkdtemp(prefix="basinledger-capture-"))
     runs = []
     for i, cell in enumerate([None, *cells]):
         ws = scratch / f"run{i:05d}"
-        if ws.exists():
-            shutil.rmtree(ws)
-        shutil.copytree(workspace, ws, ignore=shutil.ignore_patterns("*.cbc", "*.hds", "*.lst", "*.bud"))
+        fresh(ws, MF6, {"the model": workspace})
+        shutil.copytree(workspace, ws, ignore=shutil.ignore_patterns("*.cbc", "*.hds", "*.lst", "*.bud"),
+                        dirs_exist_ok=True)
         if cell is not None:
             _add_well(ws, ws / nam0.name, tuple(int(c) for c in cell), float(rate))
         runs.append(str(ws))
@@ -179,7 +182,8 @@ def capture_map(workspace: str | Path, cells: list[tuple[int, ...]], rate: float
                 s[key] = s.get(key, 0.0) + float(d.sum())
         shares.append(s)
         closure.append(1.0 - sum(s.values()))
-    shutil.rmtree(scratch, ignore_errors=True)
+    for ws in [scratch] if ours else runs:
+        shutil.rmtree(ws, ignore_errors=True)
     return CaptureResult([tuple(c) for c in cells], float(rate), shares, closure)
 
 
