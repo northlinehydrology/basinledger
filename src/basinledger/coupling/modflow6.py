@@ -820,12 +820,12 @@ def remaining_simulation(src: Path, dst: Path, day: int, time_units: str | None 
     ``time_units``: the model's, where its TDIS leaves them undefined."""
     import shutil
 
+    from ..folders import MF6, fresh
     from .timesteps import remaining_days
 
     src, dst = Path(src), Path(dst)
     if src.resolve() != dst.resolve():  # or in place, in a run's copy
-        if dst.exists():
-            shutil.rmtree(dst)
-        shutil.copytree(src, dst)
+        fresh(dst, MF6, {"the simulation it copies": src})
+        shutil.copytree(src, dst, dirs_exist_ok=True)
     remaining_days(dst, day, time_units)
     return dst
