@@ -65,7 +65,7 @@ def test_code_stays_in_the_file_until_asked_for(shared, tmp_path):
 
 
 def test_rounding_is_told_from_a_difference(tmp_path):
-    """A closure of 4e-10 that moves by 1e-12 is a share of 2e-3 of nothing; a trace concentration as small is a value."""
+    """A closure of 4e-10 that moves by 1e-12 is a share of 2e-3 of nothing; a trace concentration that small is real."""
     def table(folder, **cols):
         folder.mkdir()
         for name, text in {"series.csv": "date\n2001-01-01\n",
@@ -73,7 +73,8 @@ def test_rounding_is_told_from_a_difference(tmp_path):
             (folder / name).write_text(text)
         return folder
     a = table(tmp_path / "a", closure_share="4e-10", gap="7e-13", flow="100", concentration="4e-12", late="")
-    b = table(tmp_path / "b", closure_share="4.01e-10", gap="5e-13", flow="100.001", concentration="5e-12", late="1e-13")
+    b = table(tmp_path / "b", closure_share="4.01e-10", gap="5e-13", flow="100.001", concentration="5e-12",
+              late="1e-13")
     got = {g["column"].split(": ")[1]: g for g in S.gaps(a, b)}
     assert {k for k, g in got.items() if g["rounding"]} == {"closure_share", "gap"}
     assert got["flow"]["share"] == pytest.approx(1e-5) and got["concentration"]["share"] == pytest.approx(0.25)
@@ -86,7 +87,8 @@ def test_compiled_code_is_code_too(shared, tmp_path):
     with zipfile.ZipFile(shared["archive"]) as z:
         assert not [n for n in z.namelist() if "__pycache__" in n or n.endswith(".pyc")]
         m = json.loads(z.read(S.MANIFEST))
-    m["files"].append({"path": "site_rules.pyc", "role": "code", "bytes": 1, "sha256": hashlib.sha256(b"x").hexdigest()})
+    m["files"].append({"path": "site_rules.pyc", "role": "code", "bytes": 1,
+                       "sha256": hashlib.sha256(b"x").hexdigest()})
     other = rewritten(shared["archive"], tmp_path / "other.bl", {S.MANIFEST: json.dumps(m).encode()},
                       {"site_rules.pyc": b"x"})
     got = S.open_(other, tmp_path / "theirs")

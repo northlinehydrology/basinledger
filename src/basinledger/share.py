@@ -53,8 +53,8 @@ SUFFIX = ".bl"                   # not .basin: HEC-HMS's basin files have that n
 MANIFEST, CONFIG, README, EXPECTED = "basinledger.json", "run.toml", "README.md", "expected"
 PROOF_DAYS = 10
 TOLERANCE = 1e-4                 # [A] on another platform: the largest difference, over a column's largest value. The
-#                                  examples agree within 1e-7 across Linux, macOS and Windows (shared.yml); larger models
-#                                  with an iterating solver can be further apart
+#                                  examples agree within 1e-7 across Linux, macOS and Windows (shared.yml); larger
+#                                  models with an iterating solver can be further apart
 ROUNDING = 1e-12                 # [A] a difference this small, in the column's own unit, is rounding whatever its share
 ROUNDING_CLOSURE = 1e-9          # [A] and in a balance's closure share, which is only rounding when the balance closes
 CODE = (".py", ".pyc", ".pyo", ".pyd", ".so")   # what Python would load; open leaves it in the file unless told
@@ -522,8 +522,9 @@ def open_(archive: str | Path, into: str | Path | None = None, with_code: bool =
 def verify(folder: str | Path, days: int | None = None, tolerance: float = TOLERANCE) -> dict:
     """The shared run's first days, run here and compared with the ones it came with. ``result``: ``identical`` to the
     bit; ``close``, every column within ``tolerance`` of its largest value or no further apart than rounding (another
-    platform's arithmetic); or ``differs``. ``largest`` is the largest difference beyond rounding, ``differ`` every column
-    that isn't the same (``gaps``), and ``changed`` the files edited since the run was opened, which can be why."""
+    platform's arithmetic); or ``differs``. ``largest`` is the largest difference beyond rounding, ``differ`` every
+    column that isn't the same (``gaps``), and ``changed`` the files edited since the run was opened, which can be
+    why."""
     from .reproduce import compare_outputs
     folder = Path(folder)
     m = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
@@ -541,7 +542,8 @@ def verify(folder: str | Path, days: int | None = None, tolerance: float = TOLER
     worst = next((g for g in differ if not g["rounding"]), {"share": 0.0, "size": None, "column": None})
     result = "identical" if res["bit_identical"] else "close" if worst["share"] <= tolerance else "differs"
     return {"name": m["name"], "days": m["proof"]["days"], "result": result, "largest": worst, "differ": differ,
-            "changed": changed, "tolerance": tolerance, "made_on": m["platform"], "here": f"{platform.system()} {platform.machine()}"}
+            "changed": changed, "tolerance": tolerance, "made_on": m["platform"],
+            "here": f"{platform.system()} {platform.machine()}"}
 
 
 def gaps(a: Path, b: Path) -> list[dict]:
@@ -560,7 +562,7 @@ def gaps(a: Path, b: Path) -> list[dict]:
         for h in sorted(set(tables[0]) | set(tables[1])):
             x, y = tables[0].get(h), tables[1].get(h)
             if x is None or y is None or len(x) != len(y) or (h == "date" and x != y):
-                out.append({"share": 1.0, "size": None, "column": f"{name}: {h}", "rounding": False})
+                out.append({"share": 1.0, "size": None, "rounding": False, "column": f"{name}: {h}"})
             if x is None or y is None or len(x) != len(y) or h == "date" or x == y:
                 continue
             u, v = [float(i or "nan") for i in x], [float(i or "nan") for i in y]
