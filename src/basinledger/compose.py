@@ -31,13 +31,14 @@ from .routes import kind
 FORMAT = "basinledger-composition"
 VERSION = 1
 MODELS = {"swatplus": "SWAT+", "nextgen": "NextGen (replayed)", "hechms": "HEC-HMS", "hecras": "HEC-RAS",
-          "modflow6": "MODFLOW 6", "swmm": "EPA SWMM", "grid": "PyPSA", "aermod": "AERMOD"}
+          "modflow6": "MODFLOW 6", "swmm": "EPA SWMM", "grid": "PyPSA", "aermod": "AERMOD",
+          "hspf": "HSPF"}
 # the jobs of a run, in the order water meets them, and the ones each model does
 JOBS = ("runoff", "urban drainage", "channels", "floodplain", "groundwater", "water systems", "water users", "power",
         "air")
 DOES = {"swatplus": ("runoff", "channels"), "nextgen": ("runoff", "channels"), "hechms": ("runoff",),
         "hecras": ("channels",), "modflow6": ("groundwater",), "swmm": ("urban drainage",), "grid": ("power",),
-        "aermod": ("air",)}
+        "aermod": ("air",), "hspf": ("runoff", "channels")}
 # the route kinds on each model
 ON = {"well": "modflow6", "wellfield": "modflow6", "ground": "modflow6", "swat:place_of_use": "swatplus",
       "swat:point_source": "swatplus", "hms": "hechms", "ras": "hecras"}
@@ -217,10 +218,19 @@ def _human_links(cfg: ExampleConfig, L: _Links) -> None:
         L.add(cfg.aermod["forcing"], "aermod", "weather", "[aermod] forcing", carries="weather")
 
 
+def _hspf_links(cfg: ExampleConfig, L: _Links) -> None:
+    h = cfg.hspf
+    if not h:
+        return
+    for reach, route in h["outlets"].items():
+        L.to("hspf", route, f"outflow of reach {reach}", "[hspf] outlets", port=str(reach))
+    L.to("hspf", h["deep"], "inflow to inactive groundwater", "[hspf] deep")
+
+
 def links(cfg: ExampleConfig) -> list[dict]:
     """Every link the config makes, in the order of the config's parts."""
     L = _Links(cfg)
-    for part in (_surface_links, _hec_links, _site_links, _human_links):
+    for part in (_surface_links, _hec_links, _hspf_links, _site_links, _human_links):
         part(cfg, L)
     return L.out
 
@@ -238,6 +248,8 @@ def parts(cfg: ExampleConfig) -> list[dict]:
         model("hechms", "hechms", cfg.hechms["project"], run=cfg.hechms["run"])
     if cfg.hecras:
         model("hecras", "hecras", cfg.hecras["plan"], temperature=bool(cfg.hecras["temperature"]))
+    if cfg.hspf:
+        model("hspf", "hspf", cfg.hspf["uci"])
     if cfg.has_modflow6:
         model("modflow6", "modflow6", cfg.mf6_workspace, builder=cfg.mf6_builder, steps=cfg.mf6_steps,
               transport=sorted(cfg.transport))
