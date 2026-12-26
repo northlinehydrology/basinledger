@@ -309,7 +309,9 @@ numbered as in the design note.
    `channel_exit_water_x-section__step-end_volume_flow_rate`); the slot reads it. A demand exit's OVOL done in 0.4.0,
    as what the demand took (`channel_water__diversion_volume_flow_rate`); other exits' OVOL not yet.*
 2. **AGWI, the inflow to active groundwater (and GWI, the inflow to groundwater).** For MODFLOW 6's recharge from
-   HSPF's active groundwater rather than IGWI (decision 3, options b and c).
+   HSPF's active groundwater rather than IGWI (choice 3, options b and c). *Status: done in hspf-bmi 0.5.0, with
+   PERLND's whole water budget store by store (infiltration, the inflow to each store, percolation, ET from each
+   place); GWI is AGWI plus IGWI. The slot's chosen recharge is IGWI (choice 3 a).*
 3. **Fluxes summed over the update (or since a mark).** The slot pauses HSPF every INDELT to add up the day, since a
    flux is a mean over HSPF's last step only: 8,784 pauses for an hourly year. Summed over the update, one pause a
    day would do, faster, and a UCI with HSPF's IHM evapotranspiration option (VLE 2 or 3), which the slot refuses on
@@ -329,10 +331,12 @@ numbered as in the design note.
    melt together; with the snowpack the land's balance would start from precipitation, as the forcing gives it.
 7. **Save and load of HSPF's state** (`save_state` and `load_state`, as the other Northline wrappers have), so a run
    with `[hspf]` can be saved and restarted to the byte. *Status: done in hspf-bmi 0.3.0. The slot still refuses a
-   save (design note, decision 9).*
+   save (design note, choice 9).*
 8. **Irrigation.** RCHRES's irrigation withdrawals (RIRWDL) and the land's irrigation application, so a UCI with
    HYDR-IRRIG can be booked. The slot refuses one now.
 9. **Lateral inflows reported** (SURLI, UZLI, IFWLI, LZLI, AGWLI), so a UCI putting water on segments from EXT SOURCES
-   or NETWORK can be booked. The slot refuses one now.
+   or NETWORK can be booked. The slot refuses one now. *Status: done in hspf-bmi 0.5.0: reported, and settable
+   (`boundary_water__volume_flux`) where the UCI declares an EXT SOURCES entry from a WDM file, for the head back into
+   HSPF's land (link 3, option d).*
 10. **A depth-to-water input to HSPF's IHM evapotranspiration**, for the head back into HSPF's land (link 3, option c),
     if a study needs it.
