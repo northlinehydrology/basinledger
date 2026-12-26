@@ -1,8 +1,10 @@
 """A run as one file (share.py; docs/design/shared-runs.md): what goes in, that the copy gives the original's numbers,
 and what ``open`` refuses. The runs here need no SWAT+ program; the slow ones take SWAT+, MODFLOW 6 and
 SWMM together."""
+import hashlib
 import json
 import os
+import sys
 import tomllib
 import zipfile
 from pathlib import Path
@@ -19,7 +21,9 @@ def shared(tmp_path_factory):
     """The SWMM site with a water user and the study's own rule, exported with its proof."""
     pytest.importorskip("epaswmm_bmi")
     out = tmp_path_factory.mktemp("share") / "site.bl"
-    return S.export(SYN / "site_user.toml", out, proof_days=3)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(sys, "dont_write_bytecode", False)      # the proof then leaves compiled code in the copy, as it does
+        return S.export(SYN / "site_user.toml", out, proof_days=3)      # wherever PYTHONDONTWRITEBYTECODE isn't set
 
 
 def rewritten(src: Path, dst: Path, change: dict[str, bytes], add: dict[str, bytes] | None = None) -> Path:
@@ -58,6 +62,19 @@ def test_code_stays_in_the_file_until_asked_for(shared, tmp_path):
     assert m["code_left"] == ["site_rules.py"] and not list((tmp_path / "theirs").rglob("*.py"))
     with pytest.raises(S.ShareError, match="--with-code"):
         S.verify(tmp_path / "theirs")
+
+
+def test_compiled_code_is_code_too(shared, tmp_path):
+    """None is made part of the file, and any put there stays in it: Python would load it without its source."""
+    with zipfile.ZipFile(shared["archive"]) as z:
+        assert not [n for n in z.namelist() if "__pycache__" in n or n.endswith(".pyc")]
+        m = json.loads(z.read(S.MANIFEST))
+    m["files"].append({"path": "site_rules.pyc", "role": "code", "bytes": 1, "sha256": hashlib.sha256(b"x").hexdigest()})
+    other = rewritten(shared["archive"], tmp_path / "other.bl", {S.MANIFEST: json.dumps(m).encode()},
+                      {"site_rules.pyc": b"x"})
+    got = S.open_(other, tmp_path / "theirs")
+    assert sorted(got["code_left"]) == ["site_rules.py", "site_rules.pyc"]
+    assert not list((tmp_path / "theirs").rglob("*.py*"))
 
 
 def test_the_config_keeps_its_comments_and_settings(tmp_path):
@@ -115,7 +132,6 @@ def test_a_file_the_manifest_does_not_list_is_refused(shared, tmp_path):
 
 
 def test_a_program_named_in_a_shared_run_is_refused(shared, tmp_path):
-    import hashlib
     with zipfile.ZipFile(shared["archive"]) as z:
         text, m = z.read("run.toml") + b'\n[aermod]\nexecutable = "models/run-me"\n', json.loads(z.read(S.MANIFEST))
     next(f for f in m["files"] if f["path"] == "run.toml")["sha256"] = hashlib.sha256(text).hexdigest()
