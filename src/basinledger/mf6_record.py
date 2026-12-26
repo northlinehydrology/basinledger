@@ -60,6 +60,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .folders import MF6, fresh
+
 FORMAT = 1
 KIND = "basinledger modflow6 record"
 CHUNK_DAYS = 365
@@ -648,10 +650,8 @@ def run_alone(record: str | Path, days: int | None = None, start: int = 0, edit=
     days = rec.days - start if days is None else int(days)
     if start < 0 or days < 1 or start + days > rec.days:
         raise RecordRefused(f"days {start} to {start + days} of a record of {rec.days} days")
-    ws = Path(folder) if folder is not None else Path(tempfile.mkdtemp(prefix="mf6alone_"))
-    if ws.exists():
-        shutil.rmtree(ws)
-    shutil.copytree(rec.folder / "workspace", ws)
+    ws = fresh(folder if folder is not None else tempfile.mkdtemp(prefix="mf6alone_"), MF6, {"the record": rec.folder})
+    shutil.copytree(rec.folder / "workspace", ws, dirs_exist_ok=True)
     stated = meta["units_stated"]
     if start:
         gwt = [n for k, n in models_of(ws) if k != "GWF"]
