@@ -2,8 +2,8 @@
 
 Status: the standalone slot is built (`[hspf]`, `src/basinledger/coupling/hspf.py`, `examples/hspf/`), and so are
 links 1 and 2 to MODFLOW 6 (Dec 26: `examples/hspf/hspf_mf6.toml`; As built, MODFLOW 6 beside HSPF), made on the
-choices below (Choices). Links 3 and 4 are not built: a user's route onto HSPF goes through the same code as a link's,
-but no example or test runs one yet. [A] marks an assumption.
+choices below (Choices). Users on HSPF's reaches (link 4) work through the same routes; link 3 is not built (choice
+5: MODFLOW 6's own ET first). [A] marks an assumption.
 
 hspf-bmi exposes HSPF as built, whole and useful alone: every flux and input of HSPF's own, coupled or not. Rules
 that keep a coupled run from counting water twice (DEEPFR = 1 under link 1, a reach's own baseflow off when MODFLOW 6
@@ -77,8 +77,8 @@ An `hspf:` route is a reach's inflow, `hspf:<reach>` (the one EXT SOURCES entry 
 which hspf-bmi sets), or a demand exit's, `hspf:<reach>:<exit>` (an exit with its ODGTFG, whose OUTDGT hspf-bmi
 sets). The UCI declares both, as its modeller would; the slot reads them only where a route uses them, and refuses
 any other: a study's own point source or withdrawal becomes a Basin Ledger user (choice 7), so nothing goes in or out
-of HSPF unbooked. A user drawing from a demand exit is held to the share it gave, as on HEC-HMS's diversions (not
-yet run in a test).
+of HSPF unbooked. A user drawing from a demand exit is held to the share it gave, as on HEC-HMS's diversions, and
+returns what it got, less what it consumed, the next day (`tests/test_hspf_users.py`).
 
 ## The day and HSPF's steps
 
@@ -194,7 +194,7 @@ IFWS, LZS and AGWS, and IMPLND's RETS and SURS.
 - *Direction:* (b) and (c) raise ET where the water table is shallow, so streamflow and heads both fall there; (d)
   raises quick flow where the water table meets the surface and lowers the heads there.
 
-### Link 4. Users on HSPF's reaches
+### Link 4. Users on HSPF's reaches (built)
 
 - *Variables:* a withdrawal as an HSPF demand exit (an exit with ODGTFG and its OUTDGT series, HSPF's own way to
   withdraw from a reach, limited by HSPF to what the reach holds) whose demand Basin Ledger sets daily; a return as a
