@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.59.0 (2026-12-26)
 
 - **A run as one file** (`share.py`; docs/design/shared-runs.md). `basinledger export <config>` puts everything a run
   reads into one `.bl` file (a zip): the config with its comments and with paths inside the folder, each
@@ -8,7 +8,10 @@
   model a study's code builds goes in as built, for the run's whole period. The first days of the original and of the
   copy are run, and the file is written only if they are the same to the bit. `basinledger open` unpacks and checks one
   and runs nothing; the run's own Python stays in the file without `--with-code`. `basinledger verify` runs the first
-  days here and compares them with the sender's. Programs aren't included; their versions are named.
+  days here and compares them with the sender's: the same to the bit, within 1e-4 of each column's largest value [A]
+  (another platform's arithmetic, with columns that are zero but for rounding set aside), or different. Programs aren't
+  included; their versions are named. Linux, macOS and Windows each open the others' files on every pull request, and
+  agree within 1e-7 on the synthetic examples.
 - **A run moved to other weather** (`reweather.py`). `basinledger weather <config>` lists every place weather comes
   into a run, with its days and means. `--use <folder>` says what they would be on the weather in a folder, and with
   `--out <new.toml>` it writes a second config on that weather, for every model or for none. The new config has no
