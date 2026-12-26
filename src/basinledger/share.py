@@ -516,7 +516,8 @@ def open_(archive: str | Path, into: str | Path | None = None, with_code: bool =
 def verify(folder: str | Path, days: int | None = None, tolerance: float = TOLERANCE) -> dict:
     """The shared run's first days, run here and compared with the ones it came with. ``result``: ``identical`` to the
     bit; ``close``, every column within ``tolerance`` of its largest value (another platform's arithmetic); or
-    ``differs``. ``changed`` names files edited since the run was opened, which can be why."""
+    ``differs``. ``differ`` is every column that isn't the same, the largest
+    difference first, and ``changed`` the files edited since the run was opened, which can be why."""
     from .reproduce import compare_outputs
     folder = Path(folder)
     m = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
@@ -530,15 +531,18 @@ def verify(folder: str | Path, days: int | None = None, tolerance: float = TOLER
     with tempfile.TemporaryDirectory(prefix="basinledger-verify-") as tmp:
         out = _run(folder / CONFIG, m["proof"]["days"], Path(tmp))
         res = compare_outputs(folder / EXPECTED, out)
-        worst = {"share": 0.0, "column": None} if res["bit_identical"] else _worst(folder / EXPECTED, out)
+        differ = [] if res["bit_identical"] else gaps(folder / EXPECTED, out)
+    worst = differ[0] if differ else {"share": 0.0, "size": None, "column": None}
     result = "identical" if res["bit_identical"] else "close" if worst["share"] <= tolerance else "differs"
-    return {"name": m["name"], "days": m["proof"]["days"], "result": result, "largest": worst, "changed": changed,
+    return {"name": m["name"], "days": m["proof"]["days"], "result": result, "largest": worst, "differ": differ,
+            "changed": changed,
             "tolerance": tolerance, "made_on": m["platform"], "here": f"{platform.system()} {platform.machine()}"}
 
 
-def _worst(a: Path, b: Path) -> dict:
-    """The largest difference in any column, as a share of the column's largest value; a column in one only is 1."""
-    out = {"share": 0.0, "column": None}
+def gaps(a: Path, b: Path) -> list[dict]:
+    """Every column that differs between two runs' ledgers and series, the largest first: ``share``, its largest
+    difference over the column's largest value ``size`` (a column in one only: 1)."""
+    out = []
     for name in ("series.csv", "ledger.csv"):
         tables = []
         for f in (a / name, b / name):
@@ -548,14 +552,12 @@ def _worst(a: Path, b: Path) -> dict:
         for h in sorted(set(tables[0]) | set(tables[1])):
             x, y = tables[0].get(h), tables[1].get(h)
             if x is None or y is None or len(x) != len(y) or (h == "date" and x != y):
-                return {"share": 1.0, "column": f"{name}: {h}"}
-            if h == "date" or x == y:
+                out.append({"share": 1.0, "size": None, "column": f"{name}: {h}"})
+            if x is None or y is None or len(x) != len(y) or h == "date" or x == y:
                 continue
             u, v = [float(i or "nan") for i in x], [float(i or "nan") for i in y]
-            size = max((abs(i) for i in u if i == i), default=0.0) or 1.0
-            gap = max((1.0 if (i == i) != (j == j) else abs(i - j) / size for i, j in zip(u, v, strict=True)
-                       if i == i or j == j),
-                      default=0.0)
-            if gap > out["share"]:
-                out = {"share": gap, "column": f"{name}: {h}"}
-    return out
+            size = max((abs(i) for i in u if i == i), default=0.0)
+            gap = max((1.0 if (i == i) != (j == j) else abs(i - j) / (size or 1.0)
+                       for i, j in zip(u, v, strict=True) if i == i or j == j), default=0.0)
+            out.append({"share": gap, "size": size, "column": f"{name}: {h}"})
+    return sorted(out, key=lambda g: -g["share"])
