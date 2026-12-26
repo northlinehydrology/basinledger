@@ -24,7 +24,8 @@
     `[forcing]`, `[sites]`, `[exchange]`, `[recharge]` and `[aermod]`; saves and restarts.
   - Its links to MODFLOW 6 and users are proposed in the design note, with nine choices made on Dec 26 (IGWI onto
     MODFLOW 6's recharge with DEEPFR 1, HSPF's reaches keep routing, MODFLOW 6's exchange through a reach inflow and a
-    demand exit, no head back into HSPF's land at first), and requests to hspf-bmi in docs/requests.md. Example: `examples/hspf/` (`build.py` stages TEST10 from hspf-bmi's build).
+    demand exit, no head back into HSPF's land at first), and requests to hspf-bmi in docs/requests.md. Example:
+    `examples/hspf/` (`build.py` stages TEST10 from hspf-bmi's build).
   - `basinledger links` names HSPF for the runoff and channels, with its outlets and its `deep` route as links.
 - **Links given by rule** (`linkrules.py`; docs/components-and-links.md, "Links by rule"). A `[hechms] outlets` entry
   may name its rule in place of its shares: `{by = "drainage_area_km2", from = "laterals.csv", over = ["ras:d1",
