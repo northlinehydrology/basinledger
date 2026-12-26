@@ -159,11 +159,13 @@ whose outflow AGWO is HSPF's baseflow and whose ET is AGWET).
   low) and heads rise by what AGWET took. With link 2 the baseflow comes back from MODFLOW 6 with the aquifer's timing
   (slower recession, flatter low flows).
 
-### Link 2. The stream exchange: MODFLOW 6's gain and loss into HSPF's reaches (built, stage fixed)
+### Link 2. The stream exchange: MODFLOW 6's gain and loss into HSPF's reaches (built)
 
-- *Variables:* MODFLOW 6's RIV (or DRN) flow per entry under a reach (m3 per day), summed by reach; the stage each
-  RIV entry sees from HSPF's reach depth (`channel_water__depth`, m, reported) plus the bed elevation at the cell [A].
-  Into HSPF: a gain as the reach's inflow, a loss as its withdrawal.
+- *Variables:* MODFLOW 6's RIV flow per entry under a reach (m3 per day), summed by reach. The stage each RIV entry
+  sees is the river package's input (`stage = "fixed"`, the default) or, with `stage = "hspf"` and `bed_thickness`
+  on the link, the entry's RBOT plus the bed's thickness [A] plus HSPF's reach depth at the day's end
+  (`channel_water__depth`, m), set before MODFLOW 6's day. HSPF computes the depth where the reach's AUX1FG is 1, and
+  the slot refuses the link otherwise. Into HSPF: a gain as the reach's inflow, a loss as its withdrawal.
 - *Conserves:* as the HEC links do (`mf6-beside-hec.md`): today's exchange is due on the reach tomorrow; what the
   reach can't give (a loss above its volume) is owed and carried; over the run MODFLOW 6's exchange = what HSPF took or
   gave + what is in transit, held by the run's last-day check (`check_link`). hspf-bmi sets a reach inflow since
@@ -325,7 +327,8 @@ On TEST10GW (`examples/hspf/build.py`): TEST10 with DEEPFR 1 and no starting act
 second exit whose demand is OUTDGT(2), and an EXT SOURCES entry into reach 5's IVOL with a factor of 0. It runs over a
 synthetic two-layer aquifer of ten by ten cells covering the pervious segment's 6,000 acres, with a creek of ten RIV
 entries at a fixed stage [A] (`examples/hspf/aquifer.py`), as `hspf_mf6.toml` (366 days, hourly HSPF, daily MODFLOW
-6, hspf-bmi 0.5.0).
+6, hspf-bmi 0.5.0). With `stage = "hspf"` and a bed 1 m thick the creek's stage follows reach 5's depth, about 1 m
+below the fixed 96 m, so the creek gains more (`tests/test_hspf_mf6.py`).
 
 - **The day.** HSPF's day, then MODFLOW 6's. The day's IGWI is that day's recharge; the creek's exchange is due on
   reach 5 the next day, a gain through the inflow entry and a loss through the demand exit, each set as a rate over

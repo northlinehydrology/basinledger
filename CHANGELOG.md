@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **MODFLOW 6's creek stage from HSPF's reach depth** (docs/design/hspf-slot.md, link 2). An exchange link on an HSPF
+  reach with `stage = "hspf"` and `bed_thickness` (m [A]) sets each of its river entries' stage to RBOT plus the bed's
+  thickness plus the reach's depth at the day's end, before MODFLOW 6's day; the reach needs AUX1FG 1.
+- **Users on HSPF's reaches** (link 4): a user drawing from a demand exit is held to the share it gave and returns the
+  rest of what it got, less what it consumed, through a reach's inflow entry; tested on TEST10GW.
 - **Saving and restarting a run with HSPF** (docs/design/hspf-slot.md, choice 9). The slot saves hspf-bmi's own saved
   run and the reaches' inflow over the last day, and a restart loads them; a restarted run gives the unbroken run's
   ledger, series and summary, and HSPF's own files, byte for byte, alone and over MODFLOW 6. A state saved without
