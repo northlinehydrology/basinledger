@@ -434,6 +434,8 @@ uv run python -m basinledger block block.toml      # a block of a finished run f
 uv run python -m basinledger export basin.toml               # one file: models, maps, weather, users; its copy proved
 uv run python -m basinledger open basin.basinledger          # unpacked into a folder and checked; runs nothing
 uv run python -m basinledger verify basin                    # its first days here, against the ones it came with
+uv run python -m basinledger weather basin/run.toml          # every place the run's weather comes in
+uv run python -m basinledger weather basin/run.toml --use era5 --out basin/run_era5.toml   # all of it changed at once
 ```
 
 The models stay in their own formats inside, and the programs (HEC-HMS, SWAT+ and the rest) aren't included.

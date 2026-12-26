@@ -88,6 +88,10 @@ def main(argv=None) -> int:
     op.add_argument("--with-code", action="store_true", help="also unpack the run's own Python code, once you trust it")
     ve = sub.add_parser("verify", help="a shared run's first days, run here against the ones it came with")
     ve.add_argument("folder")
+    we = sub.add_parser("weather", help="where a run's weather comes from, or the run moved to other weather")
+    we.add_argument("config")
+    we.add_argument("--use", default=None, help="a folder of new weather, for every model in the run")
+    we.add_argument("--out", default=None, help="with --use: the new config, beside the old one")
     f = sub.add_parser("forward", help="the forward model for PEST++")
     for name in ("config", "parameters", "observations", "out"):
         f.add_argument(name)
@@ -201,7 +205,7 @@ def main(argv=None) -> int:
             Path(a.json).write_text(json.dumps(d, indent=1))
         return 0
 
-    if a.cmd in ("export", "open", "verify"):
+    if a.cmd in ("export", "open", "verify", "weather"):
         return _shared(a)
 
     if a.cmd == "increments":
@@ -291,7 +295,7 @@ def main(argv=None) -> int:
 
 
 def _shared(a) -> int:
-    """``basinledger export``, ``open`` and ``verify`` (share.py)."""
+    """``basinledger export``, ``open``, ``verify`` (share.py) and ``weather`` (reweather.py)."""
     from . import share as S
     try:
         if a.cmd == "export" and a.list:
@@ -328,6 +332,22 @@ def _shared(a) -> int:
             print(f"next: basinledger {'verify' if m['proof'] else 'check'} "
                   f"{m['folder']}{'' if m['proof'] else '/' + S.CONFIG}")
             return 1 if m["missing"] else 0
+        if a.cmd == "weather":
+            from . import reweather as R
+            if a.use is None:
+                print("\n".join(R.lines(R.sources(a.config)) or ["no weather"]))
+                return 0
+            if a.out is None:
+                raise S.ShareError("--use needs --out, the new config's name")
+            r = R.use(a.config, a.use, a.out)
+            for head, rows in (("before", r["before"]), ("now", r["after"])):
+                print(head + "\n  " + "\n  ".join(R.lines(rows)))
+            if r["change_kept"]:
+                print("the run's [weather] change is kept, on the new weather")
+            if r["calibration_dropped"]:
+                print("not calibrated: its calibration was to the old weather")
+            print(f"{r['config']}")
+            return 0
         v = S.verify(a.folder)
         says = {"identical": "the same to the bit", "close": f"the same within {v['tolerance']:g} of each column's "
                 "largest value", "differs": "different"}[v["result"]]
