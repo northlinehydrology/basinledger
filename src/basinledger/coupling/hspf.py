@@ -213,6 +213,7 @@ class Uci:
     vle: dict[int, int] = field(default_factory=dict)           # PERLND -> its VLE flag (PWAT-PARM1)
     deepfr: dict[int, float] = field(default_factory=dict)      # PERLND -> DEEPFR (PWAT-PARM3; 0 if not given)
     irrigated: list[int] = field(default_factory=list)          # reaches with an irrigation exit (HYDR-IRRIG)
+    aux1: dict[int, int] = field(default_factory=dict)          # reach -> AUX1FG (HYDR-PARM1; 1: depth computed)
 
     def outlets(self, reaches: list[int]) -> list[int]:
         """The reaches whose water goes to no other reach."""
@@ -272,6 +273,9 @@ def read_uci(path: Path, inflows=frozenset(), demands=frozenset()) -> Uci:
     for ln in table(block(lines, "PERLND"), "PWAT-PARM3"):
         for n in _ops(ln):
             uci.deepfr[n] = _real(_field(ln, 51, 60), 0.0)
+    for ln in table(block(lines, "RCHRES"), "HYDR-PARM1"):   # AUX1FG: HSPF computes the reach's depth (DEP)
+        for n in _ops(ln):
+            uci.aux1[n] = _int(_field(ln, 15, 17), 0)
     for ln in table(block(lines, "RCHRES"), "HYDR-IRRIG"):   # IREXIT: the exit irrigation water is taken from
         if _int(_field(ln, 11, 15), 0) >= 1:
             uci.irrigated += list(_ops(ln))
@@ -613,6 +617,12 @@ class HspfSlot:
         if route not in self.route_of:
             raise KeyError(f"route {route!r}: not among the routes HSPF's slot was started with")
         return self.route_of[route]
+
+    def depth(self, reach: int) -> float:
+        """The reach's depth at the end of HSPF's last step (DEP, m); HSPF computes it where the reach's AUX1FG is 1."""
+        if self.uci.aux1.get(reach, 0) != 1:
+            raise ValueError(f"RCHRES {reach}: HSPF computes its depth only with AUX1FG 1 in HYDR-PARM1")
+        return float(self._get("channel_water__depth")[self._ri[reach]])
 
     def inflow(self, reach: int) -> float:
         """The reach's inflow over the last day (IVOL), m3: the land's, the reaches' above and the routes'."""

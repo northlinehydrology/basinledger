@@ -1625,12 +1625,17 @@ class Basin:
 
     def _hec_stages(self):
         """The RAS links' river entries at HEC-RAS's water surface today, before MODFLOW 6's day: at their sections
-        on a 1D reach, over their 2D cells in a 2D flow area (coupling/hec_exchange.py's ``mesh_stages``)."""
+        on a 1D reach, over their 2D cells in a 2D flow area (coupling/hec_exchange.py's ``mesh_stages``). An HSPF
+        link's entries (stage = "hspf") at their bottom, the bed's thickness and the reach's depth at the day's end
+        [A] (docs/design/hspf-slot.md, link 2)."""
         mesh = getattr(self, "_mesh_links", None)
-        if not getattr(self, "_ras_sections", None) and not mesh:
+        hspf = getattr(self, "_hspf_stage", None)
+        if not getattr(self, "_ras_sections", None) and not mesh and not hspf:
             return
         pkg = self.exchange.package
         st = self.mf6.get("STAGE", self.mf6.model, pkg.upper()).astype(float)
+        for idx, reach, bed in (hspf or {}).values():   # HSPF has run the day already (HSPF, then MODFLOW 6)
+            st[idx] = self.exchange._rbot[idx] + bed + self.hspf.depth(reach)
         if getattr(self, "_ras_sections", None):
             st = HX.ras_stages(st, self.exchange._rbot, self._ras_sections, self.ras.stage)
         if mesh:   # HEC-RAS has run the day already (HEC-HMS, HEC-RAS, then MODFLOW 6)
@@ -5592,6 +5597,17 @@ class Basin:
                 raise ValueError(f"[exchange] map: sections {bad[:5]} aren't cross sections of HEC-RAS's plan")
         elif any(lk.stage == "ras" for lk in self.hec_links.values()):
             raise ValueError("[exchange] map: a link at HEC-RAS's water surface names each entry's section in a CSV")
+        self._hspf_stage = {}
+        for i, lk in enumerate(names):   # stage = "hspf": the entries of each link at its reach's depth
+            link = self.hec_links[lk]
+            if link.stage != "hspf":
+                continue
+            from .coupling.hspf import parse_route
+            reach = parse_route(link.gain)[0]
+            if self.hspf.uci.aux1.get(reach, 0) != 1:
+                raise ValueError(f"[exchange] link {lk!r}: stage = \"hspf\" takes RCHRES {reach}'s depth, which HSPF "
+                                 "computes only with AUX1FG 1 in HYDR-PARM1")
+            self._hspf_stage[lk] = (np.flatnonzero(cmap.entry_channel == i), reach, link.bed_thickness)
         self._mesh_links = {}
         for lk in self.hec_links.values():
             if lk.stage != "mesh":

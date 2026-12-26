@@ -2107,8 +2107,10 @@ def _hec_links(path: Path, c: dict) -> None:
             if "loss" not in v and ex.get("limit") is False:
                 raise ValueError(f"{w}: a 2D link with no loss route needs the limit on ([exchange] limit), which "
                                  "holds it to gaining")
-        elif not isinstance(v, dict) or set(v) - {"gain", "loss", "stage"} or not {"gain", "loss"} <= set(v):
-            raise ValueError(f"{w} is {{gain = <route>, loss = <route>}} (and stage = \"ras\" on HEC-RAS's reach)")
+        elif not isinstance(v, dict) or set(v) - {"gain", "loss", "stage", "bed_thickness"} or \
+                not {"gain", "loss"} <= set(v):
+            raise ValueError(f"{w} is {{gain = <route>, loss = <route>}} (and stage = \"ras\" on HEC-RAS's reach, or "
+                             "stage = \"hspf\" with bed_thickness on HSPF's)")
         kinds = set()
         for k in (("gain", "loss") if not mesh or "loss" in v else ("gain",)):
             r = v[k]
@@ -2125,9 +2127,17 @@ def _hec_links(path: Path, c: dict) -> None:
         if section not in c:
             raise ValueError(f"{w}: its routes are {model}:, and the run has no [{section}]")
         stage = v.get("stage", "fixed")
-        if stage not in ("fixed", "ras", "mesh") or (stage in ("ras", "mesh") and model != "ras"):
-            raise ValueError(f"{w}: stage is \"fixed\" (the river package's input) or, on HEC-RAS's reach, \"ras\" "
-                             f"(its water surface); got {stage!r}")
+        if stage not in ("fixed", "ras", "mesh", "hspf") or (stage in ("ras", "mesh") and model != "ras") or \
+                (stage == "hspf" and model != "hspf"):
+            raise ValueError(f"{w}: stage is \"fixed\" (the river package's input), on HEC-RAS's reach \"ras\" (its "
+                             f"water surface), or on HSPF's reach \"hspf\" (its depth); got {stage!r}")
+        if stage == "hspf":
+            bed = v.get("bed_thickness")
+            if not isinstance(bed, (int, float)) or isinstance(bed, bool) or not 0 <= bed < 100:
+                raise ValueError(f"{w}: stage = \"hspf\" needs bed_thickness, m (the river entries' bottom to the "
+                                 f"reach's bed: stage = RBOT + bed_thickness + HSPF's depth); got {bed!r}")
+        elif "bed_thickness" in v:
+            raise ValueError(f"{w}: bed_thickness goes with stage = \"hspf\"")
     used = [x.get(k) for x in c.get("users", []) for k in ("withdrawal", "return", "land_return", "ground_return")]
     used += [r for x in c.get("users", []) for r in (x.get("parts") or {}).values()]
     for u in c.get("utilities", []):
