@@ -330,8 +330,8 @@ def test_config_takes_links(tmp_path):
 
 
 @pytest.mark.parametrize("change, match", [
-    (('gain = "hms:Gw in"', 'gain = "ras:x"'), "both hms: or both ras:"),
-    (('gain = "hms:Gw in"', 'gain = "well:x"'), "an hms: or ras: route"),
+    (('gain = "hms:Gw in"', 'gain = "ras:x"'), "both hms:, both ras: or both hspf:"),
+    (('gain = "hms:Gw in"', 'gain = "well:x"'), "an hms:, ras: or hspf: route"),
     (('loss = "hms:Gw out"}', 'loss = "hms:Gw out", stage = "ras"}'), "stage is"),
     (('loss = "hms:Gw out"', 'loss = "hms:Gw in"'), "each link's routes are its own"),
     (('map = "maps/riv_links.csv"\n', 'map = "maps/riv_links.csv"\ndrains = {package = "drn", map = "x.csv"}\n'),
@@ -357,7 +357,7 @@ def test_links_routes_are_their_own(tmp_path):
 
 def test_links_need_hec(tmp_path):
     text = BASE.split("[hechms]")[0] + '[swatplus]\nproject = "x"\n[modflow6]\nworkspace = "mf6"\n' + LINKS
-    with pytest.raises(ValueError, match="neither"):
+    with pytest.raises(ValueError, match="this run has none"):
         C.load(_write(tmp_path, text))
 
 
