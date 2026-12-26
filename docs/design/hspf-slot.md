@@ -1,7 +1,12 @@
-# HSPF in the run, through hspf-bmi (proposed Dec 24, 2026)
+# HSPF in the run, through hspf-bmi (proposed Dec 24, 2026; choices made Dec 26)
 
-Status: the standalone slot is built (`[hspf]`, `src/basinledger/coupling/hspf.py`, `examples/hspf/`). Every link to
-another model is proposed here and not built: the decisions below are Andrew's. [A] marks an assumption.
+Status: the standalone slot is built (`[hspf]`, `src/basinledger/coupling/hspf.py`, `examples/hspf/`). The links to
+MODFLOW 6 are made on the choices below (Choices); the first coupled round builds links 1 and 2. [A] marks an
+assumption.
+
+hspf-bmi exposes HSPF as built, whole and useful alone: every flux and input of HSPF's own, coupled or not. Rules
+that keep a coupled run from counting water twice (DEEPFR = 1 under link 1, a reach's own baseflow off when MODFLOW 6
+carries it, a UCI's own point sources become Basin Ledger's users) live here, in the slot, not in the wrapper.
 
 ## Why
 
@@ -22,7 +27,7 @@ each with an FTABLE of depth, area, volume and outflow, and up to five exits). I
 2. **Beside SWAT+ or HEC-HMS**, each owning part of a basin (HSPF upstream of a SWAT+ basin, say). One owner per
    water body holds: a reach is HSPF's or the other model's, never both, and the link between them is an outlet into
    a route. Not proposed for a first coupled round.
-3. **As the land only**, its reaches handed to MODFLOW 6's SFR (decision 2's alternative).
+3. **As the land only**, its reaches handed to MODFLOW 6's SFR (choice 2's alternative).
 
 ## What a run looks like
 
@@ -65,7 +70,7 @@ Basin Ledger's rule is one forcing per study (`one-forcing-per-study`): every mo
 reads its met series (PREC, PETINP or EVAP, ATEM, WIND, SOLR, DEWP, CLDC) from WDM files through EXT SOURCES, as the
 study built them. Alone, HSPF is the only model reading weather, so the slot runs on the UCI's own series, as "a model
 alone may keep its own inputs as the run's forcing" (`components-and-links.md`, Round C), and `[forcing]` beside it is
-refused. A coupled run needs decision 1.
+refused. A coupled run follows choice 1.
 
 ## How the slot books HSPF's water
 
@@ -149,10 +154,16 @@ IFWS, LZS and AGWS, and IMPLND's RETS and SURS.
   the aquifer; (c) the IHM way: HSPF's lower-zone ET from the depth to the water table. The Integrated Hydrologic Model
   (IHM) of Tampa Bay Water and the Southwest Florida Water Management District coupled HSPF to MODFLOW, and HSPF's
   IHM evapotranspiration option (VLE 2 and 3) is named for it; it is the prior art to read before deciding. hspf-bmi
-  exposes no depth-to-water input for it (request 10).
+  exposes no depth-to-water input for it (request 10); (d) MODFLOW 6's groundwater discharge at the land surface (a
+  drain at the surface, or UZF's rejected and seeping water) put on the segment as a lateral inflow (SURLI, or UZLI
+  for water into the soil), settable since hspf-bmi 0.5.0 where the UCI declares the entry, so it runs off through
+  HSPF's own surface processes.
 - *Conserves:* (a) nothing crosses; (b) and (c) set or change HSPF's water outside HSPF's own fluxes, so each set is a
-  booked source or sink that must pair with MODFLOW 6's own (a set AGWS rise must be water the aquifer gave up).
-- *Direction:* (b) and (c) raise ET where the water table is shallow, so streamflow and heads both fall there.
+  booked source or sink that must pair with MODFLOW 6's own (a set AGWS rise must be water the aquifer gave up);
+  (d) is HSPF's own input, booked as what the segment took (hspf-bmi reports each lateral inflow as HSPF read it),
+  paired with what MODFLOW 6 discharged, owed and carried as the stream exchange is.
+- *Direction:* (b) and (c) raise ET where the water table is shallow, so streamflow and heads both fall there; (d)
+  raises quick flow where the water table meets the surface and lowers the heads there.
 
 ### Link 4. Users on HSPF's reaches
 
@@ -166,15 +177,21 @@ IFWS, LZS and AGWS, and IMPLND's RETS and SURS.
 - *Direction:* a withdrawal lowers flow below the intake and, through link 2, raises the loss to the aquifer there; a
   return raises flow below it.
 
-## Decisions for Andrew
+## Choices
+
+Proposed as decisions on Dec 24 and made on Dec 26 as recommended, after Andrew's rules for the slot: count nothing
+twice; the wrapper makes sense alone and stays HSPF's; the coupling goes through the wrapper's inputs and outputs.
+Each stays open to a study that shows another is better.
 
 **1. The forcing.** HSPF reads its met series from WDM files. *Options:* (a) a staging tool writes the study's WDM from
 the run's `[forcing]` (the forcing's hourly rain and PET into PREC and PETINP), and the slot checks each step that HSPF
 read the forcing (needs hspf-bmi to report its EXTNL inputs, request 5); (b) the slot sets HSPF's met inputs through
-hspf-bmi each step (request 5, settable). *Recommended:* (a): the UCI stays the study's own and runs unchanged
-outside Basin Ledger, and the check holds the rule.
+hspf-bmi each step (request 5, settable). *Chosen:* (a): the UCI stays the study's own and runs unchanged outside
+Basin Ledger, and the check holds the rule. Until a study has a `[forcing]`, a run where HSPF is the only model
+reading weather keeps HSPF's own series as the run's forcing, as HSPF alone does: MODFLOW 6 beside it reads no
+weather (its recharge is HSPF's, its ET rates its own input).
 
-**2. HSPF's reaches route, or SFR does.** *Recommended:* HSPF's RCHRES keeps routing, with MODFLOW 6's RIV under the
+**2. HSPF's reaches route, or SFR does.** *Chosen:* HSPF's RCHRES keeps routing, with MODFLOW 6's RIV under the
 reaches (link 2). The calibrated FTABLEs, ponds and reservoirs (TEST10's pond with two exits) stay as the study built
 them, and one owner per water body holds. *Alternative:* HSPF as the land only, RCHRES off, its segments' outflow into
 SFR's reaches as runoff. Possible with hspf-bmi as it is (PERO and SURO are reported), but it replaces HSPF's routing
@@ -183,41 +200,43 @@ long reaches and HSPF's FTABLEs are rough.
 
 **3. Which HSPF flux becomes MODFLOW 6's recharge.** *Options:* (a) IGWI, with the study's DEEPFR set to 1 so all
 percolation to groundwater leaves HSPF (AGWS empty, AGWO and AGWET zero); (b) AGWI, AGWS kept as a pass-through and
-AGWO held near zero (HEC-HMS's layer 2 in `mf6-beside-hec.md`, decision 2); (c) GWI, both. *Recommended:* (a): IGWI is
+AGWO held near zero (HEC-HMS's layer 2 in `mf6-beside-hec.md`, decision 2); (c) GWI, both. *Chosen:* (a): IGWI is
 already reported and booked (`hspf:land:deep`), DEEPFR = 1 is a one-number change the study can see in its UCI, and
-nothing double counts baseflow. The costs: AGWET, HSPF's ET from groundwater, is gone, and must come from MODFLOW 6's
-EVT (decision 5); and a UCI calibrated with HSPF's own baseflow is no longer calibrated once MODFLOW 6 carries it, so
-the coupled model is calibrated again (`calibrate-jointly-not-standalone`). (b) needs AGWI from hspf-bmi (request 2)
-and a held baseflow.
+nothing double counts baseflow. The slot refuses a pervious segment with DEEPFR below 1 when its IGWI goes to
+MODFLOW 6, since its AGWO would be baseflow beside MODFLOW 6's. The costs: AGWET, HSPF's ET from groundwater, is
+gone, and must come from MODFLOW 6's EVT (choice 5); and a UCI calibrated with HSPF's own baseflow is no longer
+calibrated once MODFLOW 6 carries it, so the coupled model is calibrated again
+(`calibrate-jointly-not-standalone`). (b) would use AGWI, reported since hspf-bmi 0.5.0 (request 2), and a held
+baseflow.
 
 **4. How MODFLOW 6's exchange enters HSPF's reaches.** *Options:* (a) a reach inflow and a reach withdrawal input in
 hspf-bmi (request 4), set each step from yesterday's exchange; (b) setting the reach's volume at the day's start, with
-the change booked. *Recommended:* (a). (b) conserves but puts a day of water in at once, which HSPF's FTABLE then
+the change booked. *Chosen:* (a). (b) conserves but puts a day of water in at once, which HSPF's FTABLE then
 releases as a pulse, and on a losing reach it can't take more than the volume. hspf-bmi 0.4.0 has both inputs
 (request 4), each where the UCI declares it.
 
-**5. Groundwater ET and the head back into HSPF.** *Recommended:* link 3 (a) first: no head into HSPF, MODFLOW 6's EVT
-takes groundwater ET under riparian cells. Then judge from the study's low flows and heads whether (c) is needed.
-Setting HSPF's stores from MODFLOW 6's head (b) has no physical mapping to defend.
+**5. Groundwater ET and the head back into HSPF.** *Chosen:* link 3 (a) first: no head into HSPF, MODFLOW 6's EVT
+takes groundwater ET under riparian cells. Then judge from the study's low flows and heads whether (c) or (d) is
+needed. Setting HSPF's stores from MODFLOW 6's head (b) has no physical mapping to defend.
 
 **6. The daily step.** *Options:* (a) pause HSPF every INDELT and add the day up, as built (24 pauses a day; TEST10's
 year in about 2.5 s); (b) hspf-bmi reports fluxes summed over the update, and the slot pauses once a day (request 3).
-*Recommended:* (b) when released, for speed and to take IHM models; (a) until then.
+*Chosen:* (b) when released, for speed and to take IHM models; (a) until then.
 
-**7. Users on HSPF's reaches.** *Recommended:* withdrawals through an HSPF demand exit (HSPF limits it to what the
+**7. Users on HSPF's reaches.** *Chosen:* withdrawals through an HSPF demand exit (HSPF limits it to what the
 reach holds, as HEC-RAS's withdrawal limit does for RAS), returns through a reach inflow. hspf-bmi 0.4.0 has both
 inputs (request 4) and what a demand exit took (request 1); each needs the UCI to declare it (an exit with its ODGTFG,
 an EXT SOURCES entry into the reach's IVOL). The study's own UCI point sources and irrigation (EXT SOURCES into IVOL,
 HYDR-IRRIG) become Basin Ledger users or replayed reported users, so every existing user is one of Basin Ledger's and
 none is counted twice.
 
-**8. HSPF beside SWAT+ or HEC-HMS.** *Recommended:* not yet. When a study needs it, an HSPF outlet goes onto the other
+**8. HSPF beside SWAT+ or HEC-HMS.** *Chosen:* not yet. When a study needs it, an HSPF outlet goes onto the other
 model's route (and back), one owner per water body.
 
 **9. Saving and restarting.** hspf-bmi 0.3.0 saves and loads HSPF's state, and a loaded run writes the saved run's
 files byte for byte (request 7). *Options:* (a) the slot saves and loads through it; (b) a restart replays HSPF from
-START to the saved day with the values Basin Ledger set, recorded. *Recommended:* (a); the slot refuses a save until
-it is built.
+START to the saved day with the values Basin Ledger set, recorded. *Chosen:* (a); the slot refuses a save until it
+is built.
 
 ## Requests to hspf-bmi this would make
 
@@ -226,16 +245,17 @@ Listed in `docs/requests.md` under hspf-bmi, with the same numbers:
 1. ROVOL over the step under `channel_exit_water_x-section__volume_flow_rate` (done in 0.2.0), and OVOL, each exit's
    outflow over the step, so a reach whose exits part between reaches and leaving the model is booked, and a demand
    exit's water is the user's (a demand exit's OVOL done in 0.4.0, as what the demand took; other exits' not yet).
-2. AGWI, the inflow to active groundwater (and GWI), for decision 3's options (b) and (c).
+2. AGWI, the inflow to active groundwater (and GWI), for choice 3's options (b) and (c) (done in 0.5.0, with
+   PERLND's whole budget store by store; GWI is AGWI plus IGWI).
 3. Fluxes summed over the update (or since a mark), so one pause a day adds up HSPF's steps.
 4. A reach inflow input (water added to IVOL each step) and a demand exit input (OUTDGT), for links 2 and 4 (inflows
    done in 0.2.0, demands in 0.4.0).
-5. HSPF's met inputs (PREC, PETINP, ATEM) reported, and settable, for decision 1.
+5. HSPF's met inputs (PREC, PETINP, ATEM) reported, and settable, for choice 1.
 6. The snowpack's water (PACK) and its terms, so the land's supply splits rain from melt.
 7. Save and load of HSPF's state (done in 0.3.0).
 8. Irrigation: RCHRES's withdrawals (RIRWDL) and the land's application, for UCIs with HYDR-IRRIG.
 9. Lateral inflows (SURLI, UZLI, IFWLI, LZLI, AGWLI) reported, for UCIs that put water on segments from EXT SOURCES or
-   NETWORK.
+   NETWORK (done in 0.5.0: reported, and settable where the UCI declares an entry from a WDM file, for link 3 (d)).
 10. A depth-to-water input to HSPF's IHM evapotranspiration, for link 3 (c).
 
 ## As built (Dec 24, 2026)
