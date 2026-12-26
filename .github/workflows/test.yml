@@ -1,14 +1,20 @@
 # Build SWAT+ with the exchange mode (swatplus-bmi build), fetch MODFLOW 6's shared library (get-modflow) and run the
-# tests, on every push and pull request. The Plaster Creek tests need nextgen-michigan's NextGen run and are skipped
-# here. The nightly checks are in nightly.yml.
+# tests, on every pull request and every push to main. A push to a branch without a pull request runs nothing; start one
+# from the Actions page (workflow_dispatch). A new push to a pull request stops the run of the commit it replaces. The
+# Plaster Creek tests need nextgen-michigan's NextGen run and are skipped here. The nightly checks are in nightly.yml.
 
 name: test
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
   workflow_call:                  # nightly.yml runs these again each night
+
+concurrency:                      # one run per pull request; every other run has a group of its own
+  group: test-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   test:
