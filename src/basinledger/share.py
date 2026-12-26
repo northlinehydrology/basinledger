@@ -42,6 +42,7 @@ import shutil
 import tempfile
 import tomllib
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path, PurePosixPath
@@ -141,6 +142,10 @@ def plan(path: str | Path) -> Plan:
     C.PATHS_READ = read = []
     try:
         cfg = C.load(path, engines=False)
+    except FileNotFoundError as e:
+        raise ShareError(f"there is no {e.filename or path}") from e
+    except ValueError as e:                                # a config that doesn't load, TOML's own errors among them
+        raise ShareError(f"this can't be read as a run: {e}") from e
     finally:
         C.PATHS_READ = None
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -438,8 +443,9 @@ def export(path: str | Path, out: str | Path | None = None, proof_days: int = PR
         m["files"] = [{"path": (r := f.relative_to(folder).as_posix()), "role": _role(r), "bytes": f.stat().st_size,
                        "sha256": sha256(f)} for f in _listed(folder)]
         (folder / MANIFEST).write_text(json.dumps(m, indent=1), encoding="utf-8")
+        out.parent.mkdir(parents=True, exist_ok=True)
         part = out.with_name(out.name + ".part")
-        with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
+        with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as z:    # zip has no 1970
             for f in [folder / MANIFEST, *_listed(folder)]:
                 z.write(f, f.relative_to(folder).as_posix())
         os.replace(part, out)
@@ -475,6 +481,16 @@ def open_(archive: str | Path, into: str | Path | None = None, with_code: bool =
     into = Path(into) if into else Path.cwd() / archive.stem
     if into.exists() and any(into.iterdir()):
         raise ShareError(f"{into} isn't empty; give a new folder")
+    if not archive.is_file():
+        raise ShareError(f"there is no file {archive}")
+    try:
+        return _unpack(archive, into, with_code)
+    except (zipfile.BadZipFile, zlib.error, EOFError) as e:
+        raise ShareError(f"{archive} isn't a whole {SUFFIX} file, so nothing was unpacked: it may have been cut short "
+                         f"on its way here ({e})") from e
+
+
+def _unpack(archive: Path, into: Path, with_code: bool) -> dict:
     with zipfile.ZipFile(archive) as z:
         names = z.namelist()
         links = [i.filename for i in z.infolist() if (i.external_attr >> 28) == 0xA]
@@ -527,6 +543,8 @@ def verify(folder: str | Path, days: int | None = None, tolerance: float = TOLER
     why."""
     from .reproduce import compare_outputs
     folder = Path(folder)
+    if not (folder / MANIFEST).is_file():
+        raise ShareError(f"{folder} isn't a shared run's folder: it has no {MANIFEST}. Open the {SUFFIX} file first")
     m = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
     if not m["proof"]:
         raise ShareError(f"{m['name']} was shared without a proof, so there is nothing to compare with")
