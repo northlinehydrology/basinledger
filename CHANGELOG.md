@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Saving and restarting a run with HSPF** (docs/design/hspf-slot.md, choice 9). The slot saves hspf-bmi's own saved
+  run and the reaches' inflow over the last day, and a restart loads them; a restarted run gives the unbroken run's
+  ledger, series and summary, and HSPF's own files, byte for byte, alone and over MODFLOW 6. A state saved without
+  `[hspf]` doesn't restart a run with it, nor one saved with it a run without.
 - **MODFLOW 6 beside HSPF** (docs/design/hspf-slot.md, links 1 and 2; `examples/hspf/hspf_mf6.toml`). `[hspf]
   recharge = "modflow6"` puts each pervious segment's IGWI onto MODFLOW 6's cells by `[recharge] map`, scaled to the
   segments' areas, the same day; every segment's DEEPFR must be 1, so HSPF has no baseflow beside MODFLOW 6's
@@ -31,8 +35,8 @@
   - Refused at start-up: a UCI starting off the run's first midnight or ending before its last, more than one
     ingroup, water linked in NETWORK or EXT SOURCES, HYDR-IRRIG, a reach passing some exits on and letting others
     leave, a MASS-LINK factor that isn't a unit conversion, a segment whose water reaches no reach, HSPF's IHM ET
-    option (VLE 2 or 3) on a step shorter than a day; beside `[hspf]`, the other surface models, `[modflow6]`,
-    `[forcing]`, `[sites]`, `[exchange]`, `[recharge]` and `[aermod]`; saves and restarts.
+    option (VLE 2 or 3) on a step shorter than a day; beside `[hspf]`, the other surface models, `[forcing]`,
+    `[sites]` and `[aermod]`.
   - Its links to MODFLOW 6 and users are proposed in the design note, with nine choices made on Dec 26 (IGWI onto
     MODFLOW 6's recharge with DEEPFR 1, HSPF's reaches keep routing, MODFLOW 6's exchange through a reach inflow and a
     demand exit, no head back into HSPF's land at first), and requests to hspf-bmi in docs/requests.md. Example:

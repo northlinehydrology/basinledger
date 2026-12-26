@@ -49,7 +49,8 @@ refuses what it would book wrongly: water linked in the NETWORK or EXT SOURCES b
 source series, a segment's lateral inflows), irrigation withdrawals from reaches (HYDR-IRRIG), a reach passing some
 exits on and letting others leave, a MASS-LINK factor that isn't a unit conversion, a segment whose water reaches no
 reach, a pervious segment with DEEPFR above zero and no `deep` route. Beside `[hspf]` the slot refuses `[swatplus]`,
-`[nextgen]`, `[hechms]`, `[hecras]`, `[forcing]`, `[sites]` and `[aermod]`, and saving or restarting.
+`[nextgen]`, `[hechms]`, `[hecras]`, `[forcing]`, `[sites]` and `[aermod]`. A run saves and restarts through
+hspf-bmi's save and load (choice 9).
 
 With MODFLOW 6 (links 1 and 2):
 
@@ -263,8 +264,11 @@ model's route (and back), one owner per water body.
 
 **9. Saving and restarting.** hspf-bmi 0.3.0 saves and loads HSPF's state, and a loaded run writes the saved run's
 files byte for byte (request 7). *Options:* (a) the slot saves and loads through it; (b) a restart replays HSPF from
-START to the saved day with the values Basin Ledger set, recorded. *Chosen:* (a); the slot refuses a save until it
-is built.
+START to the saved day with the values Basin Ledger set, recorded. *Chosen:* (a), built Dec 26: the slot saves
+hspf-bmi's saved run and the reaches' inflow over the last day (the stores at the saved midnight are read again after
+the load, word for word), and a restart loads them once the slot is set up. Three days unbroken and one day, saved,
+then two more give the same ledger, series and summary, and HSPF's own files, byte for byte, alone and over MODFLOW 6
+(`tests/test_hspf_restart.py`).
 
 ## Requests to hspf-bmi this would make
 
