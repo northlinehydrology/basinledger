@@ -75,6 +75,9 @@ def test_the_example_loads():
     (('recharge = "modflow6"', 'recharge = "modflow6"\ndeep = "offsite:deep"'), "recharge.*or to a route.*not both"),
     (('map = "all:1"\n', ""), r"needs \[recharge\] map"),
     (('gain = "hspf:5"', 'gain = "hms:5"'), "both hms:, both ras: or both hspf:"),
+    (('loss = "hspf:5:2"}', 'loss = "hspf:5:2", stage = "hspf"}'), "needs bed_thickness"),
+    (('loss = "hspf:5:2"}', 'loss = "hspf:5:2", stage = "ras"}'), 'on HSPF\'s reach "hspf"'),
+    (('loss = "hspf:5:2"}', 'loss = "hspf:5:2", bed_thickness = 1.0}'), 'bed_thickness goes with stage = "hspf"'),
     (("[modflow6]", "[forcing]\nfarm = \"w.csv\"\n[modflow6]"), r"beside \[forcing\] isn't built"),
     (('workspace = "mf6"', 'workspace = "mf6"\nsteps = "own"'), r'with \[modflow6\] steps = "own" only one-way'),
     (('loss = "hspf:5:2"}}\n', 'loss = "hspf:5:2"}}\n[[users]]\nname = "u"\nwithdrawal = "well:x"\n'
@@ -169,11 +172,13 @@ def test_slot_maps_its_routes(staged, tmp_path):
 
 
 # ---------- the runs ----------
-def _run(staged, name: str, days: int, **builder):
+def _run(staged, name: str, days: int, inspect=None, links=None, **builder):
     from basinledger.driver import Basin
     cfg = C.load(EX / "hspf_mf6.toml")
     cfg.hspf["uci"] = staged / "TEST10GW.UCI"
     cfg.days = days
+    if links is not None:
+        cfg.exchange["links"] = links
     cfg.mf6_builder_args = builder
     cfg.run_folder = RUNS
     with warnings.catch_warnings():
@@ -181,6 +186,8 @@ def _run(staged, name: str, days: int, **builder):
         b = Basin(cfg, run=name)
     try:
         b.run()
+        if inspect is not None:
+            inspect(b)
     finally:
         b.finalize()
     return b
@@ -230,3 +237,30 @@ def test_a_loss_goes_out_through_the_demand_exit(losing):
     # what the demand exit took left HSPF: in the whole of HSPF's books, not through the outlet
     assert np.array_equal(_t(losing, "hspf:routes:out"), got)
     assert np.all(_t(losing, "hspf:links:excess") == 0.0)
+
+
+@pytest.mark.slow
+def test_the_stage_follows_hspf_s_depth(staged, gaining):
+    """stage = "hspf": each creek entry's stage is its bottom, the bed's thickness and reach 5's depth at the day's
+    end, set before MODFLOW 6's day; the balances still close (the ledger checks them each day)."""
+    seen = {}
+
+    def look(b):
+        st = b.mf6.get("STAGE", b.mf6.model, "RIV").astype(float)
+        rbot = b.exchange._rbot
+        seen["stage"], seen["rbot"], seen["depth"] = st, rbot, b.hspf.depth(5)
+
+    links = {"5": {"gain": "hspf:5", "loss": "hspf:5:2", "stage": "hspf", "bed_thickness": 1.0}}
+    b = _run(staged, "hspf-mf6-stage", 60, inspect=look, links=links)
+    depth = seen["depth"]
+    assert 0 < depth < 5
+    # the stage set on the last day (MODFLOW 6's limit may lower it where the reach can't give: here it gains)
+    assert np.allclose(seen["stage"], seen["rbot"] + 1.0 + depth, rtol=0, atol=1e-9)
+    # a stage nearer the bed than the fixed 96 m: the creek gains more than in the fixed-stage run
+    assert _t(b, "exchange:5:to_stream").sum() > _t(gaining, "exchange:5:to_stream").sum() > 0
+
+
+def test_stage_hspf_needs_aux1(staged, tmp_path):
+    from basinledger.coupling.hspf import read_uci
+    uci = read_uci(staged / "TEST10GW.UCI", inflows={5}, demands={(5, 2)})
+    assert uci.aux1[5] == 1 and uci.aux1[1] == 1

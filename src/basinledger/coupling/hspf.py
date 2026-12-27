@@ -66,8 +66,11 @@ the UCI has must be a route's, so nothing goes in or out unbooked.
 **Refused** (not built, each a choice or a request in the design note): water linked in the NETWORK or EXT SOURCES
 blocks but a routed reach inflow (a segment's lateral inflows among them), irrigation withdrawals from reaches
 (HYDR-IRRIG), a reach whose exits go partly to reaches and partly out of the model but through routed demand exits, a
-segment with water whose water reaches no reach, saves and restarts (the slot doesn't use hspf-bmi's save and load
-yet: choice 9).
+segment with water whose water reaches no reach.
+
+**Saving and restarting** (choice 9): the slot saves hspf-bmi's own saved run (HSPF's run to the pause, which a load
+repeats word for word, so HSPF writes its files as the saved run did) and the reaches' inflow over the last day; a
+restart loads it once the slot is set up. hspf-bmi refuses a model whose files, time step or HSPF build differ.
 """
 
 from __future__ import annotations
@@ -210,6 +213,7 @@ class Uci:
     vle: dict[int, int] = field(default_factory=dict)           # PERLND -> its VLE flag (PWAT-PARM1)
     deepfr: dict[int, float] = field(default_factory=dict)      # PERLND -> DEEPFR (PWAT-PARM3; 0 if not given)
     irrigated: list[int] = field(default_factory=list)          # reaches with an irrigation exit (HYDR-IRRIG)
+    aux1: dict[int, int] = field(default_factory=dict)          # reach -> AUX1FG (HYDR-PARM1; 1: depth computed)
 
     def outlets(self, reaches: list[int]) -> list[int]:
         """The reaches whose water goes to no other reach."""
@@ -269,6 +273,9 @@ def read_uci(path: Path, inflows=frozenset(), demands=frozenset()) -> Uci:
     for ln in table(block(lines, "PERLND"), "PWAT-PARM3"):
         for n in _ops(ln):
             uci.deepfr[n] = _real(_field(ln, 51, 60), 0.0)
+    for ln in table(block(lines, "RCHRES"), "HYDR-PARM1"):   # AUX1FG: HSPF computes the reach's depth (DEP)
+        for n in _ops(ln):
+            uci.aux1[n] = _int(_field(ln, 15, 17), 0)
     for ln in table(block(lines, "RCHRES"), "HYDR-IRRIG"):   # IREXIT: the exit irrigation water is taken from
         if _int(_field(ln, 11, 15), 0) >= 1:
             uci.irrigated += list(_ops(ln))
@@ -611,6 +618,12 @@ class HspfSlot:
             raise KeyError(f"route {route!r}: not among the routes HSPF's slot was started with")
         return self.route_of[route]
 
+    def depth(self, reach: int) -> float:
+        """The reach's depth at the end of HSPF's last step (DEP, m); HSPF computes it where the reach's AUX1FG is 1."""
+        if self.uci.aux1.get(reach, 0) != 1:
+            raise ValueError(f"RCHRES {reach}: HSPF computes its depth only with AUX1FG 1 in HYDR-PARM1")
+        return float(self._get("channel_water__depth")[self._ri[reach]])
+
     def inflow(self, reach: int) -> float:
         """The reach's inflow over the last day (IVOL), m3: the land's, the reaches' above and the routes'."""
         return float(self._last_in[self._ri[reach]])
@@ -801,6 +814,31 @@ class HspfSlot:
             L.zero("hspf:land:deep")
         for route in self.inflow_at:   # a reach inflow gives all of what was asked
             L.zero(f"route:{route}:shortfall")
+
+    # ---------- saving and restarting (docs/design/hspf-slot.md, choice 9) ----------
+    def save_state(self, folder: Path) -> None:
+        """Everything the slot carries from one day to the next, into ``folder/hspf``: hspf-bmi's own saved run
+        (``save_state``: HSPF's run to this pause, repeated exactly on load) and the reaches' inflow over the last day.
+        The stores at the last midnight aren't saved: a loaded run reads them again at the same pause, word for
+        word."""
+        out = folder / "hspf"
+        out.mkdir(parents=True)
+        self.bmi.save_state(out / "bmi")
+        (out / "slot.json").write_text(json.dumps({"last_in": [float(v).hex() for v in self._last_in]}))
+
+    def restore(self, folder: Path) -> None:
+        """Continue a run saved by ``save_state`` (folder is the saved run's): after the slot is set up, before the
+        first day. hspf-bmi checks that the model's files, the time step and HSPF's build are the ones saved."""
+        src = folder / "hspf"
+        if not (src / "slot.json").exists():
+            raise ValueError(f"the saved state in {folder} has no HSPF slot: it was saved from a run without [hspf]")
+        meta = json.loads((src / "slot.json").read_text())
+        if len(meta["last_in"]) != len(self.reaches):
+            raise ValueError(f"[hspf]: the saved run has {len(meta['last_in'])} reaches, this run "
+                             f"{len(self.reaches)}")
+        self.bmi.load_state(src / "bmi")
+        self._p_store, self._i_store, self._vol = self._stores()
+        self._last_in = np.array([float.fromhex(v) for v in meta["last_in"]])
 
     def finalize(self):
         """hspf-bmi lets HSPF run on to the UCI's END and close its files."""

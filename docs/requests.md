@@ -330,8 +330,8 @@ numbered as in the design note.
 6. **The snowpack's water (PACK) and its terms (snowfall, melt, sublimation).** The land's supply SUPY is rain and
    melt together; with the snowpack the land's balance would start from precipitation, as the forcing gives it.
 7. **Save and load of HSPF's state** (`save_state` and `load_state`, as the other Northline wrappers have), so a run
-   with `[hspf]` can be saved and restarted to the byte. *Status: done in hspf-bmi 0.3.0. The slot still refuses a
-   save (design note, choice 9).*
+   with `[hspf]` can be saved and restarted to the byte. *Status: done in hspf-bmi 0.3.0; the slot saves and restarts
+   through it since Dec 26 (design note, choice 9).*
 8. **Irrigation.** RCHRES's irrigation withdrawals (RIRWDL) and the land's irrigation application, so a UCI with
    HYDR-IRRIG can be booked. The slot refuses one now.
 9. **Lateral inflows reported** (SURLI, UZLI, IFWLI, LZLI, AGWLI), so a UCI putting water on segments from EXT SOURCES

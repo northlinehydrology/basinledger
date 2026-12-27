@@ -2,8 +2,8 @@
 
 Status: the standalone slot is built (`[hspf]`, `src/basinledger/coupling/hspf.py`, `examples/hspf/`), and so are
 links 1 and 2 to MODFLOW 6 (Dec 26: `examples/hspf/hspf_mf6.toml`; As built, MODFLOW 6 beside HSPF), made on the
-choices below (Choices). Links 3 and 4 are not built: a user's route onto HSPF goes through the same code as a link's,
-but no example or test runs one yet. [A] marks an assumption.
+choices below (Choices). Users on HSPF's reaches (link 4) work through the same routes; link 3 is not built (choice
+5: MODFLOW 6's own ET first). [A] marks an assumption.
 
 hspf-bmi exposes HSPF as built, whole and useful alone: every flux and input of HSPF's own, coupled or not. Rules
 that keep a coupled run from counting water twice (DEEPFR = 1 under link 1, a reach's own baseflow off when MODFLOW 6
@@ -49,7 +49,8 @@ refuses what it would book wrongly: water linked in the NETWORK or EXT SOURCES b
 source series, a segment's lateral inflows), irrigation withdrawals from reaches (HYDR-IRRIG), a reach passing some
 exits on and letting others leave, a MASS-LINK factor that isn't a unit conversion, a segment whose water reaches no
 reach, a pervious segment with DEEPFR above zero and no `deep` route. Beside `[hspf]` the slot refuses `[swatplus]`,
-`[nextgen]`, `[hechms]`, `[hecras]`, `[forcing]`, `[sites]` and `[aermod]`, and saving or restarting.
+`[nextgen]`, `[hechms]`, `[hecras]`, `[forcing]`, `[sites]` and `[aermod]`. A run saves and restarts through
+hspf-bmi's save and load (choice 9).
 
 With MODFLOW 6 (links 1 and 2):
 
@@ -76,8 +77,8 @@ An `hspf:` route is a reach's inflow, `hspf:<reach>` (the one EXT SOURCES entry 
 which hspf-bmi sets), or a demand exit's, `hspf:<reach>:<exit>` (an exit with its ODGTFG, whose OUTDGT hspf-bmi
 sets). The UCI declares both, as its modeller would; the slot reads them only where a route uses them, and refuses
 any other: a study's own point source or withdrawal becomes a Basin Ledger user (choice 7), so nothing goes in or out
-of HSPF unbooked. A user drawing from a demand exit is held to the share it gave, as on HEC-HMS's diversions (not
-yet run in a test).
+of HSPF unbooked. A user drawing from a demand exit is held to the share it gave, as on HEC-HMS's diversions, and
+returns what it got, less what it consumed, the next day (`tests/test_hspf_users.py`).
 
 ## The day and HSPF's steps
 
@@ -158,11 +159,13 @@ whose outflow AGWO is HSPF's baseflow and whose ET is AGWET).
   low) and heads rise by what AGWET took. With link 2 the baseflow comes back from MODFLOW 6 with the aquifer's timing
   (slower recession, flatter low flows).
 
-### Link 2. The stream exchange: MODFLOW 6's gain and loss into HSPF's reaches (built, stage fixed)
+### Link 2. The stream exchange: MODFLOW 6's gain and loss into HSPF's reaches (built)
 
-- *Variables:* MODFLOW 6's RIV (or DRN) flow per entry under a reach (m3 per day), summed by reach; the stage each
-  RIV entry sees from HSPF's reach depth (`channel_water__depth`, m, reported) plus the bed elevation at the cell [A].
-  Into HSPF: a gain as the reach's inflow, a loss as its withdrawal.
+- *Variables:* MODFLOW 6's RIV flow per entry under a reach (m3 per day), summed by reach. The stage each RIV entry
+  sees is the river package's input (`stage = "fixed"`, the default) or, with `stage = "hspf"` and `bed_thickness`
+  on the link, the entry's RBOT plus the bed's thickness [A] plus HSPF's reach depth at the day's end
+  (`channel_water__depth`, m), set before MODFLOW 6's day. HSPF computes the depth where the reach's AUX1FG is 1, and
+  the slot refuses the link otherwise. Into HSPF: a gain as the reach's inflow, a loss as its withdrawal.
 - *Conserves:* as the HEC links do (`mf6-beside-hec.md`): today's exchange is due on the reach tomorrow; what the
   reach can't give (a loss above its volume) is owed and carried; over the run MODFLOW 6's exchange = what HSPF took or
   gave + what is in transit, held by the run's last-day check (`check_link`). hspf-bmi sets a reach inflow since
@@ -193,7 +196,7 @@ IFWS, LZS and AGWS, and IMPLND's RETS and SURS.
 - *Direction:* (b) and (c) raise ET where the water table is shallow, so streamflow and heads both fall there; (d)
   raises quick flow where the water table meets the surface and lowers the heads there.
 
-### Link 4. Users on HSPF's reaches
+### Link 4. Users on HSPF's reaches (built)
 
 - *Variables:* a withdrawal as an HSPF demand exit (an exit with ODGTFG and its OUTDGT series, HSPF's own way to
   withdraw from a reach, limited by HSPF to what the reach holds) whose demand Basin Ledger sets daily; a return as a
@@ -263,8 +266,11 @@ model's route (and back), one owner per water body.
 
 **9. Saving and restarting.** hspf-bmi 0.3.0 saves and loads HSPF's state, and a loaded run writes the saved run's
 files byte for byte (request 7). *Options:* (a) the slot saves and loads through it; (b) a restart replays HSPF from
-START to the saved day with the values Basin Ledger set, recorded. *Chosen:* (a); the slot refuses a save until it
-is built.
+START to the saved day with the values Basin Ledger set, recorded. *Chosen:* (a), built Dec 26: the slot saves
+hspf-bmi's saved run and the reaches' inflow over the last day (the stores at the saved midnight are read again after
+the load, word for word), and a restart loads them once the slot is set up. Three days unbroken and one day, saved,
+then two more give the same ledger, series and summary, and HSPF's own files, byte for byte, alone and over MODFLOW 6
+(`tests/test_hspf_restart.py`).
 
 ## Requests to hspf-bmi this would make
 
@@ -321,7 +327,8 @@ On TEST10GW (`examples/hspf/build.py`): TEST10 with DEEPFR 1 and no starting act
 second exit whose demand is OUTDGT(2), and an EXT SOURCES entry into reach 5's IVOL with a factor of 0. It runs over a
 synthetic two-layer aquifer of ten by ten cells covering the pervious segment's 6,000 acres, with a creek of ten RIV
 entries at a fixed stage [A] (`examples/hspf/aquifer.py`), as `hspf_mf6.toml` (366 days, hourly HSPF, daily MODFLOW
-6, hspf-bmi 0.5.0).
+6, hspf-bmi 0.5.0). With `stage = "hspf"` and a bed 1 m thick the creek's stage follows reach 5's depth, about 1 m
+below the fixed 96 m, so the creek gains more (`tests/test_hspf_mf6.py`).
 
 - **The day.** HSPF's day, then MODFLOW 6's. The day's IGWI is that day's recharge; the creek's exchange is due on
   reach 5 the next day, a gain through the inflow entry and a loss through the demand exit, each set as a rate over
