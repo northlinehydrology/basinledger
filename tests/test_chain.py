@@ -294,6 +294,19 @@ def test_a_restart_carries_the_land_water_held(tmp_path):
         assert np.array_equal(T1[key], T2[key], equal_nan=True), key
 
 
+def test_shares_that_are_1_to_a_floats_rounding_leave_none_consumed():
+    """0.9 and 0.1 leave -2.8e-17 for the rest in floats: read as none consumed, not refused as shares beyond 1."""
+    base = {"name": "t", "outfall": "outfall:p", "sources": [{"route": "well:a", "share": 1.0}]}
+    assert 1.0 - 0.9 - 0.1 < 0
+    for cls in ({"sewered": 0.9, "land": 0.1, "land_to": "land:parks"},
+                {"sewered": 0.9, "septic": 0.1, "septic_to": "ground:edge"}):
+        t = UtilityChain.from_config(dict(base, customers=[{"name": "x", "demand": 1.0, **cls}]))
+        assert t.customers[0].consumed == 0.0
+    with pytest.raises(ValueError, match="must be shares that add up to 1"):   # stated, it is held to
+        UtilityChain.from_config(dict(base, customers=[{"name": "x", "demand": 1.0, "sewered": 0.9, "septic": 0.1,
+                                                        "septic_to": "ground:edge", "consumed": -1e-12}]))
+
+
 @pytest.mark.parametrize("cls, match", [
     ({"land": 0.4}, "land water needs land_to"),
     ({"land_to": "land:parks"}, "land_to goes with land"),

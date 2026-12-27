@@ -239,6 +239,8 @@ def _customers(system: str, c: dict, base: Path | None) -> Customers:
         raise ValueError(f"{where}: land is a share, 0 to 1; got {land!r}")
     land = float(land)
     consumed = float(c.get("consumed", 1.0 - sewered - septic - land))  # the rest, as before land (x - 0.0 is x)
+    if "consumed" not in c and -1e-9 <= consumed < 0:  # the shares stated are 1 to a float's rounding: none consumed
+        consumed = 0.0
     if min(sewered, septic, land, consumed) < 0 or abs(sewered + septic + land + consumed - 1.0) > 1e-9:
         raise ValueError(f"{where}: sewered, septic, land and consumed must be shares that add up to 1")
     if septic > 0 and not str(c.get("septic_to", "")).startswith("ground:"):
