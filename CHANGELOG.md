@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- **A class of customers' water put on the land** (`customers = [{..., land = 1.0, land_to = "land:<site>:<group>"}]`;
+  docs/design.md, Water systems with customers, A class's water put on the land). A record-driven water system's
+  class splits four ways: `sewered`, `septic`, `land` and `consumed`, which is still the rest. A reuse system whose
+  record is a daily CSV can irrigate a SWMM site's named subcatchments and SWAT+'s fields; before, only a component
+  system could put water on the land, and a record-driven class's irrigation was booked as consumed. A system with
+  no `land` share books the accounts, pairs and values it did, to the bit.
+  - `land` is the class's share (0 to 1, default 0). `land_to` goes on the class beside it, as `septic_to` sits
+    beside `septic`, and takes what a component system's `land_to` takes: `land:<name>` (SWAT+'s fields, `[[land]]`),
+    `land:<site>:<group>` (a SWMM site's `[[sites.watering]]` group with no file), `offsite:<name>`, or a list of
+    `{route, share}` with shares summing to 1.
+  - The ledger, under `utility:<name>:`: `land:<class>` (the class's land water at the day's share delivered) in the
+    class's pair, `delivered:<class>` = `sewered:` + `septic:` + `land:` + `consumed:<class>`; `held_to_land`, paired
+    with the classes' `land:<class>`; the next day `to_land:<route>` for each route, which is the route's request
+    (`route:<route>:requested`, `delivered`). The names and the one-day hold are a component's land return's, so a
+    site's watering group and SWAT+'s `[[land]]` take the water the same way: the component's land water given as a
+    class's daily record leaves the site identical to the byte (tests/test_site_land_route.py).
+  - A short day puts on the day's share. A restart carries the water held (`basin.json`), its ledger the unbroken
+    run's to the byte.
+  - Refused: `land` with no `land_to`; `land_to` with no `land` above zero; a `land_to` route that isn't `land:` or
+    `offsite:`; shares that don't sum to 1; `land_to` on a system with no component (it goes on the class);
+    `customers` beside `component`, as before; with transport, a class with `land` (its mass isn't built, as a
+    component's returns' mass isn't).
+  - A class's unstated `consumed` within 1e-9 below zero is read as none: `sewered = 0.9` with `land = 0.1` (or
+    `septic = 0.1`) leaves -2.8e-17 in floats and was refused as shares beyond 1.
+  - A class's `land_to` routes are links in a run's description (`basinledger links`, `compose.py`).
 - **A site's springs** (`[[sites]] springs = {package = "cap", map = "maps/springs.csv"}`; docs/design.md, A site's
   springs; asked Dec 25, 2026, for the Little River study). Cells of a MODFLOW 6 drain (DRN) package that a SWMM site
   maps to its own nodes stay in the model under the site's aquifers. Each day's flow out of each mapped cell, as
