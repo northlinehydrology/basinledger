@@ -52,7 +52,7 @@ CAP = [[0, 11, 34, 88.2, 50.0], [0, 11, 35, 88.2, 50.0], [0, 13, 33, 88.3, 30.0]
 
 
 def _timed() -> bool:
-    """Whether this epaswmm-bmi times the routing step after a set inflow with a variable step (after 0.6.0, where
+    """Whether this epaswmm-bmi times the routing step after a set inflow with a variable step (from 0.7.0, where
     SWMM's clock can be reached)."""
     if not hasattr(eb, "INFLOW_RAMP"):
         return False

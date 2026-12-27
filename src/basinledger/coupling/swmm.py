@@ -88,7 +88,7 @@ midnight (routes.py). SWMM reports external inflow for the whole system only. On
 there is more (several routes, the site's springs, the .inp's own [INFLOWS]), what SWMM took of each is its water
 less its change of rate times half the routing step that followed the set, the step SWMM ramps a set inflow over
 (``RAMP``), and the .inp's own inflows are the rest of SWMM's total (``site:<name>:external_inflow:own``). A fixed
-routing step is that step. A variable one is timed by epaswmm-bmi (``inflow_ramp``, after 0.6.0, on Linux and macOS),
+routing step is that step. A variable one is timed by epaswmm-bmi (``inflow_ramp``, from 0.7.0, on Linux and macOS),
 asked for a site with springs or [INFLOWS] of its own; without it those are refused with a variable step, as routes
 into several nodes are.
 
@@ -556,8 +556,8 @@ def read_footprint(path: Path) -> dict[str, float]:
     return out
 
 
-# the routing step that followed a node's last set inflow, s: SWMM brings a set inflow in over it (epaswmm-bmi after
-# 0.6.0; always with a fixed step, with inflow_ramp with a variable one)
+# the routing step that followed a node's last set inflow, s: SWMM brings a set inflow in over it (epaswmm-bmi
+# from 0.7.0; always with a fixed step, with inflow_ramp with a variable one)
 RAMP = "node_water~incoming~external__ramp_duration"
 # SWMM takes a node's whole external inflow under 1e-5 cfs as none (routing.c, addExternalInflows: FLOW_TOL); a rate
 # set at or under this (m3 s-1, with room for the units' rounding) would enter nothing
