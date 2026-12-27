@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.62.0 (2026-12-27)
 
 - **A class of customers' water put on the land** (`customers = [{..., land = 1.0, land_to = "land:<site>:<group>"}]`;
   docs/design.md, Water systems with customers, A class's water put on the land). A record-driven water system's
