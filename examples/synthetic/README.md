@@ -68,6 +68,11 @@ Two more configs use the same SWAT+ project:
   (`[[sites.watering]]`, from `site/watering.csv`): the lawn watered at dawn five mornings a week, and leaks under its
   unpaved ground every hour. `site_land_route.toml` puts a town's lawn water there instead, from its supply system's
   `land_to` (`land:campus:lawns`, a group with no file; `site/town_lawns.toml`), the day after delivery.
+- **`site_springs.toml`:** a site's springs. The campus with a SWMM aquifer under its lawn
+  (`site/campus_springs.inp`) over the synthetic aquifer, no SWAT+. A drain package, `cap`, has four cells
+  (`model.py`, `build`'s `drains`): the site maps three to its junctions (`maps/campus_springs.csv`), two of them
+  under the lawn's aquifer, and each day's flow out of them enters the junctions the next day. The fourth stays the
+  model's. The lawn's aquifer takes MODFLOW 6's water up only in its beds' columns (`maps/campus_beds.csv`).
 - **`grid_alone.toml`** and **`grid.toml`:** the grid slot (`[grid]`, `basinledger[grid]`; docs/power-and-grid.md).
   PyPSA's own `ac_dc_meshed` example network, its capacities fixed and its 10 hours tiled to 60 days from the run's
   first day (`grid/build_network.py`, written to `grid/meshed.nc`), dispatched a day at a time. The synthetic user is

@@ -1,0 +1,39 @@
+name = "synthetic-site-springs"
+description = """A site's springs (docs/design.md, A site's springs): the synthetic campus in SWMM, with a SWMM aquifer
+under its lawn, over the synthetic aquifer in MODFLOW 6, with no surface model. A drain package, cap, has four cells:
+two under the lawn's aquifer and one beside the campus, which the site maps to its junctions (maps/campus_springs.csv),
+and one far from it that stays the model's. Each day's flow out of each mapped cell enters its junction the next day.
+The lawn's aquifer takes MODFLOW 6's water up only in its beds' columns (maps/campus_beds.csv), which the springs'
+cells are not in. For the engine's tests only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/synthetic-site-springs"
+start = 2010-01-01
+days = 60
+
+[modflow6]
+builder = "model:build"
+model = "gwf"
+
+[modflow6.builder_args]
+recharge = false
+# layer, row, col, elevation (m), conductance (m2 d-1): the head starts at 88.5 m
+drains = {cap = [[0, 11, 34, 88.2, 50.0], [0, 11, 35, 88.2, 50.0], [0, 13, 33, 88.3, 30.0], [0, 20, 10, 88.2, 20.0]]}
+
+[recharge]
+package = "rch_site"
+add = true                # a package of the site's own, on its mapped cells
+
+[[sites]]
+name = "campus"
+inp = "site/campus_springs.inp"
+rain = {RG1 = "forcing:campus"}
+outfalls = {OUT1 = "outfall:creek"}
+flooding = "outfall:creek"
+recharge_map = "maps/campus_recharge.csv"
+aquifer_leakance = 1e-7                   # s-1 [A]
+aquifer_beds = "maps/campus_beds.csv"     # the lawn's west end: where MODFLOW 6's water comes up into its aquifer
+springs = {package = "cap", map = "maps/campus_springs.csv"}   # the drain cells whose water enters J2 and J3
+
+[forcing]                                 # hourly, from Osu_1hru's records (weather/campus.py)
+campus = "weather/campus.csv"

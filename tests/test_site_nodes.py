@@ -6,8 +6,10 @@ junction J3, and a rule reading the campus's outfall.
   routing step times the change of rate; what SWMM took is SWMM's own external inflow.
 - With a fixed routing step the water on the way is exactly half a step times the change, so over a run that ends at a
   rate of zero it sums to zero. With a variable step it is booked as SWMM took it, within the bound.
-- Several routes into one site need a fixed step; the .inp's own external inflows beside routes, a node SWMM doesn't
-  have, and a withdrawal from a junction are refused.
+- Several routes into one site need a fixed step. Beside the .inp's own external inflows a route's part is its
+  request less its ramp's, and the .inp's own are the rest of SWMM's external inflow (with a variable step, where
+  epaswmm-bmi times the routing step after the set). A node SWMM doesn't have and a withdrawal from a junction are
+  refused.
 - A rule reads the site's state at the end of yesterday, and each storage unit's depth goes to the outputs.
 """
 
@@ -140,11 +142,48 @@ def test_a_withdrawal_from_a_junction_is_refused():
         start(cfg, "site-withdraw").finalize()
 
 
-def test_the_inps_own_external_inflows_beside_routes_are_refused(tmp_path):
+# ---------- beside the .inp's own external inflows ----------
+OWN = 0.001 * 0.3048 ** 3 / 0.02832 * 86400.0      # the .inp's 0.001 CMS at J1 over a day, m3 as SWMM takes it
+
+
+def own_inflows(tmp_path, variable_step=False):
     p = inp(tmp_path, "[DWF]", "[INFLOWS]\nJ1 FLOW \"\" FLOW 1.0 1.0 0.001\n\n[DWF]")
-    cfg = load(sites=[dataclasses.replace(load().sites[0], inp=p)])
-    with pytest.raises(ValueError, match="external inflows of its own"):
-        start(cfg, "site-own-inflows").finalize()
+    if variable_step:
+        p.write_text(p.read_text().replace("VARIABLE_STEP        0\n", "VARIABLE_STEP        0.75\n"))
+    return load(sites=[dataclasses.replace(load().sites[0], inp=p)])
+
+
+def test_a_route_beside_the_inps_own_external_inflows(tmp_path):
+    """SWMM reports one external inflow. The route's part is its request less half a routing step of its change of
+    rate, and the rest is the .inp's own: every day the water of its constant inflow, which nothing here computed
+    from the route."""
+    b = run(own_inflows(tmp_path), "site-own-inflows")
+    t = b.ledger.table()
+    own = t["site:campus:external_inflow:own"]
+    np.testing.assert_allclose(own[1:], OWN, rtol=1e-9, atol=1e-6)
+    assert own[0] == pytest.approx(OWN * (1 - STEP / 2 / 86400.0), rel=1e-9)        # its first step ramps in
+    np.testing.assert_allclose(t["site:campus:external_inflow"], own + t[R + "delivered"], rtol=1e-9, atol=1e-6)
+    change = np.diff(np.concatenate([[0.0], t[R + "requested"] / 86400.0]))
+    np.testing.assert_allclose(t[R + "carried"], change * STEP / 2, rtol=0, atol=1e-8)
+    assert t[R + "requested"][:24].min() > 0 and t[R + "delivered"].sum() == pytest.approx(t[R + "requested"].sum(),
+                                                                                         abs=1e-8)
+
+
+def test_a_route_beside_own_inflows_with_a_variable_step(tmp_path):
+    """With a variable routing step the route's ramp is the step SWMM took after the set, which epaswmm-bmi times
+    (after 0.6.0, on Linux and macOS). Where it doesn't, the run is refused and says what to do."""
+    cfg = own_inflows(tmp_path, variable_step=True)
+    from epaswmm_bmi import added
+    if not hasattr(added, "steps_library") or added.steps_library()[1]:
+        with pytest.raises(ValueError, match=r"beside its .inp's own external inflows \(.INFLOWS.\), and its routing "
+                                             r"step varies .*or use a fixed routing step"):
+            start(cfg, "site-own-inflows-variable").finalize()
+        return
+    t = run(cfg, "site-own-inflows-variable").ledger.table()
+    own = t["site:campus:external_inflow:own"]
+    np.testing.assert_allclose(own[1:], OWN, rtol=1e-9, atol=1e-6)
+    np.testing.assert_allclose(t["site:campus:external_inflow"], own + t[R + "delivered"], rtol=1e-9, atol=1e-6)
+    assert np.all(t[R + "carried_excess"] < 1e-8)
 
 
 # ---------- its state ----------
