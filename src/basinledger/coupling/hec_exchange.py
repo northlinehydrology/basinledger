@@ -71,6 +71,7 @@ class Link:
     loss: str | None    # route its losses come from (None: a 2D link that takes no loss)
     stage: str = "fixed"
     mesh: str | None = None   # a 2D link's mesh map (stage = "mesh")
+    bed_thickness: float = 0.0   # m: RBOT to an HSPF reach's bed (stage = "hspf")
 
     @property
     def model(self) -> str:
@@ -79,8 +80,8 @@ class Link:
 
 def links_from_config(cfg: dict) -> dict[str, Link]:
     """``[exchange] links`` as checked by config.py: name -> Link."""
-    return {n: Link(n, v["gain"], v.get("loss"), v.get("stage", "fixed"), v.get("mesh"))
-            for n, v in cfg["links"].items()}
+    return {n: Link(n, v["gain"], v.get("loss"), v.get("stage", "fixed"), v.get("mesh"),
+                    float(v.get("bed_thickness", 0.0))) for n, v in cfg["links"].items()}
 
 
 def requests(due: dict[str, float], links: dict[str, Link]) -> dict[str, float]:

@@ -238,6 +238,10 @@ class Basin:
             raise ValueError("restart_parameters='own' is a warm start from a saved state: it needs restart=")
         self.restart_parameters = restart_parameters if restart is not None else None
         self.cfg = cfg
+        if cfg.cpp_libraries:  # a model from its C++ wrapper: what the wrapper hasn't got is refused before anything runs
+            from .cppbmi import refusals
+            if bad := refusals(cfg, restart):
+                raise NotImplementedError("; ".join(bad))
         self._problems = _problems  # a check (Basin.check): problems listed here, each part carrying on
         self.status = cfg.calibration_status  # 'screening' unless the example's record says 'calibrated'
         from .calibration import apply_parameters, merged, read_parameters
@@ -323,8 +327,14 @@ class Basin:
             self._land_plan = None  # [land_change]: the schedule checked and its curve number clones written
             if cfg.land_change is not None:
                 self._part("[land_change]", lambda: self._land_change_plan(cfg, swat_dir))
-            self.swat = SwatPlusBmi()
             start, options = str(swat_dir), {}
+            if "swatplus" in cfg.cpp_libraries:  # SWAT+ through its C++ wrapper, driving the same executable
+                from swatplus_bmi.bmi import find_executable
+                from .cppbmi import CppBmi
+                self.swat = CppBmi(cfg.cpp_libraries["swatplus"])
+                options["executable"] = find_executable().as_posix()
+            else:
+                self.swat = SwatPlusBmi()
             gs = cfg.groundwater_to_soil
             if gs and gs["rule"] == "water_table" and G.takes_start_file():
                 # held_lateral is swatplus-bmi's own option, given at its start through a TOML file (0.17.0)
@@ -689,7 +699,8 @@ class Basin:
         self.router = Router(self.sw, self.mf6, wells, L, grounds, lands, points=getattr(self, "_bl_points", None))
         self.router.groups = groups
         self.router.fields = {r: f"wellfield:{name}" for name, shares in cfg.wellfields.items() for r in shares}
-        self.router.hec = {k for k, c in (("hms", cfg.hechms), ("ras", cfg.hecras)) if c is not None}
+        self.router.hec = {k for k, c in (("hms", cfg.hechms), ("ras", cfg.hecras), ("hspf", cfg.hspf))
+                           if c is not None}
         # the sites' watering groups, for the routes onto them (land:<site>:<group>; True: the group has a file)
         self.router.site_groups = {s.name: {w.name: w.file is not None for w in s.watering} for s in cfg.sites}
         if getattr(self, "mf6_steps", None):
@@ -835,6 +846,9 @@ class Basin:
         # HSPF in the surface model's place (docs/design/hspf-slot.md)
         if cfg.hspf is not None:
             self._part("[hspf]", lambda: self._start_hspf(cfg, saved, L))
+        elif saved and saved.get("hspf"):
+            self._problem(ValueError(f"the saved state in {saved['_folder']} was run with [hspf] and this run has "
+                                     "none: a restart carries the same slots"))
         if self.recharge is not None and getattr(self, "mf6_steps", None):
             # what the senders sent today is received at the step's end or held till then
             L.pair("recharge:sent_to_groundwater", ["recharge:received", "recharge:held_change"])
@@ -1478,7 +1492,7 @@ class Basin:
     def _scaled_by_delivery(u) -> bool:
         """A user whose day is scaled by the share of its withdrawal delivered (``_user_share``): on an intake, a
         water system or a site's storage unit, or returning to the land."""
-        return (kind(u.withdrawal)[0] in ("swat:place_of_use", "utility", "swmm", "hms", "ras")
+        return (kind(u.withdrawal)[0] in ("swat:place_of_use", "utility", "swmm", "hms", "ras", "hspf")
                 or kind(u.returns)[0] == "land"
                 or Basin._land_part(u))
 
@@ -1595,15 +1609,17 @@ class Basin:
                                  "a link is one stretch of one reach")
             self._ras_gain_above[lk.name] = HX.ras_gain_above(g, self.ras.sections[self.ras.above[lk.loss]])
 
-    def _hec_available(self, side: dict) -> dict[str, float]:
+    def _hec_available(self, side: dict, L) -> dict[str, float]:
         """Each link's water for today's limit, m3 (coupling/hec_exchange.py): an HEC-HMS link's diversion's inflow
         today, a HEC-RAS link's loss lateral's cap for tomorrow less today's gain where it enters above the cap's
-        section; less what the link owes."""
+        section, an HSPF link's reach's inflow today less its own gain; less what the link owes."""
         out = {}
         for name, lk in self.hec_links.items():
             applied, owed = side[name]
             if lk.model == "hms":
                 have = self.hms.inflow(lk.loss[4:])
+            elif lk.model == "hspf":   # its reach's inflow today, less the link's own gain into it [A]
+                have = self.hspf.inflow(int(lk.gain[5:])) - L.today(f"route:{lk.gain}:delivered")
             elif lk.loss is None:   # a 2D link with no loss route: no water for a loss, so it is held to gaining
                 have = 0.0
             elif lk.stage == "mesh":   # its line's cap for tomorrow, less today's gain onto its cells [A]
@@ -1617,12 +1633,17 @@ class Basin:
 
     def _hec_stages(self):
         """The RAS links' river entries at HEC-RAS's water surface today, before MODFLOW 6's day: at their sections
-        on a 1D reach, over their 2D cells in a 2D flow area (coupling/hec_exchange.py's ``mesh_stages``)."""
+        on a 1D reach, over their 2D cells in a 2D flow area (coupling/hec_exchange.py's ``mesh_stages``). An HSPF
+        link's entries (stage = "hspf") at their bottom, the bed's thickness and the reach's depth at the day's end
+        [A] (docs/design/hspf-slot.md, link 2)."""
         mesh = getattr(self, "_mesh_links", None)
-        if not getattr(self, "_ras_sections", None) and not mesh:
+        hspf = getattr(self, "_hspf_stage", None)
+        if not getattr(self, "_ras_sections", None) and not mesh and not hspf:
             return
         pkg = self.exchange.package
         st = self.mf6.get("STAGE", self.mf6.model, pkg.upper()).astype(float)
+        for idx, reach, bed in (hspf or {}).values():   # HSPF has run the day already (HSPF, then MODFLOW 6)
+            st[idx] = self.exchange._rbot[idx] + bed + self.hspf.depth(reach)
         if getattr(self, "_ras_sections", None):
             st = HX.ras_stages(st, self.exchange._rbot, self._ras_sections, self.ras.stage)
         if mesh:   # HEC-RAS has run the day already (HEC-HMS, HEC-RAS, then MODFLOW 6)
@@ -1800,19 +1821,65 @@ class Basin:
 
     def _start_hspf(self, cfg, saved, L):
         """HSPF's slot: its UCI read and checked, hspf-bmi started on a copy of its folder, its outlets onto their
-        routes (docs/design/hspf-slot.md)."""
-        if saved:
-            raise ValueError("a restart of a run with [hspf] isn't built: hspf-bmi can't save HSPF's state "
-                             "(docs/design/hspf-slot.md)")
+        routes (docs/design/hspf-slot.md). A restart loads hspf-bmi's saved run (choice 9)."""
+        if saved and not saved.get("hspf"):
+            raise ValueError(f"the saved state in {saved['_folder']} was run without [hspf] and this run has it: a "
+                             "restart carries the same slots")
         from .coupling.hspf import HspfSlot
-        self.hspf = HspfSlot(cfg.hspf, self.start, self.days, self.folder, L)
+        rt = self.router
+        routes = sorted(r for r in rt.used if kind(r)[0] == "hspf")   # users', the exchange's links' (checked first)
+        self.hspf = rt.hspf = HspfSlot(cfg.hspf, self.start, self.days, self.folder, L, routes=routes)
+        if self.hec_links is not None:
+            self._check_hspf_links()
+        if cfg.hspf.get("recharge") == "modflow6":
+            self._hspf_recharge(cfg, saved, L)
         for r in self.hspf.out_routes():
             self.router.check(r)
         self.hspf.declare(L)
+        if saved:   # hspf-bmi's saved run, and the slot's values at the saved midnight
+            self.hspf.restore(saved["_folder"])
+
+    def _check_hspf_links(self):
+        """The exchange's links on HSPF's reaches (docs/design/hspf-slot.md, link 2): a link's gain a reach inflow and
+        its loss a demand exit of the same reach, so the reach's inflow less the link's own gain is its water for the
+        limit."""
+        from .coupling.hspf import parse_route
+        if self.mf6 is None:
+            raise ValueError("[exchange] links: the run has no [modflow6]")
+        for lk in self.hec_links.values():
+            if lk.model != "hspf":
+                continue
+            g, w = parse_route(lk.gain), parse_route(lk.loss)
+            if len(g) != 1 or len(w) != 2 or g[0] != w[0]:
+                raise ValueError(f"[exchange] link {lk.name!r}: its gain is a reach's inflow (hspf:<reach>) and its "
+                                 f"loss a demand exit of the same reach (hspf:<reach>:<exit>); got {lk.gain!r} and "
+                                 f"{lk.loss!r}")
+
+    def _hspf_recharge(self, cfg, saved, L):
+        """HSPF's IGWI onto MODFLOW 6's cells (coupling/recharge.py's ``HspfRecharge``; docs/design/hspf-slot.md,
+        link 1): the map checked against the pervious segments' areas, then scaled to them so it places and never
+        adds; the delay's store if set."""
+        if self.mf6 is None:
+            raise ValueError("[hspf] recharge = \"modflow6\" needs a [modflow6] model")
+        h = self.hspf
+        names = [str(n) for n in h.perlnd]
+        self.map = self._area_map(cfg.recharge_map, names)
+        self.map.check(self.mf6.cell_area, h.p_area, cfg.area_rtol)
+        self.map = self.map.conserving(h.p_area)
+        delay = self._recharge_delay(cfg, saved) if cfg.recharge_delay is not None else None
+        self.recharge = RC.HspfRecharge(h, self.mf6, self.map, cfg.recharge_package, delay=delay)
+        self._recharge_senders = ["recharge:sent"]
+        if delay is not None:  # through the store first: what left HSPF = what the store let go + its change
+            L.pair("recharge:sent", ["recharge:delay:released", "recharge:delay:store_change"])
+            self._recharge_senders = ["recharge:delay:released"]
+        L.pair("recharge:sent", ["recharge:made", "recharge:by_the_map"])
+        L.pair("hspf:land:deep", "recharge:made", rtol=1e-12)   # HSPF's IGWI is what was sent
 
     def _hspf_day(self, L, rt, d: int):
         """HSPF's steps through the day, added up and booked; its outlets' water onto their routes."""
         self.hspf.day(L, rt, d)
+        if self._held:  # users drawing from a demand exit: their day at the share it gave
+            self._held_returns(L, rt, ("hspf",))
         for r in self.hspf.series_reaches:
             self.series[f"flow:hspf:{r}"].append(self.hspf.day_flow[r])
 
@@ -5584,7 +5651,7 @@ class Basin:
             self._hec_stages()   # HEC-RAS's water surface today, where a link takes it
             if on:   # each link's water for today's limit, less what it owes (coupling/hec_exchange.py)
                 side = {c: HX.side(L, self.due[c], self.hec_links[c]) for c in self.due}
-                limit = self.exchange.limit(self._hec_available(side))
+                limit = self.exchange.limit(self._hec_available(side, L))
         elif self.exchange is not None and (sfr or on or self.stage_today):
             # what each channel has without today's exchange, which won't be there tomorrow when this one is taken:
             # SFR's inflow, or RIV's limit (a losing reach takes no more than its channel carries, exchange.limit)
@@ -5750,6 +5817,17 @@ class Basin:
                 raise ValueError(f"[exchange] map: sections {bad[:5]} aren't cross sections of HEC-RAS's plan")
         elif any(lk.stage == "ras" for lk in self.hec_links.values()):
             raise ValueError("[exchange] map: a link at HEC-RAS's water surface names each entry's section in a CSV")
+        self._hspf_stage = {}
+        for i, lk in enumerate(names):   # stage = "hspf": the entries of each link at its reach's depth
+            link = self.hec_links[lk]
+            if link.stage != "hspf":
+                continue
+            from .coupling.hspf import parse_route
+            reach = parse_route(link.gain)[0]
+            if self.hspf.uci.aux1.get(reach, 0) != 1:
+                raise ValueError(f"[exchange] link {lk!r}: stage = \"hspf\" takes RCHRES {reach}'s depth, which HSPF "
+                                 "computes only with AUX1FG 1 in HYDR-PARM1")
+            self._hspf_stage[lk] = (np.flatnonzero(cmap.entry_channel == i), reach, link.bed_thickness)
         self._mesh_links = {}
         for lk in self.hec_links.values():
             if lk.stage != "mesh":
@@ -6285,9 +6363,8 @@ class Basin:
             raise NotImplementedError("saving a run with [modflow6] steps = \"own\" isn't built")
         if self.aermod is not None:
             raise NotImplementedError("saving a run with [aermod] isn't built (docs/design/aermod-slot.md)")
-        if self.hspf is not None:
-            raise NotImplementedError("saving a run with [hspf] isn't built: hspf-bmi can't save HSPF's state "
-                                      "(docs/design/hspf-slot.md)")
+        if self.cfg.cpp_libraries:
+            raise NotImplementedError("saving a run with SWAT+ from C++: swatplus-bmi's C++ wrapper can't save a state")
         folder = fresh(folder, STATE)
         if self.swat is not None:
             self.swat.save_state(str(folder / "surface"))
@@ -6297,6 +6374,8 @@ class Basin:
             self.ras.save_state(folder)
         if self.hms is not None:   # hechms-bmi's saved run and the slot's values
             self.hms.save_state(folder)
+        if self.hspf is not None:   # hspf-bmi's saved run and the slot's values (docs/design/hspf-slot.md, choice 9)
+            self.hspf.save_state(folder)
         if self.mf6 is not None:
             np.save(folder / "heads.npy", self.mf6.head())
             state = self.mf6.package_state()  # lakes' stages, multi-aquifer wells' heads (Modflow6.PACKAGE_STATE)
@@ -6333,6 +6412,7 @@ class Basin:
             "day": self.day, "ledger": self.ledger.state(), "series": self.series,
             **({"hec": {"hecras": self.ras is not None, "hechms": self.hms is not None}}
                if self.ras is not None or self.hms is not None else {}),
+            **({"hspf": True} if self.hspf is not None else {}),
             "rule_memory": self.rule_memory,
             "exchange_due": self.due,
             **({"exchange_timing": "same_day", "probe_due": getattr(self, "_probe_due", None)}

@@ -1,0 +1,33 @@
+name = "hspf-mf6"
+description = """MODFLOW 6 under HSPF (docs/design/hspf-slot.md, links 1 and 2): TEST10GW, RESPEC's TEST10 made ready
+for the links by examples/hspf/build.py (DEEPFR 1, a demand exit and an inflow entry on reach 5), over a synthetic
+two-layer aquifer that covers its pervious segment (aquifer.py). The segment's inflow to groundwater goes onto the
+aquifer's cells the same day; the creek's exchange with the aquifer goes to reach 5 the next day, its gains through
+the reach's inflow entry and its losses through its demand exit. For the engine's tests only: the places and numbers
+mean nothing."""
+
+[run]
+folder = "../../runs/hspf-mf6"
+start = 1976-01-01
+days = 366
+
+[hspf]                                    # HSPF's stepping build from hspf-bmi ($HSPFBMI_HOME, or hspf = "<its path>")
+uci = "{cache}/hspf/standard/TEST10GW.UCI"
+outlets = {5 = "outfall:creek"}           # LOWER KITTLE CREEK, through exit 1
+recharge = "modflow6"                     # PERLND 1's IGWI (all of its inflow to groundwater, DEEPFR 1)
+
+[modflow6]
+builder = "aquifer:build"
+model = "gwf"
+
+[recharge]
+package = "rch"
+map = "all:1"                             # PERLND 1 over every cell (they cover it exactly)
+
+[exchange]                                # the creek to and from reach 5, the next day
+package = "riv"
+map = "maps/riv_links.csv"
+links = {"5" = {gain = "hspf:5", loss = "hspf:5:2"}}   # its inflow entry and its demand exit
+
+[outputs]
+heads = [{name = "creek", cell = [0, 5, 5]}, {name = "corner", cell = [0, 0, 0]}]

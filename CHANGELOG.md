@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.61.0 (2026-12-27)
+
+- **A model's C++ wrapper tested in a coupled run** (`cppbmi.py`; docs/testing.md). `basinledger check-cpp <config>
+  --swatplus <library>` runs a config with SWAT+ through swatplus-bmi's Python wrapper and again through its C++ library,
+  and says whether the two are the same to the bit: every ledger account and series, and SWAT+'s own files. `CppBmi`
+  puts any C++ BMI model that a framework can load at run time in Python's hands. It needs a C++ compiler, on macOS or
+  Linux, and swatplus-bmi 0.29.0 or later's C++ library. Nothing changes for a run that doesn't ask for it.
+- **HSPF beside MODFLOW 6 and users, saved and restarted.** `[modflow6]`, `[exchange]` and `[recharge]` run beside
+  `[hspf]` now, and so do saves and restarts; 0.59.0 refused them. The nine choices behind it are in
+  docs/design/hspf-slot.md.
+- **MODFLOW 6's creek stage from HSPF's reach depth** (docs/design/hspf-slot.md, link 2). An exchange link on an HSPF
+  reach with `stage = "hspf"` and `bed_thickness` (m [A]) sets each of its river entries' stage to RBOT plus the bed's
+  thickness plus the reach's depth at the day's end, before MODFLOW 6's day; the reach needs AUX1FG 1.
+- **Users on HSPF's reaches** (link 4): a user drawing from a demand exit is held to the share it gave and returns the
+  rest of what it got, less what it consumed, through a reach's inflow entry; tested on TEST10GW.
+- **Saving and restarting a run with HSPF** (docs/design/hspf-slot.md, choice 9). The slot saves hspf-bmi's own saved
+  run and the reaches' inflow over the last day, and a restart loads them; a restarted run gives the unbroken run's
+  ledger, series and summary, and HSPF's own files, byte for byte, alone and over MODFLOW 6. A state saved without
+  `[hspf]` doesn't restart a run with it, nor one saved with it a run without.
+- **MODFLOW 6 beside HSPF** (docs/design/hspf-slot.md, links 1 and 2; `examples/hspf/hspf_mf6.toml`). `[hspf]
+  recharge = "modflow6"` puts each pervious segment's IGWI onto MODFLOW 6's cells by `[recharge] map`, scaled to the
+  segments' areas, the same day; every segment's DEEPFR must be 1, so HSPF has no baseflow beside MODFLOW 6's
+  (choice 3). `[exchange] links` take `hspf:` routes: a gain goes into a reach through its EXT SOURCES inflow entry
+  (`hspf:<reach>`) and a loss out through a demand exit (`hspf:<reach>:<exit>`) the next day, each set through
+  hspf-bmi as a rate over the day. A demand exit gives at most what the reach holds, and the rest is owed as on
+  HEC-HMS's links; the link's water for the limit is its reach's inflow less its own gain [A]. A reach passes on its
+  outflow less its demand exits' water, and the links' daily pair includes what the routes put in. Every inflow entry
+  and demand exit a UCI has must be a route's. `basinledger links` shows HSPF's recharge and exchange. On TEST10GW
+  over a synthetic aquifer, a year gaining: 4.08e6 m3 of IGWI onto the aquifer and 2.06e6 m3 of baseflow back into
+  reach 5, every pair closing each day.
+
 ## 0.60.0 (2026-12-27)
 
 - The `swmm` extra needs epaswmm-bmi 0.7 or later, which times the routing step a set inflow ramps over, and the

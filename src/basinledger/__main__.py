@@ -10,6 +10,7 @@
     python -m basinledger increments PROJECT AREA=CHANNEL [AREA=CHANNEL ...] --out areas.csv
     python -m basinledger diagnose MASTER CASE parameters.csv [--json OUT]
     python -m basinledger compare OLD_RUN NEW_RUN [--json OUT]
+    python -m basinledger check-cpp basin.toml --swatplus LIBRARY [--days N] [--out DIR]
     python -m basinledger mf6-alone RECORD [--days N] [--start DAY] [--weekly] [--edit MODULE:FUNCTION] [--out DIR]
                                            [--check [--tolerance X]]
 
@@ -33,7 +34,9 @@ outlet of, the channels and reservoirs upstream of it in the SWAT+ project, less
 ``MASTER``, against the parameter table it was set up with, and names the parameters pinned at a bound and the
 spreads that collapsed (calibration.diagnose); it exits with 1 if the last iteration has any. ``compare`` says
 whether two runs' ``series.csv`` and ``ledger.csv`` are the same to the bit (reproduce.py), e.g. a study's run
-before and after a new version of the tools; it exits with 1 if they aren't. ``mf6-alone`` runs MODFLOW 6 alone on
+before and after a new version of the tools; it exits with 1 if they aren't. ``check-cpp`` runs a config with SWAT+
+through swatplus-bmi's Python wrapper and again through its C++ library, and compares the two to the bit, SWAT+'s own
+files included (cppbmi.py); it exits with 1 if anything differs. ``mf6-alone`` runs MODFLOW 6 alone on
 a record of a coupled run's daily inputs (``[modflow6_record]``, mf6_record.py), after ``--edit``'s function has
 changed the workspace's files; ``--weekly`` takes the surrogate's 7-day steps; ``--check`` compares the replay's
 budget, observations and end heads with the coupled run's and exits with 1 if any differs by more than
@@ -146,6 +149,11 @@ def main(argv=None) -> int:
     q.add_argument("old")
     q.add_argument("new")
     q.add_argument("--json", default=None, help="write the comparison here")
+    cc = sub.add_parser("check-cpp", help="a run with a model from its C++ wrapper, against the same with Python's")
+    cc.add_argument("config")
+    cc.add_argument("--swatplus", required=True, metavar="LIBRARY", help="swatplus-bmi's C++ library (libswatplusbmi)")
+    cc.add_argument("--days", type=int, default=None)
+    cc.add_argument("--out", default=None, help="keep both runs here (default: kept only if they differ)")
     m6 = sub.add_parser("mf6-alone", help="MODFLOW 6 alone on a record of a coupled run's daily inputs")
     m6.add_argument("record", help="the folder a run with [modflow6_record] wrote")
     m6.add_argument("--days", type=int, default=None, help="days to run (default: the rest of the record)")
@@ -164,6 +172,10 @@ def main(argv=None) -> int:
     if a.cmd == "compare":
         from .reproduce import main as compare
         return compare(a.old, a.new, a.json)
+
+    if a.cmd == "check-cpp":
+        from .cppbmi import main as check_cpp
+        return check_cpp(a)
 
     if a.cmd == "diagnose":
         from .calibration import diagnose, diagnosis_lines, read_parameters

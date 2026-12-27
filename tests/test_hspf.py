@@ -71,7 +71,7 @@ def test_config_reads_the_slot(tmp_path):
 
 @pytest.mark.parametrize("extra, match", [
     ('[swatplus]\nproject = "x"\n', r"beside \[swatplus\] isn't built"),
-    ('[modflow6]\nworkspace = "x"\n', r"beside \[modflow6\] isn't built"),
+    ('[hechms]\nproject = "x"\n', r"beside \[hechms\] isn't built"),
     ('[forcing]\nfarm = "w.csv"\n', r"beside \[forcing\] isn't built"),
 ])
 def test_config_refuses_what_isnt_built_beside_it(tmp_path, extra, match):
@@ -390,11 +390,6 @@ def test_routes_take_what_hspf_gave(test10):
 
 
 @pytest.mark.slow
-def test_a_save_is_refused(test10, tmp_path):
-    with pytest.raises(NotImplementedError, match=r"saving a run with \[hspf\] isn't built"):
-        test10.save(tmp_path / "saved")
-
-
 def test_example_config_loads():
     cfg = C.load(EX / "hspf_alone.toml")
     assert cfg.hspf["outlets"] == {5: "outfall:creek"} and cfg.days == 366 and cfg.start == dt.date(1976, 1, 1)
