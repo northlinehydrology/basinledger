@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **A model's C++ wrapper tested in a coupled run** (`cppbmi.py`; docs/testing.md). `basinledger check-cpp <config>
+  --swatplus <library>` runs a config with SWAT+ through swatplus-bmi's Python wrapper and again through its C++ library,
+  and says whether the two are the same to the bit: every ledger account and series, and SWAT+'s own files. `CppBmi`
+  puts any C++ BMI model that a framework can load at run time in Python's hands. It needs a C++ compiler, on macOS or
+  Linux, and a swatplus-bmi C++ library from after 0.28.0. Nothing changes for a run that doesn't ask for it.
+
 ## 0.59.0 (2026-12-26)
 
 - **A run as one file** (`share.py`; docs/design/shared-runs.md). `basinledger export <config>` puts everything a run

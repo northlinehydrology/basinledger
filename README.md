@@ -437,6 +437,7 @@ uv run python -m basinledger offers examples/synthetic/site.toml              # 
 uv run python -m basinledger forward basin.toml parameters.csv observations.csv simulated.csv --run-folder runs
 uv run python -m basinledger diagnose master basin parameters.csv   # PEST++ IES's ensembles: pinned, collapsed
 uv run python -m basinledger compare runs/old runs/new               # two runs' outputs, bit for bit
+uv run python -m basinledger check-cpp basin.toml --swatplus libswatplusbmi.so   # SWAT+ from its C++ wrapper: the same run?
 uv run python -m basinledger run examples/synthetic/salt.toml --replay runs/flow-record   # the salt alone, from a record
 uv run python -m basinledger mf6-alone runs/mf6-record --edit study.py:k --check   # MODFLOW 6 alone, from a record
 uv run python -m basinledger increments TxtInOut lower=cha1029 upper=cha0295 --out areas.csv  # areas between gages
@@ -692,6 +693,7 @@ and returns that share the next day. See [docs/design.md](docs/design.md#water-u
 | Restarts and scenarios | saved after a warm-up and carried on, runs match unbroken runs bit for bit; a case with no change matches the baseline; across an ensemble, each realization in its own process from its own warm-up, a case with no change a paired change of zero, records read instead of run again |
 | Start-up warnings | soils that start empty, and a warm-up whose soils haven't settled, are warned of, not stopped |
 | Reproduction | two runs' series and ledger compared bit for bit, each difference measured (a sign of zero, a value for none, columns and days); the driver run twice reproduces itself |
+| A C++ wrapper | seven synthetic examples with SWAT+ from its C++ wrapper and from Python, series, ledger and SWAT+'s files the same to the bit; an error of one part in ten million noticed; what the C++ wrapper lacks refused |
 | Independent checks | SSEBop's mean over a basin bounded by the pixels it covers and touches, kept once computed; a water table averaged onto a model grid; outward and inward sides found; nothing downloaded unless asked, and fetched into the cache when asked |
 | Command line, calibration | outputs and status written; statistics on known values; the forward model writes simulated values at observations, flow by day and its log, base flow by month from the ledger and ET by year from SWAT+'s daily files, a month or year scored only whole; balanced weights give each family its share and keep the objective; the median member picked on log scales where log-transformed and run over the whole period; a restart's files and options; values a hair past a bound put on it; an ensemble's pinned parameters and collapsed spreads named, by iteration |
 | Calibration parameters | SWAT+ changes reach the run's `calibration.cal` after the project's own rows, and changes SWAT+ wouldn't make are refused; MODFLOW 6 multipliers everywhere, by layer and by zone, on arrays and list packages (SFR's bed included); a zero change and a multiplier of one give the plain coupled run bit for bit; restarts with parameters match; PEST++ files' template, instructions and control data agree |
@@ -721,4 +723,5 @@ andrew@northlinehydrology.com or open an issue.
 ## License
 
 BSD 3-Clause ([LICENSE](LICENSE)). SWAT+ is under the GNU LGPL 2.1 and runs as its own process through swatplus-bmi.
-MODFLOW 6 is public domain (USGS).
+MODFLOW 6 is public domain (USGS). `bmi.hxx`, used to test C++ wrappers, is CSDMS's, under the MIT license
+([LICENSES/bmi-cxx.md](LICENSES/bmi-cxx.md)).

@@ -1164,6 +1164,9 @@ class ExampleConfig:
     groundwater_to_soil: dict | None = None  # rule, cap, package (coupling/gwsoil.py)
     routing_fix: str | None = None     # [swatplus] routing_fix: swatplus-bmi's, into its start file; None unset
     channel_surface: str | None = None  # [swatplus] channel_surface: swatplus-bmi's ("swat", "land"); None unset
+    # {"swatplus": library}: that model from its C++ wrapper, to test the wrapper (cppbmi.py). Not a setting of a study's
+    # config: it changes who calls SWAT+ and nothing SWAT+ does
+    cpp_libraries: dict = field(default_factory=dict)
     soil_cover: object | None = None   # soilcover.Settings: the soil cover SWAT+'s soil evaporation sees
     land_change: object | None = None  # landchange.Settings: HRUs' land use changed on dates; off if None
     soil_hold: object | None = None    # soilhold.Settings: soil layers held above freezing under snow; off if None
