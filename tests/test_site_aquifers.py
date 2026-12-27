@@ -602,3 +602,10 @@ def test_a_restart_with_a_leakance_map(libmf6, tmp_path):
     assert set(ta) == set(tb)
     for key in ta:
         assert np.array_equal(ta[key], tb[key], equal_nan=True), key
+
+
+def test_links_say_the_leakance_is_by_subcatchment(tmp_path):
+    from basinledger import compose
+    d = compose.describe(cfg_zoned(tmp_path, ["LOT,4e-7"]))
+    assert "the site's aquifers, leakance by subcatchment (leakance.csv)" in compose.text(d)
+    assert "the site's aquifers\n" in compose.text(compose.describe(cfg_zoned(tmp_path))) + "\n"
