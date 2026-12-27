@@ -79,6 +79,22 @@ def test_two_way_and_users():
     assert jobs["floodplain"] == [] and jobs["water users"] == ["user:plant"]
 
 
+def test_a_classs_land_routes_are_links():
+    """A class of customers' ``land_to``: a link from its system to each route's part, with the route's share."""
+    cfg = C.load(ROOT / "examples/synthetic/site_land_route.toml", engines=False)
+    cfg.utilities = [{"name": "city_reuse", "sources": [{"route": "offsite:plant", "share": 1.0}],
+                      "outfall": "offsite:city_reuse_sewer",
+                      "customers": [{"name": "reclaimed", "demand": 0.001, "sewered": 0.0, "land": 1.0, "land_to": [
+                          {"route": "land:campus:lawns", "share": 0.6}, {"route": "offsite:parks", "share": 0.4}]},
+                          {"name": "yards", "demand": 0.001, "land": 0.5, "land_to": "offsite:yards"}]}]
+    by = {ln["route"]: ln for ln in compose.links(cfg) if ln["from"] == "utility:city_reuse"}
+    site = by["land:campus:lawns"]
+    assert (site["to"], site["to_port"], site["share"]) == ("site:campus", "lawns", 0.6)
+    assert site["what"] == "water on the land, reclaimed"
+    assert (by["offsite:parks"]["to"], by["offsite:parks"]["share"]) == ("offsite:parks", 0.4)
+    assert by["offsite:yards"]["what"] == "water on the land, yards" and "share" not in by["offsite:yards"]
+
+
 def test_engines_are_needed_to_run_not_to_describe():
     path = ROOT / "examples/hec/hms_ras.toml"
     with pytest.raises(ValueError, match="no HEC-HMS"):

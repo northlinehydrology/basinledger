@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.61.0).** Built and tested:
+**Status: early (0.62.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -38,7 +38,8 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   first, with swatplus-bmi 0.14.0; a user drawing from one returns only what it got, the next day) and point sources,
   outfalls, returns to the ground (an aquifer cell: septic drainfields, leaks), water from and to outside the basin;
 - water systems (towns as systems): sources by share or priority (reuse of a plant's effluent among them), customers
-  by class with daily or monthly demand, losses and leaks, sewer, septic and consumption, the plant's outfall, a
+  by class with daily or monthly demand, losses and leaks, sewer, septic, water put on the land (`land` and
+  `land_to` on a class: SWAT+'s fields, a SWMM site's subcatchments) and consumption, the plant's outfall, a
   shortfall scaling the day and returns the next day;
 - feedback rules: curtailment, dry mode, drawdown limit, and dry mode or a cap above a reach temperature;
 - SWAT+ recharge into MODFLOW 6 (one-way), per aquifer or HRU by HRU (each HRU's percolation on the cells under its
@@ -187,12 +188,14 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 - water put on a SWMM site's subcatchments (`[[sites.watering]]`): a file's dated volumes (lawn watering, reclaimed
   water, leaks, indoor water that reaches no sewer) on named subcatchments as SWMM's rain is, each on a gage of its own
   carrying its gage's rain plus its water, booked apart from the forcing's rain so the rain checks still compare the
-  rain alone; or, for a group with no file, a water system's `land_to` onto it (`land:<site>:<group>`), put on the
-  day after delivery through epaswmm-bmi 0.5's added water (Linux and macOS);
+  rain alone; or, for a group with no file, a water system's `land_to` onto it (`land:<site>:<group>`; a
+  component's land return, or a class of customers' `land` share), put on the day after delivery through
+  epaswmm-bmi 0.5's added water (Linux and macOS);
 - a SWMM site's own aquifers beside MODFLOW 6 (`[[sites]] aquifer_leakance`, epaswmm-bmi 0.4, Linux and macOS):
   MODFLOW 6's water table under each subcatchment's aquifer, their exchange cell by cell (each cell's head against
-  SWMM's water table, placed by `aquifer_beds` and `aquifer_ground`) as the site's recharge, and an outfall onto
-  MODFLOW 6's recharge;
+  SWMM's water table, placed by `aquifer_beds` and `aquifer_ground`) as the site's recharge, one leakance for the
+  site or one for each subcatchment's zone (`aquifer_leakance = {default = ..., map = "<a CSV>"}`), and an outfall
+  onto MODFLOW 6's recharge;
 - a SWMM site's springs (`[[sites]] springs`): cells of a MODFLOW 6 drain package mapped to the site's own nodes,
   each day's flow out of each cell entering its node the next day, the only drain cells allowed under a site's own
   aquifers;

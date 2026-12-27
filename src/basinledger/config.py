@@ -338,6 +338,11 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     #   config, forcing, inputs, variables as a user's; ground_to = "ground:<name>", land_to = "land:<name>" (either may be "offsite:<name>": leaving the area);
     #   or split, land_to = [{route = "land:<site>:<group>", share = 0.6}, {route = "land:<name>", share = 0.4}];
     #   customers_in_record = true (or a list of users): in-record users' water set on the component
+    # customers = [{name = "homes", demand = 0.002, sewered = 0.8, consumed = 0.2},    or its classes of customers
+    #              {name = "reclaimed", demand = "reuse.csv", land = 1.0, land_to = "land:<site>:<group>"}]
+    #   demand: m3 s-1, 12 monthly values or a CSV (date, m3); shares summing to 1: sewered (to the plant), septic
+    #   (to septic_to, a ground: route), land (onto the land through land_to, which takes what a component's
+    #   land_to takes, the next day) and consumed (the rest)
     # infiltration = [12 monthly m3 s-1]   inflow and infiltration into the sewer: a constant, 12 monthly values or
     #                                   a dated CSV (date,m3_s, held to the next date)
     effluent = {chloride = 0.1}         # with transport, kg m-3: the plant's outflow, and septic_effluent, what septic
@@ -505,7 +510,10 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   outfalls whose route is "recharge" (a creek bed's losses onto its cells)
     aquifer_leakance = 1e-7             # optional: keep SWMM's aquifers beside MODFLOW 6, exchanging leakance (s-1)
                                         #   x (SWMM's water table - MODFLOW 6's) both ways [A] (design.md, A site's
-                                        #   own aquifers)
+                                        #   own aquifers); or by subcatchment, {default = 1e-10, map =
+                                        #   "maps/leakance.csv"}: the map's rows are object (a subcatchment with a
+                                        #   groundwater zone) and leakance (s-1, 0 or more), and every zone it
+                                        #   leaves out takes default
     springs = {package = "cap", map = "maps/springs.csv"}   # optional: a MODFLOW 6 drain (DRN) package's cells
                                         #   whose flow enters the site's own nodes the next day; the map's rows are
                                         #   object (the SWMM node), then the cell (layer,row,col; layer,icell2d; or

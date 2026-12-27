@@ -452,7 +452,7 @@ class _ScaledCustomers:
 
     def __init__(self, base, schedules):
         self._base, self._schedules = base, schedules
-        for k in ("name", "sewered", "septic", "consumed", "septic_to"):
+        for k in ("name", "sewered", "septic", "consumed", "septic_to", "land", "land_to"):
             setattr(self, k, getattr(base, k))
 
     def on(self, day: dt.date) -> float:

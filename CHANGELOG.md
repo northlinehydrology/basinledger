@@ -1,10 +1,51 @@
 # Changelog
 
-## Unreleased
+## 0.62.0 (2026-12-27)
 
+- **A class of customers' water put on the land** (`customers = [{..., land = 1.0, land_to = "land:<site>:<group>"}]`;
+  docs/design.md, Water systems with customers, A class's water put on the land). A record-driven water system's
+  class splits four ways: `sewered`, `septic`, `land` and `consumed`, which is still the rest. A reuse system whose
+  record is a daily CSV can irrigate a SWMM site's named subcatchments and SWAT+'s fields; before, only a component
+  system could put water on the land, and a record-driven class's irrigation was booked as consumed. A system with
+  no `land` share books the accounts, pairs and values it did, to the bit.
+  - `land` is the class's share (0 to 1, default 0). `land_to` goes on the class beside it, as `septic_to` sits
+    beside `septic`, and takes what a component system's `land_to` takes: `land:<name>` (SWAT+'s fields, `[[land]]`),
+    `land:<site>:<group>` (a SWMM site's `[[sites.watering]]` group with no file), `offsite:<name>`, or a list of
+    `{route, share}` with shares summing to 1.
+  - The ledger, under `utility:<name>:`: `land:<class>` (the class's land water at the day's share delivered) in the
+    class's pair, `delivered:<class>` = `sewered:` + `septic:` + `land:` + `consumed:<class>`; `held_to_land`, paired
+    with the classes' `land:<class>`; the next day `to_land:<route>` for each route, which is the route's request
+    (`route:<route>:requested`, `delivered`). The names and the one-day hold are a component's land return's, so a
+    site's watering group and SWAT+'s `[[land]]` take the water the same way: the component's land water given as a
+    class's daily record leaves the site identical to the byte (tests/test_site_land_route.py).
+  - A short day puts on the day's share. A restart carries the water held (`basin.json`), its ledger the unbroken
+    run's to the byte.
+  - Refused: `land` with no `land_to`; `land_to` with no `land` above zero; a `land_to` route that isn't `land:` or
+    `offsite:`; shares that don't sum to 1; `land_to` on a system with no component (it goes on the class);
+    `customers` beside `component`, as before; with transport, a class with `land` (its mass isn't built, as a
+    component's returns' mass isn't).
+  - A class's unstated `consumed` within 1e-9 below zero is read as none: `sewered = 0.9` with `land = 0.1` (or
+    `septic = 0.1`) leaves -2.8e-17 in floats and was refused as shares beyond 1.
+  - A class's `land_to` routes are links in a run's description (`basinledger links`, `compose.py`).
 - **A coupled basin in C++** (`examples/cpp`): SWAT+, MODFLOW 6 and a water user coupled two ways in one C++ program, an
   example for anyone coupling C++ BMI models. `check.py` compares it with Basin Ledger on the same inputs: the flow, the
   head, the stream-aquifer exchange and the water user are the same to the bit over the example's 14 years.
+- **A site's leakance by subcatchment** (`[[sites]] aquifer_leakance = {default = 1e-10, map = "maps/leakance.csv"}`;
+  docs/design.md, A site's own aquifers, The leakance by subcatchment; asked Dec 27, 2026, for a site on two kinds of
+  ground). The leakance between a site's SWMM aquifers and MODFLOW 6 may differ from one subcatchment's groundwater
+  zone to the next. The map's rows are `object` (a subcatchment with a groundwater zone, by the name the recharge map
+  gives it) and `leakance` (s-1 [A], 0 or more; at 0 nothing passes the zone's bottom). Every zone the map leaves out
+  takes `default` (s-1 [A], 0 or more). SWMM computes each zone's exchange as its own leakance x (its water table -
+  MODFLOW 6's head under it), and each cell's part of it takes its subcatchment's leakance. The leakance is each
+  subcatchment's, not each [AQUIFERS] object's: SWMM keeps a zone for every subcatchment, so two on one object may
+  differ. A plain number is as before, one leakance above 0 under every zone, and every example's ledger and series
+  are identical to the byte. A table that gives every zone one value gives that number's run to the byte.
+  - Refused: a table without `default` or `map`, or with another key; a `default` or a row's leakance that isn't a
+    number or is under 0; no file at `map`, or one without the two columns; an object that isn't a subcatchment of
+    the .inp, or is one with no groundwater zone; an object on two rows.
+  - On the synthetic campus with zones under its lawn and its lot, both draining into MODFLOW 6, the lot's at 4e-7
+    s-1 and the lawn's at 1e-7: on the first day the lot sent 1,211 m3 down against 329 m3 at 1e-7, and the lawn what
+    it sent at 1e-7. Over 30 days the lot sent 9,387 m3 against 6,766 m3. Every pair closed every day.
 
 ## 0.61.0 (2026-12-27)
 

@@ -1,4 +1,4 @@
-"""Water systems: sources -> distribution -> customers -> sewer, septic and consumption -> plant -> outfall.
+"""Water systems: sources -> distribution -> customers -> sewer, septic, land and consumption -> plant -> outfall.
 
 A system is accounting, not a model (docs/design.md, "Water systems with customers"). Each day it takes its
 customers' demand and its users' withdrawals, asks its sources for the production that needs, and places the water in
@@ -10,12 +10,20 @@ the hydrologic models through routes:
     share       = produced / asked                    every customer, user, loss and return scales by it
     delivered   = share x demand                      the rest unmet
     losses      = produced - delivered                leaks (to the ground) + unaccounted (consumed)
-    each class  = sewered + septic + consumed          the class's delivered water, by its shares
+    each class  = sewered + septic + land + consumed   the class's delivered water, by its shares
     sewer       = the classes' sewered + the users' returns (+ inflow and infiltration, if given)
 
 Returns leave the next day: the sewer becomes tomorrow's plant outflow, and the septic water and leaks go to the
 ground tomorrow (the delivery is only known after the day, and a return enters the models before it). The plant's
 outflow goes to its outfall, less what other systems take from it as a source (``effluent:<system>``, reuse).
+
+A class's water put on the land (``land``, a share, with ``land_to`` on the class): irrigation with the system's
+water, a reclaimed-water system's record on a SWMM site's subcatchments and SWAT+'s fields, say. ``land_to`` takes
+what a component's takes (below): a ``land:<name>`` route, ``land:<site>:<group>``, ``offsite:<name>``, or a list of
+``{route, share}``. The class's water at the day's share delivered is ``land:<class>``; the classes' sum is held
+overnight (``held_to_land``) and each route's part leaves the next day (``to_land:<route>``), as a component's land
+return does. Refused: ``land`` with no ``land_to``, ``land_to`` with no ``land`` above 0, a route of another kind,
+and, with transport, a class with ``land`` (its mass isn't built).
 
 The outfall may be a water user, ``outfall = "user:<name>"``: a wastewater stabilization lagoon, say, that holds the
 town's sewage for months and discharges in its permit's windows. The day's plant outflow (yesterday's sewer, as for
@@ -37,8 +45,10 @@ Config (one ``[[utilities]]`` table per system):
     losses = 0.10              # share of production
     leaks = {share = 0.5, to = "ground:town_leaks"}   # of the losses, to the ground; the rest unaccounted
     customers = [{name = "homes", demand = "homes.csv", sewered = 0.8, consumed = 0.2},
-                 {name = "edge", demand = 0.001, septic = 0.9, septic_to = "ground:edge", consumed = 0.1}]
+                 {name = "edge", demand = 0.001, septic = 0.9, septic_to = "ground:edge", consumed = 0.1},
+                 {name = "parks", demand = "parks.csv", land = 1.0, land_to = "land:parks"}]
                                # demand: m3 s-1, 12 monthly values (m3 s-1), or a CSV of date and m3 by day
+                               # shares summing to 1: sewered, septic (septic_to), land (land_to), consumed (the rest)
     outfall = "swat:point_source:wwtp"   # or "outfall:<name>", or "user:<name>", a user the plant's outflow feeds
     # outfalls = [{route = "swat:point_source:east", share = 0.7, effluent = {nitrate = 0.01}},
     #             {route = "swat:point_source:west", share = 0.3}]   # or the sewer split across plants (B17)
@@ -210,6 +220,8 @@ class Customers:
     consumed: float = 0.0
     septic_to: str | None = None
     septic_effluent: dict = field(default_factory=dict)  # species -> Quality, over the system's
+    land: float = 0.0            # the share put on the land (irrigation with the system's water), through land_to
+    land_to: list = field(default_factory=list)  # [(route, share), ...]: each route's part of the class's land water
 
     def on(self, day: dt.date) -> float:
         """The class's demand on the day, m3."""
@@ -220,10 +232,10 @@ class Customers:
 
 def _customers(system: str, c: dict, base: Path | None) -> Customers:
     where = f"utility {system}: customers {c.get('name')!r}"
-    if set(c) - {"name", "demand", "sewered", "septic", "septic_to", "consumed", "septic_effluent"} \
-            or "name" not in c or "demand" not in c:
-        raise ValueError(f"{where}: takes name, demand, sewered, septic, septic_to, consumed and septic_effluent; got "
-                         f"{sorted(c)}")
+    if set(c) - {"name", "demand", "sewered", "septic", "septic_to", "land", "land_to", "consumed",
+                 "septic_effluent"} or "name" not in c or "demand" not in c:
+        raise ValueError(f"{where}: takes name, demand, sewered, septic, septic_to, land, land_to, consumed and "
+                         f"septic_effluent; got {sorted(c)}")
     d = c["demand"]
     if isinstance(d, str):
         path = Path(d) if Path(d).is_absolute() or base is None else Path(base) / d
@@ -232,13 +244,27 @@ def _customers(system: str, c: dict, base: Path | None) -> Customers:
     else:
         demand = _monthly(where + " demand", d)
     sewered, septic = float(c.get("sewered", 0.0)), float(c.get("septic", 0.0))
-    consumed = float(c.get("consumed", 1.0 - sewered - septic))
-    if min(sewered, septic, consumed) < 0 or abs(sewered + septic + consumed - 1.0) > 1e-9:
-        raise ValueError(f"{where}: sewered, septic and consumed must be shares that add up to 1")
+    land = c.get("land", 0.0)
+    if isinstance(land, bool) or not isinstance(land, (int, float)):
+        raise ValueError(f"{where}: land is a share, 0 to 1; got {land!r}")
+    land = float(land)
+    consumed = float(c.get("consumed", 1.0 - sewered - septic - land))  # the rest, as before land (x - 0.0 is x)
+    if "consumed" not in c and -1e-9 <= consumed < 0:  # the shares stated are 1 to a float's rounding: none consumed
+        consumed = 0.0
+    if min(sewered, septic, land, consumed) < 0 or abs(sewered + septic + land + consumed - 1.0) > 1e-9:
+        raise ValueError(f"{where}: sewered, septic, land and consumed must be shares that add up to 1")
     if septic > 0 and not str(c.get("septic_to", "")).startswith("ground:"):
         raise ValueError(f"{where}: septic water needs septic_to, a ground: route")
+    if land > 0 and "land_to" not in c:
+        raise ValueError(f"{where}: land water needs land_to, a land: route or offsite:<name>, or a list of "
+                         "{route, share}")
+    if "land_to" in c and not land > 0:
+        raise ValueError(f"{where}: land_to goes with land, the class's share put on the land (above 0); got land = "
+                         f"{land!r}")
+    land_to = _return_split(f"{system}: customers {c['name']!r}", "land_to", "land:", c["land_to"]) if land > 0 else []
     return Customers(c["name"], demand, sewered, septic, consumed, c.get("septic_to"),
-                     _qualities(f"{where} septic_effluent", c.get("septic_effluent", {}), base, (TAP,)))
+                     _qualities(f"{where} septic_effluent", c.get("septic_effluent", {}), base, (TAP,)),
+                     land, land_to)
 
 
 def _plant_temperature(name: str, c: dict) -> list | None:
@@ -312,7 +338,9 @@ def _component(name: str, c: dict, base: Path | None) -> dict | None:
     if "component" not in c:
         extra = sorted((COMPONENT_KEYS - {"component"}) & set(c))
         if extra:
-            raise ValueError(f"utility {name}: {extra} go with a component")
+            raise ValueError(f"utility {name}: {extra} go with a component"
+                             + (" (a class of customers' land water takes land_to on the class, beside its land "
+                                "share)" if "land_to" in extra else ""))
         return None
     clash = sorted(DEMAND_KEYS & set(c))
     if clash:
@@ -332,9 +360,10 @@ def _component(name: str, c: dict, base: Path | None) -> dict | None:
 
 
 def _return_split(name: str, key: str, kind: str, given) -> list[tuple[str, float]]:
-    """A component's ``ground_to`` or ``land_to``: one route, or a list of {route, share} with shares summing to 1
-    (each route its share of the day's water: a town's lawns on a SWMM site and on SWAT+'s fields, say). Each route
-    is a ``<kind>`` route or ``offsite:<name>``. Returns [(route, share), ...]."""
+    """A component's ``ground_to`` or ``land_to``, or a class of customers' ``land_to``: one route, or a list of
+    {route, share} with shares summing to 1 (each route its share of the day's water: a town's lawns on a SWMM site
+    and on SWAT+'s fields, say). Each route is a ``<kind>`` route or ``offsite:<name>``. Returns [(route, share),
+    ...]."""
     if isinstance(given, str):
         parts = [(given, 1.0)]
     elif isinstance(given, list) and given and all(isinstance(x, dict) for x in given):
@@ -587,6 +616,7 @@ class UtilityChain:
         """The routes this system places water on (not another system's effluent)."""
         out = [s.route for s in self.sources if s.effluent is None and s.seller is None] + [o.route for o in self.outfalls]
         out += [c.septic_to for c in self.customers if c.septic > 0]
+        out += [r for c in self.customers if c.land > 0 for r, _ in c.land_to]
         out += [r for k in ("ground_to", "land_to") if self.component and k in self.component
                 for r, _ in self.return_split(k)]
         if self.leaks > 0:
@@ -752,7 +782,7 @@ class UtilityChain:
         """At the day's start, after every system's plan: yesterday's sewer is today's plant outflow, less what other
         systems take from it (in proportion to what they asked, up to all of it), to the outfall, or split across
         its plants at the day's shares (each giving reuse in proportion to its outflow [A]); yesterday's septic water
-        and leaks to the ground. Returns the requests (m3)."""
+        and leaks to the ground, and yesterday's land water to its routes. Returns the requests (m3)."""
         k = f"utility:{self.name}:"
         out = self.held["sewer"]
         asked = sum(self._reuse_asked.values())
@@ -774,7 +804,7 @@ class UtilityChain:
         for route, v in self.held["ground"].items():
             requests[route] = requests.get(route, 0.0) + v
             ledger.enter(k + f"to_ground:{route}", v)
-        for route, v in self.held.get("land", {}).items():  # a component's water onto the land (B3)
+        for route, v in self.held.get("land", {}).items():  # a component's (B3) or a class's water onto the land
             requests[route] = requests.get(route, 0.0) + v
             ledger.enter(k + f"to_land:{route}", v)
         self._reuse_asked = {}
@@ -856,6 +886,10 @@ class UtilityChain:
             consumed += c.consumed * got
             if c.septic > 0:
                 ground[c.septic_to] = ground.get(c.septic_to, 0.0) + c.septic * got
+            if c.land > 0:  # onto the land tomorrow, each route its share (booked every day, as septic water is)
+                ledger.enter(k + f"land:{c.name}", c.land * got)
+                for r, sh in c.land_to:
+                    land[r] = land.get(r, 0.0) + sh * c.land * got
         if leaks > 0:
             ground[self.leaks_to] = ground.get(self.leaks_to, 0.0) + leaks
         if self.component is not None:  # its day at the share delivered, by where its water went (B3)
@@ -885,7 +919,7 @@ class UtilityChain:
         ledger.enter(k + "sewer", sewer)
         ledger.enter(k + "held_to_ground", sum(ground.values()))
         self.held = {"sewer": sewer, "ground": ground}
-        if land:
+        if land:  # (a class's routes every day; a component's on a day it put water on the land)
             ledger.enter(k + "held_to_land", sum(land.values()))
             self.held["land"] = land
         self._withdrawals = self._returns = 0.0
@@ -1052,6 +1086,10 @@ class UtilityChain:
         self._return_parts = []
 
     def declare_mass(self, ledger, species: list[str]):
+        on_land = [c.name for c in self.customers if c.land > 0]
+        if on_land:  # (as a component's returns' mass by destination)
+            raise NotImplementedError(f"utility {self.name}: customers {on_land} put water on the land (land, "
+                                      "land_to), and its mass with transport isn't built")
         k = f"utility:{self.name}:"
         for sp in species:
             ks = k + f"{sp}:"
@@ -1118,7 +1156,11 @@ class UtilityChain:
                             rtol=rtol)
         for c in self.customers:
             ledger.pair(k + f"delivered:{c.name}", [k + f"sewered:{c.name}", k + f"septic:{c.name}",
-                                                    k + f"consumed:{c.name}"])
+                                                    k + f"consumed:{c.name}"]
+                        + ([k + f"land:{c.name}"] if c.land > 0 else []))
+        watering = [c for c in self.customers if c.land > 0]
+        if watering:  # the classes' land water is what the system holds for the land overnight
+            ledger.pair(k + "held_to_land", [k + f"land:{c.name}" for c in watering])
         ledger.pair(k + "losses", [k + "leaks", k + "unaccounted"]
                     + ([k + "component:loss_met"] if self.component is not None else []))
         ledger.pair(k + "plant_outflow", [k + "outfall", k + "reuse"])
