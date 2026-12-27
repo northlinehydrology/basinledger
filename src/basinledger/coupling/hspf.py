@@ -3,7 +3,8 @@
 HSPF holds the land and the reaches: the PERLND and IMPLND segments of its UCI and the RCHRES reaches they drain to.
 hspf-bmi runs HSPF once, start to end, in a process of its own, paused at the end of each update; HSPF reads its UCI
 and WDM files and writes its reports and plot files as it always does, in a copy of the UCI's folder in the run's
-folder. Nothing in the UCI is changed and nothing is set: this is HSPF alone, booked.
+folder. Nothing in the UCI is changed. Alone, nothing is set; beside MODFLOW 6, the routes below set the reach
+inflows and demand exits the UCI declares, and its IGWI goes onto MODFLOW 6's cells.
 
 The config::
 
@@ -13,6 +14,8 @@ The config::
                                           #   hspf-bmi build's)
     outlets = {5 = "outfall:creek"}       # every reach whose water goes to no other reach, to a route
     deep = "offsite:deep"                 # its inflow to inactive groundwater (IGWI), which leaves HSPF, to a route
+    # recharge = "modflow6"               # or IGWI onto MODFLOW 6's cells by [recharge] map (coupling/recharge.py's
+                                          #   HspfRecharge); every pervious segment's DEEPFR must be 1 (choice 3)
     reaches = [1]                         # other reaches whose day's mean outflow goes to the run's series
 
 **The clock.** The UCI's START must be the run's first midnight, and its END at or past the run's last. After the
@@ -25,8 +28,9 @@ on a step shorter than a day: hspf-bmi measured that option's saved local giving
 a day (its docs/feasibility.md).
 
 **The forcing** is the UCI's own: HSPF reads its met series from its WDM files, as the study built them. HSPF is the
-only model reading weather in a run with ``[hspf]``, so a ``[forcing]`` section beside it is refused (one forcing per
-study; how the run's forcing would go into HSPF is decision 1 in the design note).
+only model reading weather in a run with ``[hspf]`` (MODFLOW 6 beside it reads none), so a ``[forcing]`` section
+beside it is refused (one forcing per study; how the run's forcing would go into HSPF is choice 1 in the design
+note).
 
 **The land.** Each PERLND and IMPLND segment's area is what the UCI's SCHEMATIC block gives it: the sum of its lines'
 area factors, in acres (English) or hectares (metric, by the segments' and reaches' time series units). Each day each
@@ -52,10 +56,18 @@ where it arrives.
 ``offsite:``); every one must be named, and nothing else. Its day's mean outflow, and each reach in ``reaches``, go to
 the run's series (``flow:hspf:<reach>``, m3 s-1).
 
-**Refused** (not built, each a decision or a request in the design note): water linked in the NETWORK or EXT SOURCES
-blocks (a reach's IVOL, a segment's lateral inflows), irrigation withdrawals from reaches (HYDR-IRRIG), a reach whose
-exits go partly to reaches and partly out of the model, a segment with water whose water reaches no reach, saves and
-restarts (HSPF's state lives in its own process; hspf-bmi can't save it).
+**Routes** (MODFLOW 6's exchange links, users): ``hspf:<reach>`` is a reach's inflow, the one EXT SOURCES entry from
+a WDM file into its IVOL, set through hspf-bmi as a rate over the day; it gives all of what was asked, and the links'
+pair checks that HSPF added it to the reach's IVOL. ``hspf:<reach>:<exit>`` is a demand exit's, its OUTDGT set the
+same way; it delivers what HSPF's OVOL for the exit was, at most what the reach could give. A reach passes on its
+outflow less its demand exits' water, which leaves HSPF (``hspf:routes:out``). Every inflow entry and demand exit
+the UCI has must be a route's, so nothing goes in or out unbooked.
+
+**Refused** (not built, each a choice or a request in the design note): water linked in the NETWORK or EXT SOURCES
+blocks but a routed reach inflow (a segment's lateral inflows among them), irrigation withdrawals from reaches
+(HYDR-IRRIG), a reach whose exits go partly to reaches and partly out of the model but through routed demand exits, a
+segment with water whose water reaches no reach, saves and restarts (the slot doesn't use hspf-bmi's save and load
+yet: choice 9).
 """
 
 from __future__ import annotations
@@ -93,6 +105,9 @@ INFLOW = "channel_entrance_water_x-section__volume_flow_rate"           # IVOL
 RAIN = "channel_water__precipitation_volume_flow_rate"                  # PRSUPY
 EVAP = "channel_water__evaporation_volume_flow_rate"                    # VOLEV
 OUTFLOW = "channel_exit_water_x-section__volume_flow_rate"              # ROVOL
+BOUNDARY = "boundary_water__volume_flow_rate"     # a reach inflow the UCI reads from a WDM file, set (m3 s-1)
+DEMAND = "channel_water__diversion_demand_volume_flow_rate"   # a demand exit's OUTDGT, set (m3 s-1)
+DIVERTED = "channel_water__diversion_volume_flow_rate"        # what a demand exit took (OVOL), m3 s-1
 
 ACRE, HECTARE = 4046.8564224, 1.0e4                  # m2
 # a factor's unit conversion: SI volume per (m of depth times m2 of area) per unit of MFACT. English: inches times
@@ -240,9 +255,11 @@ def _water_into_reach(x: dict) -> bool:
     return x["tgrp"] == "INFLOW" and x["tmem"] in ("", "IVOL")
 
 
-def read_uci(path: Path) -> Uci:
+def read_uci(path: Path, inflows=frozenset(), demands=frozenset()) -> Uci:
     """The water links of a UCI: SCHEMATIC's lines with their MASS-LINKs' water, each reach's exits, and the units.
-    Refuses what the slot would book wrongly (HspfRefused, every problem at once)."""
+    Refuses what the slot would book wrongly (HspfRefused, every problem at once). ``inflows``: the reaches whose
+    EXT SOURCES entry into IVOL a route sets; ``demands``: the (reach, exit) pairs whose demand a route sets, which
+    leave the model through that exit."""
     lines = _text(path)
     uci, bad = Uci(), []
     _gen_info(lines, uci)
@@ -312,8 +329,8 @@ def read_uci(path: Path) -> Uci:
                 bad.append(f"{where}: passes the reach's whole outflow and exits {list(exits)} too")
                 continue
             uci.reach_lines.append(ReachLine(sno, tno, None if whole else exits))
-    bad += _reach_exits(uci)
-    bad += _other_water(lines)
+    bad += _reach_exits(uci, demands)
+    bad += _other_water(lines, inflows)
     if uci.irrigated:
         bad.append(f"RCHRES {uci.irrigated}: irrigation withdrawals (HYDR-IRRIG) aren't reported by hspf-bmi, so the "
                    "water they take would leave unbooked (not built)")
@@ -329,9 +346,10 @@ def _reach_water(x: dict) -> bool:
             or (x["sgrp"] == "HYDR" and x["smem"] in ("ROVOL", "OVOL")))
 
 
-def _reach_exits(uci: Uci) -> list[str]:
-    """Each reach passes its outflow to one reach whole, or each of its exits to a reach once; a reach with no line out
-    is an outlet. A reach passing some exits on and not others would leave water whose share isn't reported."""
+def _reach_exits(uci: Uci, demands=frozenset()) -> list[str]:
+    """Each reach passes its outflow to one reach whole, or each of its exits to a reach once, but for the exits
+    whose demand a route sets (``demands``), which leave the model and are reported; a reach with no line out is an
+    outlet. A reach passing some exits on and not others would leave water whose share isn't reported."""
     bad = []
     by = defaultdict(list)
     for ln in uci.reach_lines:
@@ -344,7 +362,7 @@ def _reach_exits(uci: Uci) -> list[str]:
             continue
         if whole:
             continue
-        exits = [e for ln in lns for e in ln.exits]
+        exits = [e for ln in lns for e in ln.exits] + [k for rr, k in demands if rr == r]
         n = uci.nexits.get(r, 1)
         if sorted(exits) != list(range(1, n + 1)):
             bad.append(f"RCHRES {r}: its {n} exits are passed as {sorted(exits)}; each exit goes to a reach once, or "
@@ -353,14 +371,19 @@ def _reach_exits(uci: Uci) -> list[str]:
     return bad
 
 
-def _other_water(lines: list[str]) -> list[str]:
-    """Water into a reach or onto a segment from the NETWORK or EXT SOURCES blocks: not read (not built)."""
+def _other_water(lines: list[str], inflows=frozenset()) -> list[str]:
+    """Water into a reach or onto a segment from the NETWORK or EXT SOURCES blocks: not read (not built), but for an
+    EXT SOURCES entry into the IVOL of a reach in ``inflows``, which a route sets (hspf-bmi checks it is one entry
+    from a WDM file)."""
     bad = []
     for name in ("NETWORK", "EXT SOURCES"):
         for ln in block(lines, name):
             tvol, tgrp, tmem = _field(ln, 44, 49), _field(ln, 59, 64), _field(ln, 66, 71)
-            if (tvol == "RCHRES" and (tmem == "IVOL" or (tgrp == "INFLOW" and tmem == ""))) or \
-                    (tvol in ("PERLND", "IMPLND") and tmem in LATERALS):
+            into = tvol == "RCHRES" and (tmem == "IVOL" or (tgrp == "INFLOW" and tmem == ""))
+            if into and name == "EXT SOURCES" and _int(_field(ln, 50, 53), 0) in inflows \
+                    and not _field(ln, 54, 57).strip():
+                continue
+            if into or (tvol in ("PERLND", "IMPLND") and tmem in LATERALS):
                 bad.append(f"{name}: {' '.join(ln.split())}: water into {tvol} {tmem or tgrp} outside SCHEMATIC "
                            "isn't booked (not built)")
     return bad
@@ -387,14 +410,27 @@ def groups(uci: Uci, reaches: list[int]) -> list[set[int]]:
     return sorted(out.values(), key=min)
 
 
+def parse_route(route: str) -> tuple[int] | tuple[int, int]:
+    """An hspf: route's place: ``hspf:<reach>`` a reach's inflow, (reach,); ``hspf:<reach>:<exit>`` a demand exit's,
+    (reach, exit)."""
+    parts = route.split(":")[1:]
+    if parts[0] == "" or not 1 <= len(parts) <= 2 or not all(x.isdigit() for x in parts):
+        raise ValueError(f"route {route!r}: an hspf: route is hspf:<reach> (its inflow) or hspf:<reach>:<exit> (a "
+                         "demand exit)")
+    return tuple(int(x) for x in parts)
+
+
 # ---------- the slot ----------
 class HspfSlot:
     """HSPF's day in the run: its steps added up, its outlets onto routes, its books."""
 
-    def __init__(self, cfg: dict, start: dt.date, days: int, folder: Path, ledger, bmi=None):
+    def __init__(self, cfg: dict, start: dt.date, days: int, folder: Path, ledger, bmi=None, routes=()):
         from hspf_bmi.bmi import read_uci as clock
 
         self.cfg, self.start, self.days, self.L = cfg, start, days, ledger
+        # the hspf: routes the run uses (users', the exchange's links'): a reach's inflow, hspf:<reach>, or a demand
+        # exit's, hspf:<reach>:<exit>
+        self.route_of = {r: parse_route(r) for r in routes}
         uci_path = Path(cfg["uci"])
         info = clock(uci_path)
         first = dt.datetime.combine(start, dt.time())
@@ -411,7 +447,8 @@ class HspfSlot:
             raise ValueError(f"[hspf] the ingroup's step is {self.indelt} min, which doesn't divide a day")
         self.steps = 1440 // self.indelt
         self.dt = 60.0 * self.indelt
-        self.uci = read_uci(uci_path)
+        self.uci = read_uci(uci_path, inflows={x[0] for x in self.route_of.values() if len(x) == 1},
+                            demands={x for x in self.route_of.values() if len(x) == 2})
         ihm = sorted(n for n, v in self.uci.vle.items() if v >= 2)
         if ihm and self.steps > 1:
             raise HspfRefused(f"[hspf] PERLND {ihm} use HSPF's IHM evapotranspiration option (VLE 2 or 3), which keeps "
@@ -470,6 +507,7 @@ class HspfSlot:
         self.series_reaches = sorted(set(self.outlets) | set(cfg.get("reaches") or []))
         self.groups = groups(self.uci, self.reaches)
         self._ri = {r: i for i, r in enumerate(self.reaches)}
+        self._routes()
         # the stores at the run's start: HSPF's initial conditions as hspf-bmi reads them at time 0
         self._p_store, self._i_store, self._vol = self._stores()
         self.day_flow: dict[int, float] = {}
@@ -503,9 +541,16 @@ class HspfSlot:
                     section = "HYDR" if kind == "RCHRES" else "PWATER/IWATER"
                     bad.append(f"{kind} {n} has its water section off ({section})")
         deep = sorted(n for n in self.perlnd if self.uci.deepfr.get(n, 0.0) > 0)
-        if deep and not self.cfg.get("deep"):
+        if deep and not self.cfg.get("deep") and not self.cfg.get("recharge"):
             bad.append(f"PERLND {deep} send part of their groundwater inflow to inactive groundwater (DEEPFR), which "
                        "leaves HSPF: give it a route (deep)")
+        if self.cfg.get("recharge"):   # choice 3 (a): all of it to MODFLOW 6, so HSPF has no baseflow of its own
+            shallow = {n: self.uci.deepfr.get(n, 0.0) for n in self.perlnd if self.uci.deepfr.get(n, 0.0) != 1.0}
+            if shallow:
+                fr = ", ".join(sorted({f"{v:g}" for v in shallow.values()}))
+                bad.append(f"PERLND {sorted(shallow)} have DEEPFR {fr}, not 1: with their "
+                           "IGWI going to MODFLOW 6 (recharge), the rest would fill active groundwater, whose outflow "
+                           "AGWO is baseflow beside MODFLOW 6's (choice 3)")
         if bad:
             raise HspfRefused("[hspf] " + "; ".join(bad) + " (docs/design/hspf-slot.md)")
 
@@ -518,6 +563,71 @@ class HspfSlot:
         i = sum(self._get(n) for n in IMPLND_STORES) if self.implnd else np.zeros(0)
         v = self._get(VOLUME) if self.reaches else np.zeros(0)
         return p, i, v
+
+    # ---------- routes ----------
+    def _routes(self):
+        """Each route's point on hspf-bmi's grid: a reach inflow its reach's one EXT SOURCES entry, a demand exit its
+        demand; and every such point the UCI has, a route's (nothing goes in or out of HSPF unbooked)."""
+        b, bad = self.bmi, []
+        names = set(b.get_input_var_names())
+        bounds = b.boundaries() if BOUNDARY in names else []
+        dems = b.demands() if DEMAND in names else []
+        self.inflow_at, self.demand_at = {}, {}
+        for route, x in sorted(self.route_of.items()):
+            if len(x) == 1:
+                at = [i for i, e in enumerate(bounds) if e["reach"] == x[0]]
+                if len(at) != 1:
+                    bad.append(f"route {route!r}: RCHRES {x[0]} has {len(at)} inflow entries hspf-bmi can set (EXT "
+                               "SOURCES from a WDM file into its IVOL); a route sets one")
+                    continue
+                self.inflow_at[route] = at[0]
+            else:
+                at = [i for i, e in enumerate(dems) if (e["reach"], e["exit"]) == x]
+                if len(at) != 1:
+                    bad.append(f"route {route!r}: RCHRES {x[0]} exit {x[1]} has no demand hspf-bmi can set (an exit "
+                               "with its ODGTFG, a rate)")
+                    continue
+                self.demand_at[route] = at[0]
+        for i, e in enumerate(bounds):
+            if i not in self.inflow_at.values():
+                bad.append(f"RCHRES {e['reach']} reads an inflow from WDM dataset {e['dataset']} that no route sets "
+                           "(a study's own point source becomes a Basin Ledger user: choice 7)")
+        for i, e in enumerate(dems):
+            if i not in self.demand_at.values():
+                bad.append(f"RCHRES {e['reach']} exit {e['exit']} has a demand (ODGTFG) that no route sets; its water "
+                           "would leave unbooked or as the outlet's (a study's own withdrawal becomes a Basin Ledger "
+                           "user: choice 7)")
+        if bad:
+            raise HspfRefused("[hspf] " + "; ".join(bad) + " (docs/design/hspf-slot.md)")
+        self._n_bounds, self._n_dems = len(bounds), len(dems)
+        self._dem_reach = np.array([self._ri[dems[i]["reach"]] for i in range(len(dems))], int)
+        self._in_reach = np.array([self._ri[bounds[i]["reach"]] for i in range(len(bounds))], int)
+        self.day_in: dict[str, float] = {}
+        self._last_in = np.zeros(len(self.reaches))
+
+    def check_route(self, route: str):
+        """An hspf: route the slot was started with (the driver gives it every one the run uses)."""
+        if route not in self.route_of:
+            raise KeyError(f"route {route!r}: not among the routes HSPF's slot was started with")
+        return self.route_of[route]
+
+    def inflow(self, reach: int) -> float:
+        """The reach's inflow over the last day (IVOL), m3: the land's, the reaches' above and the routes'."""
+        return float(self._last_in[self._ri[reach]])
+
+    def _set_routes(self, rt):
+        """Each route's request as a rate over the day, set before the day's first step (it holds until set again)."""
+        b = self.bmi
+        if self._n_bounds:
+            q = np.zeros(self._n_bounds)
+            for route, i in self.inflow_at.items():
+                q[i] = rt.req.get(route, 0.0) / DAY
+            b.set_value(BOUNDARY, q)
+        if self._n_dems:
+            q = np.zeros(self._n_dems)
+            for route, i in self.demand_at.items():
+                q[i] = rt.req.get(route, 0.0) / DAY
+            b.set_value(DEMAND, q)
 
     def out_routes(self) -> list[str]:
         """Every route the slot sends water to, in a fixed order."""
@@ -534,8 +644,12 @@ class HspfSlot:
         r_in, r_rain, r_ev, r_out, r_bnd = z(nr), z(nr), z(nr), z(nr), z(nr)
         p0, i0, v0 = self._p_store, self._i_store, self._vol
         t = self.dt
+        self._set_routes(rt)
+        took = np.zeros(self._n_dems)
         for _ in range(self.steps):
             self.bmi.update()
+            if self._n_dems:
+                took += self._get(DIVERTED) * t
             p, i, v = self._stores()
             if np_:
                 s, o, dp, e = (self._get(n) * t for n in (P_SUPPLY, P_OUT, P_DEEP, P_ET))
@@ -564,10 +678,13 @@ class HspfSlot:
                 r_bnd += EPS_REACH * (np.abs(v) + np.abs(q) + np.abs(pr) + np.abs(ev) + np.abs(ro))
         p1, i1, v1 = self._stores()
         self._p_store, self._i_store, self._vol = p1, i1, v1
+        self.day_deep = p_deep   # m over each pervious segment: link 1's recharge (coupling/recharge.py)
+        self._last_in = r_in
         self._book(L, rt, dict(p0=p0, p1=p1, p_sup=p_sup, p_out=p_out, p_deep=p_deep, p_et=p_et, p_bnd=p_bnd,
                                p_mem=p_mem, i0=i0, i1=i1, i_sup=i_sup, i_out=i_out, i_et=i_et, i_bnd=i_bnd,
-                               v0=v0, v1=v1, r_in=r_in, r_rain=r_rain, r_ev=r_ev, r_out=r_out, r_bnd=r_bnd))
-        return {r: float(r_out[self._ri[r]]) for r in self.outlets}
+                               v0=v0, v1=v1, r_in=r_in, r_rain=r_rain, r_ev=r_ev, r_out=r_out, r_bnd=r_bnd,
+                               took=took))
+        return {r: L.today(f"hspf:outlet:{r}") for r in self.outlets}
 
     def _book(self, L, rt, x: dict):
         p_area, i_area = self.p_area, self.i_area
@@ -589,6 +706,27 @@ class HspfSlot:
                                           + np.maximum(np.abs(i_res) - x["i_bnd"], 0.0) @ i_area))
         if self.cfg.get("deep"):
             rt.request(self.cfg["deep"], deep)
+
+        # the routes: a reach inflow gives all of what was asked (HSPF adds it to IVOL; the links below check it),
+        # a demand exit what the reach could give
+        into = np.zeros(len(self.reaches))
+        for route, i in self.inflow_at.items():
+            want = rt.req.get(route, 0.0)
+            into[self._in_reach[i]] += want
+            r = f"route:{route}:"
+            L.enter(r + "requested", want)
+            L.enter(r + "delivered", want)
+            L.enter(r + "shortfall", 0.0)
+        dem = np.zeros(len(self.reaches))
+        for route, i in self.demand_at.items():
+            want, got = rt.req.get(route, 0.0), float(x["took"][i])
+            dem[self._dem_reach[i]] += got
+            r = f"route:{route}:"
+            L.enter(r + "requested", want)
+            L.enter(r + "delivered", got)
+            L.enter(r + "shortfall", want - got)
+        L.enter("hspf:routes:in", float(into.sum()))
+        L.enter("hspf:routes:out", float(dem.sum()))
 
         # the reaches: each one's volume against its water
         r_in, r_rain, r_ev, r_out = x["r_in"], x["r_rain"], x["r_ev"], x["r_out"]
@@ -614,14 +752,16 @@ class HspfSlot:
                 v = x["i_out"][j] * ln.members[0][1]
             from_land[ln.reach] += v * ln.area
         ri = self._ri
-        passed = sum(r_out[ri[r]] for r in self.reaches if r not in self.outlets)
+        on = r_out - dem   # what each reach passes on: its outflow but for its demand exits' water, which left
+        passed = sum(on[ri[r]] for r in self.reaches if r not in self.outlets)
         excess = bound = 0.0
         for g in self.groups:
             above = {ln.reach for ln in self.uci.reach_lines if ln.target in g}
             took = sum(r_in[ri[r]] for r in g)
-            gave = sum(r_out[ri[u]] for u in above) + sum(from_land[r] for r in g)
-            b = (sum(x["r_bnd"][ri[u]] for u in above)
-                 + EPS_REACH * (sum(abs(r_in[ri[r]]) for r in g) + sum(abs(from_land[r]) for r in g)))
+            gave = sum(on[ri[u]] for u in above) + sum(from_land[r] for r in g) + sum(into[ri[r]] for r in g)
+            b = (sum(x["r_bnd"][ri[u]] + EPS_REACH * abs(dem[ri[u]]) for u in above)
+                 + EPS_REACH * (sum(abs(r_in[ri[r]]) for r in g) + sum(abs(from_land[r]) for r in g)
+                                + sum(abs(into[ri[r]]) for r in g)))
             bound += b
             excess += max(abs(took - gave) - b, 0.0)
         land_in = float(sum(from_land.values()))
@@ -633,14 +773,14 @@ class HspfSlot:
 
         # the outlets, onto their routes; the day's mean outflow of the reaches in the series
         for r in sorted(self.outlets):
-            v = float(r_out[ri[r]])
+            v = float(on[ri[r]])
             L.enter(f"hspf:outlet:{r}", v)
             rt.request(self.outlets[r], v)
         self.day_flow = {r: float(r_out[ri[r]]) / DAY for r in self.series_reaches}
 
         # HSPF's whole water: in (the land's supply and the rain on the reaches) is out (evapotranspiration,
         # evaporation, deep inflow, the outlets), the change in its stores and what the factors lost
-        L.enter("hspf:in", supply + float(r_rain.sum()))
+        L.enter("hspf:in", supply + float(r_rain.sum()) + float(into.sum()))
         L.enter("hspf:rounding", L.today("hspf:land:rounding") + L.today("hspf:reaches:rounding") + bound)
 
     def declare(self, L):
@@ -651,14 +791,16 @@ class HspfSlot:
         L.pair("hspf:reaches:in", ["hspf:reaches:outflow", "hspf:reaches:evaporation", "hspf:reaches:volume_change"],
                rtol=1e-12, bound="hspf:reaches:rounding")
         L.zero("hspf:reaches:excess")
-        L.pair("hspf:reaches:inflow", ["hspf:links:from_land", "hspf:links:from_reaches"], rtol=1e-12,
-               bound="hspf:links:rounding")
+        L.pair("hspf:reaches:inflow", ["hspf:links:from_land", "hspf:links:from_reaches", "hspf:routes:in"],
+               rtol=1e-12, bound="hspf:links:rounding")
         L.zero("hspf:links:excess")
         L.pair("hspf:in", ["hspf:land:et", "hspf:reaches:evaporation", "hspf:land:deep", "hspf:land:store_change",
-                           "hspf:reaches:volume_change", "hspf:links:lost"]
+                           "hspf:reaches:volume_change", "hspf:links:lost", "hspf:routes:out"]
                + [f"hspf:outlet:{r}" for r in sorted(self.outlets)], rtol=1e-12, bound="hspf:rounding")
-        if not self.cfg.get("deep"):
+        if not self.cfg.get("deep") and not self.cfg.get("recharge"):
             L.zero("hspf:land:deep")
+        for route in self.inflow_at:   # a reach inflow gives all of what was asked
+            L.zero(f"route:{route}:shortfall")
 
     def finalize(self):
         """hspf-bmi lets HSPF run on to the UCI's END and close its files."""

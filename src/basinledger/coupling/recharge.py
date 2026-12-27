@@ -345,6 +345,35 @@ class HmsRecharge(RechargeLink):
         raise NotImplementedError("HEC-HMS's recharge with [modflow6] steps = \"own\" isn't built")
 
 
+class HspfRecharge(HmsRecharge):
+    """HSPF's inflow to inactive groundwater into MODFLOW 6, one day at a time (``[hspf] recharge = "modflow6"``;
+    docs/design/hspf-slot.md, link 1 and choice 3).
+
+    Each pervious segment's IGWI over the day (hspf-bmi's ``groundwater_layer~inactive_water~incoming__volume_flux``
+    added up over HSPF's steps by the slot, m over the segment; with DEEPFR 1, all of its inflow to groundwater) is
+    spread over the cells its map gives it, the map scaled to each segment's area in the UCI's SCHEMATIC block, so what
+    is sent is HSPF's IGWI exactly (``hspf:land:deep``). HSPF's day runs before MODFLOW 6's, so the day's recharge is
+    the same day's. ``[recharge.delay]`` works as with SWAT+; UZF isn't built here."""
+
+    def __init__(self, hspf, mf6: Modflow6, amap: AreaMap, package: str = "rch", delay: RechargeDelay | None = None):
+        self.hspf, self.mf6, self.map, self.package = hspf, mf6, amap, package
+        self.source_area = np.asarray(hspf.p_area, float)
+        self.delay = delay
+        self.uzf = None
+        self.to_uzf = self.to_rch = 0.0
+        self.made = 0.0
+        names = [str(n) for n in hspf.perlnd]
+        if list(amap.objects) != names:
+            raise ValueError(f"[recharge] map objects {amap.objects} differ from HSPF's pervious segments {names}")
+
+    def _depth(self) -> np.ndarray:
+        """The day's IGWI per pervious segment, m."""
+        return np.asarray(self.hspf.day_deep, np.float64)
+
+    def hold(self, extra: np.ndarray | None = None) -> float:
+        raise NotImplementedError("HSPF's recharge with [modflow6] steps = \"own\" isn't built")
+
+
 class SitesRecharge:
     """Recharge from nested SWMM sites alone, for a run with MODFLOW 6 and no surface model (docs/components-and-links.md).
 
