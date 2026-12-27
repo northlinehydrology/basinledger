@@ -1,4 +1,4 @@
-"""Water systems: sources -> distribution -> customers -> sewer, septic and consumption -> plant -> outfall.
+"""Water systems: sources -> distribution -> customers -> sewer, septic, land and consumption -> plant -> outfall.
 
 A system is accounting, not a model (docs/design.md, "Water systems with customers"). Each day it takes its
 customers' demand and its users' withdrawals, asks its sources for the production that needs, and places the water in
@@ -10,12 +10,20 @@ the hydrologic models through routes:
     share       = produced / asked                    every customer, user, loss and return scales by it
     delivered   = share x demand                      the rest unmet
     losses      = produced - delivered                leaks (to the ground) + unaccounted (consumed)
-    each class  = sewered + septic + consumed          the class's delivered water, by its shares
+    each class  = sewered + septic + land + consumed   the class's delivered water, by its shares
     sewer       = the classes' sewered + the users' returns (+ inflow and infiltration, if given)
 
 Returns leave the next day: the sewer becomes tomorrow's plant outflow, and the septic water and leaks go to the
 ground tomorrow (the delivery is only known after the day, and a return enters the models before it). The plant's
 outflow goes to its outfall, less what other systems take from it as a source (``effluent:<system>``, reuse).
+
+A class's water put on the land (``land``, a share, with ``land_to`` on the class): irrigation with the system's
+water, a reclaimed-water system's record on a SWMM site's subcatchments and SWAT+'s fields, say. ``land_to`` takes
+what a component's takes (below): a ``land:<name>`` route, ``land:<site>:<group>``, ``offsite:<name>``, or a list of
+``{route, share}``. The class's water at the day's share delivered is ``land:<class>``; the classes' sum is held
+overnight (``held_to_land``) and each route's part leaves the next day (``to_land:<route>``), as a component's land
+return does. Refused: ``land`` with no ``land_to``, ``land_to`` with no ``land`` above 0, a route of another kind,
+and, with transport, a class with ``land`` (its mass isn't built).
 
 The outfall may be a water user, ``outfall = "user:<name>"``: a wastewater stabilization lagoon, say, that holds the
 town's sewage for months and discharges in its permit's windows. The day's plant outflow (yesterday's sewer, as for
@@ -37,8 +45,10 @@ Config (one ``[[utilities]]`` table per system):
     losses = 0.10              # share of production
     leaks = {share = 0.5, to = "ground:town_leaks"}   # of the losses, to the ground; the rest unaccounted
     customers = [{name = "homes", demand = "homes.csv", sewered = 0.8, consumed = 0.2},
-                 {name = "edge", demand = 0.001, septic = 0.9, septic_to = "ground:edge", consumed = 0.1}]
+                 {name = "edge", demand = 0.001, septic = 0.9, septic_to = "ground:edge", consumed = 0.1},
+                 {name = "parks", demand = "parks.csv", land = 1.0, land_to = "land:parks"}]
                                # demand: m3 s-1, 12 monthly values (m3 s-1), or a CSV of date and m3 by day
+                               # shares summing to 1: sewered, septic (septic_to), land (land_to), consumed (the rest)
     outfall = "swat:point_source:wwtp"   # or "outfall:<name>", or "user:<name>", a user the plant's outflow feeds
     # outfalls = [{route = "swat:point_source:east", share = 0.7, effluent = {nitrate = 0.01}},
     #             {route = "swat:point_source:west", share = 0.3}]   # or the sewer split across plants (B17)

@@ -395,7 +395,8 @@ part (`kg_to`), so a user returning there and to the ground is no longer refused
 `delivered` accounts in the ledger, paired every day.
 
 **Ground and land returns that leave the area** (design 0028; Dec 6, 2026, asked for Little River's standalone chain
-check). A user's `ground_return` and `land_return`, and a system component's `ground_to` and `land_to`, may be
+check). A user's `ground_return` and `land_return`, a system component's `ground_to` and `land_to`, and a class of
+customers' `land_to` may be
 `offsite:<name>` as well as a `ground:` or `land:` route, as `outfall` and sources already may. The water (and, with
 transport, its mass: `kg_to:<route>`, a system's `to_ground:<route>:kg`) is booked as leaving the area and needs no
 model, so a run with none (users and systems alone) takes a town's septic water, leaks and lawns' water. A `ground:` or
@@ -465,14 +466,51 @@ customer, a data center, adds to the system's demand and is drawn from the same 
 grows, and an old config means what it did (its `demand` a class of existing customers, `sewered` its sewered
 share, the rest consumed).
 
-- **Customers** (`customers = [{name, demand, sewered, septic, septic_to, consumed}]`). A class's demand is a
-  constant (m3 s-1), 12 monthly values (m3 s-1, the same each day of the month) or a daily CSV (date, m3). Its water
-  splits three ways, summing to 1:
+- **Customers** (`customers = [{name, demand, sewered, septic, septic_to, land, land_to, consumed}]`). A class's
+  demand is a constant (m3 s-1), 12 monthly values (m3 s-1, the same each day of the month) or a daily CSV (date,
+  m3). Its water splits four ways, summing to 1:
   - `sewered`, to the plant;
   - `septic`, to the ground through `septic_to` (a `ground:` route);
-  - `consumed`, outdoor use.
+  - `land`, onto the land through `land_to` (below);
+  - `consumed`, outdoor use: the rest where it isn't stated. A rest within 1e-9 below zero (0.9 and 0.1 leave
+    -2.8e-17 in floats) is none.
 
   Users on the system (`utility:<name>`) add their withdrawal to the demand, and their return goes to the sewer.
+- **A class's water put on the land** (`land`, `land_to`; built Dec 27, 2026; `tests/test_chain.py`,
+  `tests/test_site_land_route.py`, `tests/test_systems.py`). A record-driven class can irrigate: a reclaimed-water
+  system whose record is a daily CSV, on a SWMM site's named subcatchments and on SWAT+'s fields, in place of
+  booking that water as consumed.
+
+  ```toml
+  [[utilities]]
+  name = "city_reuse"
+  sources = [{route = "effluent:city", share = 1.0}]
+  outfall = "offsite:city_reuse_sewer"
+  customers = [
+    {name = "reclaimed", demand = "reuse.csv", sewered = 0.0, land = 1.0, land_to = "land:the_site:city_reuse"},
+  ]
+  ```
+
+  - `land` is the class's share (0 to 1, default 0). `land_to` sits on the class beside it, as `septic_to` sits
+    beside `septic`, and takes what a component system's `land_to` takes: a `land:<name>` route (SWAT+'s fields,
+    `[[land]]`), `land:<site>:<group>` (a SWMM site's `[[sites.watering]]` group with no file), `offsite:<name>`, or
+    a list of `{route, share}` with shares summing to 1. `land_to` means one thing on both paths: where the water
+    put on the land goes. It sits with whatever states the land water: the class's `land` share here, the
+    component's land return on a component system (which has no classes). Classes may name different routes, or
+    the same one.
+  - Booked and delivered as a component's land return is. Under `utility:<name>:`, the class's water at the day's
+    share delivered is `land:<class>`, in the class's pair (`delivered:<class>` = `sewered:` + `septic:` + `land:` +
+    `consumed:<class>`); the classes' sum is `held_to_land`, held overnight; the next day each route's part is
+    `to_land:<route>` and the route's request (`route:<route>:requested` and `delivered`), so a site's watering
+    group and SWAT+'s `[[land]]` take it as they take a component's. A short day puts on the day's share. A class
+    with `land` books its routes every day, a zero on a day with none, as a class's septic water is booked.
+  - A restart carries the water held (`basin.json`, the system's held `land`), and its ledger is the unbroken
+    run's to the byte.
+  - A system with no `land` share books the accounts, pairs and values it did before, to the bit.
+  - Refused: `land` with no `land_to`; `land_to` with no `land` above zero; a `land_to` route that isn't `land:` or
+    `offsite:`, a list whose shares don't sum to 1 or that names a route twice; shares that don't sum to 1;
+    `land_to` on a system with no component (it goes on the class); `customers` beside `component`, as before; and
+    with transport, a class with `land`: its mass isn't built, as a component's returns' mass isn't [A].
 - **Losses.** `losses` is a share of production. `leaks = {share, to}` sends that share of the losses to the ground,
   and the rest is unaccounted water, booked as consumed.
 - **Sources.** Either shares (a constant, or 12 monthly values that sum to 1 each month), so a reported history
@@ -1498,7 +1536,8 @@ byte. A restart whose groups differ from the warm-up's is refused.
 ### From a route (built Dec 17, 2026, on epaswmm-bmi 0.5.0)
 
 A group with no file takes the water a route brings during the run: `land:<site>:<group>`, which a water system's
-`land_to` names as it names a `land:` route on SWAT+'s HRUs.
+`land_to` names as it names a `land:` route on SWAT+'s HRUs: a component system's, or a class of customers' (`land`
+and `land_to` on the class: Water systems with customers, A class's water put on the land).
 
 ```toml
 [[utilities]]
@@ -1545,7 +1584,7 @@ hours = [4, 5, 6, 7]               # needed: the route's day over these hours
   not built for a site; it can return to its system); a route onto a dated site (`from`), as for node routes; a site
   with snow, as for a file; epaswmm-bmi before 0.5.0. A group no route reaches is warned of (it stays dry).
 
-### Tests (`tests/test_site_watering.py`, 18; `tests/test_site_land_route.py`, 8)
+### Tests (`tests/test_site_watering.py`, 18; `tests/test_site_land_route.py`, 12)
 
 - the config form, read from TOML (a list, a CSV of shares, a daily file with hours, an hourly file's column);
 - each group's water lands and conserves every day; the site closes with it; the run's copy puts the watered
@@ -1559,7 +1598,10 @@ hours = [4, 5, 6, 7]               # needed: the route's day over these hours
 - from a route: the system's land water of one day on the group the next, set, landed and closing; the run a file of
   the same water gives (above); `land_to` split between the site and elsewhere by share; a restart to the byte; its
   refusals and the idle group's warning; the example
-  `examples/synthetic/site_land_route.toml`.
+  `examples/synthetic/site_land_route.toml`;
+- from a record-driven class (`land`, `land_to`): the component's land water as a class's daily record leaves the
+  site the component run's to the byte; a short day puts on the day's share, split by share beside the class's
+  other shares; a restart to the byte; its refusals.
 
 ## Forcing: AORC
 
@@ -3095,8 +3137,9 @@ HUC-12 estimates, takes the same path.
     [A].
 
   Nothing in the engine is irrigation-specific: the route is a place water goes, as `ground:` is. A system's
-  outdoor class can later send its water there too (`outdoor_to = "land:<town>"`), which would put outdoor use's
-  water and mass on the land, now dropped (part 2).
+  class sends its water there too (`land` and `land_to` on the class, Dec 27, 2026: Water systems with customers):
+  the water only, so with transport it is refused until its mass is built. Outdoor use booked as consumed still
+  drops its mass (part 2).
 
   A land route's HRUs from an area and land uses (design 0028, B14): `placement.land_hrus(project, crosswalk, area,
   land_uses, out)` picks the HRUs a crosswalk (`hru, area`: the study's, such as each HRU's HUC-12 from its centroid
