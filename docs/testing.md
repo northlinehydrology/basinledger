@@ -69,6 +69,16 @@ exits with 1 if anything differs, or if the C++ run stops where Python's didn't.
 
 `tests/test_cppbmi.py` holds seven synthetic examples to it on every pull request.
 
+## A coupled basin with no Python in it
+
+[examples/cpp](../examples/cpp/README.md) is SWAT+, MODFLOW 6 and a water user coupled two ways in one C++ program, on
+the synthetic two-way example. `examples/cpp/check.py` runs it and Basin Ledger on the same inputs. Over the example's
+14 years (5,113 days) the channel's flow, the well's head, the stream-aquifer exchange, what the channel owes and the
+plant's water are the same to the bit; totals over the model's 100 cells, added in another order, agree to about 15
+digits. `tests/test_cpp_coupled.py` holds a year of it to that on every pull request. It is the same
+method written a second time, so a slip in either program shows as a difference. A fault in the method itself would be in
+both.
+
 ## Tier 1: what every run checks
 
 - every ledger pair (sent = received), each day, to its tolerance: recharge (and, HRU by HRU, the percolation sent

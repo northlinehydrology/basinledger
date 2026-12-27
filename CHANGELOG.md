@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A coupled basin in C++** (`examples/cpp`): SWAT+, MODFLOW 6 and a water user coupled two ways in one C++ program, an
+  example for anyone coupling C++ BMI models. `check.py` compares it with Basin Ledger on the same inputs: the flow, the
+  head, the stream-aquifer exchange and the water user are the same to the bit over the example's 14 years.
 - **A site's leakance by subcatchment** (`[[sites]] aquifer_leakance = {default = 1e-10, map = "maps/leakance.csv"}`;
   docs/design.md, A site's own aquifers, The leakance by subcatchment; asked Dec 27, 2026, for a site on two kinds of
   ground). The leakance between a site's SWMM aquifers and MODFLOW 6 may differ from one subcatchment's groundwater
