@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.59.0).** Built and tested:
+**Status: early (0.60.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -378,7 +378,7 @@ The extras:
 - **`users`:** the water-user models from `waterledger-models` (`CoolingWaterBmi`);
 - **`nextgen`:** netCDF4, for reading NextGen runs;
 - **`gis`:** shapely, for building SFR's reaches from channel lines (`coupling/sfr.py`);
-- **`swmm`:** epaswmm-bmi (0.6 or later), for nested SWMM sites (`[[sites]]`);
+- **`swmm`:** epaswmm-bmi (0.7 or later), for nested SWMM sites (`[[sites]]`);
 - **`grid`:** pypsa-bmi (0.3 or later), for the grid slot (`[grid]`): a PyPSA network dispatched a day at a time.
 - **`aermod`:** aermod-bmi (0.3 or later), for AERMOD in the run (`[aermod]`), with its AERMOD and AERMET builds
   (`aermod-bmi build --aermet`, gfortran).

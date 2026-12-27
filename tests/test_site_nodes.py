@@ -171,7 +171,7 @@ def test_a_route_beside_the_inps_own_external_inflows(tmp_path):
 
 def test_a_route_beside_own_inflows_with_a_variable_step(tmp_path):
     """With a variable routing step the route's ramp is the step SWMM took after the set, which epaswmm-bmi times
-    (after 0.6.0, on Linux and macOS). Where it doesn't, the run is refused and says what to do."""
+    (from 0.7.0, on Linux and macOS). Where it doesn't, the run is refused and says what to do."""
     cfg = own_inflows(tmp_path, variable_step=True)
     from epaswmm_bmi import added
     if not hasattr(added, "steps_library") or added.steps_library()[1]:

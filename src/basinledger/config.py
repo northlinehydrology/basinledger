@@ -517,7 +517,7 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   node), and model with several coupled; the only drain cells allowed under
                                         #   its SWMM aquifers; not with [transport]. The .inp may have [INFLOWS] of
                                         #   its own; with a variable routing step that, or a node route beside the
-                                        #   springs, needs epaswmm-bmi after 0.6.0 on Linux or macOS (design.md, A
+                                        #   springs, needs epaswmm-bmi 0.7.0 on Linux or macOS (design.md, A
                                         #   site's springs)
     rain = {RG1 = "forcing:campus"}     # each rain gage's rain: a [forcing] place, or "swatplus" (coupling/swmm.py)
     loads = {NO3 = "no3"}               # optional: SWMM pollutant -> SWAT+ point-source constituent (no3, solp), or

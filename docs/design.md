@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quantity and quality across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 26, 2026, release 0.59.0). Built and tested on synthetic examples:
+Status (Dec 27, 2026, release 0.60.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -1271,7 +1271,7 @@ other, with `ROUTING_STEP` for h. It is exact where h is the step SWMM took.
 
 - **A fixed step:** h is `ROUTING_STEP`. Nothing new is needed, on any epaswmm-bmi.
 - **A variable step:** SWMM picks h from the flow at the day's start, inside its stride, and reports no step.
-  epaswmm-bmi after 0.6.0 times it (`inflow_ramp`): it takes the first routing step after a set alone, reads SWMM's
+  epaswmm-bmi 0.7.0 and later times it (`inflow_ramp`): it takes the first routing step after a set alone, reads SWMM's
   clock before and after, and strides on (`node_water~incoming~external__ramp_duration`; its docs/swmm-notes.md, The
   step a set inflow ramps over). The routing steps are the ones a single stride takes. A site with springs or
   `[INFLOWS]` of its own and a variable step is opened that way. Nothing changes until an inflow is set at one of

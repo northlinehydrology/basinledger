@@ -27,6 +27,11 @@
   - A class's unstated `consumed` within 1e-9 below zero is read as none: `sewered = 0.9` with `land = 0.1` (or
     `septic = 0.1`) leaves -2.8e-17 in floats and was refused as shares beyond 1.
   - A class's `land_to` routes are links in a run's description (`basinledger links`, `compose.py`).
+
+## 0.60.0 (2026-12-27)
+
+- The `swmm` extra needs epaswmm-bmi 0.7 or later, which times the routing step a set inflow ramps over, and the
+  `hecras` extra hecras-bmi 0.13.3 or later. No existing run's results change.
 - **A site's springs** (`[[sites]] springs = {package = "cap", map = "maps/springs.csv"}`; docs/design.md, A site's
   springs; asked Dec 25, 2026, for the Little River study). Cells of a MODFLOW 6 drain (DRN) package that a SWMM site
   maps to its own nodes stay in the model under the site's aquifers. Each day's flow out of each mapped cell, as
@@ -61,7 +66,7 @@
     `site:<name>:external_inflow` is still SWMM's total, so no other term changes.
     - With a fixed routing step the ramp is `ROUTING_STEP`, on any epaswmm-bmi.
     - With a variable step epaswmm-bmi times it (`node_water~incoming~external__ramp_duration` with `inflow_ramp`:
-      after 0.6.0, on Linux and macOS, not with `[REPORT] AVERAGES YES`). A site with springs or `[INFLOWS]` and a
+      from 0.7.0, on Linux and macOS, not with `[REPORT] AVERAGES YES`). A site with springs or `[INFLOWS]` and a
       variable step is opened that way. Its routing steps are the ones SWMM takes alone. Nothing changes until an
       inflow is set at one of its nodes. From then on SWMM's runoff step ends at midnight each day where it could
       cross it before, except beside water a route puts on the site's land, where SWMM is stepped the same to the
