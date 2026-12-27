@@ -193,8 +193,9 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   epaswmm-bmi 0.5's added water (Linux and macOS);
 - a SWMM site's own aquifers beside MODFLOW 6 (`[[sites]] aquifer_leakance`, epaswmm-bmi 0.4, Linux and macOS):
   MODFLOW 6's water table under each subcatchment's aquifer, their exchange cell by cell (each cell's head against
-  SWMM's water table, placed by `aquifer_beds` and `aquifer_ground`) as the site's recharge, and an outfall onto
-  MODFLOW 6's recharge;
+  SWMM's water table, placed by `aquifer_beds` and `aquifer_ground`) as the site's recharge, one leakance for the
+  site or one for each subcatchment's zone (`aquifer_leakance = {default = ..., map = "<a CSV>"}`), and an outfall
+  onto MODFLOW 6's recharge;
 - a SWMM site's springs (`[[sites]] springs`): cells of a MODFLOW 6 drain package mapped to the site's own nodes,
   each day's flow out of each cell entering its node the next day, the only drain cells allowed under a site's own
   aquifers;

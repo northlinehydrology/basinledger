@@ -30,6 +30,22 @@
 - **A coupled basin in C++** (`examples/cpp`): SWAT+, MODFLOW 6 and a water user coupled two ways in one C++ program, an
   example for anyone coupling C++ BMI models. `check.py` compares it with Basin Ledger on the same inputs: the flow, the
   head, the stream-aquifer exchange and the water user are the same to the bit over the example's 14 years.
+- **A site's leakance by subcatchment** (`[[sites]] aquifer_leakance = {default = 1e-10, map = "maps/leakance.csv"}`;
+  docs/design.md, A site's own aquifers, The leakance by subcatchment; asked Dec 27, 2026, for a site on two kinds of
+  ground). The leakance between a site's SWMM aquifers and MODFLOW 6 may differ from one subcatchment's groundwater
+  zone to the next. The map's rows are `object` (a subcatchment with a groundwater zone, by the name the recharge map
+  gives it) and `leakance` (s-1 [A], 0 or more; at 0 nothing passes the zone's bottom). Every zone the map leaves out
+  takes `default` (s-1 [A], 0 or more). SWMM computes each zone's exchange as its own leakance x (its water table -
+  MODFLOW 6's head under it), and each cell's part of it takes its subcatchment's leakance. The leakance is each
+  subcatchment's, not each [AQUIFERS] object's: SWMM keeps a zone for every subcatchment, so two on one object may
+  differ. A plain number is as before, one leakance above 0 under every zone, and every example's ledger and series
+  are identical to the byte. A table that gives every zone one value gives that number's run to the byte.
+  - Refused: a table without `default` or `map`, or with another key; a `default` or a row's leakance that isn't a
+    number or is under 0; no file at `map`, or one without the two columns; an object that isn't a subcatchment of
+    the .inp, or is one with no groundwater zone; an object on two rows.
+  - On the synthetic campus with zones under its lawn and its lot, both draining into MODFLOW 6, the lot's at 4e-7
+    s-1 and the lawn's at 1e-7: on the first day the lot sent 1,211 m3 down against 329 m3 at 1e-7, and the lawn what
+    it sent at 1e-7. Over 30 days the lot sent 9,387 m3 against 6,766 m3. Every pair closed every day.
 
 ## 0.61.0 (2026-12-27)
 
