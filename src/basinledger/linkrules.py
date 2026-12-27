@@ -98,8 +98,8 @@ def resolve(rule: dict, base: Path, where: str) -> tuple[dict[str, float], dict]
     both = [r for r in over if r in fixed]
     if both:
         raise ValueError(f"{where}: {both} are in fixed and in over; a route's share comes from one of them")
-    file = Path(rule["from"]).expanduser()
-    file = (file if file.is_absolute() else base / file).resolve()
+    from .config import _path                     # the config's own reading of a path, which a shared run's copy follows
+    file = _path(base, rule["from"]).resolve()
     column = _column(file, by, where)
     missing = [r for r in over if r not in column]
     if missing:

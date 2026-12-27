@@ -81,7 +81,8 @@ The new config has no calibration record, because a calibration is to the weathe
 
 - Every example whose data was on the machine (SWAT+, MODFLOW 6, SWMM, HEC-HMS, HEC-RAS, the grid, AERMOD, the lagoon,
   a published MODFLOW 6 model at its own monthly steps) exports, and each copy matches its original to the bit. Not
-  tried: HEC-RAS's water temperature, HSPF, NextGen and the land change example.
+  tried: HEC-RAS's water temperature, NextGen and the land change example.
+- HSPF alone (RESPEC's TEST10) exports with its UCI and data files, and its copy matches to the bit.
 - The SWAT+, MODFLOW 6 and SWMM example opened in another folder matches with the operating system refusing every read
   of the original's folders.
 - Not yet across machines: HEC-HMS, HEC-RAS, and models of a study's size.

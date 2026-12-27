@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.55.0).** Built and tested:
+**Status: early (0.59.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -170,6 +170,14 @@ estimates one campus's water from public data. Basin Ledger follows that water t
 - MODFLOW 6 recharge from NextGen (CFE's percolation), used as interim recharge in the Plaster Creek example;
 - the ledger and the command line, with `check`: every problem an example's start-up finds, without running a day
   (with a run's start-up hooks);
+- a run as one file, for someone else to open, run and change (`basinledger export`, `open`, `verify`): every model's
+  files in their own format, the maps, weather and water users, written only once the copy gives the original's first
+  days to the bit; and a run moved to other weather, every model at once (`basinledger weather`;
+  [docs/design/shared-runs.md](docs/design/shared-runs.md));
+- a run's composition read from its config, with no model started: which model does which job and every link between
+  them (`basinledger links`), what each model's own files offer to link and what is still open (`basinledger offers`),
+  the names that don't line up with those files, and links given by a rule from a table
+  ([docs/components-and-links.md](docs/components-and-links.md));
 - independent checks before calibration, for any U.S. basin: SWAT+'s annual ET against USGS SSEBop, and a
   boundary's outside heads against USGS's national water table (Zell and Sanford 2020), downloads cached and fetched
   only when asked (`independent.py`, `pip install basinledger[checks]`);
@@ -275,6 +283,8 @@ Examples:
   campus's drainage, and a rule reading the campus), `campuses.toml` (two campuses on one channel) and `users_alone.toml` run without a surface model;
   `campus_handover.toml` hands a campus's land from SWAT+ to SWMM mid-run and passes its sediment;
   `wellfield.toml` puts a town on three wells by fixed shares, one running dry, on a vertex grid;
+- **[HEC](examples/hec/):** HEC-HMS and HEC-RAS on HEC's own example projects, alone, together and over MODFLOW 6;
+- **[HSPF](examples/hspf/):** RESPEC's standard test model TEST10;
 - **[Plaster Creek](examples/plaster-creek/), Michigan:** the worked example below;
 - **[Michigan cold-stream screen](examples/michigan-cold-streams/):** a script that scores Michigan's gaged basins for
   a cold-stream study from public data. A worked example on the Dowagiac River, a groundwater-fed trout stream in
@@ -363,8 +373,9 @@ The extras:
 - **`users`:** the water-user models from `waterledger-models` (`CoolingWaterBmi`);
 - **`nextgen`:** netCDF4, for reading NextGen runs;
 - **`gis`:** shapely, for building SFR's reaches from channel lines (`coupling/sfr.py`);
-- **`grid`:** pypsa-bmi (0.1.2 or later), for the grid slot (`[grid]`): a PyPSA network dispatched a day at a time.
-- **`aermod`:** aermod-bmi (0.2 or later), for AERMOD in the run (`[aermod]`), with its AERMOD and AERMET builds
+- **`swmm`:** epaswmm-bmi (0.6 or later), for nested SWMM sites (`[[sites]]`);
+- **`grid`:** pypsa-bmi (0.3 or later), for the grid slot (`[grid]`): a PyPSA network dispatched a day at a time.
+- **`aermod`:** aermod-bmi (0.3 or later), for AERMOD in the run (`[aermod]`), with its AERMOD and AERMET builds
   (`aermod-bmi build --aermet`, gfortran).
 - **`hechms`, `hecras`:** hechms-bmi (0.6 or later) and hecras-bmi (0.13.1 or later), for the HEC slots, with HEC's
   own programs (HEC-HMS; HEC-RAS's Linux engine, and its water quality engine on Windows or in a Parallels VM).
@@ -394,15 +405,17 @@ From a source checkout, for development and the tests, with [uv](https://docs.as
 git clone https://github.com/northlinehydrology/basinledger && cd basinledger
 uv sync
 uv run python examples/synthetic/fetch.py --get     # builds SWAT+ (swatplus-bmi build) and fetches libmf6 (get-modflow)
-uv run pytest                                       # about 2.5 minutes on one core; -m "not slow" takes about 15 s
+uv run pytest                                       # half an hour to an hour; -m "not slow" about 10 minutes
 uv run --group examples marimo edit examples/synthetic/notebook.py
 ```
 
 Continuous testing:
 
-- **On every pull request, and every push to main:** CI runs the whole suite on Ubuntu, macOS and Windows (`.github/workflows/test.yml`). The
-  reference runs compare to the byte only on the builds they were recorded with, so in CI they skip, but each
-  reference's recorded package versions are held to uv.lock's there (`test_references_on_the_locked_packages`).
+- **On every pull request, and every push to main:** CI runs the whole suite on Ubuntu, macOS and Windows
+  (`.github/workflows/test.yml`). The reference runs compare to the byte only on the builds they were recorded with, so
+  in CI they skip, but each reference's recorded package versions are held to uv.lock's there
+  (`test_references_on_the_locked_packages`). Each system also makes 11 shared runs and opens the other systems'
+  (`shared.yml`).
 - **Before a release:** every reference compared on the machine it was recorded on, where a skip fails:
   `BASINLEDGER_REFERENCES=strict SWATPLUS_EXCHANGE=<the SWAT+ build> uv run pytest tests/test_golden.py`
   (tests/golden.py says which build).
@@ -419,6 +432,8 @@ uv run python -m basinledger run examples/synthetic/two_way.toml --save-at 365 -
 uv run python -m basinledger run examples/synthetic/two_way.toml --restart runs/warm --run scenario
 uv run python -m basinledger status examples/synthetic/surface.toml           # calibrated, or a screening run
 uv run python -m basinledger check examples/synthetic/sfr.toml                # every problem the start-up finds
+uv run python -m basinledger links examples/synthetic/site.toml               # which model does which job, and every link
+uv run python -m basinledger offers examples/synthetic/site.toml              # what each model offers to link
 uv run python -m basinledger forward basin.toml parameters.csv observations.csv simulated.csv --run-folder runs
 uv run python -m basinledger diagnose master basin parameters.csv   # PEST++ IES's ensembles: pinned, collapsed
 uv run python -m basinledger compare runs/old runs/new               # two runs' outputs, bit for bit

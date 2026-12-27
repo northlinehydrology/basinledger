@@ -45,6 +45,15 @@ def rule_config(tmp_path, j1=RULE, laterals="route,area_km2\noutfall:a,1.5\noutf
     return p
 
 
+def test_a_rules_table_travels_in_a_shared_run(tmp_path):
+    """Whatever the table is called: a name with no ending is known for a file only by the config's own reading of it."""
+    from basinledger import share
+    p = rule_config(tmp_path)
+    (tmp_path / "laterals.csv").rename(tmp_path / "laterals")
+    p.write_text(p.read_text().replace("laterals.csv", "laterals"))
+    assert share.plan(p).files[tmp_path.resolve() / "laterals"] == "data/laterals"
+
+
 def test_a_rule_gives_ordinary_shares(tmp_path):
     """The rule's shares are the written ones', in ``over``'s order, and the config keeps the rule and what it gave."""
     cfg = C.load(rule_config(tmp_path), engines=False)

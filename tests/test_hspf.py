@@ -304,6 +304,18 @@ def test10(staged):
     return b
 
 
+@pytest.mark.slow
+def test_a_shared_run_takes_hspfs_files(staged, tmp_path):
+    """The UCI and the data files beside it, in one .bl file, and the same numbers from the copy."""
+    from basinledger import share
+    text = (EX / "hspf_alone.toml").read_text().replace("{cache}/hspf/standard", staged.as_posix())
+    (tmp_path / "run.toml").write_text(text)
+    m = share.export(tmp_path / "run.toml", tmp_path / "a.bl", proof_days=3)
+    share.open_(m["archive"], tmp_path / "theirs")
+    assert (tmp_path / "theirs" / "models" / "hspf" / "TEST10.UCI").is_file()
+    assert share.verify(tmp_path / "theirs")["result"] == "identical"
+
+
 @pytest.fixture(scope="module")
 def unbroken(staged, tmp_path_factory):
     """hspf-bmi's own run of the same UCI, unbroken: initialized and finalized, so HSPF runs START to END unpaused."""

@@ -4,6 +4,7 @@ SWMM together."""
 import hashlib
 import json
 import os
+import shutil
 import sys
 import tomllib
 import zipfile
@@ -62,6 +63,42 @@ def test_code_stays_in_the_file_until_asked_for(shared, tmp_path):
     assert m["code_left"] == ["site_rules.py"] and not list((tmp_path / "theirs").rglob("*.py"))
     with pytest.raises(S.ShareError, match="--with-code"):
         S.verify(tmp_path / "theirs")
+
+
+def test_what_goes_wrong_is_said_plainly(shared, tmp_path):
+    """No file, half of one, one byte of one, another kind of file, a folder that wasn't shared, a config that isn't."""
+    whole = Path(shared["archive"]).read_bytes()
+    bad = {"half": whole[:len(whole) // 2], "text": b"hello", "empty": b"",
+           "byte": whole[:len(whole) // 3] + bytes([whole[len(whole) // 3] ^ 0xFF]) + whole[len(whole) // 3 + 1:]}
+    for name, data in bad.items():
+        (tmp_path / f"{name}.bl").write_bytes(data)
+        with pytest.raises(S.ShareError, match="isn't a whole .bl file|is damaged"):
+            S.open_(tmp_path / f"{name}.bl", tmp_path / name)
+        assert not (tmp_path / name).exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(f"{n}.bl" for n in bad)    # and nothing left behind
+    with pytest.raises(S.ShareError, match="there is no file"):
+        S.open_(tmp_path / "none.bl", tmp_path / "none")
+    with pytest.raises(S.ShareError, match="isn't a shared run's folder"):
+        S.verify(tmp_path)
+    with pytest.raises(S.ShareError, match="there is no .*none.toml"):
+        S.export(tmp_path / "none.toml")
+    (tmp_path / "odd.toml").write_text("name = \n")
+    with pytest.raises(S.ShareError, match="can't be read as a run"):
+        S.export(tmp_path / "odd.toml")
+
+
+def test_old_files_go_into_a_new_folder(tmp_path):
+    """Zip has no dates before 1980, and a file from an image or an archive can say 1970."""
+    here = tmp_path / "mine"
+    shutil.copytree(SYN, here, ignore=shutil.ignore_patterns("__pycache__"))
+    text = (here / "surface.toml").read_text().replace("{swatplus_refdata}/Osu_1hru", "Osu_1hru")
+    from basinledger.config import swatplus_refdata
+    shutil.copytree(swatplus_refdata() / "Osu_1hru", here / "Osu_1hru")
+    (here / "surface.toml").write_text(text)
+    for f in here.rglob("*"):
+        os.utime(f, (0, 0))
+    got = S.export(here / "surface.toml", tmp_path / "new" / "folder" / "old.bl", proof_days=0)
+    assert S.open_(got["archive"], tmp_path / "theirs")["checked"] == len(got["files"]) - len(got["code"])
 
 
 def test_rounding_is_told_from_a_difference(tmp_path):
