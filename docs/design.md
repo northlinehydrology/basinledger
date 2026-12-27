@@ -1073,7 +1073,8 @@ name = "ih35"
 inp = "ih35.inp"                   # with [AQUIFERS] and [GROUNDWATER]
 recharge_map = "maps/ih35.csv"     # subcatchments (and storage units, and outfalls onto the recharge) -> cells
 aquifer_leakance = 1e-7            # s-1 [A]: the vertical conductance between SWMM's aquifers and MODFLOW 6's, per
-                                   #   m of head
+                                   #   m of head; or by subcatchment, {default = 1e-10, map = "<a CSV>"} (The
+                                   #   leakance by subcatchment, below)
 aquifer_beds = "maps/ih35_beds.csv"  # optional: the creek beds' cells; MODFLOW 6's water comes up only in their
                                    #   columns, and the exchange runs down elsewhere; an elevation column (m) hangs
                                    #   the zone at each bed: the head over the bed against the zone's water over
@@ -1118,6 +1119,54 @@ Without `aquifer_leakance`, a site's SWMM aquifers beside MODFLOW 6 are refused 
    (on the first day). The study takes them out of its model where the creeks are SWMM's. A drain cell the site maps
    to one of its own nodes is its spring and stays (A site's springs, below).
 
+### The leakance by subcatchment (asked and built Dec 27, 2026)
+
+One leakance doesn't fit a site that lies on two kinds of ground. A study's site has its shallow zones on a tight
+base west of a gage and on a losing outcrop east of it. `aquifer_leakance` may be a table:
+
+```toml
+aquifer_leakance = {default = 1e-10, map = "maps/ih35_leakance.csv"}
+```
+
+The map is a CSV, read from beside the config as the site's other maps are:
+
+```
+object,leakance
+S101,5e-10
+S102,0
+```
+
+- `object`: a subcatchment with a groundwater zone ([GROUNDWATER]), by the name the recharge map gives it;
+- `leakance`: s-1 [A], 0 or more. At 0 nothing passes the zone's bottom, up or down;
+- `default`: s-1 [A], 0 or more, the leakance under every subcatchment with a zone that the map leaves out.
+
+A plain number is as before: one leakance under every zone, above 0. A table that gives every zone one value gives
+that number's run, to the byte.
+
+The leakance is each subcatchment's, not each [AQUIFERS] object's. SWMM keeps a groundwater zone for every
+subcatchment in [GROUNDWATER], with its own water table and moisture. An [AQUIFERS] object is only the soil
+properties several zones share. epaswmm-bmi sets the head and the leakance subcatchment by subcatchment, each as that
+zone's own deep percolation. So two subcatchments on one [AQUIFERS] object may have different leakances, and the
+exchange under each is exact.
+
+Each day's steps are the same. SWMM computes each zone's exchange with its own leakance (step 2), and each cell's
+part of it is its subcatchment's leakance x the cell's area x its head's height over or under the zone's water table
+(step 3). What SWMM booked under a subcatchment is what goes onto that subcatchment's cells, as before, so the site's
+accounts and pairs are the same and close every day.
+
+Refused when the config is read: a table without `default` or without `map`, or with another key; a `default` that
+isn't a number of 0 or more. Refused when the site starts, before SWMM opens its .inp (`basinledger check` lists
+them): no file at `map`; a file without the two columns; a leakance that isn't a number or is under 0; an object
+that isn't a subcatchment of the .inp, or is one with no groundwater zone; an object on two rows.
+
+`basinledger links` says "the site's aquifers, leakance by subcatchment (<the map's file>)". `basinledger export`
+packs the map with the run's other maps.
+
+On the synthetic campus with zones under its lawn and its lot (one [AQUIFERS] object), both draining into MODFLOW 6:
+with the lot's zone at 4e-7 s-1 and the lawn's at 1e-7, on the first day the lot sent 1,211 m3 down, against 329 m3
+at 1e-7, and the lawn sent what it did at 1e-7, to the byte. Over 30 days the lot sent 9,387 m3 against 6,766 m3: its
+zone drains sooner, and on the last day it sent 28 m3 against 120 m3.
+
 ### The site's balance
 
 The aquifers are inside the site. `groundwater_inflow` (aquifers to nodes) leaves the site's inflows, `infiltration`
@@ -1149,17 +1198,23 @@ Each day's heads are kept with the site's other inputs. A save writes them besid
 ### Not built
 
 The exchange is explicit at a day: SWMM takes MODFLOW 6's head from the day's start. With leakances that fill or
-drain SWMM's thin aquifers within a day, the exchange can overshoot. Leakance is one value per site; per-subcatchment
-values are not built yet.
+drain SWMM's thin aquifers within a day, the exchange can overshoot. A leakance that changes over the run isn't
+built: each zone has one for the whole run.
 
-### Tests (`tests/test_site_aquifers.py`, 10)
+### Tests (`tests/test_site_aquifers.py`, 53)
 
 - config and refusals;
 - the exchange against the heads set, down and up;
 - coupled to MODFLOW 6 both ways, closing to round-off with MODFLOW 6's received recharge;
 - rivers under the aquifers refused;
 - a restart to the byte;
-- an outfall onto the recharge.
+- an outfall onto the recharge;
+- each cell's part of the exchange, the beds and the ground;
+- the leakance by subcatchment: the table and each of its refusals, the map and each of its refusals (read alone,
+  when the site starts, and through `basinledger check`); two zones on one [AQUIFERS] object under the same head, one
+  at four times the other's leakance and one at 0; each cell's part adding to SWMM's totals with a leakance per zone;
+  coupled, a table of the number against the number to the byte, a larger leakance under one zone closing every
+  day, and a restart to the byte; `links` and `export`.
 
 ## A site's springs (asked Dec 25, 2026, for the Little River study; built Dec 25)
 
