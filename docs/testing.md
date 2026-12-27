@@ -47,6 +47,38 @@ of zero counts. Where a release means to change a result, the check names the co
 and the release notes say why. A study's Nov 15 upgrade (swatplus-bmi 0.10.0 to 0.11.0) was checked this way, its
 base and campus cases the same to the bit. The tool's own test runs the synthetic example twice: bit for bit.
 
+## A model's C++ wrapper, tested in a coupled run
+
+A BMI wrapper written in C++ is tested here in the place of its Python one, so it meets a whole coupled basin: every
+variable the links read and set, day after day, with MODFLOW 6 and water users answering. `basinledger check-cpp
+basin.toml --swatplus LIBRARY [--days N]` (`cppbmi.py`) runs the config twice, with SWAT+ through swatplus-bmi's Python
+wrapper and through its C++ library (`libswatplusbmi`). Both drive the same SWAT+ executable, so the two runs should be
+the same to the bit: `series.csv`, `ledger.csv`, and each file SWAT+ wrote, but for the time of day in two of them. It
+exits with 1 if anything differs, or if the C++ run stops where Python's didn't.
+
+- **What it takes.** A C++ compiler, on macOS or Linux, and the library built from the swatplus-bmi whose SWAT+ is
+  installed: the library refuses an executable built from other sources. The study's config isn't changed, and both runs
+  go in a folder of their own.
+- **How small an error it finds.** One part in 10^7 on the exchange set into the channels shows in the ledger. SWAT+'s
+  printed files, with four digits or so, don't show it. One part in 1000 stops the run: the ledger's pairs don't agree.
+- **What it can't run yet.** `[weather]`, `[exchange] timing = "same_day"`, restarts and saved states: swatplus-bmi's C++
+  wrapper has no weather series, branching or saved states. Such a run is refused before it starts.
+- **Another model's wrapper.** `CppBmi` takes any library that exports `bmi_model_create`, `bmi_model_destroy` and, for
+  objects by name, `bmi_model_object_names`. SWAT+'s is the one C++ wrapper so far, and `[swatplus]` the one slot that
+  takes one.
+
+`tests/test_cppbmi.py` holds seven synthetic examples to it on every pull request.
+
+## A coupled basin with no Python in it
+
+[examples/cpp](../examples/cpp/README.md) is SWAT+, MODFLOW 6 and a water user coupled two ways in one C++ program, on
+the synthetic two-way example. `examples/cpp/check.py` runs it and Basin Ledger on the same inputs. Over the example's
+14 years (5,113 days) the channel's flow, the well's head, the stream-aquifer exchange, what the channel owes and the
+plant's water are the same to the bit; totals over the model's 100 cells, added in another order, agree to about 15
+digits. `tests/test_cpp_coupled.py` holds a year of it to that on every pull request. It is the same
+method written a second time, so a slip in either program shows as a difference. A fault in the method itself would be in
+both.
+
 ## Tier 1: what every run checks
 
 - every ledger pair (sent = received), each day, to its tolerance: recharge (and, HRU by HRU, the percolation sent
