@@ -7,6 +7,9 @@
   and says whether the two are the same to the bit: every ledger account and series, and SWAT+'s own files. `CppBmi`
   puts any C++ BMI model that a framework can load at run time in Python's hands. It needs a C++ compiler, on macOS or
   Linux, and a swatplus-bmi C++ library from after 0.28.0. Nothing changes for a run that doesn't ask for it.
+- **A coupled basin in C++** (`examples/cpp`): SWAT+, MODFLOW 6 and a water user coupled two ways in one C++ program, an
+  example for anyone coupling C++ BMI models. `check.py` compares it with Basin Ledger on the same inputs: the flow, the
+  head, the stream-aquifer exchange and the water user are the same to the bit over the example's 14 years.
 
 ## 0.59.0 (2026-12-26)
 
