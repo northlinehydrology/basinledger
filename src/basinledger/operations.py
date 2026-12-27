@@ -193,7 +193,7 @@ class Restricted:
 
     def __init__(self, base):
         self._base = base
-        for a in ("name", "sewered", "septic", "consumed", "septic_to"):
+        for a in ("name", "sewered", "septic", "consumed", "septic_to", "land", "land_to"):
             setattr(self, a, getattr(base, a))
         self.cut = 0.0
         self.today = (0.0, 0.0)  # (wanted, restricted), m3, the day planned

@@ -765,6 +765,11 @@ class Basin:
         for u in self.utilities.values():
             if u.component is not None:
                 self._part(f"utility {u.name}", lambda u=u: self._system_component(u, L))
+            elif cfg.transport and any(c.land > 0 for c in u.customers):  # (as a component's returns' mass)
+                on_land = [c.name for c in u.customers if c.land > 0]
+                self._problem(NotImplementedError(
+                    f"utility {u.name}: customers {on_land} put water on the land (land, land_to), and its mass with "
+                    "transport isn't built"))
         from .operations import flowby_routes
         self._flowby_routes = flowby_routes(cfg.rules)  # route -> the flow_by rule capping it
         for u in self.utilities.values():  # a system whose sources an operating rule caps books what it held back

@@ -1,5 +1,6 @@
 """Water systems (chain.py) balance by construction: production, delivery and losses; sources by share or priority;
-customers by class; returns the next day; a shortfall scaling the day; reuse of another system's effluent."""
+customers by class; returns the next day; a shortfall scaling the day; reuse of another system's effluent; a class's
+water put on the land (``land``, ``land_to``) the next day, on each of its routes."""
 
 from __future__ import annotations
 
@@ -185,6 +186,192 @@ def test_bad_customers_are_refused():
               {"name": "x", "demand": 1.0, "outdoor": 0.2}):                             # an unknown key
         with pytest.raises(ValueError):
             UtilityChain.from_config(dict(base, customers=[c]))
+
+
+# ---------- a class's water put on the land (land, land_to) ----------
+
+def reuse(tmp_path=None, **cls):
+    """A reclaimed-water system on a plant's effluent, its one class's record a daily CSV, all of it put on the land
+    unless ``cls`` says otherwise."""
+    c = {"name": "reclaimed", "demand": 0.001, "sewered": 0.0, "land": 1.0, "land_to": "land:parks"}
+    c.update(cls)
+    return UtilityChain.from_config({"name": "reuse", "outfall": "offsite:reuse_sewer",
+                                     "sources": [{"route": "well:a", "share": 1.0}], "customers": [c]}, tmp_path)
+
+
+def test_a_classs_land_water_leaves_the_next_day_on_its_route(tmp_path):
+    """A record-driven class with ``land``: its delivered water booked as ``land:<class>``, held overnight
+    (``held_to_land``) and sent to its route the next day (``to_land:<route>``), as a component's land return is; a
+    short day delivers the day's share; a day with no record sends none. Every pair closes every day."""
+    (tmp_path / "reuse.csv").write_text("date,m3\n2010-01-15,300\n2010-01-16,500\n2010-01-18,200\n")
+    t = reuse(tmp_path, demand="reuse.csv")
+    assert t.customers[0].land == 1.0 and t.customers[0].consumed == 0.0
+    assert t.customers[0].land_to == [("land:parks", 1.0)]
+    assert set(t.routes()) == {"well:a", "offsite:reuse_sewer", "land:parks"}
+    L = Ledger()
+    t.declare(L, rtol=FLOAT32)
+    reqs = [day(t, L, JAN + dt.timedelta(days=i), delivered={"well:a": got})
+            for i, got in enumerate((1.0, 0.4, 1.0, 1.0, 1.0))]
+    T, k = L.table(), "utility:reuse:"
+    np.testing.assert_array_equal(T[k + "share"], [1.0, 0.4, 1.0, 1.0, 1.0])
+    land = np.array([300.0, 0.4 * 500.0, 0.0, 200.0, 0.0])   # the day's share of the record, the short day too
+    np.testing.assert_array_equal(T[k + "land:reclaimed"], land)
+    np.testing.assert_array_equal(T[k + "delivered:reclaimed"], land)
+    np.testing.assert_array_equal(T[k + "held_to_land"], land)
+    np.testing.assert_array_equal(T[k + "consumed"], 0.0)
+    np.testing.assert_array_equal(T[k + "sewer"], 0.0)
+    np.testing.assert_array_equal(T[k + "unmet"], [0.0, 0.6 * 500.0, 0.0, 0.0, 0.0])
+    # across the link: what a day holds for the land is the route's the next day, all of it
+    np.testing.assert_array_equal(T[k + "to_land:land:parks"][1:], land[:-1])
+    assert np.isnan(T[k + "to_land:land:parks"][0]) and "land:parks" not in reqs[0]   # nothing held on the first day
+    assert [r["land:parks"] for r in reqs[1:]] == list(land[:-1])
+    assert t.held["land"] == {"land:parks": 0.0}
+    assert np.nansum(T[k + "to_land:land:parks"]) + sum(t.held["land"].values()) == land.sum()
+
+
+def test_a_classs_land_water_split_and_beside_its_other_shares():
+    """Four shares (sewered, septic, land, consumed the rest), ``land_to`` a list of {route, share} onto a SWMM
+    site's watering group, SWAT+'s fields and offsite; a second class onto one of the same routes adds to it."""
+    t = UtilityChain.from_config({
+        "name": "city", "outfall": "outfall:plant", "losses": 0.1, "leaks": {"share": 0.5, "to": "ground:mains"},
+        "sources": [{"route": "well:a", "share": 1.0}],
+        "customers": [
+            {"name": "homes", "demand": 0.004, "sewered": 0.5, "septic": 0.125, "septic_to": "ground:edge",
+             "land": 0.25,
+             "land_to": [{"route": "land:campus:lawns", "share": 0.5}, {"route": "land:fields", "share": 0.25},
+                         {"route": "offsite:lawns", "share": 0.25}]},
+            {"name": "parks", "demand": 0.001, "land": 0.75, "land_to": "land:fields", "consumed": 0.25},
+            {"name": "shops", "demand": 0.002, "sewered": 1.0}]})
+    homes, parks, shops = t.customers
+    assert (homes.consumed, parks.sewered, shops.land, shops.land_to) == (0.125, 0.0, 0.0, [])
+    assert set(t.routes()) == {"well:a", "outfall:plant", "ground:edge", "ground:mains", "land:campus:lawns",
+                               "land:fields", "offsite:lawns"}
+    L = Ledger()
+    t.declare(L, rtol=FLOAT32)
+    reqs = [day(t, L, JAN + dt.timedelta(days=i), delivered={"well:a": got}) for i, got in enumerate((1.0, 0.5, 1.0))]
+    T, k = L.table(), "utility:city:"
+    s = np.array([1.0, 0.5, 1.0])
+    h, p = s * 0.004 * DAY, s * 0.001 * DAY
+    np.testing.assert_allclose(T[k + "land:homes"], 0.25 * h, rtol=1e-15)
+    np.testing.assert_allclose(T[k + "land:parks"], 0.75 * p, rtol=1e-15)
+    assert k + "land:shops" not in T   # a class with none books none
+    for c, got in (("homes", h), ("parks", p)):   # each class's delivered water, by its four shares
+        np.testing.assert_allclose(T[k + f"sewered:{c}"] + T[k + f"septic:{c}"] + T[k + f"land:{c}"]
+                                   + T[k + f"consumed:{c}"], got, rtol=1e-15)
+    np.testing.assert_allclose(T[k + "held_to_land"], T[k + "land:homes"] + T[k + "land:parks"], rtol=1e-15)
+    np.testing.assert_allclose(T[k + "consumed"], 0.125 * h + 0.25 * p, rtol=1e-15)
+    want = {"land:campus:lawns": 0.5 * 0.25 * h, "land:fields": 0.25 * 0.25 * h + 0.75 * p,
+            "offsite:lawns": 0.25 * 0.25 * h}
+    for r, v in want.items():   # each route its share of yesterday's land water
+        np.testing.assert_allclose(T[k + f"to_land:{r}"][1:], v[:-1], rtol=1e-15)
+        assert reqs[2][r] == T[k + f"to_land:{r}"][2]
+    np.testing.assert_allclose(sum(T[k + f"to_land:{r}"][1:] for r in want), T[k + "held_to_land"][:-1], rtol=1e-15)
+    # the system's day: all it produced is in the sewer, on the ground, on the land, consumed or unaccounted
+    np.testing.assert_allclose(T[k + "produced"], T[k + "sewer"] + T[k + "held_to_ground"] + T[k + "held_to_land"]
+                               + T[k + "consumed"] + T[k + "unaccounted"], rtol=1e-12)
+
+
+def test_a_restart_carries_the_land_water_held(tmp_path):
+    import json
+    (tmp_path / "reuse.csv").write_text("date,m3\n" + "".join(f"2010-01-{15 + i},{100.0 + 7.3 * i}\n"
+                                                              for i in range(6)))
+    split = [{"route": "land:campus:lawns", "share": 0.536}, {"route": "land:parks", "share": 0.464}]
+    L1, L2 = Ledger(), Ledger()
+    a, b = (reuse(tmp_path, demand="reuse.csv", land_to=split) for _ in range(2))
+    for L, s in ((L1, a), (L2, b)):
+        s.declare(L, rtol=FLOAT32)
+        for i in range(3):
+            day(s, L, JAN + dt.timedelta(days=i), delivered={"well:a": 0.9 if i == 2 else 1.0})
+    b2 = reuse(tmp_path, demand="reuse.csv", land_to=split)
+    b2.held = json.loads(json.dumps(b.held))   # as basin.json keeps it
+    assert b2.held["land"] == b.held["land"] and sum(b.held["land"].values()) > 0
+    for L, s in ((L1, a), (L2, b2)):
+        for i in range(3, 6):
+            day(s, L, JAN + dt.timedelta(days=i))
+    T1, T2 = L1.table(), L2.table()
+    assert set(T1) == set(T2)
+    for key in T1:
+        assert np.array_equal(T1[key], T2[key], equal_nan=True), key
+
+
+@pytest.mark.parametrize("cls, match", [
+    ({"land": 0.4}, "land water needs land_to"),
+    ({"land_to": "land:parks"}, "land_to goes with land"),
+    ({"land": 0.0, "land_to": "land:parks", "consumed": 1.0}, "land_to goes with land"),
+    ({"land": 0.4, "land_to": "ground:parks"}, "land_to is a land: route or offsite:<name>"),
+    ({"land": 0.4, "land_to": "swmm:campus:J1"}, "land_to is a land: route or offsite:<name>"),
+    ({"land": 0.4, "land_to": [{"route": "land:a", "share": 0.6}, {"route": "ground:b", "share": 0.4}]},
+     "land_to is a land: route or offsite:<name>"),
+    ({"land": 0.4, "land_to": [{"route": "land:a", "share": 0.6}, {"route": "land:b", "share": 0.3}]},
+     "land_to's shares add up to 0.9"),
+    ({"land": 0.4, "land_to": [{"route": "land:a", "share": 0.5}, {"route": "land:a", "share": 0.5}]},
+     "names a route twice"),
+    ({"land": 0.4, "land_to": []}, "or a list of"),
+    ({"land": 0.4, "land_to": "land:parks", "sewered": 0.7}, "sewered, septic, land and consumed must be shares"),
+    ({"land": 0.4, "land_to": "land:parks", "sewered": 0.3, "consumed": 0.2},
+     "sewered, septic, land and consumed must be shares"),
+    ({"land": -0.1, "land_to": "land:parks"}, "sewered, septic, land and consumed must be shares"),
+    ({"land": 1.2, "land_to": "land:parks"}, "sewered, septic, land and consumed must be shares"),
+    ({"land": "all", "land_to": "land:parks"}, "land is a share"),
+])
+def test_a_bad_land_share_or_route_is_refused(cls, match):
+    c = {"name": "x", "demand": 1.0, "sewered": 0.0, "consumed": None}
+    c.update(cls)
+    c = {k: v for k, v in c.items() if v is not None}
+    with pytest.raises(ValueError, match=f"utility t: customers 'x'.*{match}"):
+        UtilityChain.from_config({"name": "t", "outfall": "outfall:p", "sources": [{"route": "well:a", "share": 1.0}],
+                                  "customers": [c]})
+
+
+def test_land_to_on_the_system_or_customers_beside_a_component_are_refused():
+    base = {"name": "t", "outfall": "outfall:p", "sources": [{"route": "well:a", "share": 1.0}]}
+    cls = {"name": "x", "demand": 1.0, "land": 1.0, "land_to": "land:parks"}
+    with pytest.raises(ValueError, match="go with a component .*land_to on the class, beside its land share"):
+        UtilityChain.from_config(dict(base, land_to="land:parks", customers=[dict(cls, land_to="land:parks")]))
+    with pytest.raises(ValueError, match="are the component's"):   # as before: a component's classes are its own
+        UtilityChain.from_config(dict(base, component="basinledger.testing:SyntheticTown", land_to="land:parks",
+                                      customers=[cls]))
+    t = UtilityChain.from_config(dict(base, customers=[cls]))
+    with pytest.raises(NotImplementedError, match="put water on the land .*mass with transport isn't built"):
+        t.declare_mass(Ledger(), ["chloride"])
+
+
+def test_a_system_with_no_land_share_is_what_it_was_to_the_bit():
+    """A config from before ``land`` (three shares, the rest consumed): the same accounts, values, pairs and held
+    water as the code before it gave, by their hash recorded there; and no account of the land's."""
+    import hashlib
+    import json
+    t = UtilityChain.from_config({
+        "name": "town", "outfall": "swat:point_source:wwtp", "losses": 0.1,
+        "sources": [{"route": "swat:place_of_use:intake", "priority": 1, "capacity": 0.003},
+                    {"route": "well:a", "priority": 2}],
+        "leaks": {"share": 0.5, "to": "ground:mains"},
+        "customers": [{"name": "homes", "demand": [0.002] * 6 + [0.004] * 6, "sewered": 0.7, "consumed": 0.3},
+                      {"name": "edge", "demand": 0.001, "septic": 0.9, "septic_to": "ground:edge", "consumed": 0.1},
+                      {"name": "shops", "demand": 0.0007, "sewered": 0.55, "septic": 0.25,
+                       "septic_to": "ground:edge"}]})
+    L = Ledger()
+    t.declare(L, rtol=FLOAT32)
+    systems = {"town": t}
+    for i, short in enumerate((1.0, 0.25, 1.0, 0.6, 1.0)):   # across June into July's demand, two short days
+        date = dt.date(2010, 6, 28) + dt.timedelta(days=i)
+        t.add_user(37.0, 0.0)
+        t.plan(L, date, systems)
+        t.release(L, date)
+        for r, v in t._day["requests"].items():
+            L.enter(f"route:{r}:requested", v)
+            L.enter(f"route:{r}:delivered", v * (short if r.startswith("swat:") else 1.0))
+        t.share(L, systems)
+        t.add_return(t._day["share"] * 11.0)
+        t.settle(L)
+        L.close_day()
+    assert not [a for a in L.rows if "land" in a] and "land" not in t.held
+    rows = {a: [float(x).hex() for x in v] for a, v in sorted(L.rows.items())}
+    assert len(rows) == 45
+    assert hashlib.sha256(json.dumps([rows, json.dumps(t.held, sort_keys=True)]).encode()).hexdigest() == \
+        "7b0ae77756a79d87b12ae07df2075275cb1c52505e3afd35a2b469de1da39204"
+    assert hashlib.sha256(repr(sorted(L.pairs)).encode()).hexdigest() == \
+        "f6572c20ca8a4b4fa52b3aecddbe9a4c8401f740bccaa86f77adfe743e3745ef"
 
 
 def test_dated_shares_held_until_the_next_date(tmp_path):
