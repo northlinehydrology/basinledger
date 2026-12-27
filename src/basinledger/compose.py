@@ -196,6 +196,8 @@ def _human_links(cfg: ExampleConfig, L: _Links) -> None:
             L.to(me, o["route"], "the plant's outfall", where, share=_number(o.get("share")))
         for c in x.get("customers", []):
             L.to(me, c.get("septic_to"), f"septic water, {c['name']}", where)
+            for r, share in _routes(c.get("land_to")):
+                L.to(me, r, f"water on the land, {c['name']}", where, share=_number(share))
         L.to(me, (x.get("leaks") or {}).get("to"), "leaks", where)
         for key, what in (("ground_to", "septic water and leaks"), ("land_to", "water on lawns")):
             for r, share in _routes(x.get(key)):
