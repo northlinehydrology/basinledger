@@ -609,3 +609,20 @@ def test_links_say_the_leakance_is_by_subcatchment(tmp_path):
     d = compose.describe(cfg_zoned(tmp_path, ["LOT,4e-7"]))
     assert "the site's aquifers, leakance by subcatchment (leakance.csv)" in compose.text(d)
     assert "the site's aquifers\n" in compose.text(compose.describe(cfg_zoned(tmp_path))) + "\n"
+
+
+def test_a_shared_run_takes_the_leakance_map(tmp_path):
+    """``basinledger export`` packs the table's map with the run's other maps and names it where it lands."""
+    from basinledger import share
+    raw = ALONE.read_text()
+    for rel in ("site/campus.inp", "maps/campus_recharge.csv", "weather/campus.csv"):
+        raw = raw.replace(f'"{rel}"', f'"{(EX / rel).as_posix()}"')
+    (tmp_path / "run.toml").write_text(raw.replace(
+        'flooding = "outfall:creek"',
+        'flooding = "outfall:creek"\naquifer_leakance = {default = 1e-10, map = "maps/k.csv"}'))
+    (tmp_path / "maps").mkdir()
+    (tmp_path / "maps" / "k.csv").write_text("object,leakance\nLAWN,1e-7\n")
+    plan = share.plan(tmp_path / "run.toml")
+    assert plan.files[tmp_path / "maps" / "k.csv"] == "data/k.csv"
+    assert plan.strings[("sites", 0, "aquifer_leakance", "map")] == "data/k.csv"
+    assert not plan.problems
