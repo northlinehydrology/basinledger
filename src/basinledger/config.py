@@ -1208,6 +1208,7 @@ class ExampleConfig:
     hechms: dict | None = None  # [hechms]: HEC-HMS through hechms-bmi (coupling/hechms.py)
     hecras: dict | None = None  # [hecras]: HEC-RAS through hecras-bmi (coupling/hecras.py)
     aermod: dict | None = None  # [aermod]: AERMOD through aermod-bmi (coupling/aermod.py)
+    hspf: dict | None = None  # [hspf]: HSPF through hspf-bmi (coupling/hspf.py)
     link_rules: list = field(default_factory=list)  # links given by rule: each rule, its file and its shares (linkrules.py)
     # [checks]: SWAT+'s channels' own books (channels.py): "stop" (default), "warn" or "off", and their tolerance
     channel_water: str = "stop"
@@ -1229,7 +1230,8 @@ class ExampleConfig:
     def models(self) -> list[str]:
         """The hydrologic models a run of this example uses, for its calibration status."""
         return (([self.surface] if self.surface else []) + (["hechms"] if self.hechms else [])
-                + (["hecras"] if self.hecras else []) + (["modflow6"] if self.has_modflow6 else []))
+                + (["hecras"] if self.hecras else []) + (["hspf"] if self.hspf else [])
+                + (["modflow6"] if self.has_modflow6 else []))
 
     @property
     def folder(self) -> Path:
@@ -1242,7 +1244,12 @@ class ExampleConfig:
         return record_status(self.calibration_record, self.models)
 
 
+PATHS_READ: list[str] | None = None   # while share.plan loads a config: the strings it reads as paths
+
+
 def _path(base: Path, p: str) -> Path:
+    if PATHS_READ is not None:
+        PATHS_READ.append(p)
     if "{swatplus_refdata}" in p:
         p = p.replace("{swatplus_refdata}", str(swatplus_refdata()))
     p = p.replace("{nextgen_michigan}", str(nextgen_michigan()))
@@ -1349,7 +1356,8 @@ def _checks(path: Path, ck: dict) -> dict:
 
 def load(path: str | Path, engines: bool = True) -> ExampleConfig:
     """An example's config, checked. ``engines = False`` reads one to describe it (compose.py), on a machine without
-    HEC-HMS or HEC-RAS: a slot whose program isn't given is None there, and can't be run."""
+    HEC-HMS or HEC-RAS: a slot whose program isn't given is None there, and can't be run. A SWMM site may have no outfalls
+    linked yet."""
     path = Path(path).resolve()
     with open(path, "rb") as f:
         c = tomllib.load(f)
@@ -1358,7 +1366,7 @@ def load(path: str | Path, engines: bool = True) -> ExampleConfig:
              "exchange", "utilities", "rules", "outputs", "nextgen", "rivers", "transport", "weather",
              "groundwater_to_soil", "irrigation", "lakes", "salt", "replay", "ground", "transfers", "land",
              "soil_cover", "soil_hold", "plant_et_cn", "budget", "riparian_et", "sites", "forcing", "kettles", "grid", "checks", "hechms", "hecras",
-             "aermod", "modflow6_record", "wellfields", "land_change"}
+             "aermod", "modflow6_record", "wellfields", "land_change", "hspf"}
     if set(c) - known:
         raise ValueError(f"{path}: unknown sections {sorted(set(c) - known)}")
     mf = c.get("modflow6", {})
@@ -1399,6 +1407,11 @@ def load(path: str | Path, engines: bool = True) -> ExampleConfig:
     if hec and ("swatplus" in c or "nextgen" in c):  # one owner of the land and the channels (docs/design/hec-slots.md)
         raise ValueError(f"{path}: {' and '.join(f'[{s}]' for s in hec)} take the surface model's place: a run has "
                          "them or [swatplus]/[nextgen], not both (docs/design/hec-slots.md, decision 1)")
+    beside = [s for s in HSPF_NOT_BESIDE if s in c]
+    if "hspf" in c and beside:   # docs/design/hspf-slot.md: HSPF alone in this round
+        raise ValueError(f"{path}: [hspf] beside {', '.join(f'[{s}]' for s in beside)} isn't built: HSPF holds the "
+                         "land and the reaches alone, on its own UCI's met series (docs/design/hspf-slot.md, the "
+                         "decisions for its links)")
     if hec and "modflow6" in c and mf.get("steps", "daily") != "daily":
         raise ValueError(f"{path}: {' and '.join(f'[{s}]' for s in hec)} beside [modflow6] steps it daily "
                          "(docs/design/mf6-beside-hec.md)")
@@ -1738,7 +1751,7 @@ def load(path: str | Path, engines: bool = True) -> ExampleConfig:
     kettles = _kettles(path, base, c)
     users = [_user(path, base, u) for u in c.get("users", [])]
     from .coupling.swmm import site_config
-    sites = [site_config(path, base, s, _path) for s in c.get("sites", [])]
+    sites = [site_config(path, base, s, _path, runs=engines) for s in c.get("sites", [])]
     if len({s.name for s in sites}) != len(sites):
         raise ValueError(f"{path}: [[sites]] names must differ")
     forcing = c.get("forcing", {})
@@ -1835,10 +1848,66 @@ def load(path: str | Path, engines: bool = True) -> ExampleConfig:
         hecras=_hecras(path, base, c, engines),
         link_rules=hms.pop("link_rules") if hms else [],
         aermod=_aermod(path, base, c),
+        hspf=_hspf(path, base, c),
     )
     for p in pump_problems(cfg):
         raise ValueError(f"{path}: {p}")
     return cfg
+
+
+# what [hspf] isn't built beside (docs/design/hspf-slot.md): another owner of the land or the reaches, MODFLOW 6 and
+# the links to it, and the run's own forcing, which HSPF doesn't read (it reads its UCI's met series)
+HSPF_NOT_BESIDE = ("swatplus", "nextgen", "hechms", "hecras", "modflow6", "forcing", "sites", "exchange", "recharge",
+                   "aermod")
+
+
+def _hspf(path: Path, base: Path, c: dict) -> dict | None:
+    """``[hspf]``: HSPF through hspf-bmi (coupling/hspf.py; docs/design/hspf-slot.md)."""
+    if "hspf" not in c:
+        return None
+    h = c["hspf"]
+    where = f"{path}: [hspf]"
+    keys = {"uci", "hspf", "message_file", "outlets", "deep", "reaches"}
+    if not isinstance(h, dict):
+        raise ValueError(f"{where} is one table")
+    if set(h) - keys:
+        raise ValueError(f"{where} unknown settings {sorted(set(h) - keys)} (it takes {', '.join(sorted(keys))})")
+    if not isinstance(h.get("uci"), str) or not h["uci"]:
+        raise ValueError(f"{where} needs uci, the study's UCI file")
+    for k in ("hspf", "message_file"):
+        if k in h and (not isinstance(h[k], str) or not h[k]):
+            raise ValueError(f"{where} {k} is a path; got {h[k]!r}")
+
+    def leaving(label: str, r) -> str:
+        from .routes import kind
+        if not isinstance(r, str):
+            raise ValueError(f"{where} {label}: a route is a string; got {r!r}")
+        try:
+            k, name = kind(r)
+        except ValueError as e:
+            raise ValueError(f"{where} {label}: {e}") from None
+        if k not in ("outfall", "offsite") or not name:
+            raise ValueError(f"{where} {label}: {r!r}: water leaving HSPF goes to an outfall: or offsite: route (into "
+                             "another model isn't built: docs/design/hspf-slot.md)")
+        return r
+
+    outlets = h.get("outlets")
+    if not isinstance(outlets, dict) or not outlets:
+        raise ValueError(f"{where} outlets maps each reach whose water goes to no other reach to a route, "
+                         '{5 = "outfall:creek"}')
+    out = {}
+    for k, r in outlets.items():
+        if not str(k).isdigit():
+            raise ValueError(f"{where} outlets: {k!r} isn't a reach's number")
+        out[int(k)] = leaving(f"outlets {k}", r)
+    deep = leaving("deep", h["deep"]) if "deep" in h else None
+    reaches = h.get("reaches", [])
+    if not isinstance(reaches, list) or not all(isinstance(r, int) and not isinstance(r, bool) for r in reaches):
+        raise ValueError(f"{where} reaches lists reach numbers whose day's mean outflow goes to the series; got "
+                         f"{reaches!r}")
+    return {"uci": _path(base, h["uci"]), "hspf": _path(base, h["hspf"]) if "hspf" in h else None,
+            "message_file": _path(base, h["message_file"]) if "message_file" in h else None,
+            "outlets": out, "deep": deep, "reaches": list(reaches)}
 
 
 def _aermod(path: Path, base: Path, c: dict) -> dict | None:

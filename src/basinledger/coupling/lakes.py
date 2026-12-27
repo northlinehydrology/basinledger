@@ -248,7 +248,7 @@ def problems(mf6, lakes: list[LakeConfig], reservoirs: list[str], project) -> li
 
 
 class LakeLink:
-    """The lakes coupled, day by day: the reservoirs' water read after SWAT+'s day, each lake set and solved with the
+    """The lakes coupled each day: the reservoirs' water read after SWAT+'s day, each lake set and solved with the
     aquifer, its leakage set on the reservoir for the next day."""
 
     def __init__(self, mf6, sw, lakes: list[LakeConfig]):

@@ -11,7 +11,7 @@
 #
 # latest and canary skip the lock check (test_references_on_the_locked_packages): it compares the references with
 # the committed uv.lock, which both replace on purpose, so it failed each time a dependency released before the
-# references were recorded again (Dec 3, 4 and 6, 2026). test.yml runs it on every push and in locked.
+# references were recorded again (Dec 3, 4 and 6, 2026). test.yml runs it on every pull request and in locked.
 
 name: nightly
 

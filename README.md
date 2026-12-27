@@ -16,7 +16,7 @@ steps them together one day at a time with one Python driver:
 - **SWAT+** through [swatplus-bmi](https://github.com/northlinehydrology/swatplus-bmi)
   ([doi:10.5281/zenodo.23963201](https://doi.org/10.5281/zenodo.23963201)), which runs stock SWAT+ 62.0.1 under
   outside control;
-- **NextGen**, as finished NextGen In A Box runs replayed day by day, with results keyed to hydrofabric ids;
+- **NextGen**, as finished NextGen In A Box runs replayed daily, with results keyed to hydrofabric ids;
 - **MODFLOW 6** through its own BMI/XMI (`libmf6`), from Python with USGS's
   [modflowapi](https://github.com/MODFLOW-ORG/modflowapi);
 - **water users** as BMI components from
@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.55.0).** Built and tested:
+**Status: early (0.59.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -166,10 +166,18 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   where no within-day callback moves a boundary, within the solver's closure where one does; the surface model's
   answer to a changed aquifer held as recorded, and said so; weekly steps from 7-day means as a labelled surrogate
   that keeps every input's volume (docs/design/modflow6-record.md);
-- NextGen as the surface model: a finished NGIAB run replayed day by day, with users on its own hourly forcing;
+- NextGen as the surface model: a finished NGIAB run replayed daily, with users on its own hourly forcing;
 - MODFLOW 6 recharge from NextGen (CFE's percolation), used as interim recharge in the Plaster Creek example;
 - the ledger and the command line, with `check`: every problem an example's start-up finds, without running a day
   (with a run's start-up hooks);
+- a run as one file, for someone else to open, run and change (`basinledger export`, `open`, `verify`): every model's
+  files in their own format, the maps, weather and water users, written only once the copy gives the original's first
+  days to the bit; and a run moved to other weather, every model at once (`basinledger weather`;
+  [docs/design/shared-runs.md](docs/design/shared-runs.md));
+- a run's composition read from its config, with no model started: which model does which job and every link between
+  them (`basinledger links`), what each model's own files offer to link and what is still open (`basinledger offers`),
+  the names that don't line up with those files, and links given by a rule from a table
+  ([docs/components-and-links.md](docs/components-and-links.md));
 - independent checks before calibration, for any U.S. basin: SWAT+'s annual ET against USGS SSEBop, and a
   boundary's outside heads against USGS's national water table (Zell and Sanford 2020), downloads cached and fetched
   only when asked (`independent.py`, `pip install basinledger[checks]`);
@@ -241,6 +249,10 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   own heat split each day into its change in storage, its exchange with the air and the heat its engine's water
   error carries, from the engine's own steps, the residual held to a bound (hecras-bmi 0.6); saved and restarted
   to the byte (hecras-bmi 0.10, hechms-bmi 0.3), and continued on a plan or control ending later;
+- HSPF alone (`[hspf]`, `basinledger[hspf]`; docs/design/hspf-slot.md): a study's UCI run through hspf-bmi, paused at
+  each of HSPF's steps and added up into the day, its files HSPF's unbroken run's to the byte; each segment's column,
+  each reach and the links between them booked and closed every day within HSPF's 4-byte rounding, the outlets and
+  the inflow to inactive groundwater onto routes. Its links to MODFLOW 6 are proposed in the design note, not built;
 - MODFLOW 6 beside HEC-HMS and HEC-RAS (docs/design/mf6-beside-hec.md): HEC-HMS's aquifer recharge onto MODFLOW 6's
   cells the same day (`[hechms] recharge = "modflow6"`), its groundwater layer 2 a pass-through whose baseflow is held
   to a tolerance (hechms-bmi 0.4); the stream exchange through HEC's routes (`[exchange] links`): a gain into an HMS
@@ -274,6 +286,8 @@ Examples:
   campus's drainage, and a rule reading the campus), `campuses.toml` (two campuses on one channel) and `users_alone.toml` run without a surface model;
   `campus_handover.toml` hands a campus's land from SWAT+ to SWMM mid-run and passes its sediment;
   `wellfield.toml` puts a town on three wells by fixed shares, one running dry, on a vertex grid;
+- **[HEC](examples/hec/):** HEC-HMS and HEC-RAS on HEC's own example projects, alone, together and over MODFLOW 6;
+- **[HSPF](examples/hspf/):** RESPEC's standard test model TEST10;
 - **[Plaster Creek](examples/plaster-creek/), Michigan:** the worked example below;
 - **[Michigan cold-stream screen](examples/michigan-cold-streams/):** a script that scores Michigan's gaged basins for
   a cold-stream study from public data. A worked example on the Dowagiac River, a groundwater-fed trout stream in
@@ -344,7 +358,7 @@ Open problems:
 
 ## Install
 
-Needs Python 3.11 or later. Mac, Linux and Windows are tested on every push.
+Needs Python 3.11 or later. Mac, Linux and Windows are tested on every pull request.
 
 ```bash
 pip install "basinledger[users,nextgen]"      # or: uv add "basinledger[users,nextgen]"
@@ -362,11 +376,14 @@ The extras:
 - **`users`:** the water-user models from `waterledger-models` (`CoolingWaterBmi`);
 - **`nextgen`:** netCDF4, for reading NextGen runs;
 - **`gis`:** shapely, for building SFR's reaches from channel lines (`coupling/sfr.py`);
-- **`grid`:** pypsa-bmi (0.1.2 or later), for the grid slot (`[grid]`): a PyPSA network dispatched a day at a time.
-- **`aermod`:** aermod-bmi (0.2 or later), for AERMOD in the run (`[aermod]`), with its AERMOD and AERMET builds
+- **`swmm`:** epaswmm-bmi (0.6 or later), for nested SWMM sites (`[[sites]]`);
+- **`grid`:** pypsa-bmi (0.3 or later), for the grid slot (`[grid]`): a PyPSA network dispatched a day at a time.
+- **`aermod`:** aermod-bmi (0.3 or later), for AERMOD in the run (`[aermod]`), with its AERMOD and AERMET builds
   (`aermod-bmi build --aermet`, gfortran).
 - **`hechms`, `hecras`:** hechms-bmi (0.6 or later) and hecras-bmi (0.13.1 or later), for the HEC slots, with HEC's
   own programs (HEC-HMS; HEC-RAS's Linux engine, and its water quality engine on Windows or in a Parallels VM).
+- **`hspf`:** hspf-bmi (0.4 or later), for HSPF in the run (`[hspf]`), with its HSPF build (`hspf-bmi build`,
+  gfortran).
 
 Elsewhere (macOS 14 or older, an Intel Mac, Linux on ARM or with an older glibc), pip installs the packages without
 the models, and they come separately, once:
@@ -391,19 +408,21 @@ From a source checkout, for development and the tests, with [uv](https://docs.as
 git clone https://github.com/northlinehydrology/basinledger && cd basinledger
 uv sync
 uv run python examples/synthetic/fetch.py --get     # builds SWAT+ (swatplus-bmi build) and fetches libmf6 (get-modflow)
-uv run pytest                                       # about 2.5 minutes on one core; -m "not slow" takes about 15 s
+uv run pytest                                       # half an hour to an hour; -m "not slow" about 10 minutes
 uv run --group examples marimo edit examples/synthetic/notebook.py
 ```
 
 Continuous testing:
 
-- **On every push:** CI runs the whole suite on Ubuntu, macOS and Windows (`.github/workflows/test.yml`). The
-  reference runs compare to the byte only on the builds they were recorded with, so in CI they skip, but each
-  reference's recorded package versions are held to uv.lock's there (`test_references_on_the_locked_packages`).
+- **On every pull request, and every push to main:** CI runs the whole suite on Ubuntu, macOS and Windows
+  (`.github/workflows/test.yml`). The reference runs compare to the byte only on the builds they were recorded with, so
+  in CI they skip, but each reference's recorded package versions are held to uv.lock's there
+  (`test_references_on_the_locked_packages`). Each system also makes 11 shared runs and opens the other systems'
+  (`shared.yml`).
 - **Before a release:** every reference compared on the machine it was recorded on, where a skip fails:
   `BASINLEDGER_REFERENCES=strict SWATPLUS_EXCHANGE=<the SWAT+ build> uv run pytest tests/test_golden.py`
   (tests/golden.py says which build).
-- **Every night** (`nightly.yml`): every push check again on uv.lock's packages; the suite on Ubuntu, macOS and
+- **Every night** (`nightly.yml`): every one of those checks again on uv.lock's packages; the suite on Ubuntu, macOS and
   Windows against the newest releases of swatplus-bmi, waterledger-models, flopy and MODFLOW 6; and a canary on the
   unreleased main of swatplus-bmi, epaswmm-bmi, pypsa-bmi and waterledger-models, which doesn't fail the run.
 
@@ -416,6 +435,8 @@ uv run python -m basinledger run examples/synthetic/two_way.toml --save-at 365 -
 uv run python -m basinledger run examples/synthetic/two_way.toml --restart runs/warm --run scenario
 uv run python -m basinledger status examples/synthetic/surface.toml           # calibrated, or a screening run
 uv run python -m basinledger check examples/synthetic/sfr.toml                # every problem the start-up finds
+uv run python -m basinledger links examples/synthetic/site.toml               # which model does which job, and every link
+uv run python -m basinledger offers examples/synthetic/site.toml              # what each model offers to link
 uv run python -m basinledger forward basin.toml parameters.csv observations.csv simulated.csv --run-folder runs
 uv run python -m basinledger diagnose master basin parameters.csv   # PEST++ IES's ensembles: pinned, collapsed
 uv run python -m basinledger compare runs/old runs/new               # two runs' outputs, bit for bit
@@ -424,6 +445,18 @@ uv run python -m basinledger mf6-alone runs/mf6-record --edit study.py:k --check
 uv run python -m basinledger increments TxtInOut lower=cha1029 upper=cha0295 --out areas.csv  # areas between gages
 uv run python -m basinledger block block.toml      # a block of a finished run for Basinworks' cutaway (block.py)
 ```
+
+**Sharing a run** ([docs/design/shared-runs.md](docs/design/shared-runs.md)):
+
+```bash
+uv run python -m basinledger export basin.toml               # one file: models, maps, weather, users; its copy proved
+uv run python -m basinledger open basin.bl                   # unpacked into a folder and checked; runs nothing
+uv run python -m basinledger verify basin                    # its first days here, against the ones it came with
+uv run python -m basinledger weather basin/run.toml          # every place the run's weather comes in
+uv run python -m basinledger weather basin/run.toml --use era5 --out basin/run_era5.toml   # all of it changed at once
+```
+
+The models stay in their own formats inside, and the programs (HEC-HMS, SWAT+ and the rest) aren't included.
 
 With `[budget] areas = "areas.csv"` in the config, the ledger gets each area's groundwater budget every day,
 `budget:<area>:<term>` in m3 (docs/design.md, Groundwater budgets by area).
@@ -642,6 +675,7 @@ and returns that share the next day. See [docs/design.md](docs/design.md#water-u
 | Depletion | MODFLOW 6 through the coupling within 2% of Glover and Balmer (1954) for a well beside a straight river |
 | Water temperature through HEC-RAS | the study's baseline through daily windows matches hecras-bmi's unbroken run within the daily windows' floor as measured (0.007 C with HEC-RAS's own cell lengths, 0.009 C with the channel's); the weather written from the forcing reads back value for value; a route's heat sent = taken by RAS + rounding within its bound, at the stated temperature; RAS's heat in - out + surface + the engine's water error's heat - the change in stored heat = the residual, within its bound, every day; the budget's output leaves every temperature bit-identical; a cooler return cools the reach below; HEC-HMS's hourly points reach RAS as HEC-HMS computed them (requested = delivered + rounding + shape, each within its bound; the heat mixed at each point, sent = taken + rounding + mix) and HEC-HMS runs the same with the link daily; a saved run restarted is the unbroken run byte for byte, every output file (the baseline, a return, an intake, HEC-HMS's hours into RAS; either cell length; and continued on a plan and control ending later); missing weather or a boundary without a temperature refused |
 | MODFLOW 6 beside HEC | HEC-HMS's recharge = what MODFLOW 6's cells receive every day; layer 2's baseflow under 1% of the recharge; each day's gain reaches HEC's source or lateral the next day; HEC-RAS's loss held to its withdrawal cap, what it can't take owed and taken later; MODFLOW 6's exchange = what HEC applied + what is owed; RIV stage = HEC-RAS's water surface; a restart is the unbroken run, byte for byte |
+| HSPF alone | HSPF's files through the slot are hspf-bmi's unbroken run's, byte for byte (RESPEC's TEST10, a year hourly); each segment's column, each reach, the links between them and the whole of HSPF close every day within their 4-byte rounding bounds; the outlet's day's mean is the one HSPF's own plot file prints; a UCI the slot would book wrongly refused |
 | Stream temperature | each reach's heat balance closes, and the reaches' heat in the ledger every day; a return mixes at its own temperature, and returned water with none stated enters at the ground's temperature; a temperature, heat or input that isn't a finite number stops the day, naming the reach; during the run equals the after-run module to the printed files' rounding; a rule runs a user dry the day after its reach is warmer than stated; restarts carry it |
 | Salt | for each of two species, the land's store, every water body and the whole system (with GWT's storage) close every day; conductance from both species; each calendar year's road salt and each source's amount applied whole, on its days; multipliers scale an input group's mass; land to streams, recharge to GWT, the streams' losses to the aquifer's source and the soil link sent = received; the precipitation's concentration (raised by evapotranspiration, as the chloride mass balance has it) and a uniform inflow concentration reached at steady state; recharge mass placed on the cells as the water is; a pulse of road salt arrives in the stream and the rest stays in the land and the aquifer, the difference from a run without it adding to the pulse every day; gains reach the stream the next day; lakes at a fixed stage carry it; restarts bit for bit |
 | Replay | from a float64 record, the coupled run's concentrations, salt, transport and user lines bit for bit every day (dry cells too); from float32, within 1e-6; from 16 bits, every pair within the record's booked precision and every account closed; a salt multiplier changes only the salt; porosity and weathering may change; a SWAT+ or MODFLOW 6 parameter, the flow model's files, the users, starting heads or too many days refused; restarts bit for bit, from a replay's state or a full run's; a recording run restarted carries its record on day for day; the forward model replays |

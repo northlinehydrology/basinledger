@@ -53,6 +53,56 @@
     water only. Stream temperature runs with springs: the site's outfalls keep the temperature the site states.
   - `examples/synthetic/site_springs.toml`; `model.py`'s `build` takes `drains` (a DRN package's entries) and `east`
     (a second groundwater model beside the grid).
+
+## 0.59.0 (2026-12-26)
+
+- **A run as one file** (`share.py`; docs/design/shared-runs.md). `basinledger export <config>` puts everything a run
+  reads into one `.bl` file (a zip): the config with its comments and with paths inside the folder, each
+  model's files in their own format, maps, weather, water users and a manifest with every file's SHA-256. A MODFLOW 6
+  model a study's code builds goes in as built, for the run's whole period. The first days of the original and of the
+  copy are run, and the file is written only if they are the same to the bit. `basinledger open` unpacks and checks one
+  and runs nothing; the run's own Python stays in the file without `--with-code`. `basinledger verify` runs the first
+  days here and compares them with the sender's: the same to the bit, within 1e-4 of each column's largest value [A]
+  (another platform's arithmetic, with columns that are zero but for rounding set aside), or different. Programs aren't
+  included; their versions are named. Linux, macOS and Windows each open the others' files on every pull request, and
+  agree within 1e-7 on the synthetic examples.
+- **A run moved to other weather** (`reweather.py`). `basinledger weather <config>` lists every place weather comes
+  into a run, with its days and means. `--use <folder>` says what they would be on the weather in a folder, and with
+  `--out <new.toml>` it writes a second config on that weather, for every model or for none. The new config has no
+  calibration record.
+- `tomlkit` is a new dependency: it rewrites a config with its comments kept.
+- Fixed: Basin Ledger deleted folders it hadn't made (`folders.py`). A run removed whatever was in its folder
+  (`[run] folder` and the run's name), `save` whatever was in the folder it was given, and a run restarted under the
+  same name from a state saved in its own folder removed that state before reading it. A folder is now replaced only if
+  Basin Ledger made it as that kind of folder: it carries `.basinledger-run`, `.basinledger-state` or
+  `.basinledger-mf6`, and run folders and states of earlier releases are known by their contents. Any other folder with
+  something in it is refused, and so is one that holds a file the run reads (the config, the SWAT+ project, MODFLOW 6's
+  workspace, the saved state, a replay's record), with nothing touched. The same holds for `run_alone`'s folder and
+  `remaining_simulation`'s copy; one kept from an earlier release has to be removed by hand once.
+- Fixed: `capture_map` given a `scratch` folder removed all of it at the end. It removes only the runs it made there.
+- **HSPF alone** (`[hspf]`, `coupling/hspf.py`, the `hspf` extra: hspf-bmi 0.4.0; docs/design/hspf-slot.md). A study's
+  UCI runs through hspf-bmi in a copy of its folder, in the surface model's place. hspf-bmi's fluxes are means over
+  HSPF's last step, so the slot pauses HSPF at each of its steps (the ingroup's INDELT) and adds the day up; HSPF's
+  files are its unbroken run's, byte for byte (RESPEC's TEST10, a year hourly). HSPF reads its own met series.
+  - The ledger, every day: each PERLND's and IMPLND's column (stores change by SUPY less outflow, IGWI and ET), each
+    reach (volume changes by IVOL and PRSUPY less VOLEV and ROVOL), the links between them (what the reaches took in
+    is what the land's lines and the reaches above gave; reaches fed by one reach's several exits checked together)
+    and the whole of HSPF, each within a bound of HSPF's 4-byte rounding [A]: 2^-22 of the land's stores and water a
+    step, 2^-21 of a reach's. On TEST10 the worst day used 0.17 of its bound. What the MASS-LINK factors lose (HSPF
+    reads 0.0833333 as a 4-byte real) is booked: 4.5 m3 of the year's 1.08e7 m3.
+  - Each reach whose water goes to no other reach goes onto its `outfall:` or `offsite:` route (`outlets`, every one
+    named), IGWI onto `deep` (required where a PERLND's DEEPFR is above zero), and each outlet's and listed reach's
+    mean outflow to the series (`flow:hspf:<reach>`).
+  - A reach's outflow is HSPF's ROVOL over each step, so each term of a reach's balance is HSPF's own. Reach 5's
+    day's mean is within 4.5e-7 of what HSPF's own plot file prints for it, and reach 1's within 4.4e-7.
+  - Refused at start-up: a UCI starting off the run's first midnight or ending before its last, more than one
+    ingroup, water linked in NETWORK or EXT SOURCES, HYDR-IRRIG, a reach passing some exits on and letting others
+    leave, a MASS-LINK factor that isn't a unit conversion, a segment whose water reaches no reach, HSPF's IHM ET
+    option (VLE 2 or 3) on a step shorter than a day; beside `[hspf]`, the other surface models, `[modflow6]`,
+    `[forcing]`, `[sites]`, `[exchange]`, `[recharge]` and `[aermod]`; saves and restarts.
+  - Its links to MODFLOW 6 and users are proposed in the design note with nine decisions for Andrew, and requests to
+    hspf-bmi in docs/requests.md. Example: `examples/hspf/` (`build.py` stages TEST10 from hspf-bmi's build).
+  - `basinledger links` names HSPF for the runoff and channels, with its outlets and its `deep` route as links.
 - **Links given by rule** (`linkrules.py`; docs/components-and-links.md, "Links by rule"). A `[hechms] outlets` entry
   may name its rule in place of its shares: `{by = "drainage_area_km2", from = "laterals.csv", over = ["ras:d1",
   "ras:d2"], fixed = {"ras:top" = {part = 38.6, of = 52.5}}}`. The shares come from the CSV's column at load, after any
@@ -66,8 +116,21 @@
   with their jobs and ports, what is outside the run, links with the port at each end, and the rules. A port's name is
   the name a route uses for it. The document names the config by its file name and other files from the config's
   folder or from `~`, so it reads the same on any computer. Nothing starts a model.
+- **What doesn't line up in a composition** (`gaps.py`). `basinledger links` now holds the config's names against the
+  models' own files and lists every one that isn't there, all at once and with no model started: HEC-RAS flow
+  boundaries and cross sections, HEC-HMS outlets, sources, diversions and gages, SWAT+ channels and reservoirs, a SWMM
+  site's outfalls, nodes and rain gages, MODFLOW 6 packages. Each comes with the nearest names the files do hold (by
+  river station on a HEC-RAS reach). It also lists places left without a link, withdrawals where the model can't
+  give water, and HEC-RAS outlets that aren't where the river leaves the model (the geometry says which reaches end at
+  a junction). The composition document carries them as `gaps`. A model whose files a builder makes at start-up is
+  listed as not checked.
+- **Where a composition's places are** (`positions.py`). In the composition document, HEC-RAS, HEC-HMS and SWAT+ parts
+  carry a `map` in the coordinates their files hold: HEC-RAS's river by reach with its boundaries and cross sections,
+  HEC-HMS's elements, SWAT+'s channels, reservoirs and point sources, and what drains to what. `crs` is given only
+  where a file says longitude and latitude. HEC-RAS geometries and HEC-HMS canvases name no system, and none is guessed.
 - **`config.load(path, engines=False)`** reads a config with `[hechms]` or `[hecras]` on a machine without HEC-HMS or
-  HEC-RAS, to describe it. Running one still needs them, and `load(path)` still says so.
+  HEC-RAS, to describe it, and a SWMM site with no outfalls linked yet. Running one still needs them, and `load(path)`
+  still says so.
 - **An `hms:<diversion>` route sets hechms-bmi's own input for a specified diversion.** hechms-bmi 0.6.0 moves the
   flow a specified diversion asks for from `boundary_water__volume_flow_rate` to
   `channel_water__diversion_demand_volume_flow_rate`, on a grid of its own, and the route sets that input. A source's
@@ -1666,7 +1729,7 @@ reservoirs (docs/design.md, "Scenarios of water users" and "Operating rules for 
     - the capture of the extra pumping;
     - each changed user's and system's water.
   - **The interaction** of a combination is its effect less the sum of its scenarios' effects alone, for every
-    statistic and day by day.
+    statistic and each day.
   - **The runner,** `basinledger scenarios set.toml [--workers N] [--cases A,B] [--fresh] [--tables]`, runs the
     warm-up once, then every case in parallel processes at a niceness. It skips what is done from the same inputs
     and resumes a stopped case from its checkpoint. It writes CSV tables and `tables.md` for a paper (SI or US
@@ -2011,7 +2074,7 @@ MODFLOW 6 model").
   feet, seconds and centimeters give their meters twin's values and, coupled to SWAT+, its ledger.
 - A model's own stress periods in daily steps: a run rewrites the TDIS of its copy so every step is one day and
   every period is kept (`coupling/timesteps.py`, `daily_steps`): monthly or seasonal periods of one step, or of
-  steps growing by a factor, run day by day with each period's input as given. Periods that aren't whole days end
+  steps growing by a factor, run daily with each period's input as given. Periods that aren't whole days end
   on the nearest day (at most 12 hours off, reported); a period shorter than that is refused; adaptive time stepping
   is left out. The start-up says what was rewritten, and notes a TDIS start date that isn't the run's. A one-period
   model of longer steps now restarts. The synthetic foreign model in five growing steps a month gives its daily
@@ -2237,7 +2300,7 @@ First release.
 
 - A daily driver for coupled models through BMI, with a ledger that enters every transfer as sent and as received
   and stops a run on any day they differ.
-- Surface models: SWAT+ live through swatplus-bmi, or a finished NextGen (NGIAB) run replayed day by day.
+- Surface models: SWAT+ live through swatplus-bmi, or a finished NextGen (NGIAB) run replayed daily.
 - MODFLOW 6 through libmf6 and modflowapi: SWAT+ recharge in, wells, and the two-way stream-aquifer exchange through
   the river package, with SWAT+'s aquifer passing recharge through.
 - The water-user interface: any BMI component reporting withdrawal, consumption and return (and optionally gain,

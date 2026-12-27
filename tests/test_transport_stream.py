@@ -362,7 +362,7 @@ def test_recharge_carries_swats_leached_mass(coupled):
         k = f"transport:{sp}:"
         np.testing.assert_allclose(t[k + "recharge:received"], t[k + "recharge:made"], rtol=1e-9, atol=1e-12)
         assert not t[k + "recharge:no_water"].any()
-    # nitrate: the leached mass HRU by HRU is SWAT+'s own aquifer recharge mass, day by day
+    # nitrate: the leached mass HRU by HRU is SWAT+'s own aquifer recharge mass, every day
     np.testing.assert_allclose(t["transport:nitrate:recharge:made"], t["transport:nitrate:recharge:swat_aquifers"],
                                rtol=1e-5, atol=1e-9)
 

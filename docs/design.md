@@ -3,11 +3,11 @@
 Basin Ledger is the study engine behind Northline's water studies. It couples watershed, groundwater and water-user
 models through BMI and steps them together one day at a time. It is a sibling of
 [Water Ledger](https://waterledger.org). Water Ledger accounts for one campus's water: what it withdraws, consumes and
-returns, from public data, as a calculator. Basin Ledger accounts for a whole basin's water. It balances quantity and
-quality day by day across the coupled models, so a study can say where a large user's water comes from, where it goes,
+returns, from public data, as a calculator. Basin Ledger accounts for a whole basin's water. It balances daily
+quantity and quality across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 23, 2026, release 0.58.0). Built and tested on synthetic examples:
+Status (Dec 26, 2026, release 0.59.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -84,7 +84,7 @@ Status (Dec 23, 2026, release 0.58.0). Built and tested on synthetic examples:
   periods under daily SWAT+, the run's one hourly forcing by place, and the run's clock stated against UTC
   (docs/components-and-links.md, rounds A, C, D, The run's clock).
 
-The first real example is built too: Plaster Creek, Michigan, on a calibrated NextGen model replayed day by day. A
+The first real example is built too: Plaster Creek, Michigan, on a calibrated NextGen model replayed daily. A
 study's coupled SWAT+ and MODFLOW 6 model, kept in its own repository, runs every function (testing.md, tier 5).
 
 Not built yet: water quality's second stage (through SWAT+'s streams), the SWAT+ hydrofabric builder and AORC
@@ -143,7 +143,7 @@ src/basinledger/
     recharge.py        SWAT+ aquifer recharge -> MODFLOW 6 recharge
     exchange.py        MODFLOW 6 river exchange <-> SWAT+ channels (two-way)
     existing.py        what Basin Ledger takes over in a MODFLOW 6 model, and what it leaves as the model's
-    nextgen.py         a finished NextGen (NGIAB) run as the surface model, replayed day by day
+    nextgen.py         a finished NextGen (NGIAB) run as the surface model, replayed daily
   forcing.py           hourly weather for users from the surface model's forcing
   routes.py            where a day's water goes: wells, SWAT+ places of use and point sources, outfalls
   chain.py             the utility chain: production, losses, sources, sewer, outfall
@@ -3610,7 +3610,7 @@ statistic m, a case's effect is E(case) = m(case) - m(baseline). A combination's
 It is zero when the users don't affect each other: their cones of depression don't overlap, a shared source doesn't
 run short, a stream doesn't go dry, a rule doesn't fire. The table gives each scenario's effect, their sum, the
 effect together, and I, both as a value and as a share of the effect together. For the daily flow and heads it also
-gives the share of the combination's day-by-day change that isn't the sum of the parts (the sum of |I| over the sum of
+gives the share of the combination's daily change that isn't the sum of the parts (the sum of |I| over the sum of
 |E|) and the largest |I| on a day. The users' own water adds exactly when nothing feeds back on them (no rule, and no
 limited source), and the test holds it to the last bit.
 
@@ -3833,7 +3833,7 @@ The warm-up's length. The compared period's dates, which are on the run's calend
 past weather sets the phases on the past dates that stand for those years.
 
 Built and tested on the synthetic example (`tests/test_user_scenarios.py`). A phased user matches the component
-built at each phase's size, day by day, to the bit. One user added alone and with a second, and together, with the
+built at each phase's size, every day, to the bit. One user added alone and with a second, and together, with the
 interaction. Every case's ledger closes every day, and the capture's residual is zero. The runner skips what is done
 and resumes what isn't. The operating rules are tested by construction and on Osu_1hru with a reservoir below its
 channel. A pump fills the reservoir at high flow, and its inflow is the channel's and the pump's. A release keeps
@@ -4732,7 +4732,7 @@ Tests are in `tests/test_water_table.py`:
   - every layer held, then rain spills as saturation excess, and what isn't taken returns as recharge;
   - a table mid-profile with a stiff drain spills nothing on a dry day, and its excess returns as recharge (A);
   - a released layer drains as recharge;
-  - the column closes: MODFLOW 6's side and the link to round-off, and SWAT+'s land day by day with the runoff
+  - the column closes: MODFLOW 6's side and the link to round-off, and SWAT+'s land every day with the runoff
     before its surface lag, so the run's residual is what the lag holds at the end;
   - on the paddy as it ships, the saturation excess is booked to its pond;
   - a table held mid-layer doesn't flap;

@@ -1,5 +1,5 @@
 """Shared set-up for the land route's tests: Osu_1hru made upland (its HRU is a rice paddy as shipped, and SWAT+ puts
-a paddy's irrigation into its ponded water), and irrigators reported day by day."""
+a paddy's irrigation into its ponded water), and irrigators reported daily."""
 
 from __future__ import annotations
 

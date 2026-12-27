@@ -1,0 +1,15 @@
+name = "hspf-alone"
+description = """HSPF alone: RESPEC's standard test model TEST10 (one pervious and one impervious segment draining to
+five reaches, a pond with two exits among them, hourly through 1976), staged by examples/hspf/build.py. HSPF reads its
+own met series from the model's WDM file. For the engine's tests only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/hspf-alone"
+start = 1976-01-01
+days = 366
+
+[hspf]                                    # HSPF's stepping build from hspf-bmi ($HSPFBMI_HOME, or hspf = "<its path>")
+uci = "{cache}/hspf/standard/TEST10.UCI"
+outlets = {5 = "outfall:creek"}           # LOWER KITTLE CREEK, the only reach whose water goes to no other reach
+deep = "offsite:deep"                     # the pervious segment's inflow to inactive groundwater (DEEPFR 0.10)
+reaches = [1]                             # MEIER POND's outflow in the series too
