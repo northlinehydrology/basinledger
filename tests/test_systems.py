@@ -11,6 +11,9 @@ than the channel gives) and then from the well pw1:
 Each day the system's day scales by the share of production its sources delivered, and its returns leave the next
 day. Septic water and leaks go into the aquifer through ``ground:`` routes, and the plant sends yesterday's sewer
 less what the reuse took. Every pair closes, and MODFLOW 6's budget closes with the ground returns.
+
+A record-driven class's water put on the land (``land``, ``land_to``): a reuse system on an intake that is often
+short, its daily record put on SWAT+'s fields (``land:<name>``, ``[[land]]``) and offsite by share, the next day.
 """
 
 from __future__ import annotations
@@ -118,3 +121,75 @@ def test_the_reuse_takes_the_plants_effluent(run):
     # short only when the town's plant sends less than it asks (none on the first day)
     np.testing.assert_allclose(t["utility:cooling:share"], np.minimum(out / want, 1.0), rtol=1e-12)
     assert t["utility:cooling:share"][0] == 0.0 and (t["utility:cooling:share"] == 1.0).sum() > 100
+
+
+# ---------- a class's water put on the land (customers' land and land_to) ----------
+
+@pytest.fixture(scope="module")
+def watered(swatplus, tmp_path_factory):
+    """A reuse system whose record is a daily CSV, drawn from an intake on Osu_1hru's channel that often gives less
+    than asked: 10% to its sewer, 80% on the land (three quarters on SWAT+'s fields, a quarter of it running off, and
+    one quarter on parks outside the models), the rest consumed. Osu_1hru made upland (land_fixtures)."""
+    from land_fixtures import upland
+    tmp = tmp_path_factory.mktemp("systems-land")
+    days = 60
+    cfg = C.load(ROOT / "examples" / "synthetic" / "surface.toml")
+    cfg.run_folder = RUNS
+    cfg.swat_project = upland(cfg.swat_project, tmp / "Osu_1hru_upland")
+    cfg.places_of_use = [("reuse_intake", "cha01")]
+    cfg.point_sources, cfg.rules, cfg.users = [], [], []
+    cfg.land = [C.LandConfig("fields", (("hru0001", 1.0),), 0.25, {})]
+    start = S._period(cfg.swat_project)[0]
+    record = np.array([250.0 + 40.0 * (d % 5) if d % 9 else 0.0 for d in range(days)])   # m3 a day; some days none
+    (tmp / "reuse.csv").write_text("date,m3\n" + "".join(f"{start + dt.timedelta(days=d)},{v!r}\n"
+                                                         for d, v in enumerate(record.tolist())))
+    cfg.utilities = [
+        {"name": "city_reuse", "outfall": "outfall:city_reuse_sewer",
+         "sources": [{"route": "swat:place_of_use:reuse_intake", "share": 1.0}],
+         "customers": [{"name": "reclaimed", "demand": str(tmp / "reuse.csv"), "sewered": 0.1, "land": 0.8,
+                        "land_to": [{"route": "land:fields", "share": 0.75},
+                                    {"route": "offsite:parks", "share": 0.25}]}]}]
+    b = Basin(cfg, run="systems-land", days=days)
+    b.run()   # (every pair closed every day, or the day raised)
+    t = b.ledger.table()
+    held = dict(b.utilities["city_reuse"].held["land"])
+    b.finalize()
+    return t, record, held
+
+
+def test_a_classs_land_water_reaches_swatplus_fields_the_next_day(watered):
+    t, record, held = watered
+    k, r = "utility:city_reuse:", "route:land:fields:"
+    share = t[k + "share"]
+    assert (share < 1.0).any() and (share == 1.0).any()   # the intake fell short on some days
+    np.testing.assert_allclose(t[k + "delivered:reclaimed"], share * record, rtol=1e-12)
+    land = t[k + "land:reclaimed"]
+    np.testing.assert_allclose(land, 0.8 * share * record, rtol=1e-12)   # a short day: the day's share
+    np.testing.assert_allclose(t[k + "sewered:reclaimed"] + t[k + "septic:reclaimed"] + land
+                               + t[k + "consumed:reclaimed"], t[k + "delivered:reclaimed"], rtol=1e-12)
+    np.testing.assert_allclose(t[k + "held_to_land"], land, rtol=1e-12)
+    # across the link, the next day: on SWAT+'s fields, all of it, into the soil and running off; and offsite
+    np.testing.assert_allclose(t[k + "to_land:land:fields"][1:], 0.75 * land[:-1], rtol=1e-12)
+    np.testing.assert_allclose(t[r + "requested"], lag(0.75 * land), rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(t[r + "delivered"], t[r + "requested"], rtol=1e-6)   # SWAT+ took all of it
+    np.testing.assert_allclose(t[r + "into_soil"] + t[r + "runoff"], t[r + "delivered"], rtol=1e-9, atol=1e-9)
+    np.testing.assert_allclose(t[r + "runoff"], 0.25 * t[r + "delivered"], rtol=1e-6, atol=1e-9)
+    np.testing.assert_allclose(t["route:offsite:parks:delivered"], lag(0.25 * land), rtol=1e-12, atol=1e-12)
+    assert np.nansum(t[r + "delivered"]) > 0 and (record == 0.0).any()
+    # over the run: the class's land water reached its routes or is held for tomorrow
+    reached = np.nansum(t[r + "requested"]) + np.nansum(t["route:offsite:parks:requested"])
+    assert reached + sum(held.values()) == pytest.approx(land.sum(), rel=1e-12)
+    assert np.abs(t["groundwater:closure_share"]).max() < 1e-6
+
+
+def test_a_classs_land_water_with_transport_is_refused(swatplus):
+    """Its mass isn't built (as a component's returns' mass isn't): refused at start-up, naming the classes."""
+    cfg = C.load(ROOT / "examples" / "synthetic" / "transport.toml")
+    cfg.run_folder = RUNS
+    cfg.utilities = [{"name": "city_reuse", "outfall": "outfall:city_reuse_sewer",
+                      "sources": [{"route": "offsite:plant", "share": 1.0}],
+                      "customers": [{"name": "reclaimed", "demand": 0.001, "land": 1.0,
+                                     "land_to": "offsite:parks"}]}]
+    with pytest.raises(NotImplementedError, match=r"customers \['reclaimed'\] put water on the land .*mass with "
+                                                  "transport isn't built"):
+        Basin(cfg, run="systems-land-transport", days=2).finalize()
