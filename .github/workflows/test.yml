@@ -70,7 +70,12 @@ jobs:
           cmake -S swatplus-bmi/cpp -B cpp-build -DSWATPLUS_BMI_TESTS=OFF -DSWATPLUS_BMI_EXAMPLES=OFF
           cmake --build cpp-build -j
           echo "BASINLEDGER_CPP_SWATPLUS=$PWD/cpp-build/libswatplusbmi.so" >> "$GITHUB_ENV"
-      - run: uv run --no-sync pytest -q -rs tests/test_cppbmi.py
+      - name: the C++ coupled example
+        run: |
+          cmake -S examples/cpp -B cpp-example -DSWATPLUS_BMI="$PWD/swatplus-bmi"
+          cmake --build cpp-example -j
+          echo "BASINLEDGER_CPP_COUPLED=$PWD/cpp-example/coupled" >> "$GITHUB_ENV"
+      - run: uv run --no-sync pytest -q -rs tests/test_cppbmi.py tests/test_cpp_coupled.py
 
   # Windows: SWAT+ built with MSYS2's gfortran (swatplus-bmi build runs build.sh in MSYS2's bash), libmf6 from USGS's
   # release, Python from uv

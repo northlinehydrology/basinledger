@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A coupled basin in C++** (`examples/cpp`): SWAT+, MODFLOW 6 and a water user coupled two ways in one C++ program, an
+  example for anyone coupling C++ BMI models. `check.py` compares it with Basin Ledger on the same inputs: the flow, the
+  head, the stream-aquifer exchange and the water user are the same to the bit over the example's 14 years.
+
 ## 0.61.0 (2026-12-27)
 
 - **A model's C++ wrapper tested in a coupled run** (`cppbmi.py`; docs/testing.md). `basinledger check-cpp <config>
