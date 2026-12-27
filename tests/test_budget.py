@@ -64,7 +64,7 @@ def three_areas(tmp):
 
 
 def run_alone(ws, paths, idomain=None):
-    """The model run day by day, each area's budget from memory each day; and MODFLOW 6's own figures."""
+    """The model run daily, each area's budget from memory each day; and MODFLOW 6's own figures."""
     two_layers(ws, idomain)
     mf = Modflow6(ws)
     areas = B.build_areas(paths, mf)

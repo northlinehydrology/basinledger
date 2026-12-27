@@ -379,7 +379,7 @@ def piece_run(cfg, name, days=150, restart=None, save_at=None):
 
 
 def soil_entries(ws) -> np.ndarray:
-    """MODFLOW 6's budget for the soil package, day by day and entry by entry (m3 d-1, out of the aquifer)."""
+    """MODFLOW 6's budget for the soil package, daily and entry by entry (m3 d-1, out of the aquifer)."""
     import flopy
     cbc = flopy.utils.CellBudgetFile(ws / "gwf.cbc", precision="double")
     return np.array([-np.asarray(d["q"], float) for d in cbc.get_data(text="DRN", paknam2="SOIL")])

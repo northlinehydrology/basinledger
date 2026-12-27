@@ -259,7 +259,7 @@ def test_the_delay_on_the_models_closes_and_lags(swatplus):
     assert s["tau_days"] == {"min": 30.0, "median": 30.0, "max": 30.0}
     assert np.nansum(t["recharge:received"]) < np.nansum(t0["recharge:received"])  # some still on its way
     # one tau everywhere: the cells' stores add up to one store on the total sent (the store is linear), so the
-    # release is the unit store's answer to what SWAT+ sent, day by day
+    # release is the unit store's answer to what SWAT+ sent, every day
     one = RechargeDelay(np.array([30.0]))
     np.testing.assert_allclose([one.step(np.array([x]))[0] for x in t["recharge:sent"]], t["recharge:delay:released"],
                                rtol=1e-9, atol=1e-6)

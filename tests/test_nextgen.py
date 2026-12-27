@@ -1,4 +1,4 @@
-"""NextGen as the surface model: a finished NGIAB run replayed day by day, forcing for users, and the Plaster Creek
+"""NextGen as the surface model: a finished NGIAB run replayed daily, forcing for users, and the Plaster Creek
 example where its run folder exists.
 
 The synthetic run here has three flowpaths (wb-1 and wb-2 drain to nex-3, wb-3 to nex-4), 10 days of hourly t-route

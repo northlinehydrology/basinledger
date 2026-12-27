@@ -678,7 +678,7 @@ def compare(meta: dict, ident: dict) -> list[str]:
 # ---------- reading ----------
 
 class Record:
-    """A record, read day by day (a chunk at a time)."""
+    """A record, read one day at a time (loaded in chunks)."""
 
     def __init__(self, folder):
         self.folder = Path(folder)

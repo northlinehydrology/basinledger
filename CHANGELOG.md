@@ -1675,7 +1675,7 @@ reservoirs (docs/design.md, "Scenarios of water users" and "Operating rules for 
     - the capture of the extra pumping;
     - each changed user's and system's water.
   - **The interaction** of a combination is its effect less the sum of its scenarios' effects alone, for every
-    statistic and day by day.
+    statistic and each day.
   - **The runner,** `basinledger scenarios set.toml [--workers N] [--cases A,B] [--fresh] [--tables]`, runs the
     warm-up once, then every case in parallel processes at a niceness. It skips what is done from the same inputs
     and resumes a stopped case from its checkpoint. It writes CSV tables and `tables.md` for a paper (SI or US
@@ -2020,7 +2020,7 @@ MODFLOW 6 model").
   feet, seconds and centimeters give their meters twin's values and, coupled to SWAT+, its ledger.
 - A model's own stress periods in daily steps: a run rewrites the TDIS of its copy so every step is one day and
   every period is kept (`coupling/timesteps.py`, `daily_steps`): monthly or seasonal periods of one step, or of
-  steps growing by a factor, run day by day with each period's input as given. Periods that aren't whole days end
+  steps growing by a factor, run daily with each period's input as given. Periods that aren't whole days end
   on the nearest day (at most 12 hours off, reported); a period shorter than that is refused; adaptive time stepping
   is left out. The start-up says what was rewritten, and notes a TDIS start date that isn't the run's. A one-period
   model of longer steps now restarts. The synthetic foreign model in five growing steps a month gives its daily
@@ -2246,7 +2246,7 @@ First release.
 
 - A daily driver for coupled models through BMI, with a ledger that enters every transfer as sent and as received
   and stops a run on any day they differ.
-- Surface models: SWAT+ live through swatplus-bmi, or a finished NextGen (NGIAB) run replayed day by day.
+- Surface models: SWAT+ live through swatplus-bmi, or a finished NextGen (NGIAB) run replayed daily.
 - MODFLOW 6 through libmf6 and modflowapi: SWAT+ recharge in, wells, and the two-way stream-aquifer exchange through
   the river package, with SWAT+'s aquifer passing recharge through.
 - The water-user interface: any BMI component reporting withdrawal, consumption and return (and optionally gain,

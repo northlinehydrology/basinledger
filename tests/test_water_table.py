@@ -591,7 +591,7 @@ def need_water_table():
 
 
 def stages(kind):
-    """The general head boundary's stage, m, day by day: the table below the profile, risen to the surface and
+    """The general head boundary's stage, m, daily: the table below the profile, risen to the surface and
     above it (every layer held), down to mid-profile, and below the profile again; or held mid-layer, or below."""
     if kind == "below":
         return [TOP - 1.0] * (DAYS + 1)
@@ -661,7 +661,7 @@ def column_config(kind="cycle", link=True, held_lateral="none", ponded=False, ca
 
 
 def column_run(cfg, name, days=DAYS, restart=None, save_at=None):
-    """The run day by day, with SWAT+'s layers and the flags read at each pause."""
+    """The run daily, with SWAT+'s layers and the flags read at each pause."""
     from basinledger.driver import Basin
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -768,7 +768,7 @@ def test_a_released_layer_drains_as_recharge(column):
 
 @pytest.mark.slow
 def test_the_column_closes(column):
-    """MODFLOW 6's side and the link to the bit's tolerance; SWAT+'s land day by day from its own records, with the
+    """MODFLOW 6's side and the link to the bit's tolerance; SWAT+'s land daily from its own records, with the
     runoff before its surface lag (surq_cont), so the whole run's residual is what the lag still holds at the end."""
     from basinledger.balance import _table, basin_balance
     r = basin_balance(column["folder"], "cha01")
@@ -1197,7 +1197,7 @@ def test_at_the_land_surface_a_released_layer_drains_as_recharge(land_column):
 @pytest.mark.slow
 def test_at_the_land_surface_the_column_closes(land_column):
     """SWAT+'s soil and MODFLOW 6's storage close every day: MODFLOW 6's side and the link to round-off, SWAT+'s land
-    day by day from its own records."""
+    daily from its own records."""
     from basinledger.balance import _table, basin_balance
     t = land_column["table"]
     np.testing.assert_allclose(t["gw_soil:due"], t["gw_soil:received"] + t["gw_soil:not_taken"], rtol=1e-6,

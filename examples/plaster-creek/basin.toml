@@ -1,7 +1,7 @@
 name = "plaster-creek"
 description = """Plaster Creek above USGS 04119055 (Kentwood, Kent County, Michigan), 16 NextGen catchments, 124 km2.
 NextGen (Noah-OWP-Modular and CFE on hydrofabric v2.2, NWM v3 retrospective forcing, t-route), calibrated to the
-gage in two stages, replayed day by day. A 300 MW tower-cooled campus on utility water from outside the basin, with
+gage in two stages, replayed daily. A 300 MW tower-cooled campus on utility water from outside the basin, with
 its wastewater treated outside the basin, is accounted beside it with CoolingWaterBmi on the same hourly weather."""
 
 [run]

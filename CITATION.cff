@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: "If you use Basin Ledger in your work, please cite it as below."
-title: "Basin Ledger: a basin's water balanced day by day across coupled models (SWAT+, NextGen, MODFLOW 6 and water users) through BMI"
+title: "Basin Ledger: a basin's daily water balance across coupled models (SWAT+, NextGen, MODFLOW 6 and water users) through BMI"
 type: software
 authors:
   - family-names: Sommerlot

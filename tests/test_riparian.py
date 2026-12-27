@@ -363,7 +363,7 @@ def riparian_config(folder: Path, width=WIDTH, depth=1.0, link=True, kind="cycle
 
 
 def riparian_run(cfg, name, days=None):
-    """The run day by day, with SWAT+'s PET and ET and MODFLOW 6's flows read at each pause."""
+    """The run daily, with SWAT+'s PET and ET and MODFLOW 6's flows read at each pause."""
     from test_water_table import DAYS
 
     from basinledger.driver import Basin
