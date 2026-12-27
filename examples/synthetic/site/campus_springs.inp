@@ -1,0 +1,111 @@
+[TITLE]
+The synthetic campus (campus.inp) with a SWMM aquifer under its lawn, for a site's springs (site_springs.toml): the
+aquifer is the shallow zone over MODFLOW 6's, and drains to junction J2. The places and numbers mean nothing.
+
+[OPTIONS]
+FLOW_UNITS           CMS
+INFILTRATION         HORTON
+FLOW_ROUTING         DYNWAVE
+LINK_OFFSETS         DEPTH
+ALLOW_PONDING        NO
+START_DATE           01/01/2010
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2010
+REPORT_START_TIME    00:00:00
+END_DATE             03/02/2010
+END_TIME             00:00:00
+DRY_DAYS             3
+REPORT_STEP          01:00:00
+WET_STEP             00:01:00
+DRY_STEP             00:15:00
+ROUTING_STEP         15
+VARIABLE_STEP        0
+MIN_SURFAREA         1.167
+THREADS              1
+
+[EVAPORATION]
+CONSTANT         1.0
+DRY_ONLY         NO
+
+[RAINGAGES]
+RG1 INTENSITY 0:15 1.0 TIMESERIES TS1
+
+[SUBCATCHMENTS]
+ROOF RG1 J1  1.00 100 100 1.0 0
+LAWN RG1 J2  1.50 15  150 2.0 0
+LOT  RG1 ST1 0.75 85  75  1.5 0
+
+[SUBAREAS]
+ROOF 0.012 0.15 1.27 5.08 25 OUTLET
+LAWN 0.012 0.15 1.27 5.08 25 OUTLET
+LOT  0.012 0.15 1.27 5.08 25 OUTLET
+
+[INFILTRATION]
+ROOF 76.2 6.35 4 7 0
+LAWN 76.2 6.35 4 7 0
+LOT  76.2 6.35 4 7 0
+
+[AQUIFERS]
+;;   porosity wilt  field  ksat  kslope tslope etu  ets seep ebot egw  umc
+AQ1  0.45     0.10  0.25   12.7  10     0      0.35 4.5 0    85.0 93.5 0.30
+
+[GROUNDWATER]
+;;    aquifer node esurf a1     b1 a2 b2 a3 dsw egwt
+LAWN  AQ1     J2   100.0 0.0004 1  0  0  0  0   *
+
+[JUNCTIONS]
+J1 96.0 2.0 0 0 0
+J2 95.0 2.5 0 0 0
+J3 94.0 3.0 0 0 0
+
+[OUTFALLS]
+OUT1 92.0 FREE NO
+
+[STORAGE]
+ST1 95.0 2.0 0.2 TABULAR SC1 0 1.0 101.6 1.27 0.3
+
+[CURVES]
+SC1 Storage 0.0 400.0
+SC1         2.0 400.0
+
+[CONDUITS]
+C1 J1  J3   120 0.013 0 0 0 0
+C2 J2  J3   100 0.013 0 0 0 0
+C3 ST1 J3   60  0.013 0 0 0 0
+C4 J3  OUT1 100 0.013 0 0 0 0
+
+[XSECTIONS]
+C1 CIRCULAR 0.20 0 0 0 1
+C2 CIRCULAR 0.40 0 0 0 1
+C3 CIRCULAR 0.25 0 0 0 1
+C4 CIRCULAR 0.80 0 0 0 1
+
+[DWF]
+J1 FLOW 0.0005
+J1 TSS 80
+
+[POLLUTANTS]
+TSS MG/L 0 0 0 0.5 NO * 0 0 0
+
+[LANDUSES]
+urban 0 0 0
+
+[COVERAGES]
+ROOF urban 100
+LAWN urban 100
+LOT  urban 100
+
+[BUILDUP]
+urban TSS EXP 40 0.5 0 AREA
+
+[WASHOFF]
+urban TSS EMC 60 0 0 0
+
+[TIMESERIES]
+;; a place holder: the run sets the gage's rain from its forcing
+TS1 01/01/2010 00:00 0.0000
+TS1 03/02/2010 00:00 0.0000
+
+[REPORT]
+INPUT NO
+CONTROLS NO

@@ -2,14 +2,96 @@
 
 ## Unreleased
 
+- **A coupled basin in C++** (`examples/cpp`): SWAT+, MODFLOW 6 and a water user coupled two ways in one C++ program, an
+  example for anyone coupling C++ BMI models. `check.py` compares it with Basin Ledger on the same inputs: the flow, the
+  head, the stream-aquifer exchange and the water user are the same to the bit over the example's 14 years.
+
+## 0.61.0 (2026-12-27)
+
 - **A model's C++ wrapper tested in a coupled run** (`cppbmi.py`; docs/testing.md). `basinledger check-cpp <config>
   --swatplus <library>` runs a config with SWAT+ through swatplus-bmi's Python wrapper and again through its C++ library,
   and says whether the two are the same to the bit: every ledger account and series, and SWAT+'s own files. `CppBmi`
   puts any C++ BMI model that a framework can load at run time in Python's hands. It needs a C++ compiler, on macOS or
-  Linux, and a swatplus-bmi C++ library from after 0.28.0. Nothing changes for a run that doesn't ask for it.
-- **A coupled basin in C++** (`examples/cpp`): SWAT+, MODFLOW 6 and a water user coupled two ways in one C++ program, an
-  example for anyone coupling C++ BMI models. `check.py` compares it with Basin Ledger on the same inputs: the flow, the
-  head, the stream-aquifer exchange and the water user are the same to the bit over the example's 14 years.
+  Linux, and swatplus-bmi 0.29.0 or later's C++ library. Nothing changes for a run that doesn't ask for it.
+- **HSPF beside MODFLOW 6 and users, saved and restarted.** `[modflow6]`, `[exchange]` and `[recharge]` run beside
+  `[hspf]` now, and so do saves and restarts; 0.59.0 refused them. The nine choices behind it are in
+  docs/design/hspf-slot.md.
+- **MODFLOW 6's creek stage from HSPF's reach depth** (docs/design/hspf-slot.md, link 2). An exchange link on an HSPF
+  reach with `stage = "hspf"` and `bed_thickness` (m [A]) sets each of its river entries' stage to RBOT plus the bed's
+  thickness plus the reach's depth at the day's end, before MODFLOW 6's day; the reach needs AUX1FG 1.
+- **Users on HSPF's reaches** (link 4): a user drawing from a demand exit is held to the share it gave and returns the
+  rest of what it got, less what it consumed, through a reach's inflow entry; tested on TEST10GW.
+- **Saving and restarting a run with HSPF** (docs/design/hspf-slot.md, choice 9). The slot saves hspf-bmi's own saved
+  run and the reaches' inflow over the last day, and a restart loads them; a restarted run gives the unbroken run's
+  ledger, series and summary, and HSPF's own files, byte for byte, alone and over MODFLOW 6. A state saved without
+  `[hspf]` doesn't restart a run with it, nor one saved with it a run without.
+- **MODFLOW 6 beside HSPF** (docs/design/hspf-slot.md, links 1 and 2; `examples/hspf/hspf_mf6.toml`). `[hspf]
+  recharge = "modflow6"` puts each pervious segment's IGWI onto MODFLOW 6's cells by `[recharge] map`, scaled to the
+  segments' areas, the same day; every segment's DEEPFR must be 1, so HSPF has no baseflow beside MODFLOW 6's
+  (choice 3). `[exchange] links` take `hspf:` routes: a gain goes into a reach through its EXT SOURCES inflow entry
+  (`hspf:<reach>`) and a loss out through a demand exit (`hspf:<reach>:<exit>`) the next day, each set through
+  hspf-bmi as a rate over the day. A demand exit gives at most what the reach holds, and the rest is owed as on
+  HEC-HMS's links; the link's water for the limit is its reach's inflow less its own gain [A]. A reach passes on its
+  outflow less its demand exits' water, and the links' daily pair includes what the routes put in. Every inflow entry
+  and demand exit a UCI has must be a route's. `basinledger links` shows HSPF's recharge and exchange. On TEST10GW
+  over a synthetic aquifer, a year gaining: 4.08e6 m3 of IGWI onto the aquifer and 2.06e6 m3 of baseflow back into
+  reach 5, every pair closing each day.
+
+## 0.60.0 (2026-12-27)
+
+- The `swmm` extra needs epaswmm-bmi 0.7 or later, which times the routing step a set inflow ramps over, and the
+  `hecras` extra hecras-bmi 0.13.3 or later. No existing run's results change.
+- **A site's springs** (`[[sites]] springs = {package = "cap", map = "maps/springs.csv"}`; docs/design.md, A site's
+  springs; asked Dec 25, 2026, for the Little River study). Cells of a MODFLOW 6 drain (DRN) package that a SWMM site
+  maps to its own nodes stay in the model under the site's aquifers. Each day's flow out of each mapped cell, as
+  MODFLOW 6 simulated it, is its node's inflow the next day. A route's water into the same node is added to it. The
+  one-day lag is the drains-to-channels link's. Without the setting nothing changes: every example's ledger and
+  series are identical to the byte.
+  - The map's rows are `object` (the SWMM node the cell's water enters), then the cell as the other maps write it
+    (`layer,row,col`; `layer,icell2d`; or MODFLOW 6's `node`), and `model` with several groundwater models coupled.
+    The package may be in one coupled model or several. Its unmapped cells stay the model's.
+  - A site without aquifers of its own can have springs too.
+  - The ledger, per site, every day: `site:<name>:springs:sent` (out of MODFLOW 6's cells) paired with `due` (set on
+    the nodes today, yesterday's `sent`) and `in_transit_change`; `due` paired with `received` (what SWMM took in) and
+    `carried` (what SWMM's ramp left on its way, half a routing step of the change of rate); `carried_excess` held to
+    zero; with several models `sent` paired with each model's `sent:<model>`. At the run's end what left the cells is
+    held to what SWMM took in plus what is on its way (`check_springs`), and `summary.json` has `in_transit_springs`
+    and `springs`. The mapped entries leave `groundwater:boundary:<package>`.
+  - A restart carries the water on its way (`basin.json`, the site's `springs`). Its ledger is the unbroken run's
+    to the byte.
+  - Refused: a package that isn't a DRN or that no coupled model has; a node the .inp doesn't have; a cell on two
+    rows or in two sites' springs; a mapped cell with no entry in the package (on the first day, and listed by
+    `basinledger check`); a spring cell where the site's aquifers take MODFLOW 6's water up (in a column of
+    `aquifer_beds`, or anywhere under its aquifers without `aquifer_beds`); a mapped entry another link has
+    (`[exchange] drains`, the soil link's package); a site with `from`; `[modflow6] steps = "own"`; a restart from
+    a state saved without the springs. RIV and GHB cells and unmapped DRN cells under a site's aquifers are refused
+    as before.
+  - Beside the .inp's own `[INFLOWS]` and node routes (asked Dec 25, 2026, for Little River's site, whose .inp has
+    three sewer plants' monthly series and a variable routing step). SWMM reports one external inflow. What it took
+    of each inflow set is the water set less its change of rate times half the routing step that followed the set,
+    the step SWMM ramps a set inflow over. The springs' `received` and each node route's `delivered` are booked
+    that way. The .inp's own inflows are the rest, in the new `site:<name>:external_inflow:own`. The ledger
+    holds `external_inflow = external_inflow:own + springs:received + the routes' delivered` every day.
+    `site:<name>:external_inflow` is still SWMM's total, so no other term changes.
+    - With a fixed routing step the ramp is `ROUTING_STEP`, on any epaswmm-bmi.
+    - With a variable step epaswmm-bmi times it (`node_water~incoming~external__ramp_duration` with `inflow_ramp`:
+      from 0.7.0, on Linux and macOS, not with `[REPORT] AVERAGES YES`). A site with springs or `[INFLOWS]` and a
+      variable step is opened that way. Its routing steps are the ones SWMM takes alone. Nothing changes until an
+      inflow is set at one of its nodes. From then on SWMM's runoff step ends at midnight each day where it could
+      cross it before, except beside water a route puts on the site's land, where SWMM is stepped the same to the
+      bit. Where the step isn't timed the run is refused at start-up and says so.
+    - Springs beside node routes with a variable step run the same way. So does a node route beside the .inp's
+      own `[INFLOWS]`. Both were refused before. Several node routes with a variable step and neither springs nor
+      `[INFLOWS]` are still refused.
+    - On the synthetic campus with two plants' monthly series, one at a spring's junction: `external_inflow:own` is
+      the series' water to 1e-9 on every day the rates hold, under a fixed step, under Little River's options
+      (`ROUTING_STEP 15`, `LENGTHENING_STEP 15`, `VARIABLE_STEP 0.75`) and under a Courant factor of 0.1.
+  - A node's springs' water under SWMM's least inflow (1e-5 cfs, 0.024 m3 a day: SWMM takes less as none) waits and
+    is set on the day it has added up to more. Before, such a trickle stopped the run on `carried_excess`.
+  - Not built: the cells' mass. Springs with `[transport]` are refused, because epaswmm-bmi sets a node's inflow as
+    water only. Stream temperature runs with springs: the site's outfalls keep the temperature the site states.
+  - `examples/synthetic/site_springs.toml`; `model.py`'s `build` takes `drains` (a DRN package's entries) and `east`
+    (a second groundwater model beside the grid).
 
 ## 0.59.0 (2026-12-26)
 

@@ -506,6 +506,14 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     aquifer_leakance = 1e-7             # optional: keep SWMM's aquifers beside MODFLOW 6, exchanging leakance (s-1)
                                         #   x (SWMM's water table - MODFLOW 6's) both ways [A] (design.md, A site's
                                         #   own aquifers)
+    springs = {package = "cap", map = "maps/springs.csv"}   # optional: a MODFLOW 6 drain (DRN) package's cells
+                                        #   whose flow enters the site's own nodes the next day; the map's rows are
+                                        #   object (the SWMM node), then the cell (layer,row,col; layer,icell2d; or
+                                        #   node), and model with several coupled; the only drain cells allowed under
+                                        #   its SWMM aquifers; not with [transport]. The .inp may have [INFLOWS] of
+                                        #   its own; with a variable routing step that, or a node route beside the
+                                        #   springs, needs epaswmm-bmi 0.7.0 on Linux or macOS (design.md, A
+                                        #   site's springs)
     rain = {RG1 = "forcing:campus"}     # each rain gage's rain: a [forcing] place, or "swatplus" (coupling/swmm.py)
     loads = {NO3 = "no3"}               # optional: SWMM pollutant -> SWAT+ point-source constituent (no3, solp), or
                                         #   {constituent = "solp", share = 0.4}, the share of its mass that is [A],
@@ -1405,8 +1413,10 @@ def load(path: str | Path, engines: bool = True) -> ExampleConfig:
     beside = [s for s in HSPF_NOT_BESIDE if s in c]
     if "hspf" in c and beside:   # docs/design/hspf-slot.md: HSPF alone in this round
         raise ValueError(f"{path}: [hspf] beside {', '.join(f'[{s}]' for s in beside)} isn't built: HSPF holds the "
-                         "land and the reaches alone, on its own UCI's met series (docs/design/hspf-slot.md, the "
-                         "decisions for its links)")
+                         "land and the reaches, on its own UCI's met series, beside MODFLOW 6 at most "
+                         "(docs/design/hspf-slot.md, Choices)")
+    if "hspf" in c and "modflow6" in c and mf.get("steps", "daily") != "daily":
+        raise ValueError(f"{path}: [hspf] beside [modflow6] steps it daily (docs/design/hspf-slot.md)")
     if hec and "modflow6" in c and mf.get("steps", "daily") != "daily":
         raise ValueError(f"{path}: {' and '.join(f'[{s}]' for s in hec)} beside [modflow6] steps it daily "
                          "(docs/design/mf6-beside-hec.md)")
@@ -1441,13 +1451,22 @@ def load(path: str | Path, engines: bool = True) -> ExampleConfig:
         needs = [s for s in ("exchange", "rivers", "transport", "weather", "groundwater_to_soil", "irrigation", "lakes",
                              "salt", "transfers", "land", "soil_cover", "soil_hold", "plant_et_cn", "riparian_et",
                              "replay", "land_change") if s in c]
-        if hec and "links" in c.get("exchange", {}):   # the exchange to HEC's routes (docs/design/mf6-beside-hec.md)
-            needs.remove("exchange")
+        if (hec or "hspf" in c) and "links" in c.get("exchange", {}):
+            needs.remove("exchange")   # the exchange to HEC's or HSPF's routes (design/mf6-beside-hec.md, hspf-slot.md)
         if needs:
             raise ValueError(f"{path}: {', '.join(f'[{s}]' for s in needs)} need a surface model ([swatplus] or "
                              "[nextgen]); this run has none")
         hms_rch = c.get("hechms", {}).get("recharge") == "modflow6"  # HEC-HMS's recharge onto MODFLOW 6's cells
-        if hms_rch:
+        hspf_rch = c.get("hspf", {}).get("recharge") == "modflow6"   # HSPF's IGWI onto them
+        if hspf_rch:
+            rch_left = set(c.get("recharge", {})) - {"package", "add", "map", "area_check", "area_rtol", "delay"}
+            if rch_left:
+                raise ValueError(f"{path}: with HSPF's recharge, [recharge] takes package, map, area_check, area_rtol "
+                                 f"and delay; {sorted(rch_left)} aren't built beside HSPF")
+            if not c.get("recharge", {}).get("map"):
+                raise ValueError(f"{path}: [hspf] recharge = \"modflow6\" needs [recharge] map, each pervious "
+                                 "segment's cells (docs/design/hspf-slot.md, link 1)")
+        elif hms_rch:
             rch_left = set(c.get("recharge", {})) - {"package", "add", "map", "area_check", "area_rtol", "delay"}
             if rch_left:
                 raise ValueError(f"{path}: with HEC-HMS's recharge, [recharge] takes package, map, area_check, "
@@ -1464,8 +1483,9 @@ def load(path: str | Path, engines: bool = True) -> ExampleConfig:
                 raise ValueError(f"{path}: without a surface model, [recharge] names only the package the sites' "
                                  f"recharge goes to (package, add); {sorted(rch_left)} map a surface model's recharge")
             if "recharge" in c and not c.get("sites"):
-                raise ValueError(f"{path}: [recharge] without a surface model is for [[sites]]' recharge or HEC-HMS's "
-                                 "([hechms] recharge = \"modflow6\"); this run has neither")
+                raise ValueError(f"{path}: [recharge] without a surface model is for [[sites]]' recharge, HEC-HMS's "
+                                 "([hechms] recharge = \"modflow6\") or HSPF's ([hspf] recharge = \"modflow6\"); this "
+                                 "run has none")
     sw = c.get("swatplus", {})
     if "routing_fix" in sw:
         from .coupling.swatplus import ROUTING_FIXES
@@ -1850,10 +1870,9 @@ def load(path: str | Path, engines: bool = True) -> ExampleConfig:
     return cfg
 
 
-# what [hspf] isn't built beside (docs/design/hspf-slot.md): another owner of the land or the reaches, MODFLOW 6 and
-# the links to it, and the run's own forcing, which HSPF doesn't read (it reads its UCI's met series)
-HSPF_NOT_BESIDE = ("swatplus", "nextgen", "hechms", "hecras", "modflow6", "forcing", "sites", "exchange", "recharge",
-                   "aermod")
+# what [hspf] isn't built beside (docs/design/hspf-slot.md): another owner of the land or the reaches, nested sites,
+# and the run's own forcing, which HSPF doesn't read (it reads its UCI's met series; choice 1)
+HSPF_NOT_BESIDE = ("swatplus", "nextgen", "hechms", "hecras", "forcing", "sites", "aermod")
 
 
 def _hspf(path: Path, base: Path, c: dict) -> dict | None:
@@ -1862,7 +1881,7 @@ def _hspf(path: Path, base: Path, c: dict) -> dict | None:
         return None
     h = c["hspf"]
     where = f"{path}: [hspf]"
-    keys = {"uci", "hspf", "message_file", "outlets", "deep", "reaches"}
+    keys = {"uci", "hspf", "message_file", "outlets", "deep", "recharge", "reaches"}
     if not isinstance(h, dict):
         raise ValueError(f"{where} is one table")
     if set(h) - keys:
@@ -1896,13 +1915,22 @@ def _hspf(path: Path, base: Path, c: dict) -> dict | None:
             raise ValueError(f"{where} outlets: {k!r} isn't a reach's number")
         out[int(k)] = leaving(f"outlets {k}", r)
     deep = leaving("deep", h["deep"]) if "deep" in h else None
+    recharge = h.get("recharge")
+    if recharge is not None:
+        if recharge != "modflow6":
+            raise ValueError(f"{where} recharge is \"modflow6\" (the pervious segments' IGWI onto MODFLOW 6's cells); "
+                             f"got {recharge!r}")
+        if deep is not None:
+            raise ValueError(f"{where} sends IGWI to MODFLOW 6 (recharge) or to a route (deep), not both")
+        if "modflow6" not in c:
+            raise ValueError(f"{where} recharge = \"modflow6\" needs a [modflow6] model")
     reaches = h.get("reaches", [])
     if not isinstance(reaches, list) or not all(isinstance(r, int) and not isinstance(r, bool) for r in reaches):
         raise ValueError(f"{where} reaches lists reach numbers whose day's mean outflow goes to the series; got "
                          f"{reaches!r}")
     return {"uci": _path(base, h["uci"]), "hspf": _path(base, h["hspf"]) if "hspf" in h else None,
             "message_file": _path(base, h["message_file"]) if "message_file" in h else None,
-            "outlets": out, "deep": deep, "reaches": list(reaches)}
+            "outlets": out, "deep": deep, "recharge": recharge, "reaches": list(reaches)}
 
 
 def _aermod(path: Path, base: Path, c: dict) -> dict | None:
@@ -2058,8 +2086,8 @@ def _hec_links(path: Path, c: dict) -> None:
     if "links" not in ex:
         return
     where = f"{path}: [exchange]"
-    if "hechms" not in c and "hecras" not in c:
-        raise ValueError(f"{where} links take the exchange to HEC-HMS's and HEC-RAS's routes; this run has neither "
+    if "hechms" not in c and "hecras" not in c and "hspf" not in c:
+        raise ValueError(f"{where} links take the exchange to HEC-HMS's, HEC-RAS's or HSPF's routes; this run has none "
                          "(SWAT+'s channels are named by the map alone)")
     if "modflow6" not in c:
         raise ValueError(f"{where} links: the run has no [modflow6]")
@@ -2096,26 +2124,37 @@ def _hec_links(path: Path, c: dict) -> None:
             if "loss" not in v and ex.get("limit") is False:
                 raise ValueError(f"{w}: a 2D link with no loss route needs the limit on ([exchange] limit), which "
                                  "holds it to gaining")
-        elif not isinstance(v, dict) or set(v) - {"gain", "loss", "stage"} or not {"gain", "loss"} <= set(v):
-            raise ValueError(f"{w} is {{gain = <route>, loss = <route>}} (and stage = \"ras\" on HEC-RAS's reach)")
+        elif not isinstance(v, dict) or set(v) - {"gain", "loss", "stage", "bed_thickness"} or \
+                not {"gain", "loss"} <= set(v):
+            raise ValueError(f"{w} is {{gain = <route>, loss = <route>}} (and stage = \"ras\" on HEC-RAS's reach, or "
+                             "stage = \"hspf\" with bed_thickness on HSPF's)")
         kinds = set()
         for k in (("gain", "loss") if not mesh or "loss" in v else ("gain",)):
             r = v[k]
-            if not isinstance(r, str) or not r.startswith(("hms:", "ras:")) or len(r) < 5:
-                raise ValueError(f"{w}: its {k} is an hms: or ras: route; got {r!r}")
+            if not isinstance(r, str) or not r.startswith(("hms:", "ras:", "hspf:")) or len(r.split(":", 1)[1]) < 1:
+                raise ValueError(f"{w}: its {k} is an hms:, ras: or hspf: route; got {r!r}")
             if r in seen:
                 raise ValueError(f"{w}: {r!r} is also {seen[r]}; each link's routes are its own")
             seen[r] = f"link {name!r}'s"
-            kinds.add(r[:3])
+            kinds.add(r.split(":", 1)[0])
         if len(kinds) != 1:
-            raise ValueError(f"{w}: its gain and loss are on one model's stream, both hms: or both ras:")
+            raise ValueError(f"{w}: its gain and loss are on one model's stream, both hms:, both ras: or both hspf:")
         model = kinds.pop()
-        if f"hec{model}" not in c:
-            raise ValueError(f"{w}: its routes are {model}:, and the run has no [hec{model}]")
+        section = {"hms": "hechms", "ras": "hecras", "hspf": "hspf"}[model]
+        if section not in c:
+            raise ValueError(f"{w}: its routes are {model}:, and the run has no [{section}]")
         stage = v.get("stage", "fixed")
-        if stage not in ("fixed", "ras", "mesh") or (stage in ("ras", "mesh") and model != "ras"):
-            raise ValueError(f"{w}: stage is \"fixed\" (the river package's input) or, on HEC-RAS's reach, \"ras\" "
-                             f"(its water surface); got {stage!r}")
+        if stage not in ("fixed", "ras", "mesh", "hspf") or (stage in ("ras", "mesh") and model != "ras") or \
+                (stage == "hspf" and model != "hspf"):
+            raise ValueError(f"{w}: stage is \"fixed\" (the river package's input), on HEC-RAS's reach \"ras\" (its "
+                             f"water surface), or on HSPF's reach \"hspf\" (its depth); got {stage!r}")
+        if stage == "hspf":
+            bed = v.get("bed_thickness")
+            if not isinstance(bed, (int, float)) or isinstance(bed, bool) or not 0 <= bed < 100:
+                raise ValueError(f"{w}: stage = \"hspf\" needs bed_thickness, m (the river entries' bottom to the "
+                                 f"reach's bed: stage = RBOT + bed_thickness + HSPF's depth); got {bed!r}")
+        elif "bed_thickness" in v:
+            raise ValueError(f"{w}: bed_thickness goes with stage = \"hspf\"")
     used = [x.get(k) for x in c.get("users", []) for k in ("withdrawal", "return", "land_return", "ground_return")]
     used += [r for x in c.get("users", []) for r in (x.get("parts") or {}).values()]
     for u in c.get("utilities", []):
@@ -2123,6 +2162,7 @@ def _hec_links(path: Path, c: dict) -> None:
         used += [u.get("outfall")] + [o.get("route") for o in u.get("outfalls", []) if isinstance(o, dict)]
     used += [r for v in c.get("hechms", {}).get("outlets", {}).values() for r, _ in outlet_parts(v)]
     used += list(c.get("hecras", {}).get("outlets", {}).values())
+    used += list(c.get("hspf", {}).get("outlets", {}).values())
     used += [r for st in c.get("sites", []) for r in [*(st.get("outfalls") or {}).values(), st.get("flooding")]]
     clash = sorted({r for r in used if isinstance(r, str) and r in seen})
     if clash:

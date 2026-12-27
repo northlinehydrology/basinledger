@@ -88,7 +88,7 @@ Four slots, each holding zero or one model, except users, which hold any number:
 | users | any water-user BMI component | `[[users]]` |
 | grid | a PyPSA network through `pypsa-bmi` (added Dec 5, 2026: power-and-grid.md, round P3) | `[grid]` |
 | land and rivers, in the surface model's place | HEC-HMS through `hechms-bmi` and HEC-RAS through `hecras-bmi` (added Dec 10, 2026, minimal path: design/hec-slots.md) | `[hechms]`, `[hecras]` |
-| land and reaches, in the surface model's place | HSPF through `hspf-bmi`, alone so far (added Dec 24, 2026: design/hspf-slot.md) | `[hspf]` |
+| land and reaches, in the surface model's place | HSPF through `hspf-bmi`, alone or over MODFLOW 6 (added Dec 24, 2026; MODFLOW 6 Dec 26: design/hspf-slot.md) | `[hspf]` |
 
 Utilities stay accounting (`chain.py`), not a model. The driver keeps `self.swat`, `self.sw` and `self.mf6`, any of
 which may be `None`. This isn't a plug-in framework: the four slots and their order are fixed in the driver, which is
@@ -469,7 +469,11 @@ is where its hours are added up; and every component of a run agrees on both.
   - one route into a site: what it delivered is SWMM's external inflow, to the byte;
   - several: each delivered its request less half a step times its change of rate, with a fixed routing step
     (`VARIABLE_STEP 0`; refused otherwise), and their sum is held to SWMM's external inflow every day;
-  - the .inp's own external inflows (`[INFLOWS]`) beside routes are refused: they couldn't be told apart.
+  - the .inp's own external inflows (`[INFLOWS]`) beside routes were refused: they couldn't be told apart. Since
+    Dec 25, 2026 each route's part is its request less its ramp's, as with several routes. The .inp's own are
+    the rest of SWMM's external inflow (`site:<name>:external_inflow:own`). With a variable step that takes the
+    step SWMM ramped over, which epaswmm-bmi times from 0.7.0 (docs/design.md, A site's springs, Beside the .inp's
+    own inflows). Several routes with a variable step and no `[INFLOWS]` or springs are still refused.
 - `carried` is held to |Δq| × ROUTING_STEP / 2 every day (`carried_excess` stays zero; a variable step's first step
   is no longer than ROUTING_STEP). With a fixed step it is exactly that, and sums to zero over a run that ends at a
   rate of zero; with a variable step it sums to what SWMM took over the run (−0.009 m3 of 2,654 on the example).

@@ -211,7 +211,7 @@ class CppBmi(Bmi):
         """The names of a grid's objects, in grid order, as the Python wrappers give them."""
         if not hasattr(self._lib, "bmi_model_object_names"):
             raise NotImplementedError(f"{self.library.name} has no bmi_model_object_names, which gives a grid's "
-                                      "objects by name: swatplus-bmi's has it after 0.28.0")
+                                      "objects by name: swatplus-bmi's has it from 0.29.0")
         f = self._lib.bmi_model_object_names
         f.restype, f.argtypes = ct.c_char_p, [ct.c_void_p, ct.c_int]
         lines = f(self._m, grid)

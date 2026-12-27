@@ -1,7 +1,8 @@
-# MODFLOW 6's exchange with HEC-RAS's 2D flow areas (proposed Dec 20, 2026, asked by a study)
+# MODFLOW 6's exchange with HEC-RAS's 2D flow areas (agreed Dec 22, 2026, asked by a study)
 
-Status: proposed; the decisions below are Andrew's ("We might as well do hec ras 2d communication with modflow",
-Dec 20, 2026, for the Saline-Raisin study). It extends `mf6-beside-hec.md` (the exchange through HEC's routes,
+Status: agreed. Andrew asked for it ("We might as well do hec ras 2d communication with modflow", Dec 20, 2026,
+for the Saline-Raisin study), chose L1 for decision 5 (Dec 20) and accepted decisions 1-4, 6 and 7 as built (Dec 22,
+2026). It extends `mf6-beside-hec.md` (the exchange through HEC's routes,
 decisions 1 and 4 to 8) from HEC-RAS's 1D reaches to its 2D flow areas. [A] marks an assumption.
 
 ## Why
@@ -36,7 +37,7 @@ the run reads only the CSV. `examples/hec/aquifer_2d.py` shows it for the exampl
 The order is the 1D link's: HEC-RAS runs the day, MODFLOW 6's river stages are set from HEC-RAS's surface at the
 day's end, MODFLOW 6 solves, and what the aquifer gave the stream goes to HEC-RAS the next day.
 
-## Decisions for Andrew
+## Decisions (agreed Dec 22, 2026)
 
 1. **The stage: the area-weighted water surface of the wet 2D cells over each entry [A].** Each river entry's stage
    is the mean of the water surfaces at the day's end of the 2D cells over it, weighted by the area each shares with
