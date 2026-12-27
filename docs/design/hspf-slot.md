@@ -24,7 +24,7 @@ HSPF holds the land (PERLND, pervious segments; IMPLND, impervious) and the reac
 each with an FTABLE of depth, area, volume and outflow, and up to five exits). In a Basin Ledger run it can stand:
 
 1. **In the surface model's place**, as HEC-HMS does (`hec-slots.md`, decision 1): HSPF owns the land and the
-   streams; MODFLOW 6, users and systems link to it. This is the slot built here, so far alone.
+   streams; MODFLOW 6, users and systems link to it. This is the slot built here.
 2. **Beside SWAT+ or HEC-HMS**, each owning part of a basin (HSPF upstream of a SWAT+ basin, say). One owner per
    water body holds: a reach is HSPF's or the other model's, never both, and the link between them is an outlet into
    a route. Not proposed for a first coupled round.

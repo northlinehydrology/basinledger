@@ -30,7 +30,7 @@ Every volume and mass that moves between models is entered in a ledger twice, as
 they differ stops the run. Basin Ledger is a sibling of [Water Ledger](https://waterledger.org). Water Ledger
 estimates one campus's water from public data. Basin Ledger follows that water through a basin's streams and aquifers.
 
-**Status: early (0.60.0).** Built and tested:
+**Status: early (0.61.0).** Built and tested:
 
 - the water-user interface, with controls a rule can set (a withdrawal limit, dry mode), and a user's other outputs
   (power, time, heat not removed) booked each day;
@@ -249,10 +249,13 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   own heat split each day into its change in storage, its exchange with the air and the heat its engine's water
   error carries, from the engine's own steps, the residual held to a bound (hecras-bmi 0.6); saved and restarted
   to the byte (hecras-bmi 0.10, hechms-bmi 0.3), and continued on a plan or control ending later;
-- HSPF alone (`[hspf]`, `basinledger[hspf]`; docs/design/hspf-slot.md): a study's UCI run through hspf-bmi, paused at
-  each of HSPF's steps and added up into the day, its files HSPF's unbroken run's to the byte; each segment's column,
+- HSPF in the surface model's place (`[hspf]`, `basinledger[hspf]`; docs/design/hspf-slot.md): a study's UCI run
+  through hspf-bmi, paused at each of HSPF's steps and added up into the day, its files HSPF's unbroken run's to the byte; each segment's column,
   each reach and the links between them booked and closed every day within HSPF's 4-byte rounding, the outlets and
-  the inflow to inactive groundwater onto routes. Its links to MODFLOW 6 are proposed in the design note, not built;
+  the inflow to inactive groundwater onto routes. MODFLOW 6 beside it: HSPF's percolation onto MODFLOW 6's cells the
+  same day (`[hspf] recharge = "modflow6"`), the stream exchange and water users on its reaches through `hspf:` routes,
+  and river stage from a reach's depth; saved and restarted to the byte. MODFLOW 6's heads don't feed back into HSPF's
+  land;
 - MODFLOW 6 beside HEC-HMS and HEC-RAS (docs/design/mf6-beside-hec.md): HEC-HMS's aquifer recharge onto MODFLOW 6's
   cells the same day (`[hechms] recharge = "modflow6"`), its groundwater layer 2 a pass-through whose baseflow is held
   to a tolerance (hechms-bmi 0.4); the stream exchange through HEC's routes (`[exchange] links`): a gain into an HMS
