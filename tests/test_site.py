@@ -283,7 +283,7 @@ def test_site_coupled(swatplus):
     k = "site:campus:"
     days = b.day
     assert days == 60
-    # the outfall's water and the flooded water, requested on the point source and delivered by SWAT+, day by day
+    # the outfall's water and the flooded water, requested on the point source and delivered by SWAT+, daily
     asked = t[k + "outfall:OUT1"] + t[k + "flooding"]
     np.testing.assert_allclose(t["route:swat:point_source:campus:requested"], asked, rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(t["route:swat:point_source:campus:delivered"], asked, rtol=1e-6, atol=1e-6)

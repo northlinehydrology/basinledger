@@ -128,7 +128,7 @@ def interaction(together: float, alone: list[float]) -> dict:
 
 
 def daily_interaction(together: np.ndarray, alone: list[np.ndarray]) -> dict:
-    """Day by day: the share of the combination's change that isn't the sum of the parts' (sum |I| / sum |E|) and
+    """On daily values: the share of the combination's change that isn't the sum of the parts' (sum |I| / sum |E|) and
     the largest |I| on a day."""
     i = np.asarray(together) - np.sum(alone, axis=0)
     e = np.nansum(np.abs(together))
@@ -608,7 +608,7 @@ def _markdown(s, r, u, dates) -> str:
     if r["interaction"]:
         md.append("## Do the effects add up?\n")
         md.append("Interaction = the effect together less the sum of the effects alone. Daily: the share of the "
-                  "combination's day-by-day change that isn't the sum of its parts', and the largest on a day.\n")
+                  "combination's daily change that isn't the sum of its parts', and the largest on a day.\n")
         rows = []
         for x in r["interaction"]:
             f = {"flow": fq, "head": hq, "capture": vq, "use": vq, "system": vq, "grid": 1.0,

@@ -95,7 +95,7 @@ def _basin(name, routing_fix=None, days=DAYS, restart=None):
 
 
 def _outflow(b, days):
-    """cha01's outflow, m3 s-1, day by day, from SWAT+."""
+    """cha01's outflow, m3 s-1, daily, from SWAT+."""
     v = np.zeros(b.swat.get_grid_size(b.swat.get_var_grid(S.QOUT)))
     out = []
     for _ in range(days):

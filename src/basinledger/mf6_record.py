@@ -485,7 +485,7 @@ class Recorder:
 # ---------- reading ----------
 
 class Record:
-    """A record's manifest, and its values day by day."""
+    """A record's manifest, and its daily values."""
 
     def __init__(self, folder: str | Path):
         self.folder = Path(folder)

@@ -16,7 +16,7 @@ steps them together one day at a time with one Python driver:
 - **SWAT+** through [swatplus-bmi](https://github.com/northlinehydrology/swatplus-bmi)
   ([doi:10.5281/zenodo.23963201](https://doi.org/10.5281/zenodo.23963201)), which runs stock SWAT+ 62.0.1 under
   outside control;
-- **NextGen**, as finished NextGen In A Box runs replayed day by day, with results keyed to hydrofabric ids;
+- **NextGen**, as finished NextGen In A Box runs replayed daily, with results keyed to hydrofabric ids;
 - **MODFLOW 6** through its own BMI/XMI (`libmf6`), from Python with USGS's
   [modflowapi](https://github.com/MODFLOW-ORG/modflowapi);
 - **water users** as BMI components from
@@ -166,7 +166,7 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   where no within-day callback moves a boundary, within the solver's closure where one does; the surface model's
   answer to a changed aquifer held as recorded, and said so; weekly steps from 7-day means as a labelled surrogate
   that keeps every input's volume (docs/design/modflow6-record.md);
-- NextGen as the surface model: a finished NGIAB run replayed day by day, with users on its own hourly forcing;
+- NextGen as the surface model: a finished NGIAB run replayed daily, with users on its own hourly forcing;
 - MODFLOW 6 recharge from NextGen (CFE's percolation), used as interim recharge in the Plaster Creek example;
 - the ledger and the command line, with `check`: every problem an example's start-up finds, without running a day
   (with a run's start-up hooks);

@@ -182,7 +182,7 @@ def test_a_system_moves_what_was_held_back_to_its_fallback_down_to_what_the_floo
         L.close_day()
     t = L.table()
     river, lake = k + "source:swat:place_of_use:river:", k + "source:swat:place_of_use:lake:"
-    # day by day: no cap; the river capped, the lake takes on all of it; the lake capped too, it takes what it can;
+    # one day each: no cap; the river capped, the lake takes on all of it; the lake capped too, it takes what it can;
     # both shut, nothing asked; the river short on its own (a shortfall, not a hold-back)
     np.testing.assert_allclose(t[river + "requested"] / DAY, [0.8, 0.5, 0.5, 0.0, 0.8])
     np.testing.assert_allclose(t[river + "held_back"] / DAY, [0.0, 0.3, 0.3, 0.8, 0.0])

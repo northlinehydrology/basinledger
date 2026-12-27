@@ -74,7 +74,7 @@ def test_the_electric_balance_closes_and_leaves_gas_out(gas):
     demand = (t["grid:load:network"] + t["grid:load:users"] + t["grid:losses"] + t["grid:storage:charging"]
               + t["grid:links:out"])
     assert np.allclose(supply, demand, rtol=1e-9, atol=1e-6)
-    # pypsa-bmi's own balance at the electric buses, day by day
+    # pypsa-bmi's own balance at the electric buses, daily
     for d, w in enumerate(net["carriers"]):
         el = {k: w["AC"][k] + w["DC"][k] for k in w["AC"]}
         assert t["grid:load:network"][d] + t["grid:load:users"][d] == pytest.approx(el["load"], rel=1e-9)

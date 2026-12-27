@@ -303,7 +303,7 @@ def test_limit_to_supply_channels_together_as_one_by_one():
 
 
 def test_the_limit_removes_the_shortfall(swatplus):
-    """Lowering the stage where the channel can't supply the loss leaves a smaller shortfall day by day than booking
+    """Lowering the stage where the channel can't supply the loss leaves a smaller shortfall each day than booking
     it (each day's shortfall is owed, and carried to the next: tests above)."""
     out = {}
     for limit in (False, True):

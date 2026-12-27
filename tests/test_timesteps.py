@@ -222,7 +222,7 @@ def test_growing_monthly_steps_rewritten_run_as_the_daily_twin(libmf6):
     assert daily_steps(daily) == []
     assert daily_steps(monthly)
     a, b = run_alone(daily, 59), run_alone(monthly, 59)
-    assert np.array_equal(a, b)  # the same simulation: January and February, day by day
+    assert np.array_equal(a, b)  # the same simulation: January and February, every day
 
 
 # ---------- restarts across stress periods ----------

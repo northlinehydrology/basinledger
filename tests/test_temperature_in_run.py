@@ -78,7 +78,7 @@ def within_print(got: float, text: str) -> bool:
 @pytest.fixture(scope="module", params=["two_way.toml", "surface.toml"])
 def parity(request, swatplus):
     """The example run with stream temperature on, then the after-run module on its files; ``reach_day``'s inputs
-    and temperatures from both, day by day."""
+    and temperatures from both, daily."""
     example = request.param
     tag = "temperature-in-run-" + example.split(".")[0]
     seen = {"in": {}, "after": {}}
