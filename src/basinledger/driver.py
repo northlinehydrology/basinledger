@@ -238,6 +238,10 @@ class Basin:
             raise ValueError("restart_parameters='own' is a warm start from a saved state: it needs restart=")
         self.restart_parameters = restart_parameters if restart is not None else None
         self.cfg = cfg
+        if cfg.cpp_libraries:  # a model from its C++ wrapper: what the wrapper hasn't got is refused before anything runs
+            from .cppbmi import refusals
+            if bad := refusals(cfg, restart):
+                raise NotImplementedError("; ".join(bad))
         self._problems = _problems  # a check (Basin.check): problems listed here, each part carrying on
         self.status = cfg.calibration_status  # 'screening' unless the example's record says 'calibrated'
         from .calibration import apply_parameters, merged, read_parameters
@@ -323,8 +327,14 @@ class Basin:
             self._land_plan = None  # [land_change]: the schedule checked and its curve number clones written
             if cfg.land_change is not None:
                 self._part("[land_change]", lambda: self._land_change_plan(cfg, swat_dir))
-            self.swat = SwatPlusBmi()
             start, options = str(swat_dir), {}
+            if "swatplus" in cfg.cpp_libraries:  # SWAT+ through its C++ wrapper, driving the same executable
+                from swatplus_bmi.bmi import find_executable
+                from .cppbmi import CppBmi
+                self.swat = CppBmi(cfg.cpp_libraries["swatplus"])
+                options["executable"] = find_executable().as_posix()
+            else:
+                self.swat = SwatPlusBmi()
             gs = cfg.groundwater_to_soil
             if gs and gs["rule"] == "water_table" and G.takes_start_file():
                 # held_lateral is swatplus-bmi's own option, given at its start through a TOML file (0.17.0)
@@ -6353,6 +6363,8 @@ class Basin:
             raise NotImplementedError("saving a run with [modflow6] steps = \"own\" isn't built")
         if self.aermod is not None:
             raise NotImplementedError("saving a run with [aermod] isn't built (docs/design/aermod-slot.md)")
+        if self.cfg.cpp_libraries:
+            raise NotImplementedError("saving a run with SWAT+ from C++: swatplus-bmi's C++ wrapper can't save a state")
         folder = fresh(folder, STATE)
         if self.swat is not None:
             self.swat.save_state(str(folder / "surface"))
