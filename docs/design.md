@@ -4413,7 +4413,8 @@ aquifers, landscape units, weather) is the same to the bit in both, and MODFLOW 
 checked every day. Every land value the driver read from the probe is read again from the run's SWAT+, and the run
 stops with `ProbeDiverged`, naming the variable, if one differs. That would mean something the channels carry reaches
 the land, such as SWAT+'s own irrigation from a channel. The water SWAT+ gave a place of use from a channel can differ
-(the channel carries another exchange), so the driver books the run's (`Router.read_swat(again=True)`).
+(the channel carries another exchange), so the driver books the run's (`Router.read_swat(again=True)`). The channels' own books (`[checks] channel_water`) close the run's
+channels, after its day. Until 0.62.0 they closed the probe's.
 
 **Why this one.** The run's SWAT+ takes MODFLOW 6's exchange on the day MODFLOW 6 computed it, from that day's flow,
 which is what a river does. MODFLOW 6's stage is the depth with that exchange in it, so the two models agree on the

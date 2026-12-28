@@ -1,9 +1,10 @@
 """A model from its C++ wrapper (cppbmi.py):
 - ``CppBmi`` over a small C++ model compiled here (cpp/bucket.cxx): every type, the numbers in and out, lengths checked
-  before C++ gets a pointer, each kind of C++ exception, objects' names;
-- what SWAT+'s C++ wrapper doesn't do, refused before anything runs;
-- on SWAT+: the synthetic examples with SWAT+ from C++ and from Python, the same to the bit; and an error of one part
-  in ten million in one value set, noticed.
+  before C++ gets a pointer, each kind of C++ exception, objects' names, branches and saved states;
+- what SWAT+'s C++ wrapper doesn't do, or an older library hasn't got, refused before anything runs;
+- on SWAT+: the synthetic examples with SWAT+ from C++ and from Python, the same to the bit; an error of one part in ten
+  million in one value set, noticed; the exchange on its own day (``timing = "same_day"``), whose probe is a branch; and
+  a restart from a state either wrapper saved, the unbroken run's to the bit.
 
 The last need swatplus-bmi's C++ library: ``BASINLEDGER_CPP_SWATPLUS`` names it (libswatplusbmi, built from the
 swatplus-bmi whose SWAT+ is installed; .github/workflows/test.yml has the steps)."""
@@ -122,6 +123,36 @@ def test_objects_by_name(bucket, tmp_path):
     m.initialize("any")
     with pytest.raises(NotImplementedError, match="bmi_model_object_names"):
         m.get_grid_object_names(0)
+    with pytest.raises(NotImplementedError, match="bmi_model_branch"):
+        m.branch("anywhere")
+    assert [bucket.get_grid_name(g) for g in (0, 1)] == ["bucket", "clock"]
+    with pytest.raises(IndexError):
+        bucket.get_grid_name(5)
+
+
+def test_a_branch_and_a_saved_state_go_on_alone(library, bucket, tmp_path):
+    def water(m):
+        return m.get_value("water", np.empty(3)).tolist()
+    bucket.update()
+    b = bucket.branch(tmp_path / "b")
+    assert bucket.save_state(tmp_path / "state") == tmp_path / "state"
+    bucket.set_value("rain", np.ones(3))
+    bucket.update()
+    assert (water(bucket), water(b)) == ([3.0, 2.0, 1.5], [4.0, 2.0, 1.0])
+    del bucket                                          # the branch is a model of its own
+    b.update()
+    m = X.CppBmi(library)
+    m.initialize("any")
+    m.load_state(tmp_path / "state")
+    assert (m.get_current_time(), water(m)) == (1.0, [4.0, 2.0, 1.0])
+    m.update()
+    assert water(m) == water(b) == [2.0, 1.0, 0.5]
+    with pytest.raises(ValueError, match="taken already exists"):
+        m.branch("taken")
+    with pytest.raises(ValueError, match="can't load .*nothing"):
+        m.load_state(tmp_path / "nothing")
+    with pytest.raises(NotImplementedError, match="parameters='own'"):
+        m.load_state(tmp_path / "state", parameters="own")
 
 
 def test_a_library_that_isnt_one_is_refused(tmp_path):
@@ -143,22 +174,31 @@ def test_the_bridge_is_compiled_once(monkeypatch, tmp_path):
 
 # ---------- what is refused, and the files compared ----------
 
-@pytest.mark.parametrize("change, says", [
-    ({"weather": {"rain": Path("rain.csv")}}, "weather as series"),
-    ({"exchange": {"timing": "same_day"}}, "branches SWAT"),
-])
-def test_what_the_cpp_wrapper_lacks_is_refused(change, says):
-    cfg = synthetic_config(cpp_libraries={"swatplus": Path("lib.so")}, **change)
-    assert [says in x for x in X.refusals(cfg)] == [True]
+def _refused(cfg, says, **restart):
     from basinledger.driver import Basin
+    assert X.refusals(cfg, *restart.values()) and all(says in x for x in X.refusals(cfg, *restart.values()))
     with pytest.raises(NotImplementedError, match=says):
-        Basin(cfg, run="cpp-refused", days=1)
+        Basin(cfg, run="cpp-refused", days=1, **restart)
 
 
-def test_a_restart_is_refused_and_an_ordinary_run_isnt(tmp_path):
-    cfg = synthetic_config(cpp_libraries={"swatplus": Path("lib.so")})
-    assert X.refusals(cfg) == [] and "saved state" in X.refusals(cfg, restart=tmp_path)[0]
-    assert X.refusals(synthetic_config(weather={"rain": Path("rain.csv")})) == []       # with SWAT+ from Python
+def test_what_the_cpp_wrapper_lacks_is_refused(library, tmp_path):
+    cfg = synthetic_config(cpp_libraries={"swatplus": library}, weather={"rain": Path("rain.csv")})
+    _refused(cfg, "weather as series")
+    _refused(synthetic_config(cpp_libraries={"swatplus": library}), "a warm start", restart=tmp_path,
+             restart_parameters="own")
+
+
+def test_what_an_older_library_lacks_is_refused(library, tmp_path):
+    older = _compile(tmp_path / "libolder.so", "-DNO_NAMES")
+    same_day = {"exchange": {"timing": "same_day"}}
+    _refused(synthetic_config(cpp_libraries={"swatplus": older}, **same_day), "swatplus-bmi's has it from 0.30.0")
+    _refused(synthetic_config(cpp_libraries={"swatplus": older}), "has no bmi_model_load_state", restart=tmp_path,
+             restart_parameters="saved")
+    for cfg in (synthetic_config(cpp_libraries={"swatplus": older}),                    # an ordinary run isn't
+                synthetic_config(cpp_libraries={"swatplus": library}, **same_day),
+                synthetic_config(weather={"rain": Path("rain.csv")}, **same_day)):      # with SWAT+ from Python
+        assert X.refusals(cfg) == []
+    assert X.refusals(synthetic_config(cpp_libraries={"swatplus": library}), tmp_path, "saved") == []
 
 
 def test_files_are_compared_but_for_the_time_of_day(tmp_path):
@@ -208,17 +248,70 @@ def test_an_error_in_the_wrapper_is_found(swat_library, tmp_path, monkeypatch, e
 
 
 @pytest.mark.slow
-def test_the_same_runs_leave_nothing_and_a_state_isnt_saved(swat_library, tmp_path):
-    res = X.check(ROOT / "examples" / "synthetic" / "basin.toml", {"swatplus": swat_library}, days=3)
-    assert res["identical"] and res["folder"] is None
+def test_the_same_runs_leave_nothing_and_both_can_restart(swat_library, tmp_path):
     from basinledger.driver import Basin
-    cfg = synthetic_config(cpp_libraries={"swatplus": swat_library})
+    basin = ROOT / "examples" / "synthetic" / "basin.toml"
+    res = X.check(basin, {"swatplus": swat_library}, days=3)
+    assert res["identical"] and res["folder"] is None
+    cfg = synthetic_config()
     cfg.run_folder = tmp_path
-    b = Basin(cfg, run="save", days=3)
+    b = Basin(cfg, run="first", days=20)
     try:
         b.run()
-        with pytest.raises(NotImplementedError, match="can't save a state"):
-            b.save(tmp_path / "state")
+        b.save(tmp_path / "state")
     finally:
         b.finalize()
-    assert not (tmp_path / "state").exists()
+    res = X.check(basin, {"swatplus": swat_library}, days=30, restart=tmp_path / "state")
+    assert res["identical"] and res["days"] == 30
+
+
+def _two_way(folder, run, library, timing, days=120, save_at=None, restart=None):
+    """The synthetic two-way example over a deep bed, so it loses and at times owes; the probe's grids by name."""
+    from test_same_day import _cfg
+
+    from basinledger.driver import Basin
+    cfg = _cfg(timing, bed_thickness=4.0)
+    cfg.run_folder, cfg.cpp_libraries = folder, {"swatplus": library} if library else {}
+    b = Basin(cfg, run=run, days=days, restart=restart)
+    kinds = {}
+    try:
+        if save_at is not None:
+            b.run(save_at)
+            b.save(folder / f"{run}-state")
+        b.run()
+        b.write_outputs()
+        if b.same_day is not None:
+            kinds = dict(b.same_day._grid_kind)
+    finally:
+        b.finalize()
+    return folder / run, kinds
+
+
+def _identical(a, b):
+    from basinledger.reproduce import compare_outputs
+    res = compare_outputs(a, b)
+    assert res["bit_identical"], res["files"]
+    assert X._same_files(a / "swatplus", b / "swatplus") == []
+
+
+@pytest.mark.slow
+def test_the_exchange_on_its_own_day_from_cpp(swat_library, tmp_path):
+    """The probe is a branch of the C++ model. Its land is checked against the run's every day, which takes each grid's
+    kind: one not known would be passed over."""
+    py, kinds = _two_way(tmp_path, "python", None, "same_day")
+    cpp, cpp_kinds = _two_way(tmp_path, "cpp", swat_library, "same_day")
+    _identical(py, cpp)
+    assert cpp_kinds == kinds and set(kinds.values()) == {"aqu", "cha"}
+    assert not (cpp / "swatplus_probe").exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("timing", ["next_day", "same_day"])
+@pytest.mark.parametrize("saver, loader", [("cpp", "cpp"), ("cpp", "python"), ("python", "cpp")])
+def test_a_restart_from_cpp_is_the_unbroken_run(swat_library, tmp_path, timing, saver, loader):
+    library = {"cpp": swat_library, "python": None}
+    whole, _ = _two_way(tmp_path, "whole", None, timing)
+    saved, _ = _two_way(tmp_path, "saved", library[saver], timing, save_at=50)
+    _identical(whole, saved)                            # saving doesn't change the run it is taken from
+    again, _ = _two_way(tmp_path, "again", library[loader], timing, restart=tmp_path / "saved-state")
+    _identical(whole, again)

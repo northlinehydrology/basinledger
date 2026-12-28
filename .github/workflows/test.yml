@@ -49,8 +49,8 @@ jobs:
   cpp:
     runs-on: ubuntu-latest
     env:
-      SWATPLUS_BMI: 0.28.0
-      SWATPLUS_BMI_SOURCES: fc973a81f1ebe5e16efd583f34869da104311d8a   # after 0.28.0: the C++ library's object names
+      SWATPLUS_BMI: 0.29.0
+      SWATPLUS_BMI_SOURCES: 7deaa29b90aa1648a933c88709040476577cb1b3   # after 0.29.0: the C++ library's branches and saved states
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4

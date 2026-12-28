@@ -1,6 +1,7 @@
 // A small C++ BMI model for test_cppbmi.py: three buckets that each lose half their water a day. It has a double, a
-// float and an int variable, and raises each kind of exception the bridge tells apart.
+// float and an int variable, and raises each kind of exception the bridge tells apart. It can be branched, saved and loaded.
 
+#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -33,6 +34,17 @@ class Bucket : public bmi::Bmi {
   }
 
  public:
+  void Save(const std::string& folder) const {
+    std::ofstream out(folder);
+    if (!out) throw std::invalid_argument("can't save to " + folder);
+    out << days_ << ' ' << water_[0] << ' ' << water_[1] << ' ' << water_[2];
+  }
+  void Load(const std::string& folder, const std::string& settings) {
+    std::ifstream in(folder);
+    if (!in || settings != "config") throw std::invalid_argument("can't load " + folder + " with " + settings);
+    in >> days_ >> water_[0] >> water_[1] >> water_[2];
+  }
+
   void Initialize(std::string config) override {
     if (config == "bad") throw std::runtime_error("can't start from bad");
   }
@@ -103,5 +115,14 @@ bmi::Bmi* bmi_model_create() { return new Bucket(); }
 void bmi_model_destroy(bmi::Bmi* m) { delete m; }
 #ifndef NO_NAMES
 const char* bmi_model_object_names(bmi::Bmi*, int grid) { return grid == 0 ? "a\nb\nc\n" : grid == 1 ? "all\n" : nullptr; }
+const char* bmi_model_grid_name(bmi::Bmi*, int grid) { return grid == 0 ? "bucket" : grid == 1 ? "clock" : nullptr; }
+bmi::Bmi* bmi_model_branch(bmi::Bmi* m, const char* run_dir) {
+  if (std::string(run_dir) == "taken") throw std::invalid_argument("taken already exists");
+  return new Bucket(*static_cast<Bucket*>(m));
+}
+void bmi_model_save_state(bmi::Bmi* m, const char* folder) { static_cast<Bucket*>(m)->Save(folder); }
+void bmi_model_load_state(bmi::Bmi* m, const char* folder, const char* settings) {
+  static_cast<Bucket*>(m)->Load(folder, settings);
+}
 #endif
 }

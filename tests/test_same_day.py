@@ -331,6 +331,17 @@ def test_same_day_in_a_swatplus_run(swatplus, bed):
     assert not (RUNS / f"timing-same-{bed:g}" / "swatplus_probe").exists()
 
 
+def test_the_channels_books_are_the_runs_not_its_probes(swatplus):
+    """[checks] channel_water closes the run's own channels: the groundwater loss it books is the exchange the run's
+    SWAT+ applied that day. The probe's is the day before's, and its storage isn't what a restart starts from."""
+    t, *_ = _two_way("timing-books", 60, timing="same_day", bed=4.0)
+    applied = np.array([t[k] for k in t if k.startswith("exchange:") and k.endswith(":applied")])
+    lost = np.clip(-applied, 0.0, None).sum(axis=0)
+    assert lost.max() > 0 and len(np.unique(lost)) > 10
+    np.testing.assert_allclose(t["channels:water:groundwater_loss"], lost, rtol=1e-6, atol=1e-6)
+    assert not np.any(t["channels:water:channels_off"])
+
+
 def test_same_day_moves_the_exchange_a_day_earlier(swatplus):
     """A losing reach: with the default timing SWAT+ is handed MODFLOW 6's exchange the next day; with "same_day" on
     its day."""

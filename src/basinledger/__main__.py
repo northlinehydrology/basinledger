@@ -10,7 +10,7 @@
     python -m basinledger increments PROJECT AREA=CHANNEL [AREA=CHANNEL ...] --out areas.csv
     python -m basinledger diagnose MASTER CASE parameters.csv [--json OUT]
     python -m basinledger compare OLD_RUN NEW_RUN [--json OUT]
-    python -m basinledger check-cpp basin.toml --swatplus LIBRARY [--days N] [--out DIR]
+    python -m basinledger check-cpp basin.toml --swatplus LIBRARY [--days N] [--restart DIR] [--out DIR]
     python -m basinledger mf6-alone RECORD [--days N] [--start DAY] [--weekly] [--edit MODULE:FUNCTION] [--out DIR]
                                            [--check [--tolerance X]]
 
@@ -153,6 +153,7 @@ def main(argv=None) -> int:
     cc.add_argument("config")
     cc.add_argument("--swatplus", required=True, metavar="LIBRARY", help="swatplus-bmi's C++ library (libswatplusbmi)")
     cc.add_argument("--days", type=int, default=None)
+    cc.add_argument("--restart", default=None, metavar="DIR", help="carry both runs on from this saved state")
     cc.add_argument("--out", default=None, help="keep both runs here (default: kept only if they differ)")
     m6 = sub.add_parser("mf6-alone", help="MODFLOW 6 alone on a record of a coupled run's daily inputs")
     m6.add_argument("record", help="the folder a run with [modflow6_record] wrote")
