@@ -298,7 +298,7 @@ this issue. A run stopped early writes its daily outputs in full.) *Done in 0.1.
 
 ## hspf-bmi (asked Dec 24, 2026, by the HSPF slot: docs/design/hspf-slot.md)
 
-The slot was built on hspf-bmi 0.1.1 and needs 0.4.0 since Dec 25. These are for its links to MODFLOW 6 and users,
+The slot was built on hspf-bmi 0.1.1 and needs 0.6.0 since Dec 28. These are for its links to MODFLOW 6 and users,
 numbered as in the design note.
 
 1. **A reach's outflow over the step, and each exit's.** `channel_exit_water_x-section__volume_flow_rate` as ROVOL over
@@ -315,7 +315,8 @@ numbered as in the design note.
 3. **Fluxes summed over the update (or since a mark).** The slot pauses HSPF every INDELT to add up the day, since a
    flux is a mean over HSPF's last step only: 8,784 pauses for an hourly year. Summed over the update, one pause a
    day would do, faster, and a UCI with HSPF's IHM evapotranspiration option (VLE 2 or 3), which the slot refuses on
-   steps shorter than a day, would run.
+   steps shorter than a day, would run. *Status: done in hspf-bmi 0.6.0 (`fluxes = "update"`), and the slot updates it
+   once a day. IHM models on a step shorter than a day are still refused: hspf-bmi stops HSPF at each step.*
 4. **Water into a reach and out of it.** An input added to a reach's IVOL each step (m3 s-1), and an input for a demand
    exit's OUTDGT (HSPF's own withdrawal, limited by HSPF to what the reach holds). For MODFLOW 6's stream exchange
    into HSPF's reaches and for users drawing from and returning to them. Until then the only way in is setting the
