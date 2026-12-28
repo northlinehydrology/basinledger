@@ -50,7 +50,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       SWATPLUS_BMI: 0.29.0
-      SWATPLUS_BMI_SOURCES: d5b476673c1f6794d403695523030dee93098c37   # after 0.29.0: the C++ library's branches and saved states
+      SWATPLUS_BMI_SOURCES: 7deaa29b90aa1648a933c88709040476577cb1b3   # after 0.29.0: the C++ library's branches and saved states
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
