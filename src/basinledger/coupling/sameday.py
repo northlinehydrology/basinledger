@@ -89,8 +89,11 @@ class SameDay:
         k = self._grid_kind.get(var)
         if k is None:
             g = self._m.get_var_grid(var)
-            ids = getattr(self._m, "_grid_ids", {})  # swatplus-bmi's grid names (cha, hru, ...) -> BMI grid ids
-            k = self._grid_kind[var] = next((n for n, i in ids.items() if i == g), "")
+            if hasattr(self._m, "get_grid_name"):  # SWAT+ from C++ (cppbmi.CppBmi)
+                k = self._grid_kind[var] = self._m.get_grid_name(g)
+            else:
+                ids = getattr(self._m, "_grid_ids", {})  # swatplus-bmi's grid names (cha, hru, ...) -> BMI grid ids
+                k = self._grid_kind[var] = next((n for n, i in ids.items() if i == g), "")
         return k
 
     @property

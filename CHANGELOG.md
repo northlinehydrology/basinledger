@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **`check-cpp` runs the exchange on its own day, and SWAT+ from C++ can be saved and restarted.** `[exchange] timing =
+  "same_day"` runs with SWAT+ through its C++ library: the probe is a branch of the C++ model, its land checked against
+  the run's every day as before. `check-cpp --restart DIR` carries both runs on from a saved state. From Python, a
+  `Basin` whose config names a C++ library (`cfg.cpp_libraries`) can be saved and restarted, and a state saved with
+  either wrapper restarts with the other (docs/testing.md). Needs the library from swatplus-bmi 0.30.0; an older one is refused before the run
+  starts, naming the function it lacks. A run with SWAT+ from Python is unchanged.
+
 ## 0.62.0 (2026-12-27)
 
 - **A class of customers' water put on the land** (`customers = [{..., land = 1.0, land_to = "land:<site>:<group>"}]`;

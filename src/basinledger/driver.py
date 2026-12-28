@@ -240,7 +240,7 @@ class Basin:
         self.cfg = cfg
         if cfg.cpp_libraries:  # a model from its C++ wrapper: what the wrapper hasn't got is refused before anything runs
             from .cppbmi import refusals
-            if bad := refusals(cfg, restart):
+            if bad := refusals(cfg, restart, restart_parameters):
                 raise NotImplementedError("; ".join(bad))
         self._problems = _problems  # a check (Basin.check): problems listed here, each part carrying on
         self.status = cfg.calibration_status  # 'screening' unless the example's record says 'calibrated'
@@ -6368,8 +6368,10 @@ class Basin:
             raise NotImplementedError("saving a run with [modflow6] steps = \"own\" isn't built")
         if self.aermod is not None:
             raise NotImplementedError("saving a run with [aermod] isn't built (docs/design/aermod-slot.md)")
-        if self.cfg.cpp_libraries:
-            raise NotImplementedError("saving a run with SWAT+ from C++: swatplus-bmi's C++ wrapper can't save a state")
+        for library in self.cfg.cpp_libraries.values():
+            from .cppbmi import lacks
+            if missing := lacks(library, "bmi_model_save_state"):
+                raise NotImplementedError(f"saving a run with SWAT+ from C++: {library} has no {missing[0]}")
         folder = fresh(folder, STATE)
         if self.swat is not None:
             self.swat.save_state(str(folder / "surface"))

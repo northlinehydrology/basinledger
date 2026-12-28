@@ -1,6 +1,6 @@
 """A model wrapped in C++, in the place of its Python wrapper: where a C++ BMI wrapper is tested on a coupled basin.
 
-    basinledger check-cpp basin.toml --swatplus /path/to/libswatplusbmi.so [--days N] [--out DIR]
+    basinledger check-cpp basin.toml --swatplus /path/to/libswatplusbmi.so [--days N] [--restart DIR] [--out DIR]
 
 runs the config twice, with SWAT+ through swatplus-bmi's Python wrapper and through its C++ library, and compares the
 two runs: every ledger account and series, and SWAT+'s own output files. The two wrappers drive the same SWAT+
@@ -12,8 +12,12 @@ Python can't call, so a small bridge (``cpp/bmi_bridge.cxx``) gives each of its 
 compiled the first time, with ``$CXX`` or ``c++``, and kept in Basin Ledger's cache. It has to be a compiler whose
 standard library is the model library's. Not on Windows.
 
-BMI has no function for the names of a grid's objects, and Basin Ledger places everything by name. A library gives
-them by a third function, ``bmi_model_object_names(model, grid)``: one a line, in grid order.
+What BMI has no function for, a library gives by functions of its own, with swatplus-bmi's names:
+
+- ``bmi_model_object_names(model, grid)``: a grid's objects, one a line in grid order. Basin Ledger places everything by
+  name, so every run needs it;
+- ``bmi_model_branch(model, run_dir)`` and ``bmi_model_grid_name(model, grid)``, for ``[exchange] timing = "same_day"``;
+- ``bmi_model_save_state(model, folder)`` and ``bmi_model_load_state(model, folder, settings)``, for saving and restarting.
 
 SWAT+ is the one slot that takes a C++ library so far. What its C++ wrapper hasn't got, a run that needs it is refused
 for (``refusals``).
@@ -21,6 +25,7 @@ for (``refusals``).
 
 from __future__ import annotations
 
+import copy
 import ctypes as ct
 import hashlib
 import os
@@ -37,6 +42,9 @@ from bmipy import Bmi
 HERE = Path(__file__).parent / "cpp"
 DTYPES = {"double": np.dtype("float64"), "float": np.dtype("float32"), "int": np.dtype("int32")}
 RAISED = {1: RuntimeError, 2: ValueError, 3: IndexError, 4: NotImplementedError}   # bmi_bridge.cxx's kinds
+SINCE = {"bmi_model_object_names": "swatplus-bmi's has it from 0.29.0"} | dict.fromkeys(   # a library's own functions
+    ("bmi_model_grid_name", "bmi_model_branch", "bmi_model_save_state", "bmi_model_load_state"),
+    "swatplus-bmi's has it from 0.30.0")
 SLOTS = {"swatplus": "SWAT+"}            # the slots that take a C++ library
 # the files SWAT+ writes the time of day, the date and its build's date in, and those readings: matched whole, since an
 # hour before 10 is written with a space
@@ -88,6 +96,7 @@ class CppBmi(Bmi):
                              "one built without the functions a framework loads it by")
         self._lib.bmi_model_create.restype = ct.c_void_p
         self._lib.bmi_model_destroy.argtypes = [ct.c_void_p]
+        self._lib.bmi_model_destroy.restype = None
         self._bridge = ct.CDLL(str(bridge()))
         self._bridge.bridge_text.restype = ct.c_char_p
         self._m = ct.c_void_p(self._lib.bmi_model_create())
@@ -209,38 +218,81 @@ class CppBmi(Bmi):
     # not BMI's
     def get_grid_object_names(self, grid: int) -> list[str]:
         """The names of a grid's objects, in grid order, as the Python wrappers give them."""
-        if not hasattr(self._lib, "bmi_model_object_names"):
-            raise NotImplementedError(f"{self.library.name} has no bmi_model_object_names, which gives a grid's "
-                                      "objects by name: swatplus-bmi's has it from 0.29.0")
-        f = self._lib.bmi_model_object_names
-        f.restype, f.argtypes = ct.c_char_p, [ct.c_void_p, ct.c_int]
-        lines = f(self._m, grid)
-        if lines is None:
-            raise IndexError(f"no grid {grid}, or the model isn't running")
-        return lines.decode().splitlines()
+        return self._of_grid("bmi_model_object_names", grid).splitlines()
 
     def get_object_index(self, name: str, object_name: str) -> int:
         return self.get_grid_object_names(self.get_var_grid(name)).index(object_name)
+
+    def get_grid_name(self, grid: int) -> str:
+        """The model's own name for a grid's kind of object (SWAT+'s cha, hru, aqu, ...)."""
+        return self._of_grid("bmi_model_grid_name", grid)
+
+    def branch(self, run_dir) -> "CppBmi":
+        """A second model that goes on from this one's state in ``run_dir``, as the Python wrapper's ``branch``."""
+        made = ct.c_void_p()
+        self._call("Branch", self._own("bmi_model_branch"), str(run_dir), ct.byref(made))
+        other = copy.copy(self)
+        other._m, other._of = made, {}
+        return other
+
+    def save_state(self, path) -> Path:
+        self._call("SaveState", self._own("bmi_model_save_state"), str(path))
+        return Path(path)
+
+    def load_state(self, path, parameters: str = "saved", settings: str = "config") -> None:
+        if parameters != "saved":
+            raise NotImplementedError(f"a state loaded with parameters={parameters!r}, which a C++ wrapper doesn't do")
+        self._of = {}
+        self._call("LoadState", self._own("bmi_model_load_state"), str(path), settings)
+
+    def _own(self, function: str) -> ct.c_void_p:
+        """One of the library's own functions, for the bridge to call."""
+        if not hasattr(self._lib, function):
+            raise NotImplementedError(f"{self.library.name} has no {function}: {SINCE[function]}")
+        return ct.cast(getattr(self._lib, function), ct.c_void_p)
+
+    def _of_grid(self, function: str, grid: int) -> str:
+        """The text one of them gives for a grid, null where it has none."""
+        f = ct.CFUNCTYPE(ct.c_char_p, ct.c_void_p, ct.c_int)(self._own(function).value)
+        text = f(self._m, grid)
+        if text is None:
+            raise IndexError(f"no grid {grid}, or the model isn't running")
+        return text.decode()
 
 
 def _pointer(a: np.ndarray) -> ct.c_void_p:
     return a.ctypes.data_as(ct.c_void_p)
 
 
-def refusals(cfg, restart=None) -> list[str]:
-    """Why this run can't have SWAT+ from C++: what it asks of SWAT+ that only the Python wrapper does."""
+def lacks(library: str | Path, *functions: str) -> list[str]:
+    """Which of its own functions a library hasn't got, each with where it comes from. None for one that can't be
+    loaded: ``CppBmi`` says what is wrong with it."""
+    try:
+        lib = ct.CDLL(str(Path(library).resolve()))
+    except OSError:
+        return []
+    return [f"{f}: {SINCE[f]}" for f in functions if not hasattr(lib, f)]
+
+
+def refusals(cfg, restart=None, restart_parameters: str | None = None) -> list[str]:
+    """Why this run can't have SWAT+ from C++: what it asks of SWAT+ that only the Python wrapper does, or that this
+    library, an older one, doesn't."""
     if "swatplus" not in cfg.cpp_libraries:
         return []
     if cfg.surface != "swatplus":
         return ["a C++ library for SWAT+, in a run without [swatplus]"]
-    out = []
+    library, out = cfg.cpp_libraries["swatplus"], []
     if cfg.weather:
-        out.append("[weather] sets SWAT+'s weather as series")
+        out.append("[weather] sets SWAT+'s weather as series, which swatplus-bmi's C++ wrapper doesn't do yet")
+    if restart is not None and restart_parameters == "own":
+        out.append("restart_parameters = 'own' is a warm start, which swatplus-bmi's C++ wrapper doesn't do yet")
     if cfg.exchange and cfg.exchange.get("timing") == "same_day":
-        out.append('[exchange] timing = "same_day" branches SWAT+ for its probe')
+        out += [f'[exchange] timing = "same_day" branches SWAT+ for its probe, and {library} has no {x}'
+                for x in lacks(library, "bmi_model_branch", "bmi_model_grid_name")]
     if restart is not None:
-        out.append("a restart loads SWAT+'s saved state")
-    return [f"{x}, which swatplus-bmi's C++ wrapper doesn't do yet" for x in out]
+        out += [f"a restart loads SWAT+'s saved state, and {library} has no {x}"
+                for x in lacks(library, "bmi_model_load_state")]
+    return out
 
 
 def _written(path: Path) -> bytes:
@@ -256,10 +308,11 @@ def _same_files(a: Path, b: Path) -> list[str]:
 
 
 def check(config: str | Path, libraries: dict[str, str | Path], days: int | None = None,
-          out: str | Path | None = None) -> dict:
+          out: str | Path | None = None, restart: str | Path | None = None) -> dict:
     """The config run with the Python wrappers and with ``libraries`` ({slot: C++ library}), and compared.
     ``identical`` is that nothing differs. If the second run stops, as when the ledger finds a flow the model didn't
-    take as given, ``stopped`` says why. The runs are in ``out`` (a new temporary folder if not given, removed when
+    take as given, ``stopped`` says why. With ``restart`` both carry on from that saved state, to ``days`` days from the
+    first run's start. The runs are in ``out`` (a new temporary folder if not given, removed when
     they are the same), not in the config's own run folder."""
     import time
 
@@ -269,7 +322,7 @@ def check(config: str | Path, libraries: dict[str, str | Path], days: int | None
     libraries = {k: Path(v).resolve() for k, v in libraries.items()}
     cfg = C.load(config)
     cfg.cpp_libraries = libraries
-    if bad := refusals(cfg):
+    if bad := refusals(cfg, restart):
         raise NotImplementedError("; ".join(bad))
     folder = Path(out).resolve() if out else Path(tempfile.mkdtemp(prefix="basinledger-cpp-"))
     took = {}
@@ -277,7 +330,7 @@ def check(config: str | Path, libraries: dict[str, str | Path], days: int | None
         cfg = C.load(config)
         cfg.run_folder, cfg.cpp_libraries = folder, libs
         t = time.monotonic()
-        b = Basin(cfg, run=name, days=days)
+        b = Basin(cfg, run=name, days=days, restart=restart)
         try:
             b.run()
             b.write_outputs()
@@ -300,7 +353,7 @@ def check(config: str | Path, libraries: dict[str, str | Path], days: int | None
 
 def main(a) -> int:
     from .reproduce import report_lines
-    res = check(a.config, {"swatplus": a.swatplus}, a.days, a.out)
+    res = check(a.config, {"swatplus": a.swatplus}, a.days, a.out, a.restart)
     if "stopped" in res:
         print(f"with SWAT+ from C++ the run stopped after {res['days']} days, where Python's went on: {res['stopped']}\n"
               f"the runs: {res['folder']}")

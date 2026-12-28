@@ -1,6 +1,8 @@
 // Every BMI function of a C++ model as a C function, so cppbmi.py can call them from Python. It knows bmi.hxx alone,
 // nothing of any one model. From swatplus-bmi (cpp/tests/bmi_bridge.cxx).
 //
+// What a model's library does beyond BMI it does by a function of its own, which is given here with the call.
+//
 // Each returns 0, or what kind of exception it caught (kThrew and on), with the message in bridge_text(). Text a
 // function gives is there too, names one a line.
 
@@ -114,5 +116,15 @@ GRID_ARRAY(int, GetGridEdgeNodes)
 GRID_ARRAY(int, GetGridFaceEdges)
 GRID_ARRAY(int, GetGridFaceNodes)
 GRID_ARRAY(int, GetGridNodesPerFace)
+
+int Branch(bmi::Bmi* m, bmi::Bmi* (*branch)(bmi::Bmi*, const char*), const char* run_dir, bmi::Bmi** out) {
+  return Try([&] { *out = branch(m, run_dir); });
+}
+int SaveState(bmi::Bmi* m, void (*save)(bmi::Bmi*, const char*), const char* folder) {
+  return Try([&] { save(m, folder); });
+}
+int LoadState(bmi::Bmi* m, void (*load)(bmi::Bmi*, const char*, const char*), const char* folder, const char* settings) {
+  return Try([&] { load(m, folder, settings); });
+}
 
 }  // extern "C"

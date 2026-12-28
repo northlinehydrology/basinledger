@@ -51,7 +51,8 @@ base and campus cases the same to the bit. The tool's own test runs the syntheti
 
 A BMI wrapper written in C++ is tested here in the place of its Python one, so it meets a whole coupled basin: every
 variable the links read and set, day after day, with MODFLOW 6 and water users answering. `basinledger check-cpp
-basin.toml --swatplus LIBRARY [--days N]` (`cppbmi.py`) runs the config twice, with SWAT+ through swatplus-bmi's Python
+basin.toml --swatplus LIBRARY [--days N]
+[--restart DIR]` (`cppbmi.py`) runs the config twice, with SWAT+ through swatplus-bmi's Python
 wrapper and through its C++ library (`libswatplusbmi`). Both drive the same SWAT+ executable, so the two runs should be
 the same to the bit: `series.csv`, `ledger.csv`, and each file SWAT+ wrote, but for the time of day in two of them. It
 exits with 1 if anything differs, or if the C++ run stops where Python's didn't.
@@ -61,13 +62,18 @@ exits with 1 if anything differs, or if the C++ run stops where Python's didn't.
   go in a folder of their own.
 - **How small an error it finds.** One part in 10^7 on the exchange set into the channels shows in the ledger. SWAT+'s
   printed files, with four digits or so, don't show it. One part in 1000 stops the run: the ledger's pairs don't agree.
-- **What it can't run yet.** `[weather]`, `[exchange] timing = "same_day"`, restarts and saved states: swatplus-bmi's C++
-  wrapper has no weather series, branching or saved states. Such a run is refused before it starts.
+- **Same-day exchange and restarts.** With `[exchange] timing = "same_day"` the probe is a branch of the C++ model.
+  `--restart DIR` carries both runs on from a state a run saved (`basinledger run --save`). A state saved with either
+  wrapper restarts with the other. These need the library from swatplus-bmi 0.30.0.
+- **What it can't run yet.** `[weather]`, and a warm start with the run's own parameters (`restart_parameters = "own"`):
+  swatplus-bmi's C++ wrapper has neither. Such a run is refused before it starts, as is one that needs a function an
+  older library hasn't got.
 - **Another model's wrapper.** `CppBmi` takes any library that exports `bmi_model_create`, `bmi_model_destroy` and, for
-  objects by name, `bmi_model_object_names`. SWAT+'s is the one C++ wrapper so far, and `[swatplus]` the one slot that
-  takes one.
+  objects by name, `bmi_model_object_names`. Branches and saved states take four more (`cppbmi.py` lists them). SWAT+'s
+  is the one C++ wrapper so far, and `[swatplus]` the one slot that takes one.
 
-`tests/test_cppbmi.py` holds seven synthetic examples to it on every pull request.
+`tests/test_cppbmi.py` holds seven synthetic examples to it on every pull request, with the two-way one on the same day
+and restarted.
 
 ## A coupled basin with no Python in it
 
