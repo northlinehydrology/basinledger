@@ -75,7 +75,7 @@ wheels = [
 
 [[package]]
 name = "basinledger"
-version = "0.62.0"
+version = "0.63.0"
 source = { editable = "." }
 dependencies = [
     { name = "bmipy" },

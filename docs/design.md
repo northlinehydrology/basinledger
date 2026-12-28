@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quantity and quality across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 27, 2026, release 0.62.0). Built and tested on synthetic examples:
+Status (Dec 28, 2026, release 0.63.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -4414,7 +4414,7 @@ checked every day. Every land value the driver read from the probe is read again
 stops with `ProbeDiverged`, naming the variable, if one differs. That would mean something the channels carry reaches
 the land, such as SWAT+'s own irrigation from a channel. The water SWAT+ gave a place of use from a channel can differ
 (the channel carries another exchange), so the driver books the run's (`Router.read_swat(again=True)`). The channels' own books (`[checks] channel_water`) close the run's
-channels, after its day. Until 0.62.0 they closed the probe's.
+channels, after its day. Through 0.62.0 they closed the probe's.
 
 **Why this one.** The run's SWAT+ takes MODFLOW 6's exchange on the day MODFLOW 6 computed it, from that day's flow,
 which is what a river does. MODFLOW 6's stage is the depth with that exchange in it, so the two models agree on the
