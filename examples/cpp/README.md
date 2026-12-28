@@ -28,7 +28,7 @@ SWAT+ comes through [swatplus-bmi](https://github.com/northlinehydrology/swatplu
 
 ## Build and check
 
-macOS or Linux, with a C++17 compiler, CMake 3.22 or later, and a checkout of swatplus-bmi from after 0.28.0. From the
+macOS or Linux, with a C++17 compiler, CMake 3.22 or later, and a checkout of swatplus-bmi 0.29.0 or later. From the
 root of this repository:
 
 ```bash
