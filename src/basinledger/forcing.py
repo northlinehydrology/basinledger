@@ -71,7 +71,8 @@ water, es = 611.2 exp(17.67 T / (T + 243.5)) Pa with T in degC (Bolton 1980), ca
 
 Any of the three columns; every hour, in order, from the run's first midnight to its last. HEC-RAS's water
 temperature also reads ``shortwave`` (W m-2), ``cloud`` (fraction), ``wind`` (m s-1) and ``pressure`` (Pa), with the
-temperature and humidity, for each met dataset of its plan (coupling/hecras.py). A SWMM site's gage takes
+temperature and humidity, for each met dataset of its plan (coupling/hecras.py). HSPF reads any of them its UCI does,
+and ``potential_et`` (mm in the hour; coupling/hspf_met.py). A SWMM site's gage takes
 the precipitation (``[[sites]] rain = {RG1 = "forcing:campus"}``) and a user in a run without a surface model the
 temperature, humidity and precipitation (``forcing = {source = "forcing", place = "campus"}``). Beside SWAT+ the place's daily totals
 are held to SWAT+'s rain on the site's land (driver ``_site_rain``), so both models have the same water.
@@ -355,11 +356,12 @@ class Hourly:
     """A place's hourly forcing (``[forcing]``): a ``time`` column (the hour's start, ISO, on the run's clock), then
     any of ``precipitation`` (mm in the hour), ``temperature`` (degC) and ``humidity`` (percent), and, for a river's
     energy budget (HEC-RAS's water temperature), ``shortwave`` (W m-2 at the surface), ``cloud`` (fraction, 0 to 1),
-    ``wind`` (m s-1) and ``pressure`` (Pa), every hour in order."""
+    ``wind`` (m s-1) and ``pressure`` (Pa), and ``potential_et`` (mm in the hour) for HSPF, every hour in order."""
 
-    COLUMNS = ("precipitation", "temperature", "humidity", "shortwave", "cloud", "wind", "pressure")
+    COLUMNS = ("precipitation", "temperature", "humidity", "shortwave", "cloud", "wind", "pressure", "potential_et")
     # the least and most each column may hold (one forcing, read the same way by every model that takes it)
-    LIMITS = {"shortwave": (0.0, math.inf), "cloud": (0.0, 1.0), "wind": (0.0, math.inf), "pressure": (1e4, 1.2e5)}
+    LIMITS = {"shortwave": (0.0, math.inf), "cloud": (0.0, 1.0), "wind": (0.0, math.inf), "pressure": (1e4, 1.2e5),
+              "potential_et": (0.0, math.inf)}
 
     def __init__(self, path: Path):
         import csv
@@ -408,7 +410,8 @@ class Hourly:
                 raise ValueError(f"{self.path}: {c} runs {v.min():g} to {v.max():g}; it is "
                                  + {"shortwave": "W m-2, not negative",
                                     "cloud": "a fraction, 0 to 1", "wind": "m s-1, not negative",
-                                    "pressure": "Pa, 10,000 to 120,000"}[c])
+                                    "pressure": "Pa, 10,000 to 120,000",
+                                    "potential_et": "mm in the hour, not negative"}[c])
 
     def hours(self, column: str, start: dt.date, days: int) -> np.ndarray:
         """A column's values for the run's days, (days, 24)."""

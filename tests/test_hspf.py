@@ -72,7 +72,7 @@ def test_config_reads_the_slot(tmp_path):
 @pytest.mark.parametrize("extra, match", [
     ('[swatplus]\nproject = "x"\n', r"beside \[swatplus\] isn't built"),
     ('[hechms]\nproject = "x"\n', r"beside \[hechms\] isn't built"),
-    ('[forcing]\nfarm = "w.csv"\n', r"beside \[forcing\] isn't built"),
+    ('[forcing]\nfarm = "w.csv"\n', r"\[forcing\] beside \[hspf\] needs \[hspf\] met"),
 ])
 def test_config_refuses_what_isnt_built_beside_it(tmp_path, extra, match):
     with pytest.raises(ValueError, match=match):

@@ -1833,7 +1833,8 @@ class Basin:
         from .coupling.hspf import HspfSlot
         rt = self.router
         routes = sorted(r for r in rt.used if kind(r)[0] == "hspf")   # users', the exchange's links' (checked first)
-        self.hspf = rt.hspf = HspfSlot(cfg.hspf, self.start, self.days, self.folder, L, routes=routes)
+        self.hspf = rt.hspf = HspfSlot(cfg.hspf, self.start, self.days, self.folder, L, routes=routes,
+                                       hourly=self._hourly, saved=Path(saved["_folder"]) if saved else None)
         if self.hec_links is not None:
             self._check_hspf_links()
         if cfg.hspf.get("recharge") == "modflow6":

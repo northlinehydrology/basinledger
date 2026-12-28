@@ -327,7 +327,9 @@ numbered as in the design note.
    links.*
 5. **HSPF's met inputs reported, and settable.** PREC, PETINP (or EVAP) and ATEM as HSPF read them each step, so the
    slot can check a study's WDM against the run's one forcing; settable, so the forcing could be given to HSPF
-   directly.
+   directly. *Status: 22 met inputs reported since hspf-bmi 0.6.0, all but the land's cloud cover, which HSPF doesn't
+   keep; not settable. hspf-bmi 0.6.0 writes WDM files too, so the slot gives HSPF the forcing through one and checks
+   what it read (`[hspf] met`, Dec 28).*
 6. **The snowpack's water (PACK) and its terms (snowfall, melt, sublimation).** The land's supply SUPY is rain and
    melt together; with the snowpack the land's balance would start from precipitation, as the forcing gives it.
 7. **Save and load of HSPF's state** (`save_state` and `load_state`, as the other Northline wrappers have), so a run

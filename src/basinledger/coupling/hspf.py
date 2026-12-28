@@ -17,6 +17,8 @@ The config::
     # recharge = "modflow6"               # or IGWI onto MODFLOW 6's cells by [recharge] map (coupling/recharge.py's
                                           #   HspfRecharge); every pervious segment's DEEPFR must be 1 (choice 3)
     reaches = [1]                         # other reaches whose day's mean outflow goes to the run's series
+    # met_file = "WDM2"                   # the UCI's WDM file the slot writes from the run's [forcing], and each
+    # met = {11 = "forcing:basin"}        #   dataset the UCI reads from it (coupling/hspf_met.py)
 
 **The clock.** The UCI's START must be the run's first midnight, and its END at or past the run's last. After the
 run's last day the slot finalizes hspf-bmi, which lets HSPF run on to END unpaused, so its files are complete.
@@ -27,10 +29,10 @@ the sum of HSPF's steps in it. A UCI with HSPF's IHM evapotranspiration option (
 step shorter than a day: hspf-bmi stops HSPF at each step to add it up, and that option's saved local gives other
 results in windows shorter than a day (its docs/feasibility.md).
 
-**The forcing** is the UCI's own: HSPF reads its met series from its WDM files, as the study built them. HSPF is the
-only model reading weather in a run with ``[hspf]`` (MODFLOW 6 beside it reads none), so a ``[forcing]`` section
-beside it is refused (one forcing per study; how the run's forcing would go into HSPF is choice 1 in the design
-note).
+**The forcing.** HSPF reads its met series from its WDM files. With ``met`` the slot writes the WDM file they are read
+from, from the run's ``[forcing]``, before HSPF starts, and every day holds what each segment and reach read to it
+(coupling/hspf_met.py; choice 1 in the design note). Without ``met`` HSPF runs on the series the study built, the only
+weather in the run, and a ``[forcing]`` section beside it is refused (one forcing per study).
 
 **The land.** Each PERLND and IMPLND segment's area is what the UCI's SCHEMATIC block gives it: the sum of its lines'
 area factors, in acres (English) or hectares (metric, by the segments' and reaches' time series units). Each day each
@@ -70,8 +72,8 @@ blocks but a routed reach inflow (a segment's lateral inflows among them), irrig
 segment with water whose water reaches no reach.
 
 **Saving and restarting** (choice 9): the slot saves hspf-bmi's own saved run (HSPF's run to the pause, which a load
-repeats word for word, so HSPF writes its files as the saved run did) and the reaches' inflow over the last day; a
-restart loads it once the slot is set up. hspf-bmi refuses a model whose files, time step or HSPF build differ.
+repeats word for word, so HSPF writes its files as the saved run did), the reaches' inflow over the last day and the
+weather file it wrote; a restart loads it once the slot is set up. hspf-bmi refuses a model whose files, time step or HSPF build differ.
 """
 
 from __future__ import annotations
@@ -87,6 +89,7 @@ from pathlib import Path
 import numpy as np
 
 from ..units import DAY
+from . import hspf_met as HM
 
 # hspf-bmi's names (0.6; docs/standard-names.md there). Stores in m (land) and m3 (reaches) at the day's end; fluxes in
 # m s-1 and m3 s-1, each a mean over the day's steps (fluxes = "update")
@@ -439,7 +442,8 @@ def step_stores(s0: np.ndarray, s1: np.ndarray, into: np.ndarray, out: np.ndarra
 class HspfSlot:
     """HSPF's day in the run: its outlets onto routes, its books."""
 
-    def __init__(self, cfg: dict, start: dt.date, days: int, folder: Path, ledger, bmi=None, routes=()):
+    def __init__(self, cfg: dict, start: dt.date, days: int, folder: Path, ledger, bmi=None, routes=(), hourly=None,
+                 saved: Path | None = None):
         from hspf_bmi.bmi import read_uci as clock
 
         self.cfg, self.start, self.days, self.L = cfg, start, days, ledger
@@ -470,10 +474,19 @@ class HspfSlot:
                               f"hspf-bmi stops HSPF every {self.indelt} min to add up the day's fluxes, so such a UCI "
                               "runs on a daily step (INDELT 24:00)")
 
+        # the run's forcing as the UCI's met series (coupling/hspf_met.py), written into a copy of its folder
+        self.weather = None
+        if cfg.get("met"):
+            self.weather = HM.Weather(HM.read_met(uci_path, cfg["met_file"], cfg["met"]), cfg["met"], hourly, start,
+                                      info["end"])
+
         if bmi is None:
             from hspf_bmi import HspfBmi
             root = folder / "hspf"
             root.mkdir(parents=True, exist_ok=True)
+            if self.weather is not None:
+                uci_path = HM.stage(uci_path, root / "model")
+                self.weather.write(uci_path.parent, cfg.get("hspf"), saved / "hspf" if saved else None)
             lines = {"uci": uci_path.as_posix(), "run_dir": (root / "run").as_posix(), "time_step": DAY,
                      "fluxes": "update"}
             for k in ("hspf", "message_file"):
@@ -660,6 +673,8 @@ class HspfSlot:
         p0, i0, v0 = self._p_store, self._i_store, self._vol
         self._set_routes(rt)
         self.bmi.update()
+        if self.weather is not None:
+            self.weather.check(self._get, {"PERLND": self.perlnd, "IMPLND": self.implnd, "RCHRES": self.reaches}, d)
         day = lambda n: self._get(n) * DAY  # noqa: E731  (a flux's mean over the day's steps, as the day's water)
         took = day(DIVERTED) if self._n_dems else np.zeros(0)
         p1, i1, v1 = self._stores()
@@ -807,6 +822,8 @@ class HspfSlot:
         out = folder / "hspf"
         out.mkdir(parents=True)
         self.bmi.save_state(out / "bmi")
+        if self.weather is not None:
+            self.weather.save(out)
         (out / "slot.json").write_text(json.dumps({"last_in": [float(v).hex() for v in self._last_in]}))
 
     def restore(self, folder: Path) -> None:
