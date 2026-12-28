@@ -5512,7 +5512,8 @@ class Basin:
             L.enter("kettles:due", self.kettles.due)
             for c, v in self.kettles.by_class().items():
                 L.enter(f"kettles:{c}:taken", v)
-        if getattr(self, "channel_water", None) is not None:  # each channel's day closed (channels.py)
+        if getattr(self, "channel_water", None) is not None and getattr(self, "same_day", None) is None:
+            # each channel's day closed (channels.py); with a probe, after the run's own day (_enter_exchange_same_day)
             self.channel_water.day(L, (self.start + dt.timedelta(days=d)).isoformat())
         if self._site_loads:
             self._site_point_received(L)
@@ -6260,6 +6261,8 @@ class Basin:
         changed = self.same_day.lead_day(np.array([due.get(c, 0.0) / DAY for c in names]))
         if S.WITHDRAWN in changed:
             self.router.read_swat(again=True)
+        if getattr(self, "channel_water", None) is not None:  # the run's channels, not its probe's (channels.py)
+            self.channel_water.day(L, (self.start + dt.timedelta(days=self.day)).isoformat())
         got = dict(zip(names, self.sw.get(GW_EXCHANGE) * DAY))
         self._exchanged = {c: got[c] for c in due}
         owed = {}

@@ -7,7 +7,12 @@
   the run's every day as before. `check-cpp --restart DIR` carries both runs on from a saved state. From Python, a
   `Basin` whose config names a C++ library (`cfg.cpp_libraries`) can be saved and restarted, and a state saved with
   either wrapper restarts with the other (docs/testing.md). Needs the library from swatplus-bmi 0.30.0; an older one is refused before the run
-  starts, naming the function it lacks. A run with SWAT+ from Python is unchanged.
+  starts, naming the function it lacks.
+- **Fixed: with same-day exchange, `[checks] channel_water` closed the probe's channels and not the run's** (since
+  0.35.0). It runs after the run's own SWAT+ day now. The `channels:water:*` ledger columns, `channel_water.csv` and
+  the summary's `channel_water` change in runs with `timing = "same_day"`; flows, heads and the exchange don't. A
+  same-day restart could stop on its first day with a `ChannelWaterError`, because the check started from the run's
+  storage and closed the probe's day. That is fixed too.
 
 ## 0.62.0 (2026-12-27)
 
