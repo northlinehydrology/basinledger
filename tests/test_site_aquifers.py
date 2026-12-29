@@ -72,7 +72,7 @@ def run(cfg, name, days, **kw):
     return b
 
 
-def assert_closes(t, held):
+def assert_closes(t, held, day=1e-5):
     """The site's balance with its aquifers inside it, and its recharge whole on MODFLOW 6's side."""
     out = sum(t[K + x] for x in AQUIFER_OUTFLOWS)
     np.testing.assert_allclose(t[K + "in"], out, rtol=1e-9, atol=1e-6)
@@ -83,7 +83,8 @@ def assert_closes(t, held):
                                rtol=1e-9, atol=1e-6)
     np.testing.assert_allclose(t["recharge:received"], t[K + "recharge:sent"], rtol=1e-9, atol=1e-6)
     # SWMM's aquifers close on their own: what's left is SWMM's own integration error, small beside the water they hold
-    assert np.all(np.abs(t[K + "aquifer_residual"]) <= 1e-5 * held)
+    # (``day``: a day's, as a share of it)
+    assert np.all(np.abs(t[K + "aquifer_residual"]) <= day * held)
     assert abs(t[K + "aquifer_residual"].sum()) <= 1e-4 * held
 
 
@@ -626,3 +627,100 @@ def test_a_shared_run_takes_the_leakance_map(tmp_path):
     assert plan.files[tmp_path / "maps" / "k.csv"] == "data/k.csv"
     assert plan.strings[("sites", 0, "aquifer_leakance", "map")] == "data/k.csv"
     assert not plan.problems
+
+
+# ---------- the .inp's own deep percolation (aquifer_deep = "inp") ----------
+def own_deep_inp(folder, rule="0.6 * FU", zones=(("LAWN", "J2"),), **aquifer):
+    """The campus with zones whose deep percolation is the .inp's own DEEP expression."""
+    p = with_aquifer(folder, zones=zones, **aquifer)
+    rows = "".join(f"{s} DEEP {rule}\n" for s, _ in zones)
+    p.write_text(p.read_text().replace("[JUNCTIONS]", f"[GWF]\n{rows}\n[JUNCTIONS]"))
+    return p
+
+
+def cfg_own_deep(tmp_path, **kw):
+    cfg = C.load(ALONE)
+    cfg.run_folder = RUNS
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    cfg.sites = [dataclasses.replace(s, inp=own_deep_inp(tmp_path, **kw), aquifer_deep="inp") for s in cfg.sites]
+    return cfg
+
+
+def test_aquifer_deep_read_and_checked(tmp_path):
+    from basinledger.coupling.swmm import site_config
+
+    def read(entry):
+        return site_config(tmp_path / "c.toml", tmp_path, entry, lambda b, p: b / p)
+    raw = {"name": "campus", "inp": "x.inp", "outfalls": {"OUT1": "outfall:creek"}, "aquifer_deep": "inp"}
+    s = read(raw)
+    assert (s.aquifer_deep, s.aquifer_leakance) == ("inp", None)
+    for bad, says in (({"aquifer_deep": 0.6}, 'aquifer_deep is "inp"'),
+                      ({"aquifer_leakance": 1e-7}, "two rules for the same water"),
+                      ({"aquifer_beds": "beds.csv"}, "it needs aquifer_leakance"),
+                      ({"aquifer_ground": "ground.csv"}, "it needs aquifer_leakance")):
+        with pytest.raises(ValueError, match=says):
+            read({**raw, **bad})
+
+
+def test_aquifer_deep_needs_modflow_and_aquifers(tmp_path):
+    def start(inp, modflow=True):
+        cfg = SiteConfig("campus", inp, {"OUT1": "outfall:creek"}, "outfall:creek", MAP, aquifer_deep="inp")
+        return SwmmSite(cfg, dt_start(), 60, tmp_path, modflow=modflow)
+    with pytest.raises(ValueError, match="MODFLOW 6 isn't coupled"):
+        start(own_deep_inp(tmp_path), modflow=False)
+    with pytest.raises(ValueError, match="no aquifers"):
+        start(INP)
+
+
+def test_the_inps_own_share_reaches_modflow(libmf6, tmp_path):
+    """Every pair closes on the .inp's rule, and it is what SWMM books: a larger share sends more down, none nothing."""
+    n = 30
+    t = {k: run(cfg_own_deep(tmp_path / f"s{k}", rule=f"{k} * FU"), f"site-own-deep-{k}", n).ledger.table()
+         for k in (0.0, 0.3, 0.6)}
+    for x in t.values():
+        # SWMM's own error is larger on a storm day than under a leakance (FU changes fast as the soil wets): 4.0 m3 of
+        # the 86,625 held on the worst day here, 5.2 of the 2,882 sent down in all (docs/design.md)
+        assert_closes(x, held_by(), day=1e-4)
+        assert abs(x[K + "aquifer_residual"].sum()) <= 5e-3 * max(x[K + "deep_percolation"].sum(), 1.0)
+        assert np.all(x[K + "deep_percolation"] >= 0)
+    down = {k: x[K + "deep_percolation"].sum() for k, x in t.items()}
+    assert down[0.0] == 0.0
+    assert 0.0 < down[0.3] < down[0.6]
+
+
+def test_the_share_goes_to_the_cells_by_area(libmf6, tmp_path):
+    b = basin(cfg_own_deep(tmp_path, zones=TWO), "site-own-deep-cells", 10)
+    try:
+        s, seen = b.sites[0], []
+        rates = s.cell_rates
+        s.cell_rates = lambda d, n, a: (seen.append((d, rates(d, n, a) * a)), seen[-1][1] / a)[1]
+        b.run()
+        m = s.map
+        assert s.leakance is None and seen
+        for d, got in seen:
+            by = np.bincount(m.obj, weights=m.area, minlength=len(m.objects))
+            want = np.bincount(m.node, weights=np.asarray(d.recharge)[m.obj] * m.area / by[m.obj], minlength=len(got))
+            np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-9)
+    finally:
+        b.finalize()
+
+
+def test_a_zone_that_sends_water_up_stops_the_run(libmf6, tmp_path):
+    with pytest.raises(ValueError, match="brought water up under .*LAWN"):
+        run(cfg_own_deep(tmp_path, rule="0 - 0.01"), "site-own-deep-up", 5)
+
+
+def test_a_restart_with_the_inps_own_deep(libmf6, tmp_path):
+    n = 12
+    a = run(cfg_own_deep(tmp_path / "a"), "site-own-deep-unbroken", n)
+    w = basin(cfg_own_deep(tmp_path / "w"), "site-own-deep-warm", n)
+    try:
+        w.run(6)
+        w.save(RUNS / "site-own-deep-state")
+    finally:
+        w.finalize()
+    b = run(cfg_own_deep(tmp_path / "w"), "site-own-deep-restarted", n, restart=RUNS / "site-own-deep-state")
+    ta, tb = a.ledger.table(), b.ledger.table()
+    assert set(ta) == set(tb)
+    for key in ta:
+        assert np.array_equal(ta[key], tb[key], equal_nan=True), key
