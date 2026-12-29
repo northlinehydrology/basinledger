@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.63.0 (2026-12-28)
+## Unreleased
 
 - **HSPF is updated once a day** (`[hspf]`; docs/design/hspf-slot.md, choice 6). hspf-bmi 0.6 gives each flux as its
   mean over the day's steps, so the slot no longer pauses HSPF at every step and adds the day up itself. Every
@@ -8,6 +8,9 @@
   stores inside the day are bounded rather than read. RESPEC's TEST10 takes about two thirds of the time it did.
   - Needs hspf-bmi 0.6 (the `hspf` extra), and HSPF built again: `hspf-bmi build`. A run with `[hspf]` saved by an
     earlier version doesn't restart.
+
+## 0.63.0 (2026-12-28)
+
 - **`check-cpp` runs the exchange on its own day, and SWAT+ from C++ can be saved and restarted.** `[exchange] timing =
   "same_day"` runs with SWAT+ through its C++ library: the probe is a branch of the C++ model, its land checked against
   the run's every day as before. `check-cpp --restart DIR` carries both runs on from a saved state. From Python, a
