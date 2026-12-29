@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.64.0 (2026-12-29)
+
+- **A site's own deep percolation to MODFLOW 6** (`[[sites]] aquifer_deep = "inp"`; docs/design.md, The .inp's own deep
+  percolation). A SWMM site keeping its aquifers beside MODFLOW 6 can send down what its .inp says, a `DEEP` expression
+  in `[GWF]` such as `0.6 * FU` (a share of the soil's percolation), in place of `aquifer_leakance`. One way: MODFLOW 6's
+  head is not in it, and a zone that sends water up stops the run. A site without the setting runs as before.
+
 ## 0.63.0 (2026-12-28)
 
 - **`check-cpp` runs the exchange on its own day, and SWAT+ from C++ can be saved and restarted.** `[exchange] timing =

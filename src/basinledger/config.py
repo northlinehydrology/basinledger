@@ -514,6 +514,8 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
                                         #   "maps/leakance.csv"}: the map's rows are object (a subcatchment with a
                                         #   groundwater zone) and leakance (s-1, 0 or more), and every zone it
                                         #   leaves out takes default
+    aquifer_deep = "inp"                # or, in place of aquifer_leakance: what the .inp's own zones send down (its
+                                        #   DEEP expressions in [GWF]) goes to MODFLOW 6, one way
     springs = {package = "cap", map = "maps/springs.csv"}   # optional: a MODFLOW 6 drain (DRN) package's cells
                                         #   whose flow enters the site's own nodes the next day; the map's rows are
                                         #   object (the SWMM node), then the cell (layer,row,col; layer,icell2d; or

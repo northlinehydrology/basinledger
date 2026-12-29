@@ -7,7 +7,7 @@ returns, from public data, as a calculator. Basin Ledger accounts for a whole ba
 quantity and quality across the coupled models, so a study can say where a large user's water comes from, where it goes,
 and what changes in the streams and the aquifer.
 
-Status (Dec 28, 2026, release 0.63.0). Built and tested on synthetic examples:
+Status (Dec 29, 2026, release 0.64.0). Built and tested on synthetic examples:
 
 - the water-user interface, with a user's other outputs (power, time, heat not removed) booked each day;
 - routes through SWAT+ and MODFLOW 6, and the utility chain;
@@ -1123,7 +1123,8 @@ aquifer_ground = "maps/ih35_ground.csv"  # optional: each column's ground (eleva
 outfalls = {OUT = "swat:point_source:brushy", RX01 = "recharge"}   # a creek bed's losses onto its cells
 ```
 
-Without `aquifer_leakance`, a site's SWMM aquifers beside MODFLOW 6 are refused (one owner per process).
+Without `aquifer_leakance` or `aquifer_deep` (The .inp's own deep percolation, below), a site's SWMM aquifers beside
+MODFLOW 6 are refused (one owner per process).
 
 ### Each day
 
@@ -1156,6 +1157,36 @@ Without `aquifer_leakance`, a site's SWMM aquifers beside MODFLOW 6 are refused 
    same ground too. RIV, DRN and GHB cells under a site's aquifers are refused once the packages' entries are read
    (on the first day). The study takes them out of its model where the creeks are SWMM's. A drain cell the site maps
    to one of its own nodes is its spring and stays (A site's springs, below).
+
+### The .inp's own deep percolation (built Dec 29, 2026, for the Little River study)
+
+A leakance passes water at a rate set by the height of the zone's water table, so a thin zone passes nearly the same
+rate in a wet year as in a dry one. Where the ground under the zone takes a share of whatever drains through the soil,
+that is the wrong shape. SWMM can already say it: a `DEEP` expression in the .inp's `[GWF]`, with `FU` the soil's
+percolation into the zone.
+
+```
+[GWF]
+S101  DEEP  0.6 * FU
+```
+
+```toml
+aquifer_deep = "inp"               # in place of aquifer_leakance
+```
+
+The .inp's own rule then sets each zone's deep percolation: its `DEEP` expression, or without one its aquifer's lower
+groundwater loss rate, as SWMM alone would compute it. Basin Ledger gives SWMM no head and no leakance. What SWMM booked
+under each zone is the site's recharge on that zone's cells, by area, and the pairs are the ones above.
+
+It runs one way. MODFLOW 6's head is not in the rule, so a zone that sends water up stops the run with its name.
+MODFLOW 6's water reaches the site's creeks through its springs (A site's springs), whose cells may lie under the zones,
+since nothing else brings their water up. `aquifer_beds` and `aquifer_ground` place MODFLOW 6's head against the zone and
+are refused with it, as is `aquifer_leakance`: two rules for the same water. A restart replays the site without heads.
+
+SWMM's own integration error is larger with `FU` in the rule than with a leakance, since the percolation changes fast as
+the soil wets. It is booked every day as `aquifer_residual`, as before. On the synthetic campus it is 0.2% of the
+water sent down at a share of 0.6. In the Little River study, set there by a test runner, it was 27 mm over 2011-2025
+against 1,177 mm sent down, and 4.4 mm in its worst year.
 
 ### The leakance by subcatchment (asked and built Dec 27, 2026)
 
