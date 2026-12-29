@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.64.0 (2026-12-29)
 
 - **A site's own deep percolation to MODFLOW 6** (`[[sites]] aquifer_deep = "inp"`; docs/design.md, The .inp's own deep
   percolation). A SWMM site keeping its aquifers beside MODFLOW 6 can send down what its .inp says, a `DEEP` expression
