@@ -18,12 +18,15 @@
   stores inside the day are bounded rather than read. RESPEC's TEST10 takes about two thirds of the time it did.
   - Needs hspf-bmi 0.6 (the `hspf` extra), and HSPF built again: `hspf-bmi build`. A run with `[hspf]` saved by an
     earlier version doesn't restart.
+
+## 0.63.0 (2026-12-28)
+
 - **`check-cpp` runs the exchange on its own day, and SWAT+ from C++ can be saved and restarted.** `[exchange] timing =
   "same_day"` runs with SWAT+ through its C++ library: the probe is a branch of the C++ model, its land checked against
   the run's every day as before. `check-cpp --restart DIR` carries both runs on from a saved state. From Python, a
   `Basin` whose config names a C++ library (`cfg.cpp_libraries`) can be saved and restarted, and a state saved with
-  either wrapper restarts with the other (docs/testing.md). Needs the library from swatplus-bmi 0.30.0; an older one is refused before the run
-  starts, naming the function it lacks.
+  either wrapper restarts with the other (docs/testing.md). Needs the library from swatplus-bmi 0.30.0; an older one is
+  refused before the run starts, naming the function it lacks.
 - **Fixed: with same-day exchange, `[checks] channel_water` closed the probe's channels and not the run's** (since
   0.35.0). It runs after the run's own SWAT+ day now. The `channels:water:*` ledger columns, `channel_water.csv` and
   the summary's `channel_water` change in runs with `timing = "same_day"`; flows, heads and the exchange don't. A
