@@ -166,6 +166,8 @@ def _site_links(cfg: ExampleConfig, L: _Links) -> None:
             by = s.aquifer_leakance_map   # a leakance for each subcatchment's zone, from a map
             L.add(me, "modflow6", "the site's aquifers" + (f", leakance by subcatchment ({Path(by).name})" if by
                                                             else ""), where, two_way=True)
+        if s.aquifer_deep is not None and cfg.has_modflow6:
+            L.add(me, "modflow6", "the site's aquifers, down by the .inp's own rule", where)
         for g, src in s.rain.items():
             L.add(src, me, f"rain at {g}", where, carries="weather", b_port=g)
         for w in s.watering:
