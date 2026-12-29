@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.63.0 (2026-12-28)
 
 - **HSPF is updated once a day** (`[hspf]`; docs/design/hspf-slot.md, choice 6). hspf-bmi 0.6 gives each flux as its
   mean over the day's steps, so the slot no longer pauses HSPF at every step and adds the day up itself. Every
@@ -12,8 +12,8 @@
   "same_day"` runs with SWAT+ through its C++ library: the probe is a branch of the C++ model, its land checked against
   the run's every day as before. `check-cpp --restart DIR` carries both runs on from a saved state. From Python, a
   `Basin` whose config names a C++ library (`cfg.cpp_libraries`) can be saved and restarted, and a state saved with
-  either wrapper restarts with the other (docs/testing.md). Needs the library from swatplus-bmi 0.30.0; an older one is refused before the run
-  starts, naming the function it lacks.
+  either wrapper restarts with the other (docs/testing.md). Needs the library from swatplus-bmi 0.30.0; an older one is
+  refused before the run starts, naming the function it lacks.
 - **Fixed: with same-day exchange, `[checks] channel_water` closed the probe's channels and not the run's** (since
   0.35.0). It runs after the run's own SWAT+ day now. The `channels:water:*` ledger columns, `channel_water.csv` and
   the summary's `channel_water` change in runs with `timing = "same_day"`; flows, heads and the exchange don't. A
