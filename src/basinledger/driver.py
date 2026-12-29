@@ -2401,7 +2401,7 @@ class Basin:
                         water[w.name] = rt.req.get(f"land:{site.name}:{w.name}", 0.0) * np.asarray(w.hours)
                         site.watering_m3[w.name][day] = water[w.name]
                 site.set_route_water(day, water)
-            if site.aquifers:   # MODFLOW 6's heads at the day's start under its SWMM aquifers
+            if site.aquifers and site.cfg.aquifer_leakance is not None:   # MODFLOW 6's heads at the day's start
                 site.set_aquifer_heads(self._heads_under(site))
             site.begin_day(self.day - site.offset)
         for site in self.sites:
@@ -2565,7 +2565,7 @@ class Basin:
             if both:
                 raise ValueError(f"{where}: {len(both)} of its cells are in site {o.name}'s springs map too "
                                  f"({self._cells_label(both)}); a cell's water enters one node, of one site")
-        if site.aquifers and site.map is not None:
+        if site.aquifers and site.map is not None and site.cfg.aquifer_leakance is not None:
             # two ways up from one cell: where its SWMM aquifers can take MODFLOW 6's water up (every column under
             # them, or with aquifer_beds the beds' columns), a spring would give the same head's water up again
             _, col = self.mf6.columns()

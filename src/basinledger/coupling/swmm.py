@@ -23,6 +23,7 @@ The config, one ``[[sites]]`` table per site::
     recharge_map = "maps/campus_recharge.csv"        # subcatchments and storage units -> cells, with area_m2
     # aquifer_leakance = 1e-7                        # s-1 [A]: keep SWMM's aquifers beside MODFLOW 6 (below)
     # aquifer_leakance = {default = 1e-10, map = "maps/leakance.csv"}   # or by subcatchment: object, leakance
+    # aquifer_deep = "inp"                           # or: what the .inp's own zones send down, one way (below)
     # springs = {package = "cap", map = "site/springs.csv"}   # a MODFLOW 6 drain package's cells into its nodes (below)
     footprint = "maps/campus_footprint.csv"          # the site's land in SWAT+: HRU, area_m2 (or "outside")
     rain = {RG1 = "forcing:campus"}                  # each rain gage's rain: a [forcing] place, or "swatplus"
@@ -132,6 +133,9 @@ to the footprint on the day, books the water SWAT+ held on the land, and starts 
 SWMM's aquifers as the shallow zone over MODFLOW 6's: each day each is given MODFLOW 6's water table under it, SWMM
 exchanges leakance x (its water table - that head) both ways, and what it booked is the site's recharge on those cells
 (negative where water came up). Without ``aquifer_leakance`` they are refused beside MODFLOW 6 (one owner per process).
+``aquifer_deep = "inp"`` keeps them too, one way: each zone's deep percolation is the .inp's own rule (its ``DEEP``
+expression in [GWF], or its aquifer's lower groundwater loss rate), MODFLOW 6's head is not in it, and what SWMM booked
+is the site's recharge on the zone's cells, by area. A zone that sends water up stops the run.
 ``aquifer_leakance = {default = ..., map = "<a CSV>"}`` gives the leakance subcatchment by subcatchment (``object``,
 ``leakance``; s-1, 0 or more), and every subcatchment with a groundwater zone the map leaves out takes ``default``
 (``read_leakance``). SWMM keeps a groundwater zone, and epaswmm-bmi a leakance, for each subcatchment, so two
@@ -214,6 +218,9 @@ class SiteConfig:
     # ``leakance`` (s-1, 0 or more); the zones it leaves out take ``aquifer_leakance`` (``read_leakance``). None:
     # ``aquifer_leakance`` under every zone
     aquifer_leakance_map: Path | None = None
+    # "inp": its SWMM aquifers beside MODFLOW 6 send down what the .inp's own rule gives (docs/design.md, The .inp's
+    # own deep percolation), one way, in place of ``aquifer_leakance``; None: not
+    aquifer_deep: str | None = None
 
 
 @dataclass
@@ -259,7 +266,7 @@ def site_config(path: Path, base: Path, s: dict, resolve, runs: bool = True) -> 
     reads one to describe it: its outfalls may be unlinked still, and the composition says which (gaps.py)."""
     known = {"name", "inp", "outfalls", "flooding", "recharge_map", "area_rtol", "area_check", "footprint", "rain",
              "rain_atol", "species", "recharge_concentration", "temperature", "withdrawals", "loads", "from",
-             "aquifer_leakance", "aquifer_beds", "aquifer_ground", "watering", "springs"}
+             "aquifer_leakance", "aquifer_deep", "aquifer_beds", "aquifer_ground", "watering", "springs"}
     where = f"{path}: site {s.get('name')!r}"
     if not runs:
         s = {"outfalls": {}, **s}
@@ -334,6 +341,13 @@ def site_config(path: Path, base: Path, s: dict, resolve, runs: bool = True) -> 
     if leak_map is None and leak is not None and not (_number(leak) and leak > 0):
         raise ValueError(f"{where}: aquifer_leakance is s-1, above 0 (the vertical conductance between each SWMM "
                          f"aquifer and the groundwater under it, per m of head); got {leak!r}")
+    deep = s.get("aquifer_deep")
+    if deep is not None and deep != "inp":
+        raise ValueError(f"{where}: aquifer_deep is \"inp\" (the deep percolation the .inp's own zones compute goes to "
+                         f"MODFLOW 6); got {deep!r}")
+    if deep is not None and leak is not None:
+        raise ValueError(f"{where}: aquifer_deep and aquifer_leakance are two rules for the same water, what passes "
+                         "the bottom of its SWMM aquifers; give one")
     beds = s.get("aquifer_beds")
     ground = s.get("aquifer_ground")
     if ground is not None and (leak is None or not isinstance(ground, str)):
@@ -365,7 +379,7 @@ def site_config(path: Path, base: Path, s: dict, resolve, runs: bool = True) -> 
                       dict(species), {k: float(v) for k, v in conc.items()}, temperature,
                       {k: float(v) for k, v in wd.items()}, _loads(where, s.get("loads", {})), start,
                       None if leak is None else float(leak), resolve(base, beds) if beds else None,
-                      resolve(base, ground) if ground else None, watering, springs, leak_map)
+                      resolve(base, ground) if ground else None, watering, springs, leak_map, deep)
 
 
 def _watering(where: str, base: Path, resolve, w: dict) -> WateringConfig:
@@ -854,11 +868,19 @@ class SwmmSite(SiteMaps):
         if not modflow and RECHARGE_ROUTE in cfg.outfalls.values():
             raise ValueError(f"site {cfg.name}: outfalls go to MODFLOW 6's recharge, and MODFLOW 6 isn't coupled")
         self.aquifers = bool(modflow and sections.get("GROUNDWATER"))
-        if self.aquifers and cfg.aquifer_leakance is None:
+        if self.aquifers and cfg.aquifer_leakance is None and cfg.aquifer_deep is None:
             raise ValueError(f"site {cfg.name}: its subcatchments have SWMM aquifers ([GROUNDWATER]) and MODFLOW 6 is "
                              "coupled; one model owns each part of the groundwater (design.md, one owner per process): "
                              "remove them, and the site's infiltration goes to MODFLOW 6, or keep them as the shallow "
-                             "zone over MODFLOW 6's with aquifer_leakance (design.md, A site's own aquifers)")
+                             "zone over MODFLOW 6's with aquifer_leakance or aquifer_deep (design.md, A site's own "
+                             "aquifers)")
+        if cfg.aquifer_deep is not None and cfg.aquifer_leakance is not None:
+            raise ValueError(f"site {cfg.name}: aquifer_deep and aquifer_leakance are two rules for the same water; "
+                             "give one")
+        if cfg.aquifer_deep is not None and not self.aquifers:
+            raise ValueError(f"site {cfg.name}: aquifer_deep sends its SWMM aquifers' deep percolation to MODFLOW 6; "
+                             + ("MODFLOW 6 isn't coupled" if not modflow else
+                                "its .inp has no aquifers ([GROUNDWATER])"))
         if cfg.aquifer_leakance is not None and not self.aquifers:
             raise ValueError(f"site {cfg.name}: aquifer_leakance is the exchange between its SWMM aquifers and MODFLOW "
                              "6's groundwater; " + ("MODFLOW 6 isn't coupled" if not modflow else
@@ -1061,7 +1083,7 @@ class SwmmSite(SiteMaps):
         arrays = {g: r[:days] for g, r in self.rain.items()}
         for g, v in self.watering.items():   # each group's water as set, m3 an hour (a restart keeps the warm-up's)
             arrays[WATERING_SAVED + g] = v[:days]
-        if self.aquifers:
+        if self.aquifers and self.cfg.aquifer_leakance is not None:   # with aquifer_deep no head is set
             arrays[AQUIFER_HEADS] = np.array(self.heads_set).reshape(days, len(self.subcatchments))
         return meta, arrays
 
@@ -1108,12 +1130,13 @@ class SwmmSite(SiteMaps):
         b = self.bmi
         withdrawals = meta.get("withdrawals") or [[] for _ in meta["inflows"]]
         heads = meta.get(AQUIFER_HEADS)
-        if self.aquifers and (heads is None or len(heads) != len(meta["inflows"])):
+        by_head = self.aquifers and self.cfg.aquifer_leakance is not None
+        if by_head and (heads is None or len(heads) != len(meta["inflows"])):
             raise ValueError(f"site {self.name}: the saved state has no heads under its aquifers for its days")
         for day, (rates, wd) in enumerate(zip(meta["inflows"], withdrawals)):
             self.set_inflows({int(i): float(q) for i, q in rates})
             self.set_withdrawals({int(k): float(q) for k, q in wd})
-            if self.aquifers:
+            if by_head:
                 self.set_aquifer_heads(heads[day])
             self._run_day(day)
         self._prev = self._cumulative_residuals()
@@ -1200,8 +1223,9 @@ class SwmmSite(SiteMaps):
             if off:
                 raise ValueError(f"site {cfg.name}: aquifer_leakance map {cfg.aquifer_leakance_map}: SWMM has no "
                                  f"aquifer under {off}")
-            self.leakance = np.array([self._leakance_given.get(s, cfg.aquifer_leakance) if on else np.nan
-                                      for s, on in zip(self.subcatchments, self.has_aquifer)], float)
+            if cfg.aquifer_leakance is not None:
+                self.leakance = np.array([self._leakance_given.get(s, cfg.aquifer_leakance) if on else np.nan
+                                          for s, on in zip(self.subcatchments, self.has_aquifer)], float)
         if cfg.withdrawals:  # storage units users draw from (routes.py, a swmm: withdrawal)
             from epaswmm_bmi import bmi as eb
             if not hasattr(eb, "INPUT_WITHDRAWAL"):
@@ -1365,6 +1389,11 @@ class SwmmSite(SiteMaps):
         self._aq_prev = now
         deep = self._value(since(DEEP_PERCOLATION))
         on = self.has_aquifer
+        if self.cfg.aquifer_deep is not None and np.any(deep[on] < 0):
+            up = [self.subcatchments[i] for i in np.flatnonzero(on & (deep < 0))]
+            raise ValueError(f"site {self.name}: the .inp's own deep percolation brought water up under "
+                             f"{up[:8]}{f', ... {len(up)} in all' if len(up) > 8 else ''}; with aquifer_deep it runs "
+                             "down only, since MODFLOW 6's head is not in it (aquifer_leakance exchanges both ways)")
         t["infiltration"] = float(infil[~on].sum())
         t["aquifer_evaporation"] = d["upper_evaporation"] + d["lower_evaporation"]
         t["deep_percolation"] = float(deep.sum())
