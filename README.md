@@ -253,8 +253,8 @@ estimates one campus's water from public data. Basin Ledger follows that water t
   error carries, from the engine's own steps, the residual held to a bound (hecras-bmi 0.6); saved and restarted
   to the byte (hecras-bmi 0.10, hechms-bmi 0.3), and continued on a plan or control ending later;
 - HSPF in the surface model's place (`[hspf]`, `basinledger[hspf]`; docs/design/hspf-slot.md): a study's UCI run
-  through hspf-bmi, paused at each of HSPF's steps and added up into the day, its files HSPF's unbroken run's to the byte; each segment's column,
-  each reach and the links between them booked and closed every day within HSPF's 4-byte rounding, the outlets and
+  through hspf-bmi a day at a time, its files HSPF's unbroken run's to the byte; each segment's column, each reach and
+  the links between them booked and closed every day within HSPF's 4-byte rounding, the outlets and
   the inflow to inactive groundwater onto routes. MODFLOW 6 beside it: HSPF's percolation onto MODFLOW 6's cells the
   same day (`[hspf] recharge = "modflow6"`), the stream exchange and water users on its reaches through `hspf:` routes,
   and river stage from a reach's depth; saved and restarted to the byte. MODFLOW 6's heads don't feed back into HSPF's
@@ -388,7 +388,7 @@ The extras:
   (`aermod-bmi build --aermet`, gfortran).
 - **`hechms`, `hecras`:** hechms-bmi (0.6 or later) and hecras-bmi (0.13.3 or later), for the HEC slots, with HEC's
   own programs (HEC-HMS; HEC-RAS's Linux engine, and its water quality engine on Windows or in a Parallels VM).
-- **`hspf`:** hspf-bmi (0.4 or later), for HSPF in the run (`[hspf]`), with its HSPF build (`hspf-bmi build`,
+- **`hspf`:** hspf-bmi (0.6 or later), for HSPF in the run (`[hspf]`), with its HSPF build (`hspf-bmi build`,
   gfortran).
 
 Elsewhere (macOS 14 or older, an Intel Mac, Linux on ARM or with an older glibc), pip installs the packages without

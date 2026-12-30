@@ -4,7 +4,7 @@ The config's refusals and the UCI's reading run anywhere, on small UCIs written 
 build ($HSPFBMI_HOME, hspf-bmi's own home, or ~/repos/hspf-bmi/build), with RESPEC's standard tests in its source;
 without it, it skips. TEST10 (366 days, hourly) is staged by examples/hspf/build.py's own code and run once.
 
-What they hold: HSPF run a step at a time through the slot writes every file it writes run unbroken by hspf-bmi, to
+What they hold: HSPF run a day at a time through the slot writes every file it writes run unbroken by hspf-bmi, to
 the byte; every day's pairs close (the run stops otherwise), each within its stated bound; the outlet's day's mean
 outflow is the one HSPF's own plot file prints for it; what goes to the outlet's route and to the deep route is what
 HSPF gave.

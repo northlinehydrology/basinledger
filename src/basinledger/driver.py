@@ -1881,7 +1881,7 @@ class Basin:
         L.pair("hspf:land:deep", "recharge:made", rtol=1e-12)   # HSPF's IGWI is what was sent
 
     def _hspf_day(self, L, rt, d: int):
-        """HSPF's steps through the day, added up and booked; its outlets' water onto their routes."""
+        """HSPF's day, booked; its outlets' water onto their routes."""
         self.hspf.day(L, rt, d)
         if self._held:  # users drawing from a demand exit: their day at the share it gave
             self._held_returns(L, rt, ("hspf",))

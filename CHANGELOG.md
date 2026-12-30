@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **HSPF is updated once a day** (`[hspf]`; docs/design/hspf-slot.md, choice 6). hspf-bmi 0.6 gives each flux as its
+  mean over the day's steps, so the slot no longer pauses HSPF at every step and adds the day up itself. Every
+  account is the same within 64-bit rounding; the rounding bounds (`hspf:*:rounding`) are wider, since the
+  stores inside the day are bounded rather than read. RESPEC's TEST10 takes about two thirds of the time it did.
+  - Needs hspf-bmi 0.6 (the `hspf` extra), and HSPF built again: `hspf-bmi build`. A run with `[hspf]` saved by an
+    earlier version doesn't restart.
+
 ## 0.64.0 (2026-12-29)
 
 - **A site's own deep percolation to MODFLOW 6** (`[[sites]] aquifer_deep = "inp"`; docs/design.md, The .inp's own deep

@@ -14,7 +14,7 @@ carries it, a UCI's own point sources become Basin Ledger's users) live here, in
 HSPF is EPA's long-standing land and reach model, kept by RESPEC (in BASINS, the Chesapeake Bay Program's Phase 5
 watershed model and many state TMDLs). Many basins already have a calibrated HSPF model, and "plug into existing work"
 means Basin Ledger should take one as built, as it takes a published MODFLOW 6 model. hspf-bmi (0.1.0, Dec 24; the
-slot needs 0.4.0, Dec 25) runs Fortran HSPF 12.5 in a process of its own, paused through HSPF's own coupling hooks,
+slot needs 0.6.0 since Dec 28) runs Fortran HSPF 12.5 in a process of its own, paused through HSPF's own coupling hooks,
 and reproduces HSPF's unbroken run at any whole multiple of the model's step: its series byte for byte, its reports
 at most reordered, with one exception (below).
 
@@ -82,16 +82,14 @@ returns what it got, less what it consumed, the next day (`tests/test_hspf_users
 
 ## The day and HSPF's steps
 
-hspf-bmi's fluxes are means over HSPF's last step (the ingroup's INDELT), not over the update. A daily update on an
-hourly model would see only the day's last hour. So the slot updates hspf-bmi once an INDELT (24 pauses a day on an
-hourly model) and adds each step's water up into the day. The run's day is exactly HSPF's steps in it. HSPF's
-outputs don't change with the pauses: hspf-bmi checked hourly and daily windows on RESPEC's standard tests (its
-docs/feasibility.md), and the slot's TEST10 files are its unbroken run's to the byte (As built).
+The slot updates hspf-bmi once a day with `fluxes = "update"` (hspf-bmi 0.6.0, request 3): each flux is its mean over
+the day's steps (the ingroup's INDELT), added up in 64-bit as HSPF takes them. The run's day is exactly HSPF's steps
+in it. HSPF's outputs don't change with the pauses: hspf-bmi checked hourly and daily windows on RESPEC's standard
+tests (its docs/feasibility.md), and the slot's TEST10 files are its unbroken run's to the byte (As built).
 
 One exception: HSPF's IHM evapotranspiration option (a PERLND with VLE 2 or 3) keeps a saved local, `LZRAT`, outside
-HSPF's state, which windows shorter than a day change (hspf-bmi's docs/feasibility.md). The slot refuses such a UCI on
-a step shorter than a day. With fluxes summed over the update (hspf-bmi request 3) it would pause once a day and take
-those models too.
+HSPF's state, which windows shorter than a day change (hspf-bmi's docs/feasibility.md). hspf-bmi stops HSPF at each
+step to add its fluxes up, so it refuses such a UCI on a step shorter than a day, and the slot does before HSPF starts.
 
 ## The forcing
 
@@ -128,13 +126,15 @@ Every day, in m3 (each segment's depths times its area; each reach's volumes as 
 
 **Rounding.** HSPF keeps its stores and fluxes as 4-byte reals, which round by at most 2^-24 of themselves. Each
 balance's bound sums, over the day's steps, 2^-22 of the land's stores and water and 2^-21 of a reach's volume and
-water [A] (hspf-bmi measured a reach's step to 7e-8 of its terms). Measured worst shares of those bounds on TEST10 are
+water [A] (hspf-bmi measured a reach's step to 7e-8 of its terms). A store's value at each step inside the day isn't
+read; it is at most the day's start plus all that came in, and at most the day's end plus all that left, so the bound
+takes the lesser of the two at every step. Measured worst shares of those bounds on TEST10 are
 in As built.
 
 **The reach outflow.** In hspf-bmi 0.1.x, `channel_exit_water_x-section__volume_flow_rate` was HSPF's RO, the
 outflow rate at the step's end, which doesn't close a reach's balance, and the slot took each step's outflow as what
 the reach's balance left. hspf-bmi 0.2.0 made it ROVOL over the step, a mean like every other flux, and named RO
-`channel_exit_water_x-section__step-end_volume_flow_rate`. The slot needs hspf-bmi 0.4.0 (Dec 25), so a reach's
+`channel_exit_water_x-section__step-end_volume_flow_rate`. The slot needs a later hspf-bmi than that, so a reach's
 outflow is always ROVOL: each reach's balance is a check on HSPF's own terms, and the links check what passed from a
 reach against what the reaches below it took in.
 
@@ -250,9 +250,10 @@ releases as a pulse, and on a losing reach it can't take more than the volume. h
 takes groundwater ET under riparian cells. Then judge from the study's low flows and heads whether (c) or (d) is
 needed. Setting HSPF's stores from MODFLOW 6's head (b) has no physical mapping to defend.
 
-**6. The daily step.** *Options:* (a) pause HSPF every INDELT and add the day up, as built (24 pauses a day; TEST10's
-year in about 2.5 s); (b) hspf-bmi reports fluxes summed over the update, and the slot pauses once a day (request 3).
-*Chosen:* (b) when released, for speed and to take IHM models; (a) until then.
+**6. The daily step.** *Options:* (a) pause HSPF every INDELT and add the day up in the slot; (b) hspf-bmi reports
+fluxes over the update, and the slot updates it once a day (request 3). *Chosen:* (b), built Dec 28 on hspf-bmi 0.6.0,
+for speed; (a) until then. IHM models stay refused on a step shorter than a day: hspf-bmi still stops HSPF at each step
+to add it up.
 
 **7. Users on HSPF's reaches.** *Chosen:* withdrawals through an HSPF demand exit (HSPF limits it to what the
 reach holds, as HEC-RAS's withdrawal limit does for RAS), returns through a reach inflow. hspf-bmi 0.4.0 has both
@@ -281,7 +282,7 @@ Listed in `docs/requests.md` under hspf-bmi, with the same numbers:
    exit's water is the user's (a demand exit's OVOL done in 0.4.0, as what the demand took; other exits' not yet).
 2. AGWI, the inflow to active groundwater (and GWI), for choice 3's options (b) and (c) (done in 0.5.0, with
    PERLND's whole budget store by store; GWI is AGWI plus IGWI).
-3. Fluxes summed over the update (or since a mark), so one pause a day adds up HSPF's steps.
+3. Fluxes summed over the update (or since a mark), so one pause a day adds up HSPF's steps (done in 0.6.0).
 4. A reach inflow input (water added to IVOL each step) and a demand exit input (OUTDGT), for links 2 and 4 (inflows
    done in 0.2.0, demands in 0.4.0).
 5. HSPF's met inputs (PREC, PETINP, ATEM) reported, and settable, for choice 1.
@@ -296,8 +297,11 @@ Listed in `docs/requests.md` under hspf-bmi, with the same numbers:
 
 On RESPEC's TEST10 (one pervious segment of 6,000 acres and one impervious of 3,000, five reaches with a pond of two
 exits, snow on, DEEPFR 0.10, hourly, 1976, English units), staged by `examples/hspf/build.py`, run as `hspf_alone.toml`
-(366 days, 8,784 pauses), first with hspf-bmi 0.1.1 and again with hspf-bmi 0.4.0 (Dec 25), the version the slot
-needs. The figures are 0.4.0's, with 0.1.1's where they differ:
+(366 days), first with hspf-bmi 0.1.1 and again with hspf-bmi 0.4.0 (Dec 25), the slot adding up each of 8,784
+pauses. The figures are 0.4.0's, with 0.1.1's where they differ. On hspf-bmi 0.6.0, updated once a day (Dec 28), every
+volume in the ledger is the same to 4e-16 of its largest, but for the small differences of large volumes (what the
+factors lose, say), which move by under 1e-10 m3; here and over MODFLOW 6. The bounds are 2 to 50% wider on average;
+the land closes within 0.16 of its own and the reaches within 0.05.
 
 - **HSPF's files.** Every file HSPF wrote in the run's copy (`test10.out`, `.ech`, `.d66`, `.p94`, `.p95`) is the one
   hspf-bmi's own unbroken run of the same UCI writes (initialized and finalized, no pause), byte for byte.
@@ -316,7 +320,8 @@ needs. The figures are 0.4.0's, with 0.1.1's where they differ:
   with 0.1.1, worst 0.1 m3 a day, its outflow then taken from its volume).
 - **Speed.** The year runs in about 2.5 s on Andrew's Mac, against about 10 s with 0.1.1 under load: since hspf-bmi
   0.3.0 a read has HSPF write only the words it uses. hspf-bmi's unbroken run of it takes 0.2 s, so most of the
-  slot's time is still the 8,784 pauses (request 3).
+  slot's time was the 8,784 pauses. Updated once a day the year takes about two thirds of that, and over MODFLOW 6
+  about three quarters (Dec 28, the two timed one after the other on a loaded machine).
 
 Tests: `tests/test_hspf.py` (the config's and the UCI's refusals anywhere; the run with hspf-bmi's build, else
 skipped).

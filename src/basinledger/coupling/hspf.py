@@ -21,11 +21,11 @@ The config::
 **The clock.** The UCI's START must be the run's first midnight, and its END at or past the run's last. After the
 run's last day the slot finalizes hspf-bmi, which lets HSPF run on to END unpaused, so its files are complete.
 
-**HSPF's steps inside the day.** hspf-bmi's fluxes are means over HSPF's last step (the ingroup's INDELT), not over
-the update. So the slot updates hspf-bmi once an INDELT and adds up the day's water from every step; the run's day
-is the sum of HSPF's steps in it. A UCI with HSPF's IHM evapotranspiration option (a PERLND's VLE 2 or 3) is refused
-on a step shorter than a day: hspf-bmi measured that option's saved local giving other results in windows shorter than
-a day (its docs/feasibility.md).
+**HSPF's steps inside the day.** The slot updates hspf-bmi once a day with ``fluxes = "update"``: each flux is its mean
+over the day's steps (the ingroup's INDELT), which hspf-bmi adds up in 64-bit as HSPF takes them, so the run's day is
+the sum of HSPF's steps in it. A UCI with HSPF's IHM evapotranspiration option (a PERLND's VLE 2 or 3) is refused on a
+step shorter than a day: hspf-bmi stops HSPF at each step to add it up, and that option's saved local gives other
+results in windows shorter than a day (its docs/feasibility.md).
 
 **The forcing** is the UCI's own: HSPF reads its met series from its WDM files, as the study built them. HSPF is the
 only model reading weather in a run with ``[hspf]`` (MODFLOW 6 beside it reads none), so a ``[forcing]`` section
@@ -37,7 +37,8 @@ area factors, in acres (English) or hectares (metric, by the segments' and reach
 segment's column closes on its own: the change in its stores (PERLND: canopy, surface, upper zone, interflow, lower
 zone, active groundwater; IMPLND: retention and surface) is its moisture supply (SUPY: rain, and snowmelt where SNOW is
 on) less its outflow (PERO; IMPLND's SURO), its inflow to inactive groundwater (IGWI) and its evapotranspiration (TAET;
-IMPLND's IMPEV), within HSPF's 4-byte rounding (a bound of ``EPS_LAND`` of its stores and its water each step [A]).
+IMPLND's IMPEV), within HSPF's 4-byte rounding (a bound of ``EPS_LAND`` of its stores and its water each step [A];
+``step_stores``).
 
 **The mass-links.** What each SCHEMATIC line passes to its reach is the line's water members (PERO, or SURO, IFWO and
 AGWO; IMPLND's SURO) times its area and its MASS-LINK factor. A factor is a unit conversion (1/12 for inches times
@@ -87,8 +88,8 @@ import numpy as np
 
 from ..units import DAY
 
-# hspf-bmi's names (0.4; docs/standard-names.md there). Stores in m (land) and m3 (reaches); fluxes in m s-1 and
-# m3 s-1, each a mean over HSPF's last step
+# hspf-bmi's names (0.6; docs/standard-names.md there). Stores in m (land) and m3 (reaches) at the day's end; fluxes in
+# m s-1 and m3 s-1, each a mean over the day's steps (fluxes = "update")
 PERLND_STORES = ("land_vegetation_canopy_water__depth", "land~pervious_surface_water__depth",
                  "soil_layer~upper_water__depth", "soil_interflow_water__depth", "soil_layer~lower_water__depth",
                  "groundwater_layer~active_water__depth")
@@ -427,9 +428,16 @@ def parse_route(route: str) -> tuple[int] | tuple[int, int]:
     return tuple(int(x) for x in parts)
 
 
+def step_stores(s0: np.ndarray, s1: np.ndarray, into: np.ndarray, out: np.ndarray, steps: int) -> np.ndarray:
+    """The most a store's values at the day's steps add up to, from its values at the day's start and end and the
+    day's water in and out: at every step it held at most what it started with and all that came in, and at most what
+    it ended with and all that left."""
+    return steps * np.minimum(np.abs(s0) + into, np.abs(s1) + out)
+
+
 # ---------- the slot ----------
 class HspfSlot:
-    """HSPF's day in the run: its steps added up, its outlets onto routes, its books."""
+    """HSPF's day in the run: its outlets onto routes, its books."""
 
     def __init__(self, cfg: dict, start: dt.date, days: int, folder: Path, ledger, bmi=None, routes=()):
         from hspf_bmi.bmi import read_uci as clock
@@ -453,21 +461,21 @@ class HspfSlot:
         if 1440 % self.indelt:
             raise ValueError(f"[hspf] the ingroup's step is {self.indelt} min, which doesn't divide a day")
         self.steps = 1440 // self.indelt
-        self.dt = 60.0 * self.indelt
         self.uci = read_uci(uci_path, inflows={x[0] for x in self.route_of.values() if len(x) == 1},
                             demands={x for x in self.route_of.values() if len(x) == 2})
         ihm = sorted(n for n, v in self.uci.vle.items() if v >= 2)
         if ihm and self.steps > 1:
             raise HspfRefused(f"[hspf] PERLND {ihm} use HSPF's IHM evapotranspiration option (VLE 2 or 3), which keeps "
                               "a saved local that windows shorter than a day change (hspf-bmi's docs/feasibility.md); "
-                              f"the slot pauses HSPF every {self.indelt} min to add up the day, since hspf-bmi reports "
-                              "fluxes over its last step (a request: fluxes over the update, docs/requests.md)")
+                              f"hspf-bmi stops HSPF every {self.indelt} min to add up the day's fluxes, so such a UCI "
+                              "runs on a daily step (INDELT 24:00)")
 
         if bmi is None:
             from hspf_bmi import HspfBmi
             root = folder / "hspf"
             root.mkdir(parents=True, exist_ok=True)
-            lines = {"uci": uci_path.as_posix(), "run_dir": (root / "run").as_posix(), "time_step": self.dt}
+            lines = {"uci": uci_path.as_posix(), "run_dir": (root / "run").as_posix(), "time_step": DAY,
+                     "fluxes": "update"}
             for k in ("hspf", "message_file"):
                 if cfg.get(k):
                     lines[k] = Path(cfg[k]).as_posix()
@@ -484,9 +492,8 @@ class HspfSlot:
 
     def _start(self, cfg: dict):
         b = self.bmi
-        if abs(b.get_time_step() - self.dt) > 1e-9:
-            raise ValueError(f"[hspf] hspf-bmi steps {b.get_time_step():g} s; the slot adds up HSPF's {self.dt:g} s "
-                             "steps")
+        if abs(b.get_time_step() - DAY) > 1e-9:
+            raise ValueError(f"[hspf] hspf-bmi steps {b.get_time_step():g} s; the slot takes HSPF a day at a time")
         names = set(b.get_output_var_names())
         self.perlnd = [int(n) for n in b.object_ids(0)] if P_SUPPLY in names else []
         self.implnd = [int(n) for n in b.object_ids(1)] if I_SUPPLY in names else []
@@ -648,48 +655,24 @@ class HspfSlot:
 
     # ---------- the day ----------
     def day(self, L, rt, d: int) -> dict[int, float]:
-        """HSPF's steps over the day, added up and booked; each outlet's outflow (m3) requested on its route."""
+        """HSPF's day, booked; each outlet's outflow (m3) requested on its route."""
         np_, ni, nr = len(self.perlnd), len(self.implnd), len(self.reaches)
-        z = lambda n: np.zeros(n)  # noqa: E731
-        p_sup, p_out, p_deep, p_et, p_bnd = z(np_), z(np_), z(np_), z(np_), z(np_)
-        p_mem = {m: z(np_) for m in self.members}
-        i_sup, i_out, i_et, i_bnd = z(ni), z(ni), z(ni), z(ni)
-        r_in, r_rain, r_ev, r_out, r_bnd = z(nr), z(nr), z(nr), z(nr), z(nr)
         p0, i0, v0 = self._p_store, self._i_store, self._vol
-        t = self.dt
         self._set_routes(rt)
-        took = np.zeros(self._n_dems)
-        for _ in range(self.steps):
-            self.bmi.update()
-            if self._n_dems:
-                took += self._get(DIVERTED) * t
-            p, i, v = self._stores()
-            if np_:
-                s, o, dp, e = (self._get(n) * t for n in (P_SUPPLY, P_OUT, P_DEEP, P_ET))
-                p_sup += s
-                p_out += o
-                p_deep += dp
-                p_et += e
-                for m in self.members:
-                    p_mem[m] += o if m == "PERO" else self._get(P_MEMBERS[m]) * t
-                p_bnd += EPS_LAND * (sum(np.abs(self._get(n)) for n in PERLND_STORES) + np.abs(s) + np.abs(o)
-                                     + np.abs(dp) + np.abs(e))
-            if ni:
-                s, o, e = (self._get(n) * t for n in (I_SUPPLY, I_OUT, I_ET))
-                i_sup += s
-                i_out += o
-                i_et += e
-                i_bnd += EPS_LAND * (sum(np.abs(self._get(n)) for n in IMPLND_STORES) + np.abs(s) + np.abs(o)
-                                     + np.abs(e))
-            if nr:
-                q, pr, ev = (self._get(n) * t for n in (INFLOW, RAIN, EVAP))
-                ro = self._get(OUTFLOW) * t
-                r_in += q
-                r_rain += pr
-                r_ev += ev
-                r_out += ro
-                r_bnd += EPS_REACH * (np.abs(v) + np.abs(q) + np.abs(pr) + np.abs(ev) + np.abs(ro))
+        self.bmi.update()
+        day = lambda n: self._get(n) * DAY  # noqa: E731  (a flux's mean over the day's steps, as the day's water)
+        took = day(DIVERTED) if self._n_dems else np.zeros(0)
         p1, i1, v1 = self._stores()
+        p_sup, p_out, p_deep, p_et = (day(n) if np_ else np.zeros(0) for n in (P_SUPPLY, P_OUT, P_DEEP, P_ET))
+        p_mem = {m: p_out if m == "PERO" else day(P_MEMBERS[m]) for m in self.members}
+        i_sup, i_out, i_et = (day(n) if ni else np.zeros(0) for n in (I_SUPPLY, I_OUT, I_ET))
+        r_in, r_rain, r_ev, r_out = (day(n) if nr else np.zeros(0) for n in (INFLOW, RAIN, EVAP, OUTFLOW))
+        # each balance's rounding: the store at each step and each step's water
+        p_bnd = EPS_LAND * (step_stores(p0, p1, p_sup, p_out + p_deep + p_et, self.steps) + p_sup + p_out + p_deep
+                            + p_et)
+        i_bnd = EPS_LAND * (step_stores(i0, i1, i_sup, i_out + i_et, self.steps) + i_sup + i_out + i_et)
+        r_bnd = EPS_REACH * (step_stores(v0, v1, r_in + r_rain, r_out + r_ev, self.steps) + r_in + r_rain + r_ev
+                             + r_out)
         self._p_store, self._i_store, self._vol = p1, i1, v1
         self.day_deep = p_deep   # m over each pervious segment: link 1's recharge (coupling/recharge.py)
         self._last_in = r_in

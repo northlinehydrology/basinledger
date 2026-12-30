@@ -350,7 +350,7 @@ class HspfRecharge(HmsRecharge):
     docs/design/hspf-slot.md, link 1 and choice 3).
 
     Each pervious segment's IGWI over the day (hspf-bmi's ``groundwater_layer~inactive_water~incoming__volume_flux``
-    added up over HSPF's steps by the slot, m over the segment; with DEEPFR 1, all of its inflow to groundwater) is
+    over the day's steps, m over the segment; with DEEPFR 1, all of its inflow to groundwater) is
     spread over the cells its map gives it, the map scaled to each segment's area in the UCI's SCHEMATIC block, so what
     is sent is HSPF's IGWI exactly (``hspf:land:deep``). HSPF's day runs before MODFLOW 6's, so the day's recharge is
     the same day's. ``[recharge.delay]`` works as with SWAT+; UZF isn't built here."""
