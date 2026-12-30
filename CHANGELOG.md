@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.65.0 (2026-12-30)
 
 - **HSPF on the run's forcing** (`[hspf] met` and `met_file`; docs/design/hspf-slot.md, The forcing and choice 1;
   `examples/hspf/hspf_forcing.toml`). The slot writes the WDM file a UCI reads its weather from, from the run's
