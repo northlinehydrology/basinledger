@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **HSPF on the run's forcing** (`[hspf] met` and `met_file`; docs/design/hspf-slot.md, The forcing and choice 1;
+  `examples/hspf/hspf_forcing.toml`). The slot writes the WDM file a UCI reads its weather from, from the run's
+  `[forcing]`, into the run's own copy of the model, and each day holds what every segment and reach read to the forcing
+  within 0.2% [A]; the run stops on a day that isn't. The UCI isn't changed: its EXT SOURCES entries say what each
+  dataset is. Precipitation, potential ET, air temperature, dewpoint, wind, solar radiation and cloud cover.
+  - `[forcing]` takes a `potential_et` column (mm in the hour), read by HSPF alone. A daily reference ET CSV works too.
+  - Refused: `[forcing]` beside `[hspf]` without `met`; weather from another WDM file or operation; a segment's factors
+    on an input that don't sum to 1 (but potential ET's); a forcing that stops before the UCI's END; a restart on other
+    weather than the saved run's.
+  - `basinledger.reweather` moves such a run to new weather with the rest.
 - **HSPF is updated once a day** (`[hspf]`; docs/design/hspf-slot.md, choice 6). hspf-bmi 0.6 gives each flux as its
   mean over the day's steps, so the slot no longer pauses HSPF at every step and adds the day up itself. Every
   account is the same within 64-bit rounding; the rounding bounds (`hspf:*:rounding`) are wider, since the

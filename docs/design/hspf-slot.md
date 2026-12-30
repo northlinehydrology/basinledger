@@ -1,8 +1,8 @@
 # HSPF in the run, through hspf-bmi (proposed Dec 24, 2026; choices made Dec 26)
 
 Status: the standalone slot is built (`[hspf]`, `src/basinledger/coupling/hspf.py`, `examples/hspf/`), and so are
-links 1 and 2 to MODFLOW 6 (Dec 26: `examples/hspf/hspf_mf6.toml`; As built, MODFLOW 6 beside HSPF), made on the
-choices below (Choices). Users on HSPF's reaches (link 4) work through the same routes; link 3 is not built (choice
+links 1 and 2 to MODFLOW 6 (Dec 26: `examples/hspf/hspf_mf6.toml`; As built, MODFLOW 6 beside HSPF) and HSPF's weather
+from the run's `[forcing]` (Dec 28: `examples/hspf/hspf_forcing.toml`; choice 1), made on the choices below (Choices). Users on HSPF's reaches (link 4) work through the same routes; link 3 is not built (choice
 5: MODFLOW 6's own ET first). [A] marks an assumption.
 
 hspf-bmi exposes HSPF as built, whole and useful alone: every flux and input of HSPF's own, coupled or not. Rules
@@ -49,7 +49,7 @@ refuses what it would book wrongly: water linked in the NETWORK or EXT SOURCES b
 source series, a segment's lateral inflows), irrigation withdrawals from reaches (HYDR-IRRIG), a reach passing some
 exits on and letting others leave, a MASS-LINK factor that isn't a unit conversion, a segment whose water reaches no
 reach, a pervious segment with DEEPFR above zero and no `deep` route. Beside `[hspf]` the slot refuses `[swatplus]`,
-`[nextgen]`, `[hechms]`, `[hecras]`, `[forcing]`, `[sites]` and `[aermod]`. A run saves and restarts through
+`[nextgen]`, `[hechms]`, `[hecras]`, `[sites]` and `[aermod]`, and `[forcing]` without `met` (The forcing). A run saves and restarts through
 hspf-bmi's save and load (choice 9).
 
 With MODFLOW 6 (links 1 and 2):
@@ -95,9 +95,44 @@ step to add its fluxes up, so it refuses such a UCI on a step shorter than a day
 
 Basin Ledger's rule is one forcing per study (`one-forcing-per-study`): every model reads the run's `[forcing]`. HSPF
 reads its met series (PREC, PETINP or EVAP, ATEM, WIND, SOLR, DEWP, CLDC) from WDM files through EXT SOURCES, as the
-study built them. Alone, HSPF is the only model reading weather, so the slot runs on the UCI's own series, as "a model
-alone may keep its own inputs as the run's forcing" (`components-and-links.md`, Round C), and `[forcing]` beside it is
-refused. A coupled run follows choice 1.
+study built them. Where the run has a `[forcing]`, the slot writes them (built Dec 28, choice 1; `coupling/hspf_met.py`):
+
+```toml
+[forcing]
+basin = "weather/basin_hourly.csv"    # precipitation, temperature, humidity, wind, shortwave, cloud, potential_et
+
+[hspf]
+uci = "hspf/basin.uci"
+outlets = {5 = "outfall:creek"}
+met_file = "WDM2"                     # the UCI's WDM file (its FILES block) the slot writes, whole
+met = {11 = "forcing:basin", 12 = {file = "weather/et.csv", column = "basin"}}   # each dataset the UCI reads from it
+```
+
+- **What goes in.** The UCI's own EXT SOURCES entries say which segments and reaches read each dataset, as what (PREC;
+  PETINP and POTEV; GATMP and AIRTMP; DTMPG and DEWTMP; WINMOV and WIND; SOLRAD; CLOUD) and in which units (METR or
+  ENGL), so `met` only names each dataset's place. The dewpoint comes from the place's temperature and humidity.
+  Potential ET is the place's hourly `potential_et` column, or a daily reference ET CSV, as HEC-HMS's `et` takes, which
+  the entry's `DIV` divides over the day.
+- **Where.** HSPF runs on a copy of the UCI's folder (`<run>/hspf/model`) with the file written into it by RESPEC's own
+  WDM library (hspf-bmi 0.6.0). The study's folder and UCI are left as they were. To run the UCI outside Basin Ledger on
+  the same weather, copy the file beside it.
+- **One forcing.** With `met`, every weather input the UCI reads comes from the file, and the file holds nothing else.
+  A segment's factors on an input sum to 1: one dataset, or gages weighted. Potential ET takes any factor, a pan or
+  cover coefficient. A rain adjusted for elevation, say, is a `[forcing]` place of its own.
+- **The check.** Every day the slot holds the total (or mean) each segment and reach read, as hspf-bmi reports it
+  (request 5), to the forcing's within 0.2% or 0.025 degC [A], and stops the run on a day that isn't. A wrong
+  transformation in the UCI (`SAME` on a daily total, which gives it to every step) is caught on its first day. The one input
+  it can't check is the cloud cover the land's snow reads, which HSPF doesn't keep.
+- **HSPF's own conversions** are why the check isn't exact. Its time series catalog takes a millimetre as 0.0394 in, so
+  metric rain and PET go in 0.08% high; a reach takes degF to degC at 0.555 (0.1%); and a segment takes degC to degF as
+  1.8 (T + 17.8), 0.022 degC warm. A dataset in the UCI's own unit system (ENGL in an English model) avoids the land's.
+- **Coverage.** HSPF runs on to the UCI's END after the run's last day, so the forcing reaches END or is refused.
+- **Restarting.** HSPF repeats the saved run from START on a restart, so the saved state keeps the weather file, and a
+  restart whose forcing gives other series is refused.
+
+Without `met` HSPF runs on the UCI's own series, the only weather in the run (MODFLOW 6 beside it reads none), as "a
+model alone may keep its own inputs as the run's forcing" (`components-and-links.md`, Round C); a `[forcing]` section
+beside it is then refused.
 
 ## How the slot books HSPF's water
 
@@ -216,9 +251,11 @@ Each stays open to a study that shows another is better.
 
 **1. The forcing.** HSPF reads its met series from WDM files. *Options:* (a) a staging tool writes the study's WDM from
 the run's `[forcing]` (the forcing's hourly rain and PET into PREC and PETINP), and the slot checks each step that HSPF
-read the forcing (needs hspf-bmi to report its EXTNL inputs, request 5); (b) the slot sets HSPF's met inputs through
-hspf-bmi each step (request 5, settable). *Chosen:* (a): the UCI stays the study's own and runs unchanged outside
-Basin Ledger, and the check holds the rule. Until a study has a `[forcing]`, a run where HSPF is the only model
+read the forcing (hspf-bmi reports its EXTNL inputs since 0.6.0, request 5); (b) the slot sets HSPF's met inputs through
+hspf-bmi each step (request 5, settable). *Chosen:* (a), built Dec 28 (The forcing): the UCI stays the study's own and runs unchanged
+outside Basin Ledger, and the check holds the rule. The slot writes the file itself at the run's start, rather than a
+tool before it, so it can't be left behind when the forcing changes, and checks each day's total, which is what the
+slot reads of HSPF since choice 6. Until a study has a `[forcing]`, a run where HSPF is the only model
 reading weather keeps HSPF's own series as the run's forcing, as HSPF alone does: MODFLOW 6 beside it reads no
 weather (its recharge is HSPF's, its ET rates its own input).
 
@@ -285,7 +322,8 @@ Listed in `docs/requests.md` under hspf-bmi, with the same numbers:
 3. Fluxes summed over the update (or since a mark), so one pause a day adds up HSPF's steps (done in 0.6.0).
 4. A reach inflow input (water added to IVOL each step) and a demand exit input (OUTDGT), for links 2 and 4 (inflows
    done in 0.2.0, demands in 0.4.0).
-5. HSPF's met inputs (PREC, PETINP, ATEM) reported, and settable, for choice 1.
+5. HSPF's met inputs (PREC, PETINP, ATEM) reported, and settable, for choice 1 (reported since 0.6.0; not settable: a
+   WDM writer, also 0.6.0, gives them through HSPF's own files).
 6. The snowpack's water (PACK) and its terms, so the land's supply splits rain from melt.
 7. Save and load of HSPF's state (done in 0.3.0).
 8. Irrigation: RCHRES's withdrawals (RIRWDL) and the land's application, for UCIs with HYDR-IRRIG.

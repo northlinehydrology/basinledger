@@ -1421,9 +1421,13 @@ def load(path: str | Path, engines: bool = True) -> ExampleConfig:
         raise ValueError(f"{path}: {' and '.join(f'[{s}]' for s in hec)} take the surface model's place: a run has "
                          "them or [swatplus]/[nextgen], not both (docs/design/hec-slots.md, decision 1)")
     beside = [s for s in HSPF_NOT_BESIDE if s in c]
+    if "hspf" in c and "forcing" in c and not (isinstance(c["hspf"], dict) and c["hspf"].get("met")):
+        raise ValueError(f"{path}: [forcing] beside [hspf] needs [hspf] met, the UCI's weather datasets from it: "
+                         "without it HSPF reads other weather, and a run has one forcing (docs/design/hspf-slot.md, "
+                         "choice 1)")
     if "hspf" in c and beside:   # docs/design/hspf-slot.md: HSPF alone in this round
         raise ValueError(f"{path}: [hspf] beside {', '.join(f'[{s}]' for s in beside)} isn't built: HSPF holds the "
-                         "land and the reaches, on its own UCI's met series, beside MODFLOW 6 at most "
+                         "land and the reaches, beside MODFLOW 6 at most "
                          "(docs/design/hspf-slot.md, Choices)")
     if "hspf" in c and "modflow6" in c and mf.get("steps", "daily") != "daily":
         raise ValueError(f"{path}: [hspf] beside [modflow6] steps it daily (docs/design/hspf-slot.md)")
@@ -1880,9 +1884,35 @@ def load(path: str | Path, engines: bool = True) -> ExampleConfig:
     return cfg
 
 
-# what [hspf] isn't built beside (docs/design/hspf-slot.md): another owner of the land or the reaches, nested sites,
-# and the run's own forcing, which HSPF doesn't read (it reads its UCI's met series; choice 1)
-HSPF_NOT_BESIDE = ("swatplus", "nextgen", "hechms", "hecras", "forcing", "sites", "aermod")
+# what [hspf] isn't built beside (docs/design/hspf-slot.md): another owner of the land or the reaches, nested sites
+HSPF_NOT_BESIDE = ("swatplus", "nextgen", "hechms", "hecras", "sites", "aermod")
+
+
+def _hspf_met(where: str, base: Path, h: dict, places: dict) -> dict[int, object]:
+    """``[hspf] met``: each dataset of ``met_file`` the UCI reads as weather, to a [forcing] place or, for potential
+    ET, a daily reference ET CSV's column (coupling/hspf_met.py)."""
+    met, file = h.get("met"), h.get("met_file")
+    if met is None and file is None:
+        return {}
+    if not isinstance(met, dict) or not met or not isinstance(file, str) or \
+            file.upper() not in ("WDM", "WDM1", "WDM2", "WDM3", "WDM4"):
+        raise ValueError(f"{where} met and met_file go together: met_file names the UCI's WDM file the slot writes "
+                         '("WDM2") and met each of its datasets, {11 = "forcing:<place>"}; got '
+                         f"met_file = {file!r}, met = {met!r}")
+    out = {}
+    for k, v in met.items():
+        if not str(k).isdigit() or int(k) < 1:
+            raise ValueError(f"{where} met: {k!r} isn't a dataset's number")
+        if isinstance(v, str) and v.startswith("forcing:"):
+            if v[len("forcing:"):] not in places:
+                raise ValueError(f"{where} met {k}: {v!r} isn't a [forcing] place")
+            out[int(k)] = v
+        elif isinstance(v, dict) and set(v) == {"file", "column"} and all(isinstance(x, str) and x for x in v.values()):
+            out[int(k)] = {"file": _path(base, v["file"]), "column": v["column"]}
+        else:
+            raise ValueError(f'{where} met {k}: a [forcing] place, "forcing:<place>", or for potential ET a daily '
+                             f'reference ET CSV, {{file = "<csv>", column = "<column>"}} (mm a day); got {v!r}')
+    return out
 
 
 def _hspf(path: Path, base: Path, c: dict) -> dict | None:
@@ -1891,7 +1921,7 @@ def _hspf(path: Path, base: Path, c: dict) -> dict | None:
         return None
     h = c["hspf"]
     where = f"{path}: [hspf]"
-    keys = {"uci", "hspf", "message_file", "outlets", "deep", "recharge", "reaches"}
+    keys = {"uci", "hspf", "message_file", "outlets", "deep", "recharge", "reaches", "met", "met_file"}
     if not isinstance(h, dict):
         raise ValueError(f"{where} is one table")
     if set(h) - keys:
@@ -1940,7 +1970,8 @@ def _hspf(path: Path, base: Path, c: dict) -> dict | None:
                          f"{reaches!r}")
     return {"uci": _path(base, h["uci"]), "hspf": _path(base, h["hspf"]) if "hspf" in h else None,
             "message_file": _path(base, h["message_file"]) if "message_file" in h else None,
-            "outlets": out, "deep": deep, "recharge": recharge, "reaches": list(reaches)}
+            "outlets": out, "deep": deep, "recharge": recharge, "reaches": list(reaches),
+            "met_file": h.get("met_file"), "met": _hspf_met(where, base, h, c.get("forcing", {}))}
 
 
 def _aermod(path: Path, base: Path, c: dict) -> dict | None:

@@ -17,6 +17,10 @@ docs/design/hspf-slot.md as a study would make its own UCI ready: DEEPFR 1 and n
 of the pervious segment's inflow to groundwater goes to MODFLOW 6 and HSPF has no baseflow of its own (choice 3); a
 second exit on reach 5 whose demand is OUTDGT(2), for MODFLOW 6's losses (ODGTFG 2, as hspf-bmi's DEMAND10); and an
 EXT SOURCES entry into reach 5's IVOL with a factor of 0, for its gains (hspf-bmi sets it through the entry).
+
+For HSPF on the run's forcing (hspf_forcing.toml), it writes TEST10WX.UCI, TEST10 with every weather input read from a
+second WDM file, forcing.wdm, which the slot writes ([hspf] met; choice 1), and forcing.csv, an hourly year of made-up
+weather [A] for it to be written from. Some of its datasets are in metric units and the rest in English.
 """
 
 from __future__ import annotations
@@ -98,10 +102,66 @@ def coupled(dest: Path) -> Path:
     return dest / "TEST10GW.UCI"
 
 
+# TEST10's weather, in a WDM file of its own: (dataset, TSTYPE, unit system, factor, transformation, target)
+WEATHER = [(n, name, units, factor, "SAME", target) for n, name, units, factor, targets in (
+    (11, "PREC", "METR", "", ("PERLND   1     EXTNL  PREC", "IMPLND   1     EXTNL  PREC", "RCHRES   1   5 EXTNL  PREC")),
+    (12, "EVAP", "METR", "0.7", ("PERLND   1     EXTNL  PETINP", "IMPLND   1     EXTNL  PETINP",
+                                 "RCHRES   1   5 EXTNL  POTEV")),
+    (13, "ATMP", "METR", "", ("PERLND   1     ATEMP  AIRTMP", "IMPLND   1     ATEMP  AIRTMP",
+                              "RCHRES   1   5 EXTNL  GATMP")),
+    (14, "WIND", "ENGL", "", ("PERLND   1     EXTNL  WINMOV", "IMPLND   1     EXTNL  WINMOV",
+                              "RCHRES   1   5 EXTNL  WIND")),
+    (15, "SOLR", "ENGL", "", ("PERLND   1     EXTNL  SOLRAD", "IMPLND   1     EXTNL  SOLRAD",
+                              "RCHRES   1   5 EXTNL  SOLRAD")),
+    (16, "DEWP", "ENGL", "", ("PERLND   1     EXTNL  DTMPG", "IMPLND   1     EXTNL  DTMPG",
+                              "RCHRES   1   5 EXTNL  DEWTMP")),
+    (17, "CLDC", "ENGL", "", ("PERLND   1     EXTNL  CLOUD", "IMPLND   1     EXTNL  CLOUD",
+                              "RCHRES   1   5 EXTNL  CLOUD")),
+) for target in targets]
+
+
+def entry(n: int, name: str, units: str, factor: str, tran: str, target: str, file: str = "WDM2") -> str:
+    """An EXT SOURCES line, in HSPF's columns."""
+    return f"{file:<6}{n:>4} {name:<9}{units:<4}{'':4}{factor:>10}{tran:<4} {target}"
+
+
+def weathered(dest: Path, year: int = 1976) -> Path:
+    """TEST10WX.UCI beside TEST10.UCI in ``dest``, and forcing.csv, the hourly weather it is to run on."""
+    lines = (dest / "TEST10.UCI").read_text().replace("test10.", "test10wx.").split("\n")
+    i, j = lines.index("EXT SOURCES"), lines.index("END EXT SOURCES")
+    keep = [ln for ln in lines[i:j] if "***" in ln or ln.startswith("EXT") or "COLIND" in ln]   # not weather
+    lines[i:j] = keep + [entry(*x) for x in WEATHER]
+    k = next(k for k, ln in enumerate(lines) if ln.startswith("WDM        21"))
+    lines.insert(k + 1, "WDM2       23   forcing.wdm")
+    (dest / "TEST10WX.UCI").write_text("\n".join(lines))
+    (dest / "forcing.csv").write_text(weather_csv(year))
+    return dest / "TEST10WX.UCI"
+
+
+def weather_csv(year: int) -> str:
+    """A made-up hourly year [A]: showers on about an hour in twelve, seasonal and daily cycles in the rest."""
+    import datetime as dt
+    import math
+    import random
+    rng, t0 = random.Random(1), dt.datetime(year, 1, 1)
+    out = ["time,precipitation,temperature,humidity,shortwave,cloud,wind,potential_et"]
+    for k in range(24 * ((dt.datetime(year + 1, 1, 1) - t0).days)):
+        t = t0 + dt.timedelta(hours=k)
+        season = -math.cos(2 * math.pi * (k / 24 - 15) / 365.25)      # -1 in mid January, 1 in mid July
+        sun = max(math.sin((t.hour + 0.5 - 6) / 12 * math.pi), 0.0) * (0.7 + 0.3 * season)
+        rain = round(rng.gammavariate(0.8, 1.5), 2) if rng.random() < 0.08 else 0.0
+        cloud = 0.9 if rain else round(rng.uniform(0.1, 0.7), 2)
+        temp = 9 + 13 * season + 5 * math.sin((t.hour - 9) / 12 * math.pi)
+        out.append(f"{t:%Y-%m-%dT%H:%M},{rain:.2f},{temp:.2f},{min(60 + 35 * cloud, 98):.1f},"
+                   f"{900 * sun * (1 - 0.6 * cloud):.1f},{cloud:.2f},{rng.uniform(0.5, 6):.2f},{0.55 * sun:.4f}")
+    return "\n".join(out) + "\n"
+
+
 def main() -> int:
     dest = stage(cache_dir() / "hspf" / "standard", build_dir())
     coupled(dest)
-    print(f"staged {dest} (TEST10.UCI and TEST10GW.UCI run on it)")
+    weathered(dest)
+    print(f"staged {dest} (TEST10.UCI, TEST10GW.UCI and TEST10WX.UCI run on it)")
     return 0
 
 

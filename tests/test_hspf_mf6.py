@@ -78,7 +78,7 @@ def test_the_example_loads():
     (('loss = "hspf:5:2"}', 'loss = "hspf:5:2", stage = "hspf"}'), "needs bed_thickness"),
     (('loss = "hspf:5:2"}', 'loss = "hspf:5:2", stage = "ras"}'), 'on HSPF\'s reach "hspf"'),
     (('loss = "hspf:5:2"}', 'loss = "hspf:5:2", bed_thickness = 1.0}'), 'bed_thickness goes with stage = "hspf"'),
-    (("[modflow6]", "[forcing]\nfarm = \"w.csv\"\n[modflow6]"), r"beside \[forcing\] isn't built"),
+    (("[modflow6]", "[forcing]\nfarm = \"w.csv\"\n[modflow6]"), r"needs \[hspf\] met"),
     (('workspace = "mf6"', 'workspace = "mf6"\nsteps = "own"'), r'with \[modflow6\] steps = "own" only one-way'),
     (('loss = "hspf:5:2"}}\n', 'loss = "hspf:5:2"}}\n[[users]]\nname = "u"\nwithdrawal = "well:x"\n'
       'return = "hspf:5"\n'), "also used by a user"),

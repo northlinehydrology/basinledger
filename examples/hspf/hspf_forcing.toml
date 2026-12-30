@@ -1,0 +1,28 @@
+name = "hspf-forcing"
+description = """HSPF on the run's own forcing (docs/design/hspf-slot.md, choice 1): TEST10WX, RESPEC's TEST10 with its
+weather read from a WDM file of its own, which the slot writes from an hourly CSV before HSPF starts. Every day what
+each segment and reach read is held to the CSV. The weather is made up (examples/hspf/build.py). For the engine's tests
+only: the places and numbers mean nothing."""
+
+[run]
+folder = "../../runs/hspf-forcing"
+start = 1976-01-01
+days = 366
+
+[forcing]
+basin = "{cache}/hspf/standard/forcing.csv"
+
+[hspf]                                    # HSPF's stepping build from hspf-bmi ($HSPFBMI_HOME, or hspf = "<its path>")
+uci = "{cache}/hspf/standard/TEST10WX.UCI"
+outlets = {5 = "outfall:creek"}
+deep = "offsite:deep"
+met_file = "WDM2"                         # forcing.wdm in the UCI's FILES block
+
+[hspf.met]                                # each dataset the UCI reads from it, from a [forcing] place
+11 = "forcing:basin"                      # PREC
+12 = "forcing:basin"                      # PETINP and POTEV, times the UCI's 0.7
+13 = "forcing:basin"                      # AIRTMP and GATMP
+14 = "forcing:basin"                      # WINMOV and WIND
+15 = "forcing:basin"                      # SOLRAD
+16 = "forcing:basin"                      # DTMPG and DEWTMP, from its temperature and humidity
+17 = "forcing:basin"                      # CLOUD

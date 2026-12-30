@@ -37,7 +37,7 @@ from .forcing import Hourly
 from .share import ShareError, _period
 
 # models that read weather from their own files, which this can't change, and where that is
-OWN = {"hspf": "HSPF reads its met series from its WDM files",
+OWN = {"hspf": "HSPF reads its met series from its WDM files ([hspf] met takes them from [forcing])",
        "aermod": "AERMOD's surface file is made from the weather with AERMET; make it again",
        "nextgen": "a finished NextGen run holds its own forcing"}
 
@@ -85,7 +85,12 @@ def sources(path: str | Path) -> list[dict]:
     if cfg.swat_project is not None:
         out.append({"name": "swatplus", "kind": "swatplus", "shared": True, **_swat(cfg, start, days)})
     raw = _raw(path)
-    out += [{"name": m, "kind": m, "shared": False, "note": why} for m, why in OWN.items() if m in raw]
+    own = [m for m in OWN if m in raw and not (m == "hspf" and cfg.hspf["met"])]   # met: HSPF's is the run's forcing
+    if m := cfg.hspf and [x["file"] for x in cfg.hspf["met"].values() if isinstance(x, dict)]:
+        out.append({"name": "hspf", "kind": "hspf", "shared": False,
+                    "note": f"HSPF's potential ET is a daily CSV of its own ({m[0].name}); give the [forcing] place a "
+                            "potential_et column for it to move with the rest"})
+    out += [{"name": m, "kind": m, "shared": False, "note": OWN[m]} for m in own]
     return out
 
 

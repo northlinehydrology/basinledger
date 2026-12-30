@@ -234,6 +234,10 @@ def _hspf_links(cfg: ExampleConfig, L: _Links) -> None:
     L.to("hspf", h["deep"], "inflow to inactive groundwater", "[hspf] deep")
     if h.get("recharge") == "modflow6":
         L.add("hspf", "modflow6", "recharge (inflow to inactive groundwater)", "[hspf] recharge")
+    for n, src in h["met"].items():
+        daily = isinstance(src, dict)
+        L.add(f"file:{src['file'].name}" if daily else src, "hspf",
+              f"{'reference ET' if daily else 'weather'}, dataset {n}", "[hspf] met", carries="weather", b_port=str(n))
 
 
 def links(cfg: ExampleConfig) -> list[dict]:
