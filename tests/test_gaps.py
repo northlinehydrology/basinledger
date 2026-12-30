@@ -188,6 +188,21 @@ def test_swatplus(tmp_path):
     assert (g["kind"], g["port"], g["near"]) == ("missing", "wwtp", ["cha01"])
 
 
+def test_swatplus_a_place_over_several_channels():
+    """A place of use over several channels is a route of its own; only a name that is neither is a gap."""
+    cfg = SimpleNamespace(point_sources=[], places_of_use=[("farms_1", "cha01"), ("farms_2", "cha02")],
+                          place_groups={"farms": (("farms_1", 0.75), ("farms_2", 0.25))})
+    part = {"id": "swatplus", "kind": "model", "model": "swatplus", "label": "SWAT+", "ports": [
+        {"what": "channels", "how": "", "needs_link": False, "items": [{"id": x} for x in ("cha01", "cha02")]}]}
+
+    def draws(name):
+        return {"from": "swatplus", "to": f"user:{name}", "carries": "water", "what": "withdrawal",
+                "setting": f"[[users]] {name}", "from_port": name, "route": f"swat:place_of_use:{name}"}
+    assert gaps.find(cfg, [part], [draws("farms"), draws("farms_2")]) == []
+    (g,) = gaps.find(cfg, [part], [draws("farm")])
+    assert (g["kind"], g["port"]) == ("missing", "farm")
+
+
 def test_modflow6_packages():
     def well(name, package, add=False):
         return SimpleNamespace(name=name, package=package, add=add, model=None)
