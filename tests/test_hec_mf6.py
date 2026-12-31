@@ -211,7 +211,7 @@ def _need_gw():
 
 
 def _run(name: str, days: int, path: Path = EX / "hms_mf6.toml", save: Path | None = None,
-         restart: Path | None = None, change=None, inspect=None):
+         restart: Path | None = None, change=None, inspect=None, **how):
     """Run ``path`` for ``days``; ``inspect(b)`` looks at the models before they're finalized."""
     from basinledger.driver import Basin
     os.environ.setdefault("HECHMS_HOME", str(HMS_HOME))
@@ -222,7 +222,7 @@ def _run(name: str, days: int, path: Path = EX / "hms_mf6.toml", save: Path | No
         change(cfg)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        b = Basin(cfg, run=name, restart=restart)
+        b = Basin(cfg, run=name, restart=restart, **how)
     try:
         b.run()
         b.write_outputs()
@@ -297,6 +297,49 @@ def test_hms_mf6_restart_is_the_unbroken_run():
             assert json.loads(x.read_text()) == json.loads(y.read_text())
         else:
             assert filecmp.cmp(x, y, shallow=False), f
+
+
+def _basin(tmp_path: Path, **numbers):
+    """A copy of the example's HEC-HMS project with numbers of its subbasin changed, as a config change."""
+    from hechms_bmi.project import Project, edit_file
+    shutil.copytree(STAGED / "tifton_gw", tmp_path / "prj")
+    prj = Project.find(tmp_path / "prj")
+    edit_file(prj.basin_file("1970 simulation"), "Subbasin", "74006",
+              {k.replace("_", " "): str(v) for k, v in numbers.items()})
+
+    def change(cfg):
+        cfg.hechms["project"] = str(prj.hms)
+    return change
+
+
+@pytest.mark.slow
+def test_hms_mf6_warm_start_with_other_parameters(tmp_path):
+    """restart_parameters = "own" beside MODFLOW 6. With the saving run's own basin it is the plain restart, byte for
+    byte. With a soil too small for the water saved in it, the soil is cut to its capacity, the cut is reported and is
+    in no day's books, and none of it leaves as runoff; a plain restart is refused."""
+    _need_gw()
+    state = RUNS / "warm-hms-mf6-state"
+    _run("warm-hms-mf6-first", 1, save=state)
+    a = _run("warm-hms-mf6-restarted", 3, restart=state)
+    b = _run("warm-hms-mf6-same", 3, restart=state, restart_parameters="own")
+    for f in ("ledger.csv", "series.csv"):
+        assert filecmp.cmp(a.folder / "outputs" / f, b.folder / "outputs" / f, shallow=False), f
+    same = json.loads((b.folder / "hechms" / "warm_start.json").read_text())
+    assert same == {"parameters": [], "removed": [], "removed_m3": 0.0}
+
+    small = _basin(tmp_path, Soil_Storage_Capacity=5.0, Soil_Tension_Capacity=4.5)
+    with pytest.raises(ValueError, match="basin file differs"):
+        _run("warm-hms-mf6-refused", 3, restart=state, change=small)
+    c = _run("warm-hms-mf6-small", 3, restart=state, change=small, restart_parameters="own")
+    got = json.loads((c.folder / "hechms" / "warm_start.json").read_text())
+    assert {x["property"] for x in got["parameters"]} == {"Soil Storage Capacity", "Soil Tension Capacity"}
+    (cut,) = got["removed"]
+    area = 19.27 * 1609.344 ** 2
+    assert cut["here_mm"] == pytest.approx(127.0) and cut["removed_mm"] > 25
+    assert got["removed_m3"] == pytest.approx(cut["removed_mm"] / 1000 * area, rel=1e-4)
+    # the cut isn't the first day's loss: the stores drain that day about as they do in the plain restart
+    assert abs(_t(c, "hms:stores_change")[1] - _t(a, "hms:stores_change")[1]) < 0.05 * got["removed_m3"]
+    assert abs(_t(c, "hms:outlet:Station I")[1] - _t(a, "hms:outlet:Station I")[1]) < 0.05 * got["removed_m3"]
 
 
 @pytest.mark.slow

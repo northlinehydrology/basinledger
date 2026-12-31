@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **HEC-HMS takes a warm start with this run's parameters** (`restart_parameters = "own"`, `--restart-parameters own`;
+  docs/design/hec-slots.md, Saving and restarting). SWAT+ had it since 0.35.0. A calibration's members, each with its
+  own basin file, can start from one saved state beside MODFLOW 6. A store over its new capacity is cut to it, the water
+  is reported in `hechms/warm_start.json`, and it is in no day's books. Needs hechms-bmi 0.7.0; a plain restart
+  works with 0.6 as before.
+
 ## 0.65.0 (2026-12-30)
 
 - **HSPF on the run's forcing** (`[hspf] met` and `met_file`; docs/design/hspf-slot.md, The forcing and choice 1;

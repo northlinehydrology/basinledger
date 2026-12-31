@@ -30,7 +30,9 @@ concentrations, the ledger, and the exchange due. ``Basin(..., restart=folder)``
 MODFLOW 6 continue exactly, the users are stepped forward to the restart day, and a nested SWMM site is replayed
 through the saved days with the inputs it was given, so it continues exactly too.
 ``Basin(..., restart=folder, restart_parameters="own")`` is a warm start with this run's parameters: everything is
-carried on as in a restart except SWAT+'s parameters, which are this run's own (its ``[[parameter]]`` changes and
+carried on as in a restart except SWAT+'s and HEC-HMS's parameters. HEC-HMS's are the numbers in this run's basin file
+(hechms-bmi 0.7.0; docs/design/hec-slots.md, A warm start with other parameters). SWAT+'s are
+this run's own (its ``[[parameter]]`` changes and
 ``prepare``'s file edits), by swatplus-bmi's ``load_state(..., parameters="own")`` (docs/design.md, A warm start with
 new parameters). MODFLOW 6 takes its own parameters in either restart: only its heads are carried.
 """
@@ -230,7 +232,8 @@ class Basin:
         place of its input's, as from ``transport_steady_state``. ``restart_parameters``: with ``restart``, whose
         parameters SWAT+ runs with: ``"saved"`` (the default), the saved run's, its whole state put back; ``"own"``,
         this run's, the saved state's storages kept (a warm start; swatplus-bmi's ``load_state(path,
-        parameters="own")``). The run's copy of SWAT+ must start on the saved run's first day (its ``time.sim``), as
+        parameters="own")``), and HEC-HMS's the same way (hechms-bmi 0.7.0).
+        The run's copy of SWAT+ must start on the saved run's first day (its ``time.sim``), as
         swatplus-bmi checks."""
         if restart_parameters not in ("saved", "own"):
             raise ValueError(f"restart_parameters must be 'saved' or 'own', not {restart_parameters!r}")
@@ -419,10 +422,18 @@ class Basin:
         self.day = 0
         if saved:
             if restart_parameters == "own":
-                if self.swat is None or not S.has_warm_start():
+                from .coupling import hechms as HW
+                if self.swat is None and cfg.hechms is None:
+                    raise ValueError("restart_parameters='own' is a warm start for SWAT+ or HEC-HMS: this run has "
+                                     "neither")
+                if self.swat is not None and not S.has_warm_start():
                     raise ValueError("restart_parameters='own' needs SWAT+ through a swatplus-bmi whose load_state "
                                      "takes parameters='own' (a warm start with new parameters)")
-                self.swat.load_state(str(Path(restart) / "surface"), parameters="own")
+                if cfg.hechms is not None and not HW.has_warm_start():
+                    raise ValueError("restart_parameters='own' with [hechms] needs hechms-bmi 0.7 or later, whose "
+                                     "load_state takes parameters='own'")
+                if self.swat is not None:
+                    self.swat.load_state(str(Path(restart) / "surface"), parameters="own")
             elif self.swat is not None:
                 self.swat.load_state(str(Path(restart) / "surface"))
             self.day = saved["day"]
@@ -1573,7 +1584,7 @@ class Basin:
             if self.ras is not None:
                 self.ras.restore(saved["_folder"])
             if self.hms is not None:
-                self.hms.restore(saved["_folder"])
+                self.hms.restore(saved["_folder"], self.restart_parameters)
 
     def _check_hec_links(self):
         """The exchange's links against the HEC models (coupling/hec_exchange.py): an HEC-HMS link a source and a

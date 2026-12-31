@@ -67,7 +67,7 @@ def main(argv=None) -> int:
     r.add_argument("--save", default=None, help="folder for the saved state")
     r.add_argument("--restart", default=None, help="carry on from a saved state")
     r.add_argument("--restart-parameters", choices=("saved", "own"), default="saved",
-                   help="with --restart: SWAT+ with the saved run's parameters (default) or this run's own")
+                   help="with --restart: SWAT+ and HEC-HMS with the saved run's parameters (default) or this run's own")
     r.add_argument("--replay", default=None, help="run only the salt, from this record of the flow (replay.py)")
     s = sub.add_parser("status", help="calibrated or screening run")
     s.add_argument("config")

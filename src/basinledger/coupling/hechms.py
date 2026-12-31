@@ -83,6 +83,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 import shutil
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -322,6 +323,17 @@ def gage_types(prj) -> dict[str, str]:
     return {b.name: get_prop(lines, b, "Gage Type") or "" for b in blocks(lines) if b.kind == "Gage"}
 
 
+def has_warm_start() -> bool:
+    """Whether the installed hechms-bmi's ``load_state`` takes ``parameters="own"`` (0.7.0): a warm start that keeps a
+    saved state's stores and this run's basin parameters. Read from the signature, not the version."""
+    import inspect
+    try:
+        from hechms_bmi import HecHmsBmi
+    except ImportError:
+        return False
+    return "parameters" in inspect.signature(HecHmsBmi.load_state).parameters
+
+
 class HmsSlot:
     """HEC-HMS's day in the run: routes in, its outlets onto routes, its checks booked."""
 
@@ -332,7 +344,7 @@ class HmsSlot:
 
         self.cfg, self.start, self.days, self.L = cfg, start, days, ledger
         src = Project.find(cfg["project"])
-        root = folder / "hechms"
+        root = self.root = folder / "hechms"
         copy = root / "project"
         shutil.copytree(src.folder, copy)
         prj = Project(copy / src.hms.name)
@@ -698,9 +710,14 @@ class HmsSlot:
         (out / "slot.json").write_text(json.dumps({"stores": h(self._stores), "reservoirs": h(self._reservoirs),
                                                    "pack": {k: h(v) for k, v in self._pack.items()}}))
 
-    def restore(self, folder: Path) -> None:
+    def restore(self, folder: Path, parameters: str = "saved") -> None:
         """Continue a run saved by ``save_state`` (folder is the saved run's): after the slot is set up, before the
-        first day. hechms-bmi checks the model is the one saved."""
+        first day. hechms-bmi checks the model is the one saved.
+
+        ``parameters="own"``: a warm start with this run's basin parameters (hechms-bmi 0.7.0). hechms-bmi cuts a
+        store that holds more than its capacity here, so the stores' volume the next day is booked against is read
+        after the load, not taken from the save: the water cut is no day's. ``hechms/warm_start.json`` in the run's
+        folder lists each parameter that differs and the water cut, in mm and m3."""
         import json
         src = folder / "hechms"
         if not (src / "slot.json").exists():
@@ -710,10 +727,28 @@ class HmsSlot:
         if sorted(meta["pack"]) != sorted(self._pack):
             raise ValueError(f"[hechms]: the saved run's snowpacks are {sorted(meta['pack'])}, this run's "
                              f"{sorted(self._pack)}")
-        self.bmi.load_state(src / "bmi")
         f = lambda v: None if v is None else float.fromhex(v)  # noqa: E731
         self._stores, self._reservoirs = f(meta["stores"]), f(meta["reservoirs"])
+        if parameters == "own":
+            self.bmi.load_state(src / "bmi", parameters="own")
+            self._warm_start()
+        else:
+            self.bmi.load_state(src / "bmi")
         self._pack = {k: f(v) for k, v in meta["pack"].items()}
+
+    def _warm_start(self) -> None:
+        """After a warm start's load: the stores' volume as they now stand, and the report."""
+        import json
+        saved = self._stores
+        if saved is not None:
+            self._stores = self._store_volume()
+        cut = 0.0 if saved is None else saved - self._stores
+        ch = self.bmi.state_changes
+        (self.root / "warm_start.json").write_text(json.dumps({**ch, "removed_m3": cut}, indent=1) + "\n")
+        if ch["removed"]:
+            log = ", ".join(sorted({x["element"] for x in ch["removed"]}))
+            warnings.warn(f"[hechms] warm start: stores over their capacity in this run's basin were cut to it, "
+                          f"{cut:.6g} m3 in {log} ({self.root / 'warm_start.json'})", stacklevel=2)
 
     def finalize(self):
         if getattr(self, "bmi", None) is not None:
