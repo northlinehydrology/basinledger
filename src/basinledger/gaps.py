@@ -143,6 +143,8 @@ def _swatplus(cfg: ExampleConfig, ls: list[dict], g: _Gaps) -> None:
             if what in g.held or res:
                 g.missing(place.removeprefix("res:"), what, f"[swatplus] {key}", g.held.get(what, []), port=name)
         names = [n for n, _ in pairs]
+        if key == "places_of_use":
+            names += list(cfg.place_groups)  # a place over several channels is a route of its own
         for name, _, setting in _ends(ls, "swatplus", prefix):
             if name not in names:
                 g.add("missing", f"'{prefix}{name}' isn't in [swatplus] {key}", name, setting, _near(name, names))
