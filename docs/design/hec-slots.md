@@ -673,6 +673,16 @@ as HEC-RAS's (3.2); restarts were built last, after the sub-daily link (3.3).
   same forcing. A side effect: a run shorter than its plan reads the real weather after its last day where the
   water quality engine reaches past a window's end, not a value held. The Saline examples, whose runs are their
   plan's 99 days, are unchanged.
+- **A warm start with other parameters** (Dec 30, 2026; needs hechms-bmi 0.7.0). `Basin(..., restart=folder,
+  restart_parameters="own")` starts HEC-HMS from the saved stores with this run's basin file, whose numbers may differ
+  from the saved run's (docs/design.md, A warm start with new parameters, is SWAT+'s side of it). A calibration's
+  members can then share one warmed-up state.
+  - hechms-bmi refuses a basin that differs in anything else, and cuts a store that holds more than its new capacity.
+    The next day's `hms:stores_change` starts from the stores after the cut, so the water cut is in no day's books.
+  - `hechms/warm_start.json` in the run's folder lists the parameters that differ and the water cut (mm by store, m3 in
+    all); a cut also warns.
+  - Leave a settling period out of any score: stores saved under other parameters take time to drain or fill.
+  - HEC-RAS restarts as saved. MODFLOW 6 takes this run's parameters in any restart, as before.
 - **A later end.** A run saved on a plan (or HEC-HMS control) ending earlier continues on the same model ending
   later (hecras-bmi and hechms-bmi allow only that difference). With water quality, save before the plan's last
   window (hecras-bmi's restart tests: the window ending at the old end can differ).

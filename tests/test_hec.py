@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import json
 import math
 import os
 import shutil
@@ -701,6 +702,32 @@ def test_hms_slot_saves_what_it_carries(tmp_path):
     r._pack = {"KW": 0.0}
     with pytest.raises(ValueError, match="snowpacks"):
         r.restore(tmp_path)
+
+
+def test_hms_slot_warm_start_books_the_stores_after_the_load(tmp_path):
+    """restart_parameters = "own": the next day's change in stores starts from what hechms-bmi left in them, not from
+    the saved volume, and the water it cut is reported."""
+    from basinledger.coupling.hechms import HmsSlot
+
+    class Bmi(_SavingBmi):
+        state_changes = {"parameters": [], "removed": [{"element": "S", "removed_mm": 20.0}]}
+
+        def load_state(self, folder, parameters="saved"):
+            super().load_state(folder)
+            self.how = parameters
+
+    s = HmsSlot.__new__(HmsSlot)
+    s.bmi, s._stores, s._reservoirs, s._pack = _SavingBmi(), 100.0, 7.0, {}
+    s.save_state(tmp_path)
+    r = HmsSlot.__new__(HmsSlot)
+    r.bmi, r._stores, r._reservoirs, r._pack, r.root = Bmi(), None, None, {}, tmp_path
+    r._store_volume = lambda: 80.0
+    with pytest.warns(UserWarning, match="20 m3 in S"):
+        r.restore(tmp_path, "own")
+    assert r.bmi.how == "own" and r._stores == 80.0 and r._reservoirs == 7.0
+    assert json.loads((tmp_path / "warm_start.json").read_text())["removed_m3"] == 20.0
+    r.restore(tmp_path)
+    assert r.bmi.how == "saved" and r._stores == 100.0
 
 
 def test_met_covers_the_plan(tmp_path):

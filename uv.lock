@@ -189,7 +189,7 @@ dev = [
     { name = "aermod-bmi", specifier = ">=0.3" },
     { name = "bmi-tester", specifier = ">=0.5.10" },
     { name = "epaswmm-bmi", specifier = ">=0.7" },
-    { name = "hechms-bmi", specifier = ">=0.6" },
+    { name = "hechms-bmi", specifier = ">=0.7" },
     { name = "hecras-bmi", specifier = ">=0.13.3" },
     { name = "hspf-bmi", specifier = ">=0.6" },
     { name = "netcdf4", specifier = ">=1.6,<1.7.5" },
@@ -1010,16 +1010,16 @@ wheels = [
 
 [[package]]
 name = "hechms-bmi"
-version = "0.6.0"
+version = "0.7.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bmipy" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/35/58/eb37f75bb80ab1973687410f2cd8b15713fe0f1111c748a1f8ba83eb48aa/hechms_bmi-0.6.0.tar.gz", hash = "sha256:0f610835aecf384d8a84a7cb82ea27d2c86c83846b77079f81c4a64f688bbec4", size = 162455, upload-time = "2026-12-25T15:59:02.851Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/49/df/e8d8e51d29fb532176b1702d1bf615abb3636a741388745ca774cd034954/hechms_bmi-0.7.0.tar.gz", hash = "sha256:2846e10ba6fe50f4d9f7cc87b5381a457633a1eb446201104d8c08b3ade46e11", size = 168685, upload-time = "2026-12-31T05:15:58.629Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/88/09/77115a3953f42febfd522c5161ff4d004d8525298bf427c34ec24da28c40/hechms_bmi-0.6.0-py3-none-any.whl", hash = "sha256:95f2e2c8522a1fb63c91bb96d2a11275bde8328a9f96e89d55bc2d743f1b52a4", size = 35149, upload-time = "2026-12-25T15:59:01.642Z" },
+    { url = "https://files.pythonhosted.org/packages/2e/32/2b3b2f85f0df1769f0937bf51622903b892844ce513b20e29d8bf46b3e52/hechms_bmi-0.7.0-py3-none-any.whl", hash = "sha256:8750534f4d73b3a3018be90630ca1638c3a0c49afb3fb68796c61a36e392cdc2", size = 38143, upload-time = "2026-12-31T05:15:57.411Z" },
 ]
 
 [[package]]
