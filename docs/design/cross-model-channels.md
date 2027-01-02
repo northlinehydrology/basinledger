@@ -1,7 +1,7 @@
 # One channel in several groundwater models
 
-Status: designed Jan 2, 2027; the open questions at the end are Andrew's. Asked by the Rappahannock study: nine of its
-SWAT+ channels cross the edge of a 7 km inset.
+Status: designed and built Jan 2, 2027 (`tests/test_cross_model_channels.py`); the questions at the end are open.
+Asked by the Rappahannock study: nine of its SWAT+ channels cross the edge of a 7 km inset.
 
 ## The gap
 
