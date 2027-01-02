@@ -741,98 +741,7 @@ class StreamExchange:
         entries are found again after each converged outer iteration, as base + each channel's depth with today's
         exchange in it at the heads then (``depth_today``), and the limit lowers from those. A channel with no limit
         (``[exchange] limit = false``) has ``available`` infinite."""
-        have = np.array([available[c] for c in self.map.channels])
-        parts = []  # (package, rbot, cond, map): the rivers' (RIV only), then the lakes'
-        if self.kind == "riv":
-            parts.append((self.package, self._rbot, self._cond, self.map))
-        if self.lakes is not None:
-            parts.append((self.lakes[0], self._lake_rbot, self._lake_cond, self.lakes[1]))
-        self._stage0 = {}
-        day = []  # (package, entries, nodes, rbot, cond, entry_channel), each package's entries in turn
-        for pkg, rbot, cond, cmap in parts:
-            n = self.mf6.nbound(pkg)
-            self._stage0[pkg] = self.mf6.get("STAGE", self.mf6.model, pkg.upper()).astype(float)
-            day.append((pkg, n, self.mf6.package_nodes(pkg), rbot[:n], cond[:n], cmap.entry_channel[:n]))
-        # the packages' entries together, so a channel's rivers and lakes are lowered by one depth
-        stage0 = np.concatenate([self._stage0[p][:n] for p, n, *_ in day])
-        nodes, rbot, cond, e = (np.concatenate([x[i] for x in day]) for i in (2, 3, 4, 5))
-        lake_channels = (np.isin(np.arange(len(have)), self.lakes[1].entry_channel) if self.lakes is not None
-                         else np.zeros(len(have), bool))
-        self.lowered = dict.fromkeys(self.map.channels, 0.0)
-        self.lake_lowered = dict.fromkeys(self.map.channels, 0.0)
-        last = self.last_lowered
-        if self.warm_start and last is not None and last.any():
-            # start the day's search where yesterday's ended: each channel's stages lowered by yesterday's depth.
-            # The limit still works from the day's own stages, so where this is too low it puts them back up.
-            k = e >= 0
-            start = stage0.copy()
-            start[k] = np.maximum(stage0[k] - last[e[k]], rbot[k])
-            at = 0
-            for pkg, n, *_ in day:
-                st = self.mf6.get("STAGE", self.mf6.model, pkg.upper()).astype(float)
-                st[:n] = start[at: at + n]
-                at += n
-                self.mf6.set_stage(pkg, st)
-        self.last_lowered = np.zeros(len(have))
-
-        drains = None
-        if self.drains is not None:
-            dp, dmap = self.drains
-            nd = self.mf6.nbound(dp)
-            D = dp.upper()
-            drains = (self.mf6.package_nodes(dp), self.mf6.get("ELEV", self.mf6.model, D).astype(float)[:nd],
-                      self.mf6.get("COND", self.mf6.model, D).astype(float)[:nd], dmap.entry_channel[:nd])
-
-        nr = day[0][1] if self.kind == "riv" else 0  # the river entries come first
-        self.depth_today = None
-        if today is not None:
-            if self.kind != "riv":
-                raise ValueError("[rivers] exchange_in_stage = \"today\" sets a river (RIV) exchange's stages")
-            if len(today.base) < nr:
-                raise ValueError("[rivers] exchange_in_stage: a stage base for each of the river package's entries")
-            lakes_at = nr + np.arange(len(stage0) - nr)  # the lakes' entries, at their own stages all day
-
-        def callback() -> bool:
-            stages = [self.mf6.get("STAGE", self.mf6.model, p.upper()).astype(float) for p, *_ in day]
-            h = self.mf6.head()
-            extra = have.copy()
-            seep = np.zeros(len(have))
-            if drains is not None:  # the channel's seepage at these heads
-                dn, elev, dc, de = drains
-                q = dc * np.clip(h[dn] - elev, 0.0, None)
-                seep = np.bincount(de[de >= 0], weights=q[de >= 0], minlength=len(have))
-                extra += seep
-            start = stage0
-            if today is not None:  # the rivers' stages with today's exchange in them, at these heads
-                other = seep.copy()
-                ln = lakes_at[e[lakes_at] >= 0]
-                if len(ln):  # a channel's lakes, at their own stages: positive to the stream
-                    fl = np.maximum(h[nodes[ln]], rbot[ln])
-                    hl = h[nodes[ln]]
-                    ql = cond[ln] * (np.clip(hl - stage0[ln], 0.0, None) - np.clip(stage0[ln] - fl, 0.0, None))
-                    other += np.bincount(e[ln], weights=ql, minlength=len(have))
-                d_today, _ = depth_today(today.base[:nr], rbot[:nr], cond[:nr], h[nodes[:nr]], e[:nr], other, today,
-                                         self.network)
-                self.depth_today = dict(zip(self.map.channels, d_today.tolist()))
-                start = stage0.copy()
-                k = np.flatnonzero(e[:nr] >= 0)
-                start[k] = today.base[k] + d_today[e[k]]
-            new, d = limit_to_supply(start, rbot, cond, h[nodes], e, extra)
-            self.last_lowered = d
-            if self.kind == "riv":
-                self.lowered = dict(zip(self.map.channels, d.tolist()))
-            self.lake_lowered = dict(zip(self.map.channels, np.where(lake_channels, d, 0.0).tolist()))
-            now = np.concatenate([st[:n] for st, (_, n, *_) in zip(stages, day)])
-            if np.max(np.abs(new - now), initial=0.0) <= self.stage_tolerance:
-                return False
-            at = 0
-            for st, (pkg, n, *_) in zip(stages, day):
-                st[:n] = new[at: at + n]
-                at += n
-                self.mf6.set_stage(pkg, st)
-            return True
-
-        return callback
+        return supply_limit([self], available, today)
 
     def limit_state(self) -> list[float] | None:
         """What a restart needs of the limit: each channel's depth at the end of the last day (where the next day's
@@ -877,6 +786,131 @@ class StreamExchange:
                 self.drains_moved[ch] += q
             out[ch] += self.drains_moved[ch]
         return out
+
+
+def supply_limit(parts: list[StreamExchange], available: dict[str, float], today: StageToday | None = None):
+    """``StreamExchange.limit`` over one exchange, or over several models' whose channels are shared (docs/design/
+    cross-model-channels.md): one callback and one limit per channel. A channel's river and lake entries in every
+    model, each at its own stage, bottom, conductance and head, and its drains' seepage in every model make one net
+    loss, held to ``available`` by one depth, which lowers its stages in all of them. So the channel's water is
+    counted once, and a gain in one model pays for a loss in another as along one reach. The models are in one
+    MODFLOW 6 solution (``StreamExchanges`` checks it), so their heads are of the same outer iteration. ``today``
+    takes one exchange."""
+    if today is not None and len(parts) > 1:
+        raise ValueError("[rivers] exchange_in_stage = \"today\" sets one groundwater model's stages")
+    channels = list(dict.fromkeys(c for p in parts for c in p.map.channels))
+    at_channel = {c: i for i, c in enumerate(channels)}
+    have = np.array([available[c] for c in channels], dtype=float)
+    own = [np.array([at_channel[c] for c in p.map.channels], dtype=int) for p in parts]  # each part's, among channels
+    day = []    # (part, package, entries, nodes, rbot, cond, channel), each package's entries in turn
+    drains = []  # (nodes, elevation, cond, channel)
+    lake_channels = [np.zeros(len(channels), bool) for _ in parts]  # each part's channels with lakes in its model
+    first = 0  # the part's first node in the parts' heads, end to end
+    for k, p in enumerate(parts):
+        channel_of = np.append(own[k], -1)   # a part's channel index (-1: not coupled) -> the channel's here
+        packages = []  # the rivers' (RIV only), then the lakes'
+        if p.kind == "riv" and p.package is not None:
+            packages.append((p.package, p._rbot, p._cond, p.map))
+        if p.lakes is not None:
+            packages.append((p.lakes[0], p._lake_rbot, p._lake_cond, p.lakes[1]))
+            e = p.lakes[1].entry_channel
+            lake_channels[k][channel_of[e[e >= 0]]] = True
+        p._stage0 = {}
+        for pkg, rbot, cond, cmap in packages:
+            n = p.mf6.nbound(pkg)
+            p._stage0[pkg] = p.mf6.get("STAGE", p.mf6.model, pkg.upper()).astype(float)
+            day.append((p, pkg, n, _among(p.mf6.package_nodes(pkg), first), rbot[:n], cond[:n],
+                        channel_of[cmap.entry_channel[:n]]))
+        if p.drains is not None:
+            dp, dmap = p.drains
+            nd = p.mf6.nbound(dp)
+            D = dp.upper()
+            drains.append((_among(p.mf6.package_nodes(dp), first), p.mf6.get("ELEV", p.mf6.model, D).astype(float)[:nd],
+                           p.mf6.get("COND", p.mf6.model, D).astype(float)[:nd], channel_of[dmap.entry_channel[:nd]]))
+        first += p.mf6.nodes
+        p.lowered = dict.fromkeys(p.map.channels, 0.0)
+        p.lake_lowered = dict.fromkeys(p.map.channels, 0.0)
+        p.depth_today = None
+    last = np.zeros(len(channels))  # yesterday's depths
+    for p, mine in zip(parts, own):
+        if p.warm_start and p.last_lowered is not None:
+            last[mine] = np.maximum(last[mine], p.last_lowered)
+        p.last_lowered = np.zeros(len(mine))
+    if not day:  # drains alone: no stage to lower
+        return lambda: False
+    # the packages' entries together, so a channel's rivers and lakes are lowered by one depth
+    stage0 = np.concatenate([p._stage0[pkg][:n] for p, pkg, n, *_ in day])
+    nodes, rbot, cond, e = (np.concatenate([x[i] for x in day]) for i in (3, 4, 5, 6))
+
+    def set_stages(new, stages):  # each package's entries, into its array at MAXBOUND's length
+        at = 0
+        for st, (p, pkg, n, *_) in zip(stages, day):
+            st[:n] = new[at: at + n]
+            at += n
+            p.mf6.set_stage(pkg, st)
+
+    def stages_now():
+        return [p.mf6.get("STAGE", p.mf6.model, pkg.upper()).astype(float) for p, pkg, *_ in day]
+
+    if last.any():
+        # start the day's search where yesterday's ended: each channel's stages lowered by yesterday's depth.
+        # The limit still works from the day's own stages, so where this is too low it puts them back up.
+        k = e >= 0
+        start = stage0.copy()
+        start[k] = np.maximum(stage0[k] - last[e[k]], rbot[k])
+        set_stages(start, stages_now())
+
+    nr = day[0][2] if parts[0].kind == "riv" else 0  # one exchange's river entries come first (``today``)
+    if today is not None:
+        if parts[0].kind != "riv":
+            raise ValueError("[rivers] exchange_in_stage = \"today\" sets a river (RIV) exchange's stages")
+        if len(today.base) < nr:
+            raise ValueError("[rivers] exchange_in_stage: a stage base for each of the river package's entries")
+        lakes_at = nr + np.arange(len(stage0) - nr)  # the lakes' entries, at their own stages all day
+
+    def callback() -> bool:
+        stages = stages_now()
+        h = parts[0].mf6.head() if len(parts) == 1 else np.concatenate([p.mf6.head() for p in parts])
+        extra = have.copy()
+        seep = np.zeros(len(have))
+        if drains:  # the channel's seepage at these heads
+            for dn, elev, dc, de in drains:
+                q = dc * np.clip(h[dn] - elev, 0.0, None)
+                seep += np.bincount(de[de >= 0], weights=q[de >= 0], minlength=len(have))
+            extra += seep
+        start = stage0
+        if today is not None:  # the rivers' stages with today's exchange in them, at these heads
+            other = seep.copy()
+            ln = lakes_at[e[lakes_at] >= 0]
+            if len(ln):  # a channel's lakes, at their own stages: positive to the stream
+                fl = np.maximum(h[nodes[ln]], rbot[ln])
+                hl = h[nodes[ln]]
+                ql = cond[ln] * (np.clip(hl - stage0[ln], 0.0, None) - np.clip(stage0[ln] - fl, 0.0, None))
+                other += np.bincount(e[ln], weights=ql, minlength=len(have))
+            d_today, _ = depth_today(today.base[:nr], rbot[:nr], cond[:nr], h[nodes[:nr]], e[:nr], other, today,
+                                     parts[0].network)
+            parts[0].depth_today = dict(zip(channels, d_today.tolist()))
+            start = stage0.copy()
+            k = np.flatnonzero(e[:nr] >= 0)
+            start[k] = today.base[k] + d_today[e[k]]
+        new, d = limit_to_supply(start, rbot, cond, h[nodes], e, extra)
+        for p, mine, lakes in zip(parts, own, lake_channels):
+            p.last_lowered = d[mine]
+            if p.kind == "riv":
+                p.lowered = dict(zip(p.map.channels, d[mine].tolist()))
+            p.lake_lowered = dict(zip(p.map.channels, np.where(lakes, d, 0.0)[mine].tolist()))
+        now = np.concatenate([st[:n] for st, (_, _, n, *_) in zip(stages, day)])
+        if np.max(np.abs(new - now), initial=0.0) <= parts[0].stage_tolerance:
+            return False
+        set_stages(new, stages)
+        return True
+
+    return callback
+
+
+def _among(nodes: np.ndarray, first: int) -> np.ndarray:
+    """A model's nodes where its heads start at ``first`` (-1, no cell, kept)."""
+    return np.where(nodes >= 0, nodes + first, nodes)
 
 
 class StreamExchanges:
