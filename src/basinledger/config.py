@@ -228,7 +228,9 @@ Paths are relative to the config file. ``{swatplus_refdata}`` stands for the exa
     package = "riv"                     #   a river (RIV) or streamflow routing (SFR) package
     map = "all:cha01"                   # every RIV entry to one channel, or a CSV: object, layer, row, col (or
                                         #   object, layer, icell2d on a DISV grid, or object, node; mapping.py; or
-                                        #   object, reach for SFR's 0-based reach numbers)
+                                        #   object, reach for SFR's 0-based reach numbers). With several models
+                                        #   coupled a model column names each row's, and a RIV channel may have rows
+                                        #   in more than one: one exchange, one limit
     limit = true                        # RIV: a losing reach takes no more than its channel carries (default; SFR
                                         #   does this itself)
     limit_tolerance = 0.001             # m: the limit's stages agree with the heads once none moves more than this

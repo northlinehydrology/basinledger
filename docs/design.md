@@ -6948,18 +6948,31 @@ couples more than one of them.
   positive into its first model), and cancels in the whole's closure; one to a model not coupled stays a boundary,
   as before. The start-up check lists each model's packages as `<model>/<package>` and notes each exchange.
 - **Streams in several models.** An exchange map whose rows name more than one model runs the streams through each
-  model's package (`exchange.StreamExchanges`): one exchange per model, each with its own channels (a channel's
-  reaches are in one model, or it is refused), the day's inflow, supply limit and exchange asked of each and put
-  together by channel. The SFR line-up rule takes the other models' maps (`sfr_problems(..., others)`): a coupled
+  model's package (`exchange.StreamExchanges`): one exchange per model, the day's inflow, supply limit and exchange
+  asked of each and put together by channel. A channel through RIV may be in several models (built Jan 2, 2027;
+  below); through SFR it is in one, or it is refused. The SFR line-up rule takes the other models' maps (`sfr_problems(..., others)`): a coupled
   reach giving water through the mover to another model's coupled reach lines up as a connection between channels
   does, from its channel's last reach into the other's top reach, and is cut; into the same channel there it is a
   move within a channel, refused. On Pleasant Lake, each model's SFR to its own lines with a SWAT+ outlet where the
   inset meets its parent: the mover from the inset's two outlet reaches into the parent's top reaches lines up on both
   sides and is cut; the lines as SFRmaker numbered them, the same line on both sides of the edge, are refused as a
   move within a channel (`tests/test_central_sands.py`).
+- **A channel in several models** (built Jan 2, 2027; `docs/design/cross-model-channels.md`). A refined inset on a real
+  stream network has channels crossing its edge. Through a river package such a channel's exchange is the sum over
+  its models, and it has one limit: after each outer iteration, one depth is found for the channel from its river and
+  lake entries in every model, at their own heads, with every model's drains' seepage added to what it has, and its
+  stages are lowered by it in all of them (`exchange.supply_limit`). So a model cut in two gives the whole model's
+  answer, a gain on one side pays for a loss on the other, and the channel's water is counted once. The models must
+  be in one MODFLOW 6 solution, as models joined by a GWF-GWF exchange are. Models that share no channel keep a limit
+  each. The ledger books each model's part, `exchange:<channel>:to_stream:<model>`, paired with the channel's total.
+  Through SFR it is refused: SFR would have to pass the channel's water from one model to the other inside the
+  solve. `[rivers] exchange_in_stage = "today"` still takes one model's exchange.
 - **Drains and lakes at a fixed stage** (built Nov 15, 2026): each model's own (`[exchange] drains` or `lakes`, a
-  package named alike in each), mapped onto its own channels by the map's rows (`exchange.part_map`); a drain or
-  lake whose channel's reaches are in another model is refused.
+  package named alike in each), mapped by the map's rows (`exchange.part_map`). With a river package their channel's
+  reaches may be in another model, and a model may have drains or lakes and no river package (Jan 2, 2027); with
+  SFR, a drain or lake whose channel's reaches are in another model is refused.
+- **Wells on both sides of an edge.** A `[[wellfields]]` entry takes wells in several models, each `[[wells]]` entry
+  naming its own. One `[[wells]]` or `[[ground]]` entry's `cells` are in one model.
 - **One model's links.** A lake, the head outputs and an exchange in one model name their model (`[exchange]
   model`).
 - **Across the models** (built Nov 15, 2026): `[recharge] add` adds a package in each model the map has cells in;

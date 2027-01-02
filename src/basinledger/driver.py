@@ -74,6 +74,7 @@ from .coupling.exchange import (
     lake_map,
     package_type,
     part_map,
+    split_sfr,
 )
 from .coupling import exchange as XC
 from .coupling.exchange import requests as exchange_requests
@@ -5866,65 +5867,102 @@ class Basin:
         return ex is not None and any(getattr(p, "_drains_in", {}) for p in getattr(ex, "parts", [ex]))
 
     def _exchange_models(self) -> list[str]:
-        """With several groundwater models coupled, the models the exchange map's rows name (a row without one is the
-        first model's), if more than one: the streams then run through each model's package (``StreamExchanges``)."""
-        import csv
+        """With several groundwater models coupled, the models the exchange's maps name, if more than one: the
+        streams then run through each model's package (``StreamExchanges``). A row of the rivers' map without a model
+        is the first model's. A model the drains' or lakes' map alone names counts too, unless ``[exchange] model``
+        keeps the exchange in one."""
         ex = self.cfg.exchange
         spec = ex.get("map", "")
         if not isinstance(self.mf6, Models) or not spec or spec.startswith("all:"):
             return []
-        with open(self.cfg.folder / spec, newline="") as f:
-            named = {((r.get("model") or "").strip() or self.mf6.model).upper() for r in csv.DictReader(f)}
+        named = {m or self.mf6.model for m in self._map_models(spec)}
+        if len(named) > 1 or "model" not in ex:
+            for other in ("drains", "lakes"):
+                if ex.get(other) and not ex[other]["map"].startswith("all:"):
+                    named |= self._map_models(ex[other]["map"]) - {""}
         models = [m for m in self.mf6.names if m in named]
         if named - set(models):
             raise ValueError(f"exchange map: models {sorted(m.lower() for m in named - set(models))} aren't coupled")
         return models if len(models) > 1 else []
 
+    def _map_models(self, spec: str) -> set[str]:
+        """The models a map's rows name, upper case ("" for a row without one)."""
+        import csv
+        with open(self.cfg.folder / spec, newline="") as f:
+            return {(r.get("model") or "").strip().upper() for r in csv.DictReader(f)}
+
     def _build_exchanges(self):
-        """The stream exchange through each coupled model's package, its channels mapped there; the mover between
-        the models lined up and cut as a connection between channels is (exchange.sfr_problems, ``others``)."""
+        """The stream exchange through each coupled model's package, its channels mapped there. A channel through a
+        river package may be in several models, its drains and lakes in any of them (docs/design/
+        cross-model-channels.md); through SFR it is in one, and the mover between the models is lined up and cut as
+        a connection between channels is (exchange.sfr_problems, ``others``)."""
         ex = self.cfg.exchange
         pkg, names = ex.get("package", "riv"), self.sw.names(S.QOUT)
         views = [self.mf6.view_of(m) for m in self._exchange_models()]
-        maps = [ChannelMap.from_spec(ex["map"], self.cfg.folder, v, pkg, names, channels=list(self.due),
-                                     first_model=self.mf6.model) for v in views]
-        mapped = [c for m in maps for c in m.channels]
-        if sorted(mapped) != sorted(self.due) or len(set(mapped)) != len(mapped):
-            twice = sorted({c for c in mapped if mapped.count(c) > 1})
-            raise ValueError(f"exchange map: channels {twice} have reaches in more than one model; a channel's "
-                             "reaches are in one model" if twice else
-                             f"exchange map channels {mapped} differ from {list(self.due)}")
+        first, due = self.mf6.model, list(self.due)
+        with_package = [v for v in views if v.has_package(pkg)]
+        if not with_package:
+            raise ValueError(f"[exchange]: no coupled model has a package {pkg!r}")
+        sfr = package_type(with_package[0], pkg) == "sfr"
+        rivers = self._map_models(ex["map"])
+        maps = []
+        for v in views:
+            if v in with_package or v.model in rivers or (v.model == first and "" in rivers):
+                maps.append(ChannelMap.from_spec(ex["map"], self.cfg.folder, v, pkg, names, channels=due,
+                                                 first_model=first))
+            else:  # no river package, nor rows for one: its drains or lakes are its channels' only tie
+                maps.append(ChannelMap([], np.zeros(0, dtype=int)))
+        if sfr:
+            models = {c: [v.model.lower() for v, m in zip(views, maps) if c in m.channels] for c in due}
+            if shared := {c: m for c, m in models.items() if len(m) > 1}:
+                raise ValueError(split_sfr(shared))
         parts = []
+        sfr_maps = {(w.model.lower(), pkg.lower()): m for w, m in zip(views, maps)}
         for v, cmap in zip(views, maps):
-            others = {(w.model.lower(), pkg.lower()): m for w, m in zip(views, maps) if w is not v}
+            others = {k: m for k, m in sfr_maps.items() if k[0] != v.model.lower()}
             drains = lakes = None
-            if ex.get("drains"):  # each model's drains, onto its own channels
-                dp = ex["drains"].get("package", "drn")
-                if v.has_package(dp):
-                    dmap, extra = part_map(ex["drains"]["map"], self.cfg.folder, v, dp, names, cmap.channels,
-                                           self.mf6.model)
-                    if extra:
-                        raise ValueError(f"[exchange] drains: {v.model.lower()}'s drains seep to {', '.join(extra)}, "
-                                         f"whose reaches are in another model; a drain seeps to a channel of its own "
-                                         "model")
-                    drains = (dp, dmap)
-            if ex.get("lakes"):  # each model's lakes at a fixed stage, onto its own channels
-                lp = ex["lakes"]["package"]
-                if v.has_package(lp):
-                    if self.cfg.rivers and self.cfg.rivers.get("package", "riv").lower() == lp.lower():
-                        raise ValueError(f"[exchange] lakes: [rivers] sets the stages of {lp!r}; a lake's stage is "
-                                         "fixed in the package's input")
-                    check_lake_package(v, lp, pkg, drains[0] if drains else None)
-                    lakes = (lp, lake_map(ex["lakes"]["map"], self.cfg.folder, v, lp, names, cmap.channels,
-                                          first_model=self.mf6.model))
-            parts.append(StreamExchange(v, pkg, cmap, drains, sfr=ex.get("sfr", "route"), others=others,
-                                        lakes=lakes, stage_tolerance=ex.get("limit_tolerance", STAGE_TOLERANCE_M),
+            dp = ex["drains"].get("package", "drn") if ex.get("drains") else None
+            lp = ex["lakes"]["package"] if ex.get("lakes") else None
+            for what, p in (("drains", dp), ("lakes", lp)):
+                if p is not None and not v.has_package(p) and not ex[what]["map"].startswith("all:") \
+                        and v.model in {m or first for m in self._map_models(ex[what]["map"])}:
+                    raise ValueError(f"[exchange] {what}: the map has rows in {v.model.lower()}, which has no package "
+                                     f"{p!r}")
+            dp = dp if dp is not None and v.has_package(dp) else None
+            lp = lp if lp is not None and v.has_package(lp) else None
+            if not sfr:  # the channels of its drains and lakes too, whose river entries may all be in another model
+                tied = {c for what, p in (("drains", dp), ("lakes", lp)) if p is not None
+                        for c in ChannelMap.from_spec(ex[what]["map"], self.cfg.folder, v, p, names,
+                                                      first_model=first).channels}
+                cmap = ChannelMap(cmap.channels + [c for c in due if c in tied and c not in cmap.channels],
+                                  cmap.entry_channel)
+            if dp is not None:  # each model's drains
+                dmap, extra = part_map(ex["drains"]["map"], self.cfg.folder, v, dp, names, cmap.channels, first)
+                if extra:
+                    raise ValueError(f"[exchange] drains: {v.model.lower()}'s drains seep to {', '.join(extra)}, "
+                                     "whose reaches are in another model; through SFR a drain seeps to a channel of "
+                                     "its own model")
+                drains = (dp, dmap)
+            if lp is not None:  # each model's lakes at a fixed stage
+                if self.cfg.rivers and self.cfg.rivers.get("package", "riv").lower() == lp.lower():
+                    raise ValueError(f"[exchange] lakes: [rivers] sets the stages of {lp!r}; a lake's stage is "
+                                     "fixed in the package's input")
+                check_lake_package(v, lp, pkg, dp)
+                lakes = (lp, lake_map(ex["lakes"]["map"], self.cfg.folder, v, lp, names, cmap.channels,
+                                      first_model=first))
+            parts.append(StreamExchange(v, pkg if v in with_package else None, cmap, drains,
+                                        sfr=ex.get("sfr", "route"), others=others, lakes=lakes,
+                                        stage_tolerance=ex.get("limit_tolerance", STAGE_TOLERANCE_M),
                                         warm_start=ex.get("limit_warm_start", True)))
         if ex.get("drains") and all(p.drains is None for p in parts):
             raise ValueError(f"[exchange] drains: no coupled model has a package {ex['drains'].get('package', 'drn')!r}")
         if ex.get("lakes") and all(p.lakes is None for p in parts):
             raise ValueError(f"[exchange] lakes: no coupled model has a package {ex['lakes']['package']!r}")
         self.exchange = StreamExchanges(parts)
+        if sorted(self.exchange.channels) != sorted(due):
+            raise ValueError(f"exchange map channels {self.exchange.channels} differ from {due}")
+        for c, models in self.exchange.shared.items():  # each model's part of the channel's exchange
+            self.ledger.pair(f"exchange:{c}:to_stream", [f"exchange:{c}:to_stream:{m}" for m in models])
         if self.stage_today:
             raise ValueError("[rivers] exchange_in_stage = \"today\" takes one groundwater model's exchange (yet)")
         if any(m == "stage" for m, _ in self.exchange.modes.values()) and not self.sw.has(S.DEPTH):
@@ -5953,7 +5991,7 @@ class Basin:
                 take(np.ones(n, bool), "recharge from SWAT+" if self.swat is not None else
                      "recharge from HEC-HMS" if isinstance(self.recharge, RC.HmsRecharge) else "recharge from SWMM sites")
             for part in (getattr(ex, "parts", [ex]) if ex is not None else []):
-                if part.mf6 is mf and p == part.package.upper():
+                if part.mf6 is mf and p == (part.package or "").upper():
                     modes = [m for m, _ in part.modes.values()]
                     how = (f" (routed: {modes.count('route')} channels, at SWAT+'s stage: {modes.count('stage')})"
                            if "stage" in modes else "")
@@ -6082,6 +6120,9 @@ class Basin:
                 if m == "stage":
                     notes.append(f"{self.exchange.package}: channel {c} at a fixed stage from SWAT+'s depth (B): "
                                  + "; ".join(w.split(": ", 1)[-1] for w in why))
+        for c, models in getattr(self.exchange, "shared", {}).items():
+            notes.append(f"exchange: channel {c} is in {' and '.join(models)}: one exchange, and one limit on what it "
+                         f"loses, over them (each model's part: exchange:{c}:to_stream:<model>)")
         if self.cfg.rivers:
             notes.append(f"{self.cfg.rivers.get('package', 'riv')}: [rivers] sets its stage from the surface model's "
                          "depth; its flow stays the model's")
@@ -6252,6 +6293,8 @@ class Basin:
         self.due = {c: x - owed.get(c, 0.0) for c, x in net_mf6.items()}
         for c, net in net_mf6.items():
             L.enter(f"exchange:{c}:to_stream", net)
+            for model, x in getattr(self.exchange, "shares", {}).get(c, {}).items():  # a channel in several models
+                L.enter(f"exchange:{c}:to_stream:{model}", x)
             if self.exchange.drains is not None:
                 L.enter(f"exchange:{c}:seepage", self.exchange.seepage[c])  # the drains' part of to_stream
             if self.exchange.lakes is not None:

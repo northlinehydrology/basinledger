@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **A channel may be in several coupled groundwater models** (`[modflow6] models`; docs/design/cross-model-channels.md).
+  A channel crossing the edge of a refined inset was refused. With a river (RIV) package its exchange is now the sum
+  over its models, and it has one limit: one depth lowers its stages in every model until the loss over all of them
+  fits what it has, so its water is never counted twice. No setting; the maps' `model` column says it. A model cut in
+  two at the same cell size gives the whole model's heads and ledger to solver precision, on days the limit holds too.
+  - New account, for such channels only: `exchange:<channel>:to_stream:<model>`, each model's part, paired with
+    `exchange:<channel>:to_stream`.
+  - A drain or a lake at a fixed stage may belong to a channel whose river entries are in another model, and a model
+    may have drains or lakes and no river package.
+  - Refused: a channel split between models through SFR, or a drain or lake there whose channel is in another model;
+    models sharing a channel that MODFLOW 6 doesn't solve together; `[rivers] exchange_in_stage = "today"` with
+    several models, as before.
+  - **Fixed:** with rivers in two or more models, rows of the drains' or lakes' map in a further model, or in a model
+    without the package, were dropped without a word. The first are coupled now and the second refused.
+  - Runs without such a channel are unchanged to the last digit.
 - **HEC-HMS takes a warm start with this run's parameters** (`restart_parameters = "own"`, `--restart-parameters own`;
   docs/design/hec-slots.md, Saving and restarting). SWAT+ had it since 0.35.0. A calibration's members, each with its
   own basin file, can start from one saved state beside MODFLOW 6. A store over its new capacity is cut to it, the water
