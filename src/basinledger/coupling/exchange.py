@@ -92,6 +92,12 @@ exchanges still goes to SWAT+ the next day, unless ``[exchange] timing = "same_d
 SWAT+'s day is run twice, a probe first, from which MODFLOW 6 takes its day, and the run's own after MODFLOW 6, with
 MODFLOW 6's exchange for that day.
 
+**A channel in several groundwater models** (``[modflow6] models``; docs/design/cross-model-channels.md): a river (RIV)
+exchange's channel may have entries, drains and lakes in several coupled models, as where it crosses a refined inset's
+edge. Its exchange is their sum, and the supply limit is one: one depth lowers its stages in every model until the
+net loss over all of them fits (``supply_limit``). Each model's part is booked as ``exchange:<c>:to_stream:<model>``. An
+SFR channel is in one model (``split_sfr`` says why).
+
 Other limits of this version:
 - MODFLOW 6's river stage is fixed in its input unless the example's ``[rivers]`` section sets it from the surface
   model's channel depth (``stage = "surface_depth"``; SWAT+'s depth needs swatplus-bmi 0.2.0);
@@ -109,7 +115,7 @@ import numpy as np
 
 from ..mapping import cell_node
 from . import mover as MV
-from .modflow6 import Modflow6
+from .modflow6 import Modflow6, solutions
 
 
 class ChannelMap:
@@ -170,8 +176,8 @@ class ChannelMap:
 def part_map(spec: str, folder: Path, mf6: Modflow6, package: str, swat_channels: list[str], channels: list[str],
              first_model: str) -> tuple[ChannelMap, list[str]]:
     """With several groundwater models coupled, a drains' or lakes' map in one model (``mf6``, a view): its rows
-    only, onto that model's coupled channels (``channels``, in their order). Returns the map and the channels its
-    rows name that aren't among them (a drain or lake whose channel's reaches are in another model)."""
+    only, onto that model's channels (``channels``, in their order). Returns the map and the channels its rows name
+    that aren't among them (a drain or lake whose channel's reaches are in another model)."""
     m = ChannelMap.from_spec(spec, folder, mf6, package, swat_channels, first_model=first_model)
     extra = [c for c in m.channels if c not in channels]
     idx = np.array([channels.index(m.channels[i]) if i >= 0 and m.channels[i] in channels else -1
@@ -577,9 +583,9 @@ def requests(due: dict[str, float]) -> dict[str, float]:
     return out
 
 
-def check_lake_package(mf6: Modflow6, lakes: str, package: str, drains: str | None = None):
+def check_lake_package(mf6: Modflow6, lakes: str, package: str | None, drains: str | None = None):
     """The lakes' package is a river (RIV) package of their own: not the exchange's, nor the drains'."""
-    if lakes.lower() == package.lower():
+    if package is not None and lakes.lower() == package.lower():
         raise ValueError(f"[exchange] lakes: {lakes!r} is the exchange's own package; lakes need a river (RIV) "
                          "package of their own")
     if drains is not None and lakes.lower() == drains.lower():
@@ -612,9 +618,10 @@ class StreamExchange:
     """The river (RIV) or streamflow routing (SFR) package's exchange, plus any drains coupled to the same channels
     (``drains``: package, map) and any lakes at a fixed stage (``lakes``: a RIV package, map). Drains only take
     water from the aquifer (seepage at land surface) and give it to their channel the next day, as the rivers'
-    gains do. Lakes gain or lose, and their net exchange joins their outlet channel's the next day."""
+    gains do. Lakes gain or lose, and their net exchange joins their outlet channel's the next day. ``package``
+    None: one of several coupled models, with no river package, whose drains or lakes are its channels' only tie."""
 
-    def __init__(self, mf6: Modflow6, package: str, cmap: ChannelMap, drains: tuple[str, ChannelMap] | None = None,
+    def __init__(self, mf6: Modflow6, package: str | None, cmap: ChannelMap, drains: tuple[str, ChannelMap] | None = None,
                  *, sfr: str = "route", others: dict[tuple[str, str], ChannelMap] | None = None,
                  lakes: tuple[str, ChannelMap] | None = None, stage_tolerance: float = STAGE_TOLERANCE_M,
                  warm_start: bool = True):
@@ -638,9 +645,12 @@ class StreamExchange:
             L = lp.upper()
             self._lake_cond = mf6.get("COND", mf6.model, L).astype(float)
             self._lake_rbot = mf6.get("RBOT", mf6.model, L).astype(float)
+        self.modes: dict[str, tuple[str, list[str]]] = {}  # SFR: channel -> ("route" or "stage", why)
+        if package is None:
+            self.kind = "riv"
+            return
         P = package.upper()
         self.kind = package_type(mf6, package)
-        self.modes: dict[str, tuple[str, list[str]]] = {}  # SFR: channel -> ("route" or "stage", why)
         if self.kind == "sfr":
             if sfr not in SFR_MODES:
                 raise ValueError(f"[exchange] sfr = {sfr!r}: one of {SFR_MODES}")
@@ -760,7 +770,7 @@ class StreamExchange:
     def after_solve(self) -> dict[str, float]:
         """Today's exchange per channel (m3, positive to the stream), due in SWAT+ tomorrow: the rivers' net
         exchange plus the drains' seepage and the lakes' net exchange."""
-        q = self.mf6.simvals(self.package)  # m3 d-1, positive into the aquifer
+        q = self.mf6.simvals(self.package) if self.package is not None else np.zeros(0)  # m3 d-1, into the aquifer
         e = self.map.entry_channel[: len(q)]
         out = {ch: -float(q[e == i].sum()) for i, ch in enumerate(self.map.channels)}
         self.seepage = {ch: 0.0 for ch in out}
@@ -915,8 +925,13 @@ def _among(nodes: np.ndarray, first: int) -> np.ndarray:
 
 class StreamExchanges:
     """The stream exchange across several coupled groundwater models (``[exchange]`` with a map whose rows name
-    their model): one ``StreamExchange`` per model, each with its own channels; a channel's reaches are in one model.
-    What the driver asks of one exchange is asked of each, and the channels' results put together."""
+    their model): one ``StreamExchange`` per model, each with its own channels. What the driver asks of one exchange
+    is asked of each, and the channels' results put together.
+
+    A river (RIV) exchange's channel may be in several models (docs/design/cross-model-channels.md): its exchange is
+    the sum over them, and the models sharing a channel have one limit (``supply_limit``), so it never pays out more
+    than it has. ``shared``: those channels, each with its models; ``shares``: after the solve, each model's part of
+    their exchange. An SFR exchange's channels are each in one model (``split_sfr``)."""
 
     def __init__(self, parts: list[StreamExchange]):
         kinds = {p.kind for p in parts}
@@ -924,14 +939,48 @@ class StreamExchanges:
             raise ValueError(f"[exchange]: the models' packages are {sorted(kinds)}; one kind, RIV or SFR, for all")
         self.parts = parts
         self.kind = parts[0].kind
-        self.package = parts[0].package
+        self.package = next((p.package for p in parts if p.package is not None), None)
         # drains and lakes at a fixed stage: each model's own, on its own channels (any part's, for the driver's
         # questions whether there are any; the values are put together from every part's)
         self.drains = next((p.drains for p in parts if p.drains is not None), None)
         self.lakes = next((p.lakes for p in parts if p.lakes is not None), None)
         self.modes = {c: m for p in parts for c, m in p.modes.items()}
         self._stage = {c: x for p in parts for c, x in getattr(p, "_stage", {}).items()}
-        self.channels = [c for p in parts for c in p.map.channels]
+        self.channels = list(dict.fromkeys(c for p in parts for c in p.map.channels))
+        models = {c: [p.mf6.model.lower() for p in parts if c in p.map.channels] for c in self.channels}
+        self.shared = {c: m for c, m in models.items() if len(m) > 1}
+        self.shares: dict[str, dict[str, float]] = {}
+        if self.shared:
+            if self.kind == "sfr":
+                raise ValueError(split_sfr(self.shared))
+            self._one_solution()
+        self._groups = self._sharing()
+
+    def _sharing(self) -> list[list[StreamExchange]]:
+        """The models' exchanges in groups: those sharing channels, one with another, together; the rest alone."""
+        groups: list[list[StreamExchange]] = []
+        for p in self.parts:
+            joined = [g for g in groups if any(set(p.map.channels) & set(x.map.channels) for x in g)]
+            if not joined:
+                groups.append([p])
+                continue
+            into = joined[0]
+            for g in joined[1:]:
+                into.extend(g)
+                groups.remove(g)
+            into.append(p)
+        return groups
+
+    def _one_solution(self):
+        """The models sharing a channel are solved together, in the simulation's first solution, where the limit
+        works (``Modflow6.solve_day``)."""
+        together = solutions(self.parts[0].mf6.ws)[0]
+        for c, models in self.shared.items():
+            if not set(models) <= set(together):
+                raise ValueError(f"[exchange]: channel {c} has entries in {' and '.join(models)}, which MODFLOW 6 doesn't "
+                                 f"solve together in its first solution ({', '.join(together)}); a channel's limit is "
+                                 "one across its models, so they must be one solution's, as models joined by a "
+                                 "GWF-GWF exchange are")
 
     def set_inflow(self, available: dict[str, float], depth: dict[str, float] | None = None):
         for p in self.parts:
@@ -945,12 +994,13 @@ class StreamExchanges:
             p.set_limit_state(x)
 
     def limit(self, available: dict[str, float], today: StageToday | None = None):
-        """``StreamExchange.limit`` over every model's exchange, called as the driver calls one model's. ``today``
-        ([rivers] exchange_in_stage = "today") is one model's stages and isn't split by model yet: refused."""
+        """``StreamExchange.limit`` over every model's exchange, called as the driver calls one model's: one limit for
+        the models sharing channels, and one for each of the rest, which settles on its own. ``today`` ([rivers]
+        exchange_in_stage = "today") is one model's stages and isn't split by model yet: refused."""
         if today is not None:
             raise ValueError("[rivers] exchange_in_stage = \"today\" with streams in several groundwater models isn't "
                              "built yet: give \"yesterday\"")
-        callbacks = [p.limit(available) for p in self.parts]
+        callbacks = [supply_limit(g, available) for g in self._groups]
 
         def callback() -> bool:
             changed = [cb() for cb in callbacks]  # every model's, not stopping at the first that changed
@@ -960,21 +1010,38 @@ class StreamExchanges:
 
     @property
     def lowered(self) -> dict[str, float]:
-        return {c: d for p in self.parts for c, d in p.lowered.items()}
+        return {c: d for p in self.parts for c, d in p.lowered.items()}  # a shared channel's is the same in each
 
     @property
     def lake_lowered(self) -> dict[str, float]:
-        return {c: getattr(p, "lake_lowered", {}).get(c, 0.0) for p in self.parts for c in p.map.channels}
+        """A channel's, in whichever of its models its lakes are."""
+        return {c: max(getattr(p, "lake_lowered", {}).get(c, 0.0) for p in self.parts) for c in self.channels}
 
     def end_day(self):
         for p in self.parts:
             p.end_day()
 
     def after_solve(self) -> dict[str, float]:
+        """Today's exchange per channel, as ``StreamExchange.after_solve``, a shared channel's added up over its
+        models."""
         out, self.seepage, self.lake_flow, self.drains_moved = {}, {}, {}, {}
+        self.shares = {c: {} for c in self.shared}
         for p in self.parts:
-            out.update(p.after_solve())
-            self.seepage.update(getattr(p, "seepage", None) or dict.fromkeys(p.map.channels, 0.0))
-            self.lake_flow.update(getattr(p, "lake_flow", None) or dict.fromkeys(p.map.channels, 0.0))
-            self.drains_moved.update(getattr(p, "drains_moved", None) or dict.fromkeys(p.map.channels, 0.0))
+            got = p.after_solve()
+            for total, part in ((out, got), (self.seepage, p.seepage), (self.lake_flow, p.lake_flow),
+                                (self.drains_moved, p.drains_moved)):
+                for c, x in part.items():
+                    total[c] = total[c] + x if c in total else x
+            for c, shares in self.shares.items():
+                if c in got:
+                    shares[p.mf6.model.lower()] = got[c]
         return out
+
+
+def split_sfr(shared: dict[str, list[str]]) -> str:
+    """Why an SFR exchange's channels (``shared``: each with its models) can't be in more than one model."""
+    each = "; ".join(f"{c} ({', '.join(m)})" for c, m in shared.items())
+    return (f"exchange map: channels in more than one model through SFR aren't built: {each}. SFR routes a channel's water "
+            "down one chain of reaches, and past the models' edge it would have to go on through the mover inside the "
+            "solve. Put a SWAT+ outlet where the channel crosses, or use a river (RIV) package, whose channels may "
+            "cross")

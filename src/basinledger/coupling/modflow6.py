@@ -629,6 +629,14 @@ class Modflow6:
         self.api.finalize()
 
 
+def solutions(ws: str | Path) -> list[list[str]]:
+    """The models of each of a simulation's solutions, lower case, in their order, from mfsim.nam."""
+    from .mover import _blocks
+    return [[m.strip("'\"").lower() for m in words[2:]]
+            for name, _, lines in _blocks(Path(ws) / "mfsim.nam", Path(ws)) if name == "SOLUTIONGROUP"
+            for words in lines if words[0].upper() not in ("MXITER",)]
+
+
 class Models:
     """Several groundwater models of one simulation coupled together (``[modflow6] models``; docs/design.md, "Several
     groundwater models coupled together"): a view of each, and their cells numbered in one sequence, each model's
@@ -636,7 +644,8 @@ class Models:
     than one model is the same name in each (the recharge package): its entries are each model's in turn. What runs
     the simulation (prepare, solve, time) is the first model's, the one libmf6 was started for.
 
-    Links that are one model's (the stream exchange, a lake, rivers) take that model's view (``view_of``)."""
+    Links that read one model's package (a lake, rivers, each model's part of the stream exchange) take that model's
+    view (``view_of``)."""
 
     def __init__(self, first: Modflow6, models: list[str]):
         names = [m.upper() for m in models]
